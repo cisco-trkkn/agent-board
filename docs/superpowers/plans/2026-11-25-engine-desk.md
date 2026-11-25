@@ -107,6 +107,14 @@
    "mode": "modify"
   },
   {
+   "path": "engine/test/engine_queue.test.js",
+   "mode": "modify"
+  },
+  {
+   "path": "engine/test/engine_queue_parking.test.js",
+   "mode": "modify"
+  },
+  {
    "path": "engine/lib/desk/read.js",
    "mode": "create"
   },
@@ -210,6 +218,8 @@
   "engine/test/improve_holds.test.js",
   "engine/test/engine_steps.test.js",
   "engine/test/desk_core.test.js",
+  "engine/test/engine_queue.test.js",
+  "engine/test/engine_queue_parking.test.js",
   "engine/test/desk_read.test.js",
   "engine/test/desk_lead.test.js",
   "engine/test/desk_cli.test.js",
@@ -959,6 +969,8 @@ Apply the same hunk to `engine/test/engine_core.test.js`, `engine/test/engine_ho
 - Create: `engine/lib/desk/index.js`
 - Modify: `engine/lib/engine/core.js`
 - Test: `engine/test/desk_core.test.js` (create)
+- Test: `engine/test/engine_queue.test.js` (modify)
+- Test: `engine/test/engine_queue_parking.test.js` (modify)
 
 **Acceptance Criteria:**
 - [ ] `status` posts a reply card with the specs, the running job and the next spec; the event steps are `message`, `action`
@@ -971,8 +983,9 @@ Apply the same hunk to `engine/test/engine_core.test.js`, `engine/test/engine_ho
 - [ ] `lead <ask>` after its tap queues a `lead_asks` row, replies `starting an on-demand lead: <ask>`, a second one `queued behind: <first ask>`, and `finish()` returns false
 - [ ] with the desk off (`desk: false`, i.e. TC_DESK=0) a message row is dropped with reason `desk off (TC_DESK=0)` and no card is written (mutation: route to desk.handle regardless → the test fails)
 - [ ] `rebuild.check` reports no differences after a desk session
+- [ ] `engine_queue.test.js` and `engine_queue_parking.test.js` set `process.env.TC_DESK = "0"` at their top and pass (34 tests): with the desk on, their lead turns would queue on-demand lead asks and keep the queue loop alive
 
-**Verify:** `cd engine && node --test test/desk_core.test.js test/desk_cards.test.js test/desk_match.test.js test/desk_pass.test.js`
+**Verify:** `cd engine && node --test test/desk_core.test.js test/desk_cards.test.js test/desk_match.test.js test/desk_pass.test.js test/engine_queue.test.js test/engine_queue_parking.test.js`
 
 **Steps:**
 
@@ -1721,12 +1734,30 @@ index 0b0d848..734627a 100644
          // scheduled runs are not jobs: their windows open and their ends are recorded here, and neither waits for the command
 ```
 
-- [ ] **Step 7: Run** the Verify command → all pass. Run the three mutations named in the acceptance criteria once each and restore.
+- [ ] **Step 7: Pin the two queue test files to today's path.** Their lead-run specs are the resident lead's (the plan author's full run without this step: 5 failures in them, e.g. `a gate stub that exits 0 leads to lead_turn …`, and the kill-point run in `engine_queue_parking` hung):
 
-- [ ] **Step 8: Commit** the five paths (`feat(engine): the desk drains messages and taps, confirms changes, posts question cards`), with the attribution trailer your harness specifies.
+```diff
+diff --git a/engine/test/engine_queue.test.js b/engine/test/engine_queue.test.js
+index 0735b21..1a0566d 100644
+--- a/engine/test/engine_queue.test.js
++++ b/engine/test/engine_queue.test.js
+@@ -1,4 +1,6 @@
+ "use strict";
++// Today's path (TC_DESK=0): a lead turn here is the resident lead's; the desk's on-demand lead is desk_lead.test.js.
++process.env.TC_DESK = "0";
+ // The queue runner (spec section 6): engine enqueue, start and done, gates, and the lead-lines file.
+ // Child-process scenarios run the real CLI on the fake backend, a scratch git repo and a temp TC_ENGINE_DIR; the
+ // in-process ones drive core + queue.step with an injected clock. Nothing here opens ~/.local/state/agent-board.
+```
+
+Apply the same hunk to `engine/test/engine_queue_parking.test.js`.
+
+- [ ] **Step 8: Run** the Verify command → all pass. Run the three mutations named in the acceptance criteria once each and restore.
+
+- [ ] **Step 9: Commit** the seven paths (`feat(engine): the desk drains messages and taps, confirms changes, posts question cards`), with the attribution trailer your harness specifies.
 
 ```json:metadata
-{"files": ["engine/lib/desk/actions.js", "engine/lib/desk/lead.js", "engine/lib/desk/index.js", "engine/test/desk_core.test.js", "engine/lib/engine/core.js"], "verifyCommand": "cd engine && node --test test/desk_core.test.js test/desk_cards.test.js test/desk_match.test.js test/desk_pass.test.js", "acceptanceCriteria": ["`status` posts a reply card with the specs, the running job and the next spec; the event steps are `message`, `action`", "`skip <spec>` posts `Confirm: skip <slug>: it ends failed \u2014 skipped by the user; its branch is kept`; nothing changes before the tap; the tap ends the spec with that outcome; a second tap replies `expired; ask again`", "a confirm whose spec moved since it was posted replies `state changed; ask again` and runs nothing (mutation: drop the stateKey comparison \u2192 the test fails)", "a confirm tapped after 600 s replies `expired; ask again`", "with `paused` set no queued spec starts (mutation: drop the startQueued check \u2192 the test fails); `resume` after its tap lets a lead-run spec take its turn, and that turn queues an on-demand lead ask", "an open wait gets exactly one question card; a tap on an option inserts a `signal` row with note `from Discord`; a second tap on the card replies `state changed; ask again`", "an approval hold's card has no buttons; `answer <spec> approve` on it replies `not from Discord; use the terminal` and writes no signal; an allowlist message gets the same reply", "`lead <ask>` after its tap queues a `lead_asks` row, replies `starting an on-demand lead: <ask>`, a second one `queued behind: <first ask>`, and `finish()` returns false", "with the desk off (`desk: false`, i.e. TC_DESK=0) a message row is dropped with reason `desk off (TC_DESK=0)` and no card is written (mutation: route to desk.handle regardless \u2192 the test fails)", "`rebuild.check` reports no differences after a desk session"], "modelTier": "standard"}
+{"files": ["engine/lib/desk/actions.js", "engine/lib/desk/lead.js", "engine/lib/desk/index.js", "engine/test/desk_core.test.js", "engine/lib/engine/core.js", "engine/test/engine_queue.test.js", "engine/test/engine_queue_parking.test.js"], "verifyCommand": "cd engine && node --test test/desk_core.test.js test/desk_cards.test.js test/desk_match.test.js test/desk_pass.test.js test/engine_queue.test.js test/engine_queue_parking.test.js", "acceptanceCriteria": ["`status` posts a reply card with the specs, the running job and the next spec; the event steps are `message`, `action`", "`skip <spec>` posts `Confirm: skip <slug>: it ends failed \u2014 skipped by the user; its branch is kept`; nothing changes before the tap; the tap ends the spec with that outcome; a second tap replies `expired; ask again`", "a confirm whose spec moved since it was posted replies `state changed; ask again` and runs nothing (mutation: drop the stateKey comparison \u2192 the test fails)", "a confirm tapped after 600 s replies `expired; ask again`", "with `paused` set no queued spec starts (mutation: drop the startQueued check \u2192 the test fails); `resume` after its tap lets a lead-run spec take its turn, and that turn queues an on-demand lead ask", "an open wait gets exactly one question card; a tap on an option inserts a `signal` row with note `from Discord`; a second tap on the card replies `state changed; ask again`", "an approval hold's card has no buttons; `answer <spec> approve` on it replies `not from Discord; use the terminal` and writes no signal; an allowlist message gets the same reply", "`lead <ask>` after its tap queues a `lead_asks` row, replies `starting an on-demand lead: <ask>`, a second one `queued behind: <first ask>`, and `finish()` returns false", "with the desk off (`desk: false`, i.e. TC_DESK=0) a message row is dropped with reason `desk off (TC_DESK=0)` and no card is written (mutation: route to desk.handle regardless \u2192 the test fails)", "`rebuild.check` reports no differences after a desk session", "`engine_queue.test.js` and `engine_queue_parking.test.js` set `process.env.TC_DESK = \"0\"` at their top and pass (34 tests): with the desk on, their lead turns would queue on-demand lead asks and keep the queue loop alive"], "modelTier": "standard"}
 ```
 
 ### Task 5: The model's reading
