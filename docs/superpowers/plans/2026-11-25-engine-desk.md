@@ -2014,6 +2014,7 @@ function context(o) {
 - [ ] the lead's `ask` row becomes a question card `on-demand lead: <question>` with its recommendation; the tap reaches the lead as the lead line `[Desk] answer: <option>`
 - [ ] ready for 599 s it keeps running; at 601 s it is `wrapping` and gets `[Desk] wrap up: … tmux-ctl engine note --file <…>/note-L1.md …`; its note is stored; the window is closed (`created` → kill-window, `typed` → `/exit`) and a `done` card posted
 - [ ] a second ask waits (`queued behind: …`) and starts after the first ends, with the first one's note in its brief
+- [ ] once the lead is closed and nothing is queued, `finish()` is true after the 120 s linger (the engine exits); before the linger ends it is false
 - [ ] a lead with no status record 121 s after start parks with `failed: no session within 2 min`, buttons `retry`, `drop`; retry starts it again (mutation: drop the START_S check → the test fails)
 - [ ] a window `claude` running anything but a shell keeps the ask queued and nothing is started
 - [ ] the real seam passes `TC_DISCORD=0 TC_DESK_LEAD=<id> TC_PROJECT=<project>` and the engine's own `TC_ENGINE_DIR`/`TC_STATE` to the lead (Task 10's e2e checks the leak)
@@ -2373,7 +2374,7 @@ function context(o) {
 - [ ] **Step 7: Commit** the four paths (`feat(engine): the desk starts, watches and closes one on-demand lead`), with the attribution trailer your harness specifies.
 
 ```json:metadata
-{"files": ["engine/lib/desk/lifecycle.js", "engine/lib/desk/lead_tmux.js", "engine/test/desk_lead.test.js", "engine/lib/desk/index.js"], "verifyCommand": "cd engine && node --test test/desk_lead.test.js test/desk_core.test.js test/desk_read.test.js", "acceptanceCriteria": ["`lead <ask>` starts one lead whose brief holds the ask, `Never call AskUserQuestion` and the engine's spec list; a `lead started` card is posted", "the lead's `ask` row becomes a question card `on-demand lead: <question>` with its recommendation; the tap reaches the lead as the lead line `[Desk] answer: <option>`", "ready for 599 s it keeps running; at 601 s it is `wrapping` and gets `[Desk] wrap up: \u2026 tmux-ctl engine note --file <\u2026>/note-L1.md \u2026`; its note is stored; the window is closed (`created` \u2192 kill-window, `typed` \u2192 `/exit`) and a `done` card posted", "a second ask waits (`queued behind: \u2026`) and starts after the first ends, with the first one's note in its brief", "a lead with no status record 121 s after start parks with `failed: no session within 2 min`, buttons `retry`, `drop`; retry starts it again (mutation: drop the START_S check \u2192 the test fails)", "a window `claude` running anything but a shell keeps the ask queued and nothing is started", "the real seam passes `TC_DISCORD=0 TC_DESK_LEAD=<id> TC_PROJECT=<project>` and the engine's own `TC_ENGINE_DIR`/`TC_STATE` to the lead (Task 10's e2e checks the leak)"], "modelTier": "standard"}
+{"files": ["engine/lib/desk/lifecycle.js", "engine/lib/desk/lead_tmux.js", "engine/test/desk_lead.test.js", "engine/lib/desk/index.js"], "verifyCommand": "cd engine && node --test test/desk_lead.test.js test/desk_core.test.js test/desk_read.test.js", "acceptanceCriteria": ["`lead <ask>` starts one lead whose brief holds the ask, `Never call AskUserQuestion` and the engine's spec list; a `lead started` card is posted", "the lead's `ask` row becomes a question card `on-demand lead: <question>` with its recommendation; the tap reaches the lead as the lead line `[Desk] answer: <option>`", "ready for 599 s it keeps running; at 601 s it is `wrapping` and gets `[Desk] wrap up: \u2026 tmux-ctl engine note --file <\u2026>/note-L1.md \u2026`; its note is stored; the window is closed (`created` \u2192 kill-window, `typed` \u2192 `/exit`) and a `done` card posted", "a second ask waits (`queued behind: \u2026`) and starts after the first ends, with the first one's note in its brief", "once the lead is closed and nothing is queued, `finish()` is true after the 120 s linger (the engine exits); before the linger ends it is false", "a lead with no status record 121 s after start parks with `failed: no session within 2 min`, buttons `retry`, `drop`; retry starts it again (mutation: drop the START_S check \u2192 the test fails)", "a window `claude` running anything but a shell keeps the ask queued and nothing is started", "the real seam passes `TC_DISCORD=0 TC_DESK_LEAD=<id> TC_PROJECT=<project>` and the engine's own `TC_ENGINE_DIR`/`TC_STATE` to the lead (Task 10's e2e checks the leak)"], "modelTier": "standard"}
 ```
 
 ### Task 7: Desk CLI writers and preflight
@@ -2389,7 +2390,7 @@ function context(o) {
 - [ ] `inbox-add --source user|button --source-id <5-25 digits>` with a JSON payload on stdin prints `added`, or `duplicate` for a repeated id, then `engine not running` when no engine runs; exit 0
 - [ ] a bad source, a non-numeric id, non-JSON stdin, text over 4000 characters, or a button id not starting `ab:desk:` exits 2 and writes nothing
 - [ ] `ask --lead "<q>" --option a --option b [--recommend a] [--why …]`, `say "<line>"` and `note --file <path>` write `lead` rows `ask`, `say`, `note` (the note's text cut to 12000 characters); fewer than two options or no `--lead` exits 2; a missing note file exits 1
-- [ ] `start --preflight` exits 1 with nothing queued and 0 after one desk row (mutation: drop the desk term → the test fails)
+- [ ] `start --preflight` exits 1 with nothing queued and 0 after one desk row (mutation: drop the desk term → the test fails); the test file sets `TC_DESK=1` explicitly
 - [ ] the usage line lists `inbox-add|ask|say|note` and `engine_cli.test.js` pins it
 
 **Verify:** `cd engine && node --test test/desk_cli.test.js test/engine_cli.test.js`
@@ -2643,7 +2644,7 @@ index 34ee09d..aad2e8f 100644
 - [ ] **Step 6: Commit** the three paths (`feat(engine): inbox-add, ask --lead, say and note for the desk`), with the attribution trailer your harness specifies.
 
 ```json:metadata
-{"files": ["engine/test/desk_cli.test.js", "engine/lib/engine/cli.js", "engine/test/engine_cli.test.js"], "verifyCommand": "cd engine && node --test test/desk_cli.test.js test/engine_cli.test.js", "acceptanceCriteria": ["`inbox-add --source user|button --source-id <5-25 digits>` with a JSON payload on stdin prints `added`, or `duplicate` for a repeated id, then `engine not running` when no engine runs; exit 0", "a bad source, a non-numeric id, non-JSON stdin, text over 4000 characters, or a button id not starting `ab:desk:` exits 2 and writes nothing", "`ask --lead \"<q>\" --option a --option b [--recommend a] [--why \u2026]`, `say \"<line>\"` and `note --file <path>` write `lead` rows `ask`, `say`, `note` (the note's text cut to 12000 characters); fewer than two options or no `--lead` exits 2; a missing note file exits 1", "`start --preflight` exits 1 with nothing queued and 0 after one desk row (mutation: drop the desk term \u2192 the test fails)", "the usage line lists `inbox-add|ask|say|note` and `engine_cli.test.js` pins it"], "modelTier": "standard"}
+{"files": ["engine/test/desk_cli.test.js", "engine/lib/engine/cli.js", "engine/test/engine_cli.test.js"], "verifyCommand": "cd engine && node --test test/desk_cli.test.js test/engine_cli.test.js", "acceptanceCriteria": ["`inbox-add --source user|button --source-id <5-25 digits>` with a JSON payload on stdin prints `added`, or `duplicate` for a repeated id, then `engine not running` when no engine runs; exit 0", "a bad source, a non-numeric id, non-JSON stdin, text over 4000 characters, or a button id not starting `ab:desk:` exits 2 and writes nothing", "`ask --lead \"<q>\" --option a --option b [--recommend a] [--why \u2026]`, `say \"<line>\"` and `note --file <path>` write `lead` rows `ask`, `say`, `note` (the note's text cut to 12000 characters); fewer than two options or no `--lead` exits 2; a missing note file exits 1", "`start --preflight` exits 1 with nothing queued and 0 after one desk row (mutation: drop the desk term \u2192 the test fails); the test file sets `TC_DESK=1` explicitly", "the usage line lists `inbox-add|ask|say|note` and `engine_cli.test.js` pins it"], "modelTier": "standard"}
 ```
 
 ### Task 8: The bridge reads the home channel and posts cards
@@ -2663,6 +2664,7 @@ index 34ee09d..aad2e8f 100644
 - [ ] a restarted bridge posts only the cards after its saved `card_offset`; a first run starts at the file's end
 - [ ] a desk tap from an allowlisted user is deferred and is one `button` row keyed by the interaction id; anyone else gets `Not authorized.` and no row
 - [ ] `engine not running`: the rows are still written, one `engine not running; starting it` post and one `engine start` a minute
+- [ ] the start is idempotent through engine start's own guard: `real().start()` treats exit 4 (an engine already runs) as success and adds no lock of its own
 - [ ] the existing bridge suite passes, including the pin that only `sendOwn` calls `.send(`
 
 **Verify:** `cd tools/discord-bridge && npm test`
@@ -3013,7 +3015,7 @@ index 7a42424..e7c342f 100644
 - [ ] **Step 7: Commit** the four paths (`feat(discord-bridge): the desk's path in and its cards out`), with the attribution trailer your harness specifies.
 
 ```json:metadata
-{"files": ["tools/discord-bridge/lib/desk.js", "tools/discord-bridge/test/desk.test.js", "tools/discord-bridge/bridge.js", "tools/discord-bridge/README.md"], "verifyCommand": "cd tools/discord-bridge && npm test", "acceptanceCriteria": ["a home-channel message from an allowlisted user is one `user` row keyed by its message id; a non-allowlisted user, another channel or a bot writes nothing", "with no desk (TC_DESK=0) a home-channel message writes nothing", "card lines post in file order with their buttons in rows of five; a reply to a posted card carries `reply_card: <card id>`", "a restarted bridge posts only the cards after its saved `card_offset`; a first run starts at the file's end", "a desk tap from an allowlisted user is deferred and is one `button` row keyed by the interaction id; anyone else gets `Not authorized.` and no row", "`engine not running`: the rows are still written, one `engine not running; starting it` post and one `engine start` a minute", "the existing bridge suite passes, including the pin that only `sendOwn` calls `.send(`"], "modelTier": "standard"}
+{"files": ["tools/discord-bridge/lib/desk.js", "tools/discord-bridge/test/desk.test.js", "tools/discord-bridge/bridge.js", "tools/discord-bridge/README.md"], "verifyCommand": "cd tools/discord-bridge && npm test", "acceptanceCriteria": ["a home-channel message from an allowlisted user is one `user` row keyed by its message id; a non-allowlisted user, another channel or a bot writes nothing", "with no desk (TC_DESK=0) a home-channel message writes nothing", "card lines post in file order with their buttons in rows of five; a reply to a posted card carries `reply_card: <card id>`", "a restarted bridge posts only the cards after its saved `card_offset`; a first run starts at the file's end", "a desk tap from an allowlisted user is deferred and is one `button` row keyed by the interaction id; anyone else gets `Not authorized.` and no row", "`engine not running`: the rows are still written, one `engine not running; starting it` post and one `engine start` a minute", "the start is idempotent through engine start's own guard: `real().start()` treats exit 4 (an engine already runs) as success and adds no lock of its own", "the existing bridge suite passes, including the pin that only `sendOwn` calls `.send(`"], "modelTier": "standard"}
 ```
 
 ### Task 9: No lead takes the Discord plugin with the desk on
@@ -3025,7 +3027,7 @@ index 7a42424..e7c342f 100644
 - Test: `tools/tests/test_claude_orchestrator_dc.zsh` (modify)
 
 **Acceptance Criteria:**
-- [ ] with a saved token and `TC_DESK=1` (or unset) the launcher passes no `--channels` and no `DISCORD_STATE_DIR`, and keeps the caller's arguments
+- [ ] a lead started with a saved token and `TC_DESK=1` gets no Discord plugin: no `--channels`, no `DISCORD_STATE_DIR`, the caller's arguments kept; unset behaves the same
 - [ ] with `TC_DESK=0` (the suites' default from Task 1) every existing check of `test_claude_orchestrator_dc.zsh` passes unchanged
 - [ ] without the launcher change the four new `desk on` checks fail
 
@@ -3083,7 +3085,7 @@ index 096f4e2..8b4711d 100755
 - [ ] **Step 5: Commit** both paths (`feat(lead): no Discord plugin for a lead while the engine desk owns the channel`), with the attribution trailer your harness specifies.
 
 ```json:metadata
-{"files": ["bin/claude-orchestrator", "tools/tests/test_claude_orchestrator_dc.zsh"], "verifyCommand": "zsh tools/tests/test_claude_orchestrator_dc.zsh", "acceptanceCriteria": ["with a saved token and `TC_DESK=1` (or unset) the launcher passes no `--channels` and no `DISCORD_STATE_DIR`, and keeps the caller's arguments", "with `TC_DESK=0` (the suites' default from Task 1) every existing check of `test_claude_orchestrator_dc.zsh` passes unchanged", "without the launcher change the four new `desk on` checks fail"], "modelTier": "mechanical"}
+{"files": ["bin/claude-orchestrator", "tools/tests/test_claude_orchestrator_dc.zsh"], "verifyCommand": "zsh tools/tests/test_claude_orchestrator_dc.zsh", "acceptanceCriteria": ["a lead started with a saved token and `TC_DESK=1` gets no Discord plugin: no `--channels`, no `DISCORD_STATE_DIR`, the caller's arguments kept; unset behaves the same", "with `TC_DESK=0` (the suites' default from Task 1) every existing check of `test_claude_orchestrator_dc.zsh` passes unchanged", "without the launcher change the four new `desk on` checks fail"], "modelTier": "mechanical"}
 ```
 
 ### Task 10: Desk end to end on a scratch tmux server
