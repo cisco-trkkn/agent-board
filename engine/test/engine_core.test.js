@@ -93,7 +93,7 @@ function mk(t, o = {}) {
     finalize: o.finalize || (async (spec, outcome) => { finals.push(outcome); }), strategy: o.strategy,
     tell: (handle, text) => tells.push({ window: handle.window, text }),
     notify: (text) => notes.push(text),
-    transcriptRoot: path.join(env.root, "transcripts"), sleep: async () => { clock.t += 5; },
+    transcriptRoot: path.join(env.root, "transcripts"), sleep: async () => { clock.t += 5; }, integrateGraceMs: o.integrateGraceMs,
   });
   const h = {
     env, wt, clock, script, backend, tells, notes, integrations, finals, reverts, eng, db: eng.db,
@@ -1107,11 +1107,11 @@ test("I3: a worker adopted after a crash during dispatch gets its brief and repo
 });
 
 // The core with the real integrate.js on a scratch repo for a `merge` spec: no fake integrate, finalize or revert.
-function realMerge(t, { tasks, script }) {
+function realMerge(t, { tasks, script, test: testCmd = "true" }) {
   const env = tmpEnv();
   const g = gitRepo();
   fs.mkdirSync(path.join(g.dir, "docs/superpowers"), { recursive: true });
-  fs.writeFileSync(path.join(g.dir, "docs/superpowers/engine.json"), JSON.stringify({ test: "true" }));
+  fs.writeFileSync(path.join(g.dir, "docs/superpowers/engine.json"), JSON.stringify({ test: testCmd }));
   fs.writeFileSync(path.join(g.dir, ".gitignore"), ".superpowers/\n");
   g.git("add", "docs/superpowers/engine.json", ".gitignore");
   g.git("commit", "-q", "-m", "engine.json");
@@ -1172,7 +1172,7 @@ test("M1: a merge spec whose worktree is gone resumes from the plan and git stat
   const e1 = core.start({ project: "demo2", repo: r.g.dir, backend: wrap(fake.createBackend({ script: { implement1: worker(DONE), review1: worker(PASS), final_review: worker(PASS) }, now: () => r.clock.t }), r.clock),
     now: () => r.clock.t, tmuxCtl: path.join(path.dirname(r.wt), "tmux-ctl"), tell: () => {}, notify: () => {}, transcriptRoot: path.dirname(r.wt), sleep: async () => {},
     integrate: async (spec) => {
-      realIntegrate.run({ db: e1.db, repo: r.g.dir, worktree: spec.worktree, tmuxCtl: path.join(path.dirname(r.wt), "tmux-ctl"), now: () => r.clock.t }, spec);
+      await realIntegrate.run({ db: e1.db, repo: r.g.dir, worktree: spec.worktree, tmuxCtl: path.join(path.dirname(r.wt), "tmux-ctl"), now: () => r.clock.t }, spec);
       throw new Error("crash after the merge");
     } });
   t.after(() => e1.stop());
@@ -1269,4 +1269,198 @@ test("M9 (pre-flight ruling 9): a spec-less awake_off or commit_report step left
   assert.equal(h.of("step_failed").length, 2);
   assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM waits").get().n, 0, "nothing parked");
   assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM steps WHERE state='intent'").get().n, 0, "the done-spec intent count no longer includes them");
+});
+
+// ---- queue-fixes D10: integrate-only answers, integrate across ticks, the suite and main locks ---------------------
+// Mutations run for these guards (each made the named test fail):
+//   onSignal applies only when the turn is free (integrateOnly dropped)   fails "an answer to a spec parked at step integrate" and "parked by core:integrate"
+//   holder() counts an integrating integrate-only spec                    fails "an answer to a spec parked at step integrate" (the third spec does not start)
+//   act() awaits the integrate to its end                                 fails "an answer to a spec parked at step integrate" (A's dispatch ticks move)
+//   onSignal applies every answer at once                                 fails "a spec parked at a user gate"
+//   locks.clearAll not called in core.start                               fails "a lock row left by a killed engine"
+//   locks.expire not called in the tick                                   fails "a lock older than the test timeout plus 10 minutes"
+//   the integrate step row finished when the run starts                   fails "kill mid-suite"
+const locks = require("../lib/engine/locks");
+const SPEC_B = "docs/superpowers/specs/2026-01-02-other-design.md";
+const PLAN_B = "docs/superpowers/plans/2026-01-02-other.md";
+const SPEC_C = "docs/superpowers/specs/2026-01-03-third-design.md";
+const PLAN_C = "docs/superpowers/plans/2026-01-03-third.md";
+const GOOD2 = () => ({ implement1: worker(DONE), review1: worker(PASS), implement2: worker(DONE), review2: worker(PASS), final_review: worker(PASS) });
+
+// mk() with spec B (one task) ahead of spec A (mk's own spec, two tasks) and a plan for a third spec C.
+// o.integrateB(n, spec): the n-th integrate of B; every other integrate merges at once.
+function pair(t, o = {}) {
+  const calls = { b: 0 };
+  const h = mk(t, { tasks: [task("T1"), task("T2")], script: GOOD2(), integrateGraceMs: 1, ...o,
+    integrate: (spec) => (spec.id === SPEC_B ? o.integrateB(++calls.b, spec) : Promise.resolve({ outcome: "merged" })) });
+  for (const [sp, pl] of [[SPEC_B, PLAN_B], [SPEC_C, PLAN_C]]) {
+    fs.writeFileSync(path.join(h.wt, `${pl}.tasks.json`), JSON.stringify({ tasks: o.tasksB && sp === SPEC_B ? o.tasksB : [task("T1")] }));
+    fs.writeFileSync(path.join(h.wt, sp), "# Other\n\n## Decisions\n\n- D1: keep it small.\n");
+  }
+  h.calls = calls;
+  h.addB = () => h.eng.addSpec({ id: SPEC_B, plan: PLAN_B, worktree: h.wt, branch: "spec-other", integration: "merge", push: 0, batch: "b1" });
+  h.addC = () => h.eng.addSpec({ id: SPEC_C, plan: PLAN_C, worktree: h.wt, branch: "spec-third", integration: "keep", push: 0, batch: "b1" });
+  h.specOf = (id) => h.db.prepare("SELECT * FROM specs WHERE id=?").get(id);
+  h.ofSpec = (kind, id) => h.of(kind).filter((e) => e.spec === id);
+  h.signalB = (answer = "approve") => assert.equal(inbox.signal(h.db, SPEC_B, answer, undefined, h.clock.t).rc, 0);
+  // B parked and A at work on its first job
+  h.arrange = async () => {
+    h.addB();
+    h.add();
+    await h.until(() => h.specOf(SPEC_B).state === "awaiting_you" && h.job("demo:implement1:1") && h.job("demo:implement1:1").state === "running");
+  };
+  return h;
+}
+
+// Ticks to A's end; `at(i)` runs before tick i. -> {job id: the tick its `dispatched` event was written in} for A.
+async function ticksOfA(h, at = () => {}) {
+  const seen = {};
+  for (let i = 1; i <= 200 && h.spec().state !== "done"; i++) {
+    await at(i);
+    await h.step();
+    for (const e of h.ofSpec("dispatched", SPEC)) if (!(e.job in seen)) seen[e.job] = i;
+  }
+  assert.equal(h.spec().state, "done");
+  return seen;
+}
+
+test("an answer to a spec parked at step integrate is applied at once; it integrates beside the running spec, which is not delayed", async (t) => {
+  // the control run: B stays parked, A runs to its end
+  const c = pair(t, { integrateB: async () => ({ outcome: "tests_red_before" }) });
+  await c.arrange();
+  assert.equal(inbox.openWaitFor(c.db, SPEC_B).step, "integrate");
+  const control = await ticksOfA(c);
+  assert.equal(c.specOf(SPEC_B).state, "awaiting_you");
+  c.eng.stop();
+
+  // the same run with B approved while A's first job runs; B's integrate stays pending until the test releases it
+  let release;
+  const h = pair(t, { integrateB: (n) => (n === 1 ? Promise.resolve({ outcome: "tests_red_before" }) : new Promise((r) => { release = r; })) });
+  await h.arrange();
+  const dispatched = await ticksOfA(h, async (i) => {
+    if (i === 1) h.signalB();
+    if (i !== 2) return;
+    // one tick after the signal: applied, not held, and B integrates while A is running
+    assert.equal(h.ofSpec("signal", SPEC_B).length, 1);
+    assert.equal(h.ofSpec("answer_held", SPEC_B).length, 0);
+    assert.equal(h.specOf(SPEC_B).state, "integrating");
+    assert.equal(h.calls.b, 2, "B's integrate started");
+    assert.equal(h.spec().state, "running");
+  });
+  assert.deepEqual(dispatched, control, "each of A's jobs is dispatched on the tick it was without B's integrate");
+  assert.equal(Object.keys(dispatched).length, 5);
+  assert.equal(h.specOf(SPEC_B).state, "integrating");
+  assert.equal(h.db.prepare("SELECT state FROM steps WHERE spec=? AND kind='integrate' ORDER BY created_at DESC LIMIT 1").get(SPEC_B).state, "intent",
+    "the integrate row stays at intent until its result is emitted");
+  // the queue is not at its end while B integrates, and B does not hold the turn: a third spec starts
+  assert.equal(await h.eng.finish(), false);
+  h.addC();
+  await h.step();
+  assert.equal(h.specOf(SPEC_C).state, "running", "the integrating spec is not the turn holder");
+  release({ outcome: "merged" });
+  await h.until(() => h.specOf(SPEC_B).state === "done");
+  assert.equal(h.specOf(SPEC_B).outcome, "merged");
+  assert.notEqual(h.specOf(SPEC_C).state, "done", "B finished while the third spec was still running");
+  assert.equal(h.eng.halted, null);
+});
+
+test("a spec parked at a user gate while another holds the turn still gets answer_held", async (t) => {
+  const h = pair(t, { tasksB: GATED(), integrateB: async () => ({ outcome: "merged" }) });
+  await h.arrange();
+  assert.equal(inbox.openWaitFor(h.db, SPEC_B).step, "core:gate:1");
+  h.signalB();
+  await h.step();
+  assert.equal(h.ofSpec("answer_held", SPEC_B).length, 1);
+  assert.equal(h.ofSpec("signal", SPEC_B).length, 0);
+  assert.equal(h.specOf(SPEC_B).state, "awaiting_you");
+});
+
+test("a spec parked by core:integrate (prev_state integrating) is integrate-only too: its answer is applied at once", async (t) => {
+  const h = pair(t, { integrateB: async (n) => (n === 1 ? { outcome: "parked", question: "live checkout is mid-change" } : { outcome: "merged" }) });
+  await h.arrange();
+  assert.equal(inbox.openWaitFor(h.db, SPEC_B).step, "core:integrate");
+  assert.equal(h.ofSpec("awaiting_you", SPEC_B)[0].detail.prev_state, "integrating");
+  h.signalB();
+  await h.step(2);
+  assert.equal(h.ofSpec("signal", SPEC_B).length, 1);
+  assert.equal(h.ofSpec("answer_held", SPEC_B).length, 0);
+  assert.equal(h.calls.b, 2);
+  assert.equal(h.specOf(SPEC_B).state, "done");
+  assert.equal(h.specOf(SPEC_B).outcome, "merged");
+  assert.equal(h.spec().state, "running", "A was at work the whole time");
+});
+
+test("a lock row left by a killed engine is gone after core.start", async (t) => {
+  const h = mk(t);
+  h.eng.stop();
+  const dbm = require("../lib/engine/db");
+  const d = dbm.open("demo");
+  d.prepare("INSERT INTO locks (name, holder, taken_at) VALUES ('suite', 'gone-spec', 1), ('main', 'gone-spec', 1)").run();
+  d.close();
+  const e2 = core.start({ project: "demo", repo: h.wt, backend: h.backend, now: () => h.clock.t, tell: () => {}, notify: () => {} });
+  t.after(() => e2.stop());
+  assert.equal(e2.db.prepare("SELECT COUNT(*) AS n FROM locks").get().n, 0);
+});
+
+test("a lock older than the test timeout plus 10 minutes is cleared on a tick, with one lock_expired event", async (t) => {
+  const h = mk(t);
+  const limit = 30 * 60 + 10 * 60;
+  locks.take(h.db, "suite", "old-spec", h.clock.t - limit - 1);
+  locks.take(h.db, "main", "young-spec", h.clock.t - limit + 60);
+  await h.step();
+  assert.deepEqual(h.db.prepare("SELECT name, holder FROM locks").all().map((r) => ({ ...r })), [{ name: "main", holder: "young-spec" }]);
+  await h.step(2);
+  const ev = h.of("lock_expired");
+  assert.equal(ev.length, 1);
+  assert.equal(ev[0].spec, "old-spec");
+  assert.equal(ev[0].detail.lock, "suite");
+  assert.equal(ev[0].detail.holder, "old-spec");
+  assert.match(ev[0].detail.text, /suite lock.*old-spec/);
+});
+
+// Lead ruling R1: the `integrate` steps row stays at intent while its run goes on across ticks, so an engine killed
+// mid-suite runs the integrate again on restart, once.
+test("kill mid-suite: the restarted engine runs the integrate again and the spec ends merged, with one merge commit and no stale lock", async (t) => {
+  const gate = fs.mkdtempSync(path.join(os.tmpdir(), "ecore-gate-"));
+  t.after(() => fs.rmSync(gate, { recursive: true, force: true }));
+  const runs = () => (fs.existsSync(path.join(gate, "runs")) ? fs.readFileSync(path.join(gate, "runs"), "utf8").split("\n").filter(Boolean) : []);
+  // red until gate/pass exists; then each run records itself and waits for gate/go (or for the gate dir to go away)
+  const stub = `[ -f "${gate}/pass" ] || exit 1; echo "$$" >> "${gate}/runs"; while [ -d "${gate}" ] && [ ! -f "${gate}/go" ]; do sleep 0.05; done`;
+  const r = realMerge(t, { tasks: [task("T1")], script: { implement1: worker(DONE), review1: worker(PASS), final_review: worker(PASS) }, test: stub });
+  const base = r.g.git("merge-base", "spec-demo", "main").trim();
+  r.add();
+  // the pre-merge run is red: the spec parks at step `integrate`, which makes it integrate-only
+  await r.until(() => r.spec().state === "awaiting_you");
+  assert.equal(inbox.openWaitFor(r.eng.db, SPEC).step, "integrate");
+  fs.writeFileSync(path.join(gate, "pass"), "");
+  assert.equal(inbox.signal(r.eng.db, SPEC, "approve", undefined, r.clock.t).rc, 0);
+  await r.until(() => runs().length === 1);
+  assert.equal(locks.holderOf(r.eng.db, "suite").holder, SPEC);
+  const row = () => new (require("node:sqlite").DatabaseSync)(paths.dbPath("demo"), { readOnly: true });
+  const peek = (sql) => { const d = row(); try { return d.prepare(sql).all().map((x) => ({ ...x })); } finally { d.close(); } };
+  assert.deepEqual(peek("SELECT state FROM steps WHERE kind='integrate' ORDER BY created_at DESC LIMIT 1"), [{ state: "intent" }]);
+  const firstShell = Number(runs()[0]);
+  r.eng.stop(); // the kill: the suite is still running
+  assert.deepEqual(peek("SELECT name FROM locks"), [{ name: "suite" }], "the killed engine left its lock row");
+
+  const e2 = core.start({ project: "demo", repo: r.g.dir, backend: wrap(fake.createBackend({ script: {}, now: () => r.clock.t }), r.clock), now: () => r.clock.t,
+    tmuxCtl: path.join(path.dirname(r.wt), "tmux-ctl"), tell: () => {}, notify: () => {}, transcriptRoot: path.dirname(r.wt), sleep: async () => { r.clock.t += 5; } });
+  t.after(() => e2.stop());
+  const spec = () => e2.db.prepare("SELECT * FROM specs WHERE id=?").get(SPEC);
+  assert.equal(e2.db.prepare("SELECT COUNT(*) AS n FROM locks").get().n, 0, "the start cleared the stale lock");
+  await e2.resume();
+  const until = async (pred, what) => { for (let i = 0; i < 400 && !pred(); i++) { r.clock.t += 5; await e2.tick(); } assert.ok(pred(), `${what}; halted ${e2.halted}; spec ${JSON.stringify(spec())}`); };
+  await until(() => runs().length === 2, "the restarted engine runs the pre-merge suite again");
+  assert.equal(spec().state, "integrating");
+  fs.writeFileSync(path.join(gate, "go"), "");
+  await until(() => spec().state === "done", "the spec ends");
+  assert.equal(spec().outcome, "merged");
+  assert.equal(e2.halted, null);
+  const merges = r.g.git("log", "--merges", "--format=%B%x00", "main").split("\0").map((m) => m.trim()).filter(Boolean);
+  assert.equal(merges.length, 1, "exactly one merge commit");
+  assert.ok(merges[0].split("\n").includes(`Engine-Step: merge:spec-demo@${base}`), merges[0]);
+  assert.equal(e2.db.prepare("SELECT COUNT(*) AS n FROM locks").get().n, 0, "no stale lock row");
+  assert.equal(runs().length, 3, "the killed pre-merge run, then one pre-merge and one post-merge run");
+  assert.equal(e2.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='integrated' AND spec=?").get(SPEC).n, 2, "tests_red_before, then merged: the killed run emitted nothing");
+  assert.throws(() => process.kill(firstShell, 0), "the killed engine's suite shell is gone");
 });

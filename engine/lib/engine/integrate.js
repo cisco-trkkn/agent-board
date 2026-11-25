@@ -1,11 +1,15 @@
 "use strict";
 // Engine-core step 7 (spec §3) and the revert of §4. Every outside action is a `steps.run` row.
-// ctx = {db, repo (main checkout), worktree, tmuxCtl, tasks?, now?, env?, target?}.
+// ctx = {db, repo (main checkout), worktree, tmuxCtl, tasks?, now?, env?, target?, sleep?, signal?}.
+// `run` and `runTests` are async (queue-fixes D10): the suite runs as a child process while the engine keeps ticking.
+// `sleep()` is one tick's pause (a lock wait re-checks after it) and `signal` an AbortSignal the engine aborts when it stops.
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const cp = require("node:child_process");
 const steps = require("./steps");
+const locks = require("./locks");
+const { tx, event } = require("./db");
 const ledger = require("./ledger");
 const improve = require("../improve");
 const { loadConfig, SITE_RECS } = require("./policy");
@@ -28,17 +32,85 @@ const stepOpts = (ctx) => ({ now: ctx.now });
 const run = (ctx, spec, kind, key, facts, act) =>
   steps.run(ctx.db, { key, spec: spec.id, kind, facts }, act, stepOpts(ctx));
 
+// ---- locks (queue-fixes D10) --------------------------------------------------------------------------------
+
+const LOCK_POLL_MS = 5000; // a ctx without `sleep` (a direct call): the engine's own tick
+const nowOf = (ctx) => (typeof ctx.now === "function" ? ctx.now() : typeof ctx.now === "number" ? ctx.now : Date.now() / 1000);
+const pause = (ctx) => (typeof ctx.sleep === "function" ? ctx.sleep() : new Promise((r) => setTimeout(r, LOCK_POLL_MS)));
+// The engine stopped while this run was awaiting: nothing more is done, and the `integrate` row stays at intent.
+const live = (ctx) => { if (ctx.signal && ctx.signal.aborted) throw new Error("engine stopped"); };
+const lockEvent = (ctx, spec, kind, fields) => tx(ctx.db, () => event(ctx.db, { spec: spec.id, kind, ts: nowOf(ctx), ...fields }));
+
+// Takes the lock for the spec, waiting one tick at a time while another spec holds it. One `lock_wait` event per wait
+// (its text is the status line), and a `lock_taken` when the wait ends.
+async function takeLock(ctx, spec, name) {
+  let waited = false;
+  for (;;) {
+    live(ctx);
+    if (locks.take(ctx.db, name, spec.id, nowOf(ctx))) break;
+    if (!waited) {
+      const holder = (locks.holderOf(ctx.db, name) || {}).holder;
+      lockEvent(ctx, spec, "lock_wait", { lock: name, holder, text: locks.waitText(name, holder) });
+      waited = true;
+    }
+    await pause(ctx);
+  }
+  if (!waited) return;
+  lockEvent(ctx, spec, "lock_taken", { lock: name, text: `${name} lock taken` });
+  // a post-merge run that waited for the suite: the main lock it holds meanwhile is not old, its run only starts now
+  if (name !== locks.MAIN) locks.touch(ctx.db, locks.MAIN, spec.id, nowOf(ctx));
+}
+
+// Runs `fn` holding the lock. The release never throws: a stopped engine's database is closed, and its start clears the table.
+async function withLock(ctx, spec, name, fn) {
+  await takeLock(ctx, spec, name);
+  try { return await fn(); } finally {
+    try { locks.release(ctx.db, name, spec.id); } catch (_) { /* the database is closed */ }
+  }
+}
+
 // ---- tests ------------------------------------------------------------------------------------------------
 
-// The project test command, else every task's verifyCommand in order. Runs as `zsh -c` in `cwd`.
-function runTests(ctx, cwd) {
+const EXIT_GRACE_MS = 1000; // after the shell's exit, how long its output pipes may stay open (a process the suite left behind)
+
+// `zsh -c <command>` in `cwd` as a child process: -> {status, error, output}. Killed at TEST_TIMEOUT and when the engine stops.
+function shell(ctx, command, cwd) {
+  return new Promise((resolve) => {
+    let output = "";
+    let done = false;
+    let timer = null;
+    const end = (status, error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve({ status, error, output });
+    };
+    let child;
+    try {
+      child = cp.spawn("zsh", ["-c", command], { cwd, env: envOf(ctx), stdio: ["ignore", "pipe", "pipe"], timeout: TEST_TIMEOUT, signal: ctx.signal });
+    } catch (e) { end(null, e); return; }
+    for (const s of [child.stdout, child.stderr]) { s.setEncoding("utf8"); s.on("data", (d) => { output += d; }); }
+    child.on("error", (e) => end(null, e));
+    child.on("exit", (code, sig) => { if (!done) timer = setTimeout(() => end(code, sig ? new Error(`killed by ${sig}`) : null), EXIT_GRACE_MS); });
+    child.on("close", (code, sig) => end(code, sig ? new Error(`killed by ${sig}`) : null));
+  });
+}
+
+// The project test command, else every task's verifyCommand in order. Each runs as `zsh -c` in `cwd`, and the whole run
+// holds the suite lock for `spec` (at most one project suite at a time, engine-wide). -> {ok, command?, rc?, output}.
+function runTests(ctx, cwd, spec) {
   const cfg = loadConfig(ctx.repo);
   const cmds = cfg.test ? [cfg.test] : (ctx.tasks || []).map((t) => t.verifyCommand).filter(Boolean);
-  for (const c of cmds) {
-    const r = cp.spawnSync("zsh", ["-c", c], { cwd, encoding: "utf8", timeout: TEST_TIMEOUT, env: envOf(ctx) });
-    if (r.error || !cfg.test_ok.includes(r.status)) return { ok: false, command: c, rc: r.status };
-  }
-  return { ok: true };
+  return withLock(ctx, spec, locks.SUITE, async () => {
+    let output = "";
+    for (const c of cmds) {
+      const r = await shell(ctx, c, cwd);
+      output += r.output;
+      live(ctx);
+      if (r.error || !cfg.test_ok.includes(r.status)) return { ok: false, command: c, rc: r.status, output };
+    }
+    return { ok: true, output };
+  });
 }
 
 // ---- live checkout (Queue mode's check) -----------------------------------------------------------------------
@@ -289,16 +361,21 @@ function mergeBranch(ctx, { branch, key, proposal }) {
 
 // ---- entry points -------------------------------------------------------------------------------------------
 
-function runIntegrate(ctx, spec) {
+async function runIntegrate(ctx, spec) {
   const wt = spec.worktree || ctx.worktree;
   const merged = spec.integration === "merge";
   const mergeDone = merged && (steps.getRow(ctx.db, mergeKey(ctx, spec)) || {}).state === "done";
-  if (!mergeDone && !runTests(ctx, wt).ok) return { outcome: "tests_red_before" };
+  if (!mergeDone && !(await runTests(ctx, wt, spec)).ok) return { outcome: "tests_red_before" };
   let outcome;
   if (merged) {
-    const m = doMerge(ctx, spec);
-    if (m.outcome === "parked") return m;
-    if (!runTests(ctx, ctx.repo).ok) return { outcome: "tests_red", merge: m.merge };
+    // the main lock: one merge into the main checkout at a time, from the merge to the end of its post-merge run
+    const m = await withLock(ctx, spec, locks.MAIN, async () => {
+      const done = doMerge(ctx, spec);
+      if (done.outcome === "parked") return done;
+      const after = await runTests(ctx, ctx.repo, spec);
+      return after.ok ? done : { outcome: "tests_red", merge: done.merge };
+    });
+    if (m.outcome) return m;
     outcome = "merged";
   } else if (spec.integration === "mr") {
     const m = doMr(ctx, spec);
@@ -326,4 +403,4 @@ function revert(ctx, spec) {
   return { outcome: "reverted", merge: sha, revert: r.result.revert };
 }
 
-module.exports = { isFailure, run: runIntegrate, revert, finalize, metricsRecordArgv, runTests, liveCheckoutBusy, mergeBranch };
+module.exports = { isFailure, run: runIntegrate, revert, finalize, metricsRecordArgv, runTests, withLock, liveCheckoutBusy, mergeBranch, TEST_TIMEOUT };

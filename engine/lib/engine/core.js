@@ -9,6 +9,9 @@
 //   after a crash `pump` recomputes the commands of the last input and applies the ones without an event.
 // - Work outside the database that a command asks for is a row first: a `pending` job, or a `steps` row at `intent`
 //   of kind `check`, `stale_check` or `integrate`. The tick acts on those rows, so nothing lives only in memory.
+// - An integrate runs across ticks (queue-fixes D10): the tick starts it and a later tick emits its result. Its `steps`
+//   row stays at `intent` until that result is emitted, so a restarted engine runs it again; the run in flight and the
+//   suite and main locks it holds (locks.js) are memory and runtime rows a start clears.
 // - A worker's latest status (heartbeat, tool, turn times) is memory only: it is re-read from the backend.
 // - An approval hold (spec 13) is an `approval` inbox row written by the worker's PreToolUse hook (hold.js). Its drain
 //   marks the job held and parks the spec; the answer is a `signal` like any other, and its commands (the pass row, the
@@ -24,6 +27,7 @@ const report = require("./report");
 const bounce = require("./bounce");
 const inbox = require("./inbox");
 const steps = require("./steps");
+const locks = require("./locks");
 const feed = require("./feed");
 const realIntegrate = require("./integrate");
 const architect = require("./architect");
@@ -42,6 +46,8 @@ const NEEDS_YOU_PARK_S = 600;
 const REPORT_GRACE_S = 300; // told the report path and still idle without one
 const USAGE_FALLBACK_S = 3600;
 const CHECK_TIMEOUT_MS = 30 * 60 * 1000;
+const INTEGRATE_GRACE_MS = 50; // how long a tick waits for an integrate run: a fast one (keep, a park) ends in the tick that started it
+const LOCK_MAX_AGE_S = realIntegrate.TEST_TIMEOUT / 1000 + 600; // a lock older than the test timeout plus 10 minutes is cleared
 
 const INPUTS = ["spec_started", "stale_result", "job_done", "job_failed", "check_result", "architect_decision", "integrated", "signal"];
 const PK = { specs: "id", jobs: "id", steps: "key", timers: "id", waits: "id", retry_policies: "kind", inbox: "id", holds: "hold_id" };
@@ -148,6 +154,7 @@ function start(opts) {
   const lockFile = takeLock(project);
   let db;
   try { db = open(project); } catch (e) { fs.rmSync(lockFile, { force: true }); throw e; }
+  locks.clearAll(db); // this process is the project's one engine: a lock row here was left by a killed one
 
   const now = opts.now || (() => Date.now() / 1000);
   const strategy = opts.strategy || specDriven;
@@ -161,7 +168,13 @@ function start(opts) {
   const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   // a worktree that is gone (a merged spec's, removed by its finalize) is read from the main checkout, where its work now is
   const wtOf = (spec) => (spec.worktree && fs.existsSync(spec.worktree) ? spec.worktree : repo);
-  const ictx = (spec) => ({ db, repo, worktree: wtOf(spec), tmuxCtl, tasks: plan(spec).tasks, env: opts.env, now });
+  // What a run in flight needs from the engine: a pause that ends at the next tick (a lock wait re-checks each tick, on
+  // the engine's own clock) and the signal that the engine stopped.
+  const stopping = new AbortController();
+  let tickWaiters = [];
+  const nextTick = () => new Promise((r) => { if (stopped) r(); else tickWaiters.push(r); });
+  const wakeWaiters = () => { for (const r of tickWaiters.splice(0)) r(); };
+  const ictx = (spec) => ({ db, repo, worktree: wtOf(spec), tmuxCtl, tasks: plan(spec).tasks, env: opts.env, now, sleep: nextTick, signal: stopping.signal });
   const integrateFn = opts.integrate || ((spec) => realIntegrate.run(ictx(spec), spec));
   const revertFn = opts.revert || ((spec) => realIntegrate.revert(ictx(spec), spec));
   const finalizeFn = opts.finalize || ((spec, outcome) => realIntegrate.finalize(ictx(spec), spec, outcome));
@@ -171,6 +184,8 @@ function start(opts) {
   const pumped = new Map(); // spec id -> seq of the last input whose commands are all applied
   const plans = new Map();
   const closed = new Set();
+  const integrating = new Map(); // `integrate` step key -> its run in flight {promise, settled, res, err} (memory only)
+  const graceMs = opts.integrateGraceMs === undefined ? INTEGRATE_GRACE_MS : opts.integrateGraceMs;
   const effects = []; // actions to run after the drain's transaction commits (a tell)
   let inTx = false;
   let produced = false; // an input event was written since the last pump
@@ -600,7 +615,20 @@ function start(opts) {
     }
     return out.sort((x, y) => x.wait.answered_at - y.wait.answered_at);
   }
-  const holder = (but) => db.prepare("SELECT id FROM specs WHERE state NOT IN ('queued','done','awaiting_you') AND id IS NOT ? LIMIT 1").get(but === undefined ? null : but);
+  // Integrate-only (queue-fixes D10): all the spec has left is its tests and merge. Its newest wait has step `integrate`
+  // (tests red before the merge), or was asked while it was integrating (a park raised by the integrate itself, or
+  // after it). An answer to such a parked spec is applied at once, and while it integrates it does not hold the turn.
+  function integrateOnly(spec) {
+    const wait = newestWait(spec.id);
+    if (!wait) return false;
+    if (wait.step === "integrate") return true;
+    const asked = lastEvent(spec.id, "awaiting_you");
+    return !!asked && asked.detail.prev_state === "integrating";
+  }
+  // Every spec past `queued` that is neither parked nor done, in queue order.
+  const active = () => all("SELECT * FROM specs WHERE state NOT IN ('queued','done','awaiting_you') ORDER BY position, created_at");
+  // The spec that holds the turn, but for `but`: an integrate-only spec that integrates is skipped.
+  const holder = (but) => active().find((s) => s.id !== but && !(s.state === "integrating" && integrateOnly(s))) || null;
   // Whether a parked spec may go on now: no other spec holds the turn and no other answered spec is ahead of it.
   const turnFreeFor = (specId) => !holder(specId) && !heldSpecs().some((h) => h.spec.id !== specId);
   // A needs-you wait its worker ended while the spec is still parked: the job's end is decided when the spec is unparked.
@@ -630,7 +658,7 @@ function start(opts) {
     const p = parse(row.payload) || {};
     if (!String(wait.options || "approve|deny|fail").split("|").includes(p.answer)) return { drop: `unknown answer ${p.answer}` };
     const answered = { ...wait, answered_at: t, answer: p.answer, note: p.note === undefined ? null : p.note };
-    if (turnFreeFor(spec.id)) { writeSignal(spec, answered); return undefined; }
+    if (integrateOnly(spec) || turnFreeFor(spec.id)) { writeSignal(spec, answered); return undefined; }
     // another spec holds the turn: the answer is stored on the wait at once and applied when the turn is free
     emit("answer_held", { spec: spec.id, rows: [["waits", answered]], answer: answered.answer, note: answered.note, wait: wait.id, text: `${p.answer} (held): ${wait.question}` });
     return undefined;
@@ -961,6 +989,7 @@ function start(opts) {
 
   // ---- acting on rows: checks, integrate, windows, dispatch ----
 
+  // Acts on one row. Returns false only for an integrate still running: its row stays at intent and the tick goes on.
   async function act(spec, st) {
     const t = now();
     const wt = wtOf(spec);
@@ -992,10 +1021,25 @@ function start(opts) {
           rc: r.status === undefined ? null : r.status });
       }
     } else if (st.kind === "integrate") {
-      const res = (await integrateFn(spec)) || {};
-      if (res.outcome === "parked") { park(get("specs", spec.id), res.question, "core:integrate", { kind: "stop_class", recommendation: res.recommendation }); return; }
+      let run = integrating.get(st.key);
+      if (!run) {
+        run = { settled: false };
+        run.promise = (async () => integrateFn(spec))().then((res) => { run.res = res || {}; }, (err) => { run.err = err; }).then(() => { run.settled = true; });
+        integrating.set(st.key, run);
+      }
+      if (!run.settled) {
+        let timer;
+        await Promise.race([run.promise, new Promise((r) => { timer = setTimeout(r, graceMs); })]);
+        clearTimeout(timer);
+      }
+      if (!run.settled) return false;
+      integrating.delete(st.key);
+      if (run.err) throw run.err;
+      const res = run.res;
+      if (res.outcome === "parked") { park(get("specs", spec.id), res.question, "core:integrate", { kind: "stop_class", recommendation: res.recommendation }); return true; }
       emit("integrated", { spec: spec.id, rows: [finished(res)], outcome: res.outcome, merge: res.merge, text: String(res.outcome) });
     }
+    return true;
   }
 
   async function advance() {
@@ -1005,7 +1049,7 @@ function start(opts) {
         const marks = MY_STEPS.map(() => "?").join(",");
         const st = db.prepare(`SELECT * FROM steps WHERE spec=? AND state='intent' AND kind IN (${marks}) ORDER BY created_at, key LIMIT 1`).get(s.id, ...MY_STEPS);
         if (!st) continue;
-        await act(s, st);
+        if (!(await act(s, st))) continue; // an integrate still running: the next spec's row
         moved = true;
         break; // pump before the next row
       }
@@ -1326,9 +1370,9 @@ function start(opts) {
 
   // ---- the end of the queue (spec section 11) ----
 
-  // Nothing is runnable: no spec holds the turn (an open lead turn does), none is queued, no parked spec has an answer
-  // waiting and the inbox is empty.
-  const atEnd = () => !holder() && !db.prepare("SELECT 1 FROM specs WHERE state='queued' LIMIT 1").get() && !heldSpecs().length
+  // Nothing is runnable: no spec is at work (an open lead turn is; so is a spec that integrates without the turn), none
+  // is queued, no parked spec has an answer waiting and the inbox is empty.
+  const atEnd = () => !active().length && !db.prepare("SELECT 1 FROM specs WHERE state='queued' LIMIT 1").get() && !heldSpecs().length
     && !db.prepare("SELECT 1 FROM inbox WHERE state='new' LIMIT 1").get();
   const queueOpen = () => {
     const fin = db.prepare("SELECT MAX(seq) AS s FROM events WHERE kind='queue_finished'").get().s || 0;
@@ -1443,6 +1487,10 @@ function start(opts) {
     async tick() {
       if (halted || stopped) return;
       try {
+        wakeWaiters(); // a run waiting for a lock re-checks now
+        for (const l of locks.expire(db, LOCK_MAX_AGE_S, now())) {
+          emit("lock_expired", { spec: l.holder, lock: l.name, holder: l.holder, taken_at: l.taken_at, text: `${l.name} lock expired (held by ${l.holder})` });
+        }
         startQueued();
         policyCheck();
         inbox.moveDueTimers(db, now());
@@ -1559,6 +1607,8 @@ function start(opts) {
     stop() {
       if (stopped) return;
       stopped = true;
+      stopping.abort(); // a run in flight ends at its next await: its suite is killed and nothing more is written
+      wakeWaiters();
       try { flush(); } catch (_) { /* best effort */ }
       try { db.close(); } catch (_) { /* already closed */ }
       if (readOr(lockFile).split("\n")[0] === String(process.pid)) fs.rmSync(lockFile, { force: true });

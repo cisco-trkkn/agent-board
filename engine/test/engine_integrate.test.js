@@ -54,10 +54,10 @@ const record = (outcome, budget = '{"attempts":[0,60],"tokens":[0,5000000],"lowe
   `tmux-ctl metrics record s1 --batch b1 --outcome ${outcome} --budget ${budget} --engine-jobs ${jobs}`;
 const msgs = (g) => g.git("log", "--format=%B%x00", "main").split("\0");
 
-test("merge: tests before and after, merge commit with trailer, ledger, metrics record, worktree removed", () => {
+test("merge: tests before and after, merge commit with trailer, ledger, metrics record, worktree removed", async () => {
   const s = setup();
   s.db.prepare("INSERT INTO events (ts, spec, kind, detail) VALUES (1, 's1', 'dispatched', ?)").run(JSON.stringify({ task: 1, window: "w", tier: "standard", model: "sonnet" }));
-  const r = integrate.run(s.ctx, s.spec);
+  const r = await integrate.run(s.ctx, s.spec);
   assert.equal(r.outcome, "merged");
   assert.ok(fs.existsSync(path.join(s.g.dir, "feature.txt")));
   const key = `merge:feat-a@${s.base}`;
@@ -72,39 +72,39 @@ test("merge: tests before and after, merge commit with trailer, ledger, metrics 
   assert.deepEqual(s.keys().map((k) => k.key).sort(), [key, "commit_ledger:s1", "metrics_record:s1", "worktree_remove:s1"].sort());
   // a second run reuses every step: no new commit, no second metrics call
   const head = s.g.git("rev-parse", "HEAD");
-  assert.equal(integrate.run(s.ctx, s.spec).outcome, "merged");
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "merged");
   assert.equal(s.g.git("rev-parse", "HEAD"), head);
   assert.equal(s.calls().length, 1);
 });
 
-test("tests red before: nothing merged", () => {
+test("tests red before: nothing merged", async () => {
   const s = setup({ test: "false" });
-  assert.deepEqual(integrate.run(s.ctx, s.spec), { outcome: "tests_red_before" });
+  assert.deepEqual(await integrate.run(s.ctx, s.spec), { outcome: "tests_red_before" });
   assert.ok(!fs.existsSync(path.join(s.g.dir, "feature.txt")));
   assert.deepEqual(s.keys(), []);
   assert.deepEqual(s.calls(), []);
 });
 
-test("without engine.json test: every task's verifyCommand in order", () => {
+test("without engine.json test: every task's verifyCommand in order", async () => {
   const s = setup();
   fs.unlinkSync(path.join(s.g.dir, "docs/superpowers/engine.json"));
   s.g.git("commit", "-q", "-am", "drop engine.json");
   const mark = path.join(s.e.root, "order");
   s.ctx.tasks = [{ n: 1, verifyCommand: `echo one >> ${mark}` }, { n: 2, verifyCommand: `echo two >> ${mark}` }];
-  assert.equal(integrate.run(s.ctx, s.spec).outcome, "merged");
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "merged");
   assert.equal(fs.readFileSync(mark, "utf8"), "one\ntwo\none\ntwo\n");
   s.ctx.tasks = [{ n: 1, verifyCommand: "false" }];
   const s2 = setup();
   fs.unlinkSync(path.join(s2.g.dir, "docs/superpowers/engine.json"));
   s2.g.git("commit", "-q", "-am", "drop");
   s2.ctx.tasks = [{ n: 1, verifyCommand: "false" }];
-  assert.equal(integrate.run(s2.ctx, s2.spec).outcome, "tests_red_before");
+  assert.equal((await integrate.run(s2.ctx, s2.spec)).outcome, "tests_red_before");
 });
 
-test("live checkout dirty: parked, nothing changed; .claude/ and metrics lines do not count", () => {
+test("live checkout dirty: parked, nothing changed; .claude/ and metrics lines do not count", async () => {
   const s = setup();
   fs.writeFileSync(path.join(s.g.dir, "scratch.txt"), "x");
-  const r = integrate.run(s.ctx, s.spec);
+  const r = await integrate.run(s.ctx, s.spec);
   assert.deepEqual(r, { outcome: "parked", question: "live checkout is mid-change", recommendation: { option: "approve", why: "approve retries once the live checkout is clean", confidence: "low" } });
   assert.deepEqual(s.keys(), []);
   assert.ok(!fs.existsSync(path.join(s.g.dir, "feature.txt")));
@@ -113,13 +113,13 @@ test("live checkout dirty: parked, nothing changed; .claude/ and metrics lines d
   fs.writeFileSync(path.join(s.g.dir, ".claude/x"), "x");
   fs.mkdirSync(path.join(s.g.dir, "docs/superpowers/metrics"), { recursive: true });
   fs.writeFileSync(path.join(s.g.dir, "docs/superpowers/metrics/runs.jsonl"), "{}\n");
-  assert.equal(integrate.run(s.ctx, s.spec).outcome, "merged");
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "merged");
 });
 
-test("tests red after the merge: tests_red, then revert commit, branch kept, never a reset", () => {
+test("tests red after the merge: tests_red, then revert commit, branch kept, never a reset", async () => {
   // green in the worktree, red in the main checkout
   const s = setup({ test: `[ "$(basename "$PWD")" = wt ]` });
-  const r = integrate.run(s.ctx, s.spec);
+  const r = await integrate.run(s.ctx, s.spec);
   assert.equal(r.outcome, "tests_red");
   assert.equal(s.g.git("rev-parse", "HEAD").trim(), r.merge);
   assert.deepEqual(s.calls(), []);
@@ -138,12 +138,12 @@ test("tests red after the merge: tests_red, then revert commit, branch kept, nev
   assert.equal(s.db.prepare("SELECT count(*) c FROM steps WHERE key=?").get(`revert:${r.merge}`).c, 1);
 });
 
-test("mr on github.com: push then gh pr create", () => {
+test("mr on github.com: push then gh pr create", async () => {
   const s = setup({ integration: "mr", remoteUrl: null });
   s.g.git("remote", "set-url", "--push", "origin", s.bare);
   s.g.git("config", "url." + s.bare + ".insteadOf", "https://github.com/o/r.git");
   s.g.git("remote", "set-url", "origin", "https://github.com/o/r.git");
-  const r = integrate.run(s.ctx, s.spec);
+  const r = await integrate.run(s.ctx, s.spec);
   assert.equal(r.outcome, "mr https://example.test/pr/1");
   assert.ok(s.g.git("--git-dir", s.bare, "branch", "--list", "feat-a").includes("feat-a"));
   assert.ok(s.calls().includes("gh pr create --base main --head feat-a --fill"));
@@ -154,16 +154,16 @@ test("mr on github.com: push then gh pr create", () => {
   assert.deepEqual(s.keys().filter((k) => k.state !== "done"), []);
 });
 
-test("mr elsewhere: glab mr create", () => {
+test("mr elsewhere: glab mr create", async () => {
   const s = setup({ integration: "mr" });
-  assert.match(integrate.run(s.ctx, s.spec).outcome, /^mr https:/);
+  assert.match((await integrate.run(s.ctx, s.spec)).outcome, /^mr https:/);
   assert.ok(s.calls().includes("glab mr create --target-branch main --source-branch feat-a --fill --yes"));
   assert.ok(!s.calls().some((c) => c.startsWith("gh ")));
 });
 
-test("mr without push consent: parked, no push, no gh", () => {
+test("mr without push consent: parked, no push, no gh", async () => {
   const s = setup({ integration: "mr", push: 0 });
-  const r = integrate.run(s.ctx, s.spec);
+  const r = await integrate.run(s.ctx, s.spec);
   assert.equal(r.outcome, "parked");
   assert.match(r.question, /no stored consent/);
   assert.equal(r.recommendation, undefined, "the policy default (stop_class: deny) applies");
@@ -171,12 +171,12 @@ test("mr without push consent: parked, no push, no gh", () => {
   assert.deepEqual(s.calls(), []);
 });
 
-test("mr never pushes main or master", () => {
+test("mr never pushes main or master", async () => {
   for (const branch of ["main", "master"]) {
     const s = setup({ integration: "mr", branch: branch === "main" ? "wt-main" : "master" });
     s.spec.branch = branch;
     const before = s.g.git("--git-dir", s.bare, "rev-parse", "main").trim();
-    const r = integrate.run(s.ctx, { ...s.spec, base: s.base });
+    const r = await integrate.run(s.ctx, { ...s.spec, base: s.base });
     assert.equal(r.outcome, "parked", branch);
     assert.match(r.question, /protected branch/);
     assert.deepEqual(s.calls(), []);
@@ -184,9 +184,9 @@ test("mr never pushes main or master", () => {
   }
 });
 
-test("keep: kept <branch>, no merge, no push", () => {
+test("keep: kept <branch>, no merge, no push", async () => {
   const s = setup({ integration: "keep" });
-  assert.equal(integrate.run(s.ctx, s.spec).outcome, "kept feat-a");
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "kept feat-a");
   assert.ok(!fs.existsSync(path.join(s.g.dir, "feature.txt")));
   assert.equal(s.g.git("--git-dir", s.bare, "branch", "--list", "feat-a").trim(), "");
   assert.deepEqual(s.calls(), [record("kept feat-a")]);
@@ -196,10 +196,10 @@ test("keep: kept <branch>, no merge, no push", () => {
 
 const hasLedger = (g, ref) => g.git("log", "--format=%B%x00", ref).split("\0").some((m) => m.split("\n").includes("Engine-Step: commit_ledger:s1"));
 
-test("mr: ledger commit is on the spec branch before the push, main gets none, resume does not commit again", () => {
+test("mr: ledger commit is on the spec branch before the push, main gets none, resume does not commit again", async () => {
   const s = setup({ integration: "mr" });
   const mainHead = s.g.git("rev-parse", "main").trim();
-  assert.match(integrate.run(s.ctx, s.spec).outcome, /^mr https:/);
+  assert.match((await integrate.run(s.ctx, s.spec)).outcome, /^mr https:/);
   assert.ok(hasLedger(s.g, "feat-a"), "ledger on the spec branch");
   assert.ok(hasLedger(s.g, "refs/heads/feat-a") && s.g.git("--git-dir", s.bare, "log", "--format=%B", "feat-a").includes("Engine-Step: commit_ledger:s1"), "the push carried the ledger commit");
   assert.equal(s.g.git("rev-parse", "main").trim(), mainHead, "main has no new commit");
@@ -214,10 +214,10 @@ test("mr: ledger commit is on the spec branch before the push, main gets none, r
   assert.equal(s.g.git("rev-parse", "feat-a").trim(), branchHead);
 });
 
-test("keep: ledger commit is on the spec branch, main unchanged", () => {
+test("keep: ledger commit is on the spec branch, main unchanged", async () => {
   const s = setup({ integration: "keep" });
   const mainHead = s.g.git("rev-parse", "main").trim();
-  assert.equal(integrate.run(s.ctx, s.spec).outcome, "kept feat-a");
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "kept feat-a");
   assert.ok(hasLedger(s.g, "feat-a"));
   assert.ok(!hasLedger(s.g, "main"));
   assert.equal(s.g.git("rev-parse", "main").trim(), mainHead);
@@ -225,7 +225,7 @@ test("keep: ledger commit is on the spec branch, main unchanged", () => {
 
 // ---- ledger ----------------------------------------------------------------------------------------------
 
-test("ledger.render lines are counted by metrics.py ledger_fields", () => {
+test("ledger.render lines are counted by metrics.py ledger_fields", async () => {
   const ev = [
     { kind: "dispatched", detail: { task: 1, window: "w1", tier: "standard", model: "sonnet" } },
     { kind: "green_check", detail: { task: 1, sha: "abc1234" } },
@@ -258,7 +258,7 @@ test("ledger.render lines are counted by metrics.py ledger_fields", () => {
 // Mutation run for this guard: `outcome.startsWith("failed")` dropped from the onSpecBranch test in commitLedger ->
 // the merge-integration case fails (the ledger lands on main, and main's HEAD moves).
 for (const outcome of ["failed — implement1: gone", "failed", "denied: user gate: task 1 T1"]) {
-  test(`finalize(${outcome}) on a merge spec: ledger on the spec branch, main untouched, resume does not commit again`, () => {
+  test(`finalize(${outcome}) on a merge spec: ledger on the spec branch, main untouched, resume does not commit again`, async () => {
     const s = setup({ integration: "merge" });
     const mainHead = s.g.git("rev-parse", "main").trim();
     integrate.finalize(s.ctx, s.spec, outcome);
@@ -275,7 +275,7 @@ for (const outcome of ["failed — implement1: gone", "failed", "denied: user ga
 
 // Measurement never blocks a spec: no batch -> no `metrics record`; a failing record leaves its step failed.
 for (const integration of ["keep", "mr", "merge"]) {
-  test(`${integration} with no batch: metrics record is not run, the outcome is reached`, () => {
+  test(`${integration} with no batch: metrics record is not run, the outcome is reached`, async () => {
     const s = setup({ integration, remoteUrl: null });
     if (integration === "mr") {
       s.g.git("remote", "set-url", "--push", "origin", s.bare);
@@ -283,17 +283,17 @@ for (const integration of ["keep", "mr", "merge"]) {
       s.g.git("remote", "set-url", "origin", "https://github.com/o/r.git");
     }
     s.spec.batch = null;
-    const r = integrate.run(s.ctx, s.spec);
+    const r = await integrate.run(s.ctx, s.spec);
     assert.match(r.outcome, integration === "keep" ? /^kept / : integration === "mr" ? /^mr / : /^merged$/);
     assert.ok(!s.calls().some((c) => c.startsWith("tmux-ctl")), s.calls().join("|"));
     assert.ok(!s.keys().some((k) => k.key.startsWith("metrics_record")));
   });
 }
 
-test("merge with a batch and a failing metrics record: step failed, outcome reached, worktree still removed", () => {
+test("merge with a batch and a failing metrics record: step failed, outcome reached, worktree still removed", async () => {
   const s = setup();
   fs.writeFileSync(s.ctx.tmuxCtl, `#!/bin/sh\necho "tmux-ctl $@" >> "${path.join(s.e.root, "calls.log")}"\necho "metrics: record: unknown batch b1" >&2\nexit 1\n`, { mode: 0o755 });
-  const r = integrate.run(s.ctx, s.spec);
+  const r = await integrate.run(s.ctx, s.spec);
   assert.equal(r.outcome, "merged");
   assert.equal(s.keys().find((k) => k.key === "metrics_record:s1").state, "failed");
   assert.equal(s.keys().find((k) => k.key === "worktree_remove:s1").state, "done");
@@ -304,7 +304,7 @@ test("merge with a batch and a failing metrics record: step failed, outcome reac
   assert.equal(s.calls().length, 1); // no retry
 });
 
-test("metrics record carries the spec's budget spend, lower_bound from an ended job with null tokens, and the engine jobs by session id", () => {
+test("metrics record carries the spec's budget spend, lower_bound from an ended job with null tokens, and the engine jobs by session id", async () => {
   const s = setup({ integration: "keep", push: 0 });
   const put = (table, row) => dbm.put(s.db, table, row);
   put("specs", { id: "s1", plan: s.spec.plan, state: "running", integration: "keep", push: 0, batch: "b1", created_at: 1, updated_at: 1,
@@ -318,4 +318,125 @@ test("metrics record carries the spec's budget spend, lower_bound from an ended 
   assert.deepEqual(argv.slice(0, 7), ["metrics", "record", "s1", "--batch", "b1", "--outcome", "kept feat-a"]);
   assert.deepEqual(JSON.parse(argv[argv.indexOf("--budget") + 1]), { attempts: [4, 9], tokens: [250, 900], lower_bound: true });
   assert.deepEqual(JSON.parse(argv[argv.indexOf("--engine-jobs") + 1]), { "sess-a": "implement", "sess-b": "architect" });
+});
+
+// ---- queue-fixes D10: async runs, the suite lock and the main lock -----------------------------------------------
+// Mutations run for these guards (each made the named test fail):
+//   locks.take always answers true                  fails "two runs started together: their suites never overlap"
+//   the main lock is not taken (runIntegrate)        fails "the second merge waits for the main lock"
+const locks = require("../lib/engine/locks");
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const lockWaits = (db, spec) => db.prepare("SELECT detail FROM events WHERE spec=? AND kind='lock_wait' ORDER BY seq").all(spec).map((e) => JSON.parse(e.detail).text);
+const lockRows = (db) => db.prepare("SELECT name, holder FROM locks ORDER BY name").all().map((r) => ({ ...r }));
+const lines = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean) : []);
+const until = async (pred, what) => { for (let i = 0; i < 400; i++) { if (pred()) return; await pause(25); } assert.fail(`not reached: ${what}`); };
+
+// A second spec (s2, branch feat-b, its own worktree) beside setup()'s s1, on the same repo and database.
+function second(s) {
+  const wt = path.join(s.e.root, "wt2");
+  s.g.git("worktree", "add", "-q", "-b", "feat-b", wt, "main");
+  fs.writeFileSync(path.join(wt, "other.txt"), "o\n");
+  cp.execFileSync("git", ["-C", wt, "add", "other.txt"]);
+  cp.execFileSync("git", ["-C", wt, "commit", "-q", "-m", "feat b"]);
+  const spec = { ...s.spec, id: "s2", branch: "feat-b", worktree: wt, plan: "docs/superpowers/plans/2026-11-23-other.md" };
+  return { spec, wt, ctx: { ...s.ctx, worktree: wt } };
+}
+const tick = { sleep: () => pause(20), now: () => Date.now() / 1000 };
+
+test("run and runTests return promises, and a running suite does not block the event loop", async () => {
+  const s = setup({ test: "sleep 0.4", integration: "keep" });
+  let timers = 0;
+  const iv = setInterval(() => { timers++; }, 20);
+  const p = integrate.runTests(s.ctx, s.wt, s.spec);
+  assert.ok(p instanceof Promise);
+  assert.deepEqual(lockRows(s.db), [{ name: "suite", holder: "s1" }], "the suite lock is held for the run");
+  const r = await p;
+  clearInterval(iv);
+  assert.equal(r.ok, true);
+  assert.ok(timers >= 5, `timers fired during the suite: ${timers}`);
+  assert.deepEqual(lockRows(s.db), [], "released at the run's end");
+  const q = integrate.run(s.ctx, s.spec);
+  assert.ok(q instanceof Promise);
+  assert.equal((await q).outcome, "kept feat-a");
+});
+
+test("a red suite and a failing command release the suite lock", async () => {
+  const s = setup({ test: "exit 3" });
+  const r = await integrate.runTests(s.ctx, s.wt, s.spec);
+  assert.deepEqual({ ok: r.ok, command: r.command, rc: r.rc }, { ok: false, command: "exit 3", rc: 3 });
+  assert.deepEqual(lockRows(s.db), []);
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "tests_red_before");
+  assert.deepEqual(lockRows(s.db), []);
+});
+
+test("two runs started together: their suites never overlap, and the second has a lock_wait naming the first", async () => {
+  const s = setup({ integration: "keep" });
+  const log = path.join(s.e.root, "suite.log");
+  const stub = `echo "S $(basename "$PWD") $(date +%s)" >> "${log}"; sleep 0.3; echo "E $(basename "$PWD") $(date +%s)" >> "${log}"`;
+  fs.writeFileSync(path.join(s.g.dir, "docs/superpowers/engine.json"), JSON.stringify({ test: stub }));
+  s.g.git("commit", "-q", "-am", "stub suite");
+  const b = second(s);
+  const [r1, r2] = await Promise.all([integrate.run({ ...s.ctx, ...tick }, s.spec), integrate.run({ ...b.ctx, ...tick }, b.spec)]);
+  assert.equal(r1.outcome, "kept feat-a");
+  assert.equal(r2.outcome, "kept feat-b");
+  const seen = lines(log).map((l) => l.split(" ").slice(0, 2).join(" "));
+  assert.deepEqual(seen, ["S wt", "E wt", "S wt2", "E wt2"], "one suite at a time");
+  assert.deepEqual(lockWaits(s.db, "s2"), ["waiting for the test lock (s1)"], "one event for the whole wait");
+  assert.deepEqual(lockWaits(s.db, "s1"), []);
+  assert.equal(s.db.prepare("SELECT COUNT(*) AS n FROM events WHERE spec='s2' AND kind='lock_taken'").get().n, 1);
+  assert.deepEqual(lockRows(s.db), []);
+});
+
+test("the second merge waits for the main lock until the first post-merge run ends", async () => {
+  const s = setup();
+  const gate = path.join(s.e.root, "gate");
+  fs.mkdirSync(gate);
+  const log = path.join(s.e.root, "main.log");
+  // in the main checkout: logs the number of merge commits at its start and end, red until gate/main-ok exists;
+  // in s2's worktree: holds the suite until gate/go exists; in s1's worktree: green at once
+  const stub = `d=$(basename "$PWD"); if [ "$d" = wt2 ]; then while [ -d "${gate}" ] && [ ! -f "${gate}/go" ]; do sleep 0.05; done; exit 0; fi; ` +
+    `if [ "$d" = wt ]; then exit 0; fi; echo "S $(git rev-list --merges --count HEAD)" >> "${log}"; sleep 0.3; ` +
+    `echo "E $(git rev-list --merges --count HEAD)" >> "${log}"; [ -f "${gate}/main-ok" ]`;
+  fs.writeFileSync(path.join(s.g.dir, "docs/superpowers/engine.json"), JSON.stringify({ test: stub }));
+  s.g.git("commit", "-q", "-am", "stub suite");
+  const b = second(s);
+  const ctx1 = { ...s.ctx, ...tick };
+  cleanups.push(() => fs.writeFileSync(path.join(gate, "go"), "")); // a failed assertion must not leave the stub suite waiting
+  // s1 merges and its post-merge run is red: the merge step is done, so its next run starts at the main lock
+  assert.equal((await integrate.run(ctx1, s.spec)).outcome, "tests_red");
+  assert.deepEqual(lines(log), ["S 1", "E 1"]);
+  assert.deepEqual(lockRows(s.db), []);
+  fs.writeFileSync(path.join(gate, "main-ok"), "");
+  // s2's pre-merge run holds the suite; s1 takes the main lock and waits for the suite
+  const p2 = integrate.run({ ...b.ctx, ...tick }, b.spec);
+  await until(() => lockRows(s.db).some((r) => r.name === "suite" && r.holder === "s2"), "s2 holds the suite lock");
+  const p1 = integrate.run(ctx1, s.spec);
+  await until(() => lockWaits(s.db, "s1").length === 1, "s1 waits for the suite lock");
+  assert.deepEqual(lockRows(s.db), [{ name: "main", holder: "s1" }, { name: "suite", holder: "s2" }]);
+  assert.deepEqual(lockWaits(s.db, "s1"), ["waiting for the test lock (s2)"]);
+  // s2's pre-merge run ends: its merge must wait for s1's post-merge run
+  fs.writeFileSync(path.join(gate, "go"), "");
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.outcome, "merged");
+  assert.equal(r2.outcome, "merged");
+  assert.deepEqual(lockWaits(s.db, "s2"), ["waiting for the main lock (s1)"]);
+  assert.deepEqual(lines(log), ["S 1", "E 1", "S 1", "E 1", "S 2", "E 2"], "s1's post-merge run saw one merge from start to end");
+  assert.equal(Number(s.g.git("rev-list", "--merges", "--count", "main").trim()), 2);
+  assert.deepEqual(lockRows(s.db), []);
+});
+
+test("a stopped engine (ctx.signal aborted) ends the run without merging and kills the suite", async () => {
+  const gate = path.join(os.tmpdir(), `eint-gate-${process.pid}`);
+  cleanups.push(() => fs.rmSync(gate, { recursive: true, force: true }));
+  fs.mkdirSync(gate, { recursive: true });
+  const s = setup({ test: `echo $$ > "${gate}/pid"; while [ -d "${gate}" ] && [ ! -f "${gate}/go" ]; do sleep 0.05; done` });
+  const ac = new AbortController();
+  const p = integrate.run({ ...s.ctx, ...tick, signal: ac.signal }, s.spec);
+  await until(() => fs.existsSync(path.join(gate, "pid")), "the suite runs");
+  const pid = Number(fs.readFileSync(path.join(gate, "pid"), "utf8"));
+  ac.abort();
+  await assert.rejects(p, /engine stopped/);
+  assert.ok(!fs.existsSync(path.join(s.g.dir, "feature.txt")), "nothing merged");
+  assert.deepEqual(s.keys(), []);
+  await until(() => { try { process.kill(pid, 0); return false; } catch (_) { return true; } }, "the suite's shell is gone");
 });
