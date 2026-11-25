@@ -4,7 +4,7 @@ Date: 2026-11-25. Status: draft for the user's approval. Queue: after the engine
 
 ## Problem
 
-The real queue of 2026-11-23 to 25 (batch `2026-11-24-1`) ran into nine small defects in existing code. The worst one caused today's red pre-merge runs: the engine inherited `AGENT_BOARD_LEAD=1`, and `test_teammate_hooks.zsh` fails 3 checks with it set. The others hid evidence (test output was thrown away, failed job logs were cut to 30 lines), recorded the wrong session, or left the run watch blind or loose. Each fix is bounded and lands in existing files. The user approved all nine items (Discord, 2026-11-25 17:26Z, option 1). Item 7 is the only new behaviour.
+The real queue of 2026-11-23 to 25 (batch `2026-11-24-1`) ran into nine small defects in existing code. The worst one caused today's red pre-merge runs: the engine inherited `AGENT_BOARD_LEAD=1`, and `test_teammate_hooks.zsh` fails 3 checks with it set. The others hid evidence (test output was thrown away, failed job logs were cut to 30 lines), recorded the wrong session, or left the run watch blind or loose. Each fix is bounded and lands in existing files. The user approved all nine items (Discord, 2026-11-25 17:26Z, option 1) and the spec (17:41Z). D10, added at 17:48Z, comes from the same queue: an approve for a spec with only its merge left waited hours behind a lead-run spec. Items 7 and 10 are the only new behaviour.
 
 Code locations come from a read-only scout of main at d37ea26 (`.claude/briefs/group3-scope.scope3.md`). None of the nine was already fixed.
 
@@ -36,6 +36,13 @@ Code locations come from a read-only scout of main at d37ea26 (`.claude/briefs/g
   - A bg pane with no open record is a lead-typed or unknown run. It is shown but never killed.
 - D8. **parse_ledger reads multi-task lines.** `TASK` (`board/metrics_tasks.py:11`) also matches `Tasks? <list>: …`, where the list holds numbers, ranges `a-b`, and `,` or `and` separators. The line's body applies to every task in the list, including dispatch, review and `complete`.
 - D9. **PaneStatusTest is isolated.** `PaneStatusTest` (`board/tests/test_paneclass.py:47-59`) sets `TC_STATE` to a temp dir in `setUp` and restores it in `tearDown`, so a live lead's status file can no longer change its verdict.
+- D10. **An answered integrate-only spec goes on at once** (user, Discord 2026-11-25 17:48Z, option 1). Today `onSignal` (`core.js:619-630`) stores an answer as `answer_held` whenever another spec holds the turn (`turnFreeFor`, `:598`). A lead-run spec holds the turn for hours, so an approve for a spec that only has its tests and merge left waits all that time.
+  - A parked spec whose open wait has step `integrate` (`spec_driven.js:242`, `:329`), or whose `prev_state` is `integrating`, is *integrate-only*. An answer to it is applied at once with `writeSignal`, whoever holds the turn. Every other answer keeps today's rule.
+  - While such a spec integrates, it does not count as the turn holder: `holder()` (`:596`) skips it. So the running spec, lead-run or engine-run, is not blocked by it, and it is not blocked by them.
+  - **Suite lock.** At most one project test suite runs at a time, engine-wide: the pre-merge run, the post-merge run, and a lead's `engine done` check if it runs one. It is a lock row in the engine DB (taken in one transaction, released at the run's end or when the engine starts). A run that finds the lock taken waits and re-checks each tick. The status line says `waiting for the test lock (<spec>)`.
+  - **Main lock.** At most one merge into the main checkout at a time. It uses the same lock table with a different name, held from the merge to the end of the post-merge run.
+  - A crash leaves no stale lock: `engine start` clears both locks. A lock older than the test timeout plus 10 minutes is also cleared, with a `lock_expired` event.
+  - The lead is not covered. A lead-run spec's own merges go through `finishing-a-development-branch`, which does not take the engine's locks. Its overlap with an engine merge is the same as today.
 
 ## Acceptance
 
@@ -48,6 +55,12 @@ Code locations come from a read-only scout of main at d37ea26 (`.claude/briefs/g
 - `board/tests`: a fake `<project>-bg` pane with an open run record is reported as `✦ <agent>` and killed at its cap. Its notice goes to the agent's pane. A bg pane with no record is never killed.
 - `test_metrics_tasks.py`: `Task 4-6: dispatched impl (standard, sonnet)` and `Tasks 4, 5: complete (…)` set owners, models and completion for each listed task.
 - `test_paneclass.py`: `PaneStatusTest` passes with a planted `agent-status/<s>.json` for pane `%3` in the real state dir's place. It fails without the `setUp` (mutation check).
+- `engine_core.test.js` / `engine_schedule_core.test.js`, fake backend:
+  - Spec A runs and holds the turn. Spec B is parked at `integrate`. An approve for B is applied at once, without `answer_held`. B's integrate runs while A is still running, and A's next step is not delayed.
+  - A spec parked at another step still gets `answer_held`.
+  - Two integrate-only specs approved together run their suites one after the other, never overlapping, with the second showing `waiting for the test lock`.
+  - A lock left by a killed engine is gone after `engine start`.
+  - Mutation: drop the lock → the two suites overlap and the test fails.
 - Full suites green: `zsh tools/tests/all.zsh` (rc 0 or 4), `npm test` in `engine/`, the board suite.
 
 ## Out of scope
