@@ -407,3 +407,35 @@ class TestBuild(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MultiTaskLineTest(unittest.TestCase):
+    """D8 (2026-11-25 engine queue fixes): a ledger line naming several tasks applies to each."""
+    LEDGER = "\n".join([
+        "Task 4-6: dispatched impl (standard, sonnet)",
+        "Tasks 4, 5: complete (commits 1111111..2222222, review clean)",
+        "Tasks 7 and 9: dispatched w2 (haiku)",
+        "Tasks 1-2, 3: review dispatched rev (aaaaaaa..bbbbbbb)",
+    ])
+
+    def test_list_forms(self):
+        self.assertEqual(metrics_tasks.task_list("4"), [4])
+        self.assertEqual(metrics_tasks.task_list("4-6"), [4, 5, 6])
+        self.assertEqual(metrics_tasks.task_list("4, 5"), [4, 5])
+        self.assertEqual(metrics_tasks.task_list("7 and 9"), [7, 9])
+        self.assertEqual(metrics_tasks.task_list("1-2, 3"), [1, 2, 3])
+
+    def test_each_listed_task_gets_the_line(self):
+        # mutation: TASK back to r"^Task (\d+): (.*)$" -> tasks 4-9 are missing and this fails
+        p = metrics_tasks.parse_ledger(self.LEDGER)
+        for n in (4, 5, 6):
+            self.assertEqual(p[n]["owners"], ["impl"], n)
+            self.assertEqual(p[n]["dispatch_models"], ["sonnet"], n)
+        self.assertTrue(p[4]["complete"] and p[5]["complete"])
+        self.assertFalse(p[6]["complete"])
+        self.assertEqual(p[4]["complete_at"], 1)
+        self.assertEqual(p[5]["commit_end"], "2222222")
+        self.assertEqual([p[7]["owners"], p[9]["owners"]], [["w2"], ["w2"]])
+        self.assertNotIn(8, p)
+        for n in (1, 2, 3):
+            self.assertEqual((p[n]["reviewers"], p[n]["review_rounds"], p[n]["review_ends"]), (["rev"], 1, ["bbbbbbb"]), n)
