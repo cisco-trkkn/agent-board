@@ -119,7 +119,7 @@ tt kill-window -t '=tt-bg:engine'
 : > "$nodelog"
 tt set-environment -g AGENT_BOARD_LEAD 1
 ( cd "$repo" && AGENT_BOARD_LEAD=1 "$ctl" engine start ) >/dev/null 2>&1; rc=$?
-tt_wait 5 test "$(grep -c '^LEAD ' "$nodelog")" -ge 2
+tt_wait 5 zsh -c '[ "$(grep -c "^LEAD " "$1")" -ge 2 ]' _ "$nodelog"
 tt set-environment -g -u AGENT_BOARD_LEAD
 check "lead env: returns 0" test $rc -eq 0
 # mutation: drop env -u AGENT_BOARD_LEAD from the preflight (or from ecmd) → a LEAD 1 line
@@ -132,14 +132,14 @@ lenv="$("$TT_BIN" -L "$lsock" show-environment -g AGENT_BOARD_LEAD 2>&1)"; lrc=$
 "$TT_BIN" -L "$lsock" kill-server 2>/dev/null
 # tmux 3.8 answers `unknown variable: AGENT_BOARD_LEAD` (rc 1) for a server started without it, `AGENT_BOARD_LEAD=1` with it
 # mutation: drop the unset in tc_tmux → AGENT_BOARD_LEAD=1, rc 0
-check "tc_tmux new-session: the new server's global env has no AGENT_BOARD_LEAD (got: $lenv)" test $lrc -ne 0 -a -z "$(grep -x 'AGENT_BOARD_LEAD=1' <<< "$lenv")"
+check "tc_tmux new-session: the new server's global env has no AGENT_BOARD_LEAD (got: $lenv)" test "$lrc" -eq 1 -a "$lenv" = "unknown variable: AGENT_BOARD_LEAD"
 
 # started from a browser view (grouped session _web-1 of pj): the engine records pj, never _web-1
 tt kill-window -t '=pj-bg:engine' 2>/dev/null
 tt new-session -d -t pj -s _web-1
 : > "$nodelog"
 ( cd "$repo" && env -u AGENT_BOARD_LEAD TC_SESSION=_web-1 "$ctl" engine start ) >/dev/null 2>&1; rc=$?
-tt_wait 5 test "$(grep -c 'ENV TC_PROJECT=pj TC_SESSION=pj ' "$nodelog")" -ge 2
+tt_wait 5 zsh -c '[ "$(grep -c "ENV TC_PROJECT=pj TC_SESSION=pj " "$1")" -ge 2 ]' _ "$nodelog"
 check "_web-1 view: returns 0" test $rc -eq 0
 # mutation: drop the _web-* branch → TC_SESSION=_web-1 in both lines
 check "_web-1 view: TC_SESSION=pj in the preflight and the engine" test "$(grep -c 'ENV TC_PROJECT=pj TC_SESSION=pj ' "$nodelog")" -eq 2
