@@ -232,14 +232,18 @@
 
 **User decisions (already made):** spec Decisions 1-7 (2026-11-25); desk question cards and buttons are in desk scope (user, Discord 22:17Z); queue-fixes runs and merges first.
 
-**Spec gaps this plan resolves (each told to the lead):**
-1. *The engine exits at the end of its queue*, so nothing would drain a desk row with no queue. Here: `start --preflight` counts new desk rows and desk work; the bridge, told `engine not running` by `inbox-add`, posts `engine not running; starting it` and runs `tmux-ctl engine start --session <project>` (once a minute at most); `atEnd` waits while the desk is busy (a lead ask open, a reading pending, a skip pending, a Confirm card tappable, or a desk event in the last 120 s).
-2. *`tmux-ctl tell` refuses a non-agent window* (`is_agent`), so `[Desk] answer:` cannot go that way. Here the desk's lines to the on-demand lead are engine lead lines (`desk` events with `lead_line`), which the board's `engine_lines` queue types into window `claude`, the same path as `[Engine] your turn`.
-3. *Resident leads and the plugin.* With the desk on, `claude-orchestrator` adds the Discord plugin to no lead (spec Decision 5 and the kill switch's wording); a resident lead keeps working in its window but hears Discord only through the desk.
-4. *`enqueue` from Discord* queues the spec as lead-run, so the engine never runs workers out of the main checkout; the on-demand lead picks the worktree.
-5. *An on-demand lead's question* is a wait whose spec is `lead:<ask id>` (no `specs` row), kind `needs_you`; a lead that fails to start parks a `lead:<id>` wait with options `retry|drop`.
+**Rulings (the lead, 2026-11-25, on this plan's spec gaps):**
+- Ruling: inbox-add starts the engine when none runs; atEnd waits for an open on-demand lead or a queued lead_ask. Concretely: `start --preflight` counts new desk rows and desk work; `inbox-add` prints `engine not running`, and the bridge then posts the spec's `engine not running` with `; starting it` appended and runs `tmux-ctl engine start --session <project>` (once a minute at most). The start is idempotent through engine start's existing single-instance guard (the `engine` window check, then the core's lock file: a second start exits 4, which the bridge treats as success); no second guard is added. `atEnd` also waits while a reading or a skip is pending, a Confirm card can still be tapped, or a desk event is under 120 s old (the e2e showed the engine otherwise exits before the user's tap). *Cost if wrong:* an engine that never exits (a desk-busy condition that stays true, e.g. an ask queued behind a resident lead that never ends), or one started on every Discord message (the guard or the once-a-minute limit failing). Tests: `desk_lead.test.js` checks `finish()` is true once the lead is closed and nothing is queued; `test_desk_e2e.zsh` checks the engine window goes.
+- Ruling: the desk's lines to the on-demand lead are engine lead lines, not `tmux-ctl tell`. `tell` refuses a non-agent window (`is_agent`), so `[Desk] answer: …`, `[Desk] reply: …` and `[Desk] wrap up: …` are `desk` events with `lead_line`, appended to `<project>.lead.jsonl` and typed into window `claude` by the board's `engine_lines` queue, the path `[Engine] your turn` takes. *Cost if wrong:* with the board down, the lead never hears its answers and waits until it is wrapped up or closed.
+- Ruling: with the desk on, `claude-orchestrator` gives no lead the Discord plugin (spec Decision 5 and the kill switch). A resident lead keeps working in its window but hears Discord only through the desk. *Cost if wrong:* a resident lead started with the desk on is deaf to Discord until restarted with `TC_DESK=0`; with the plugin left on, the lead and the desk would both answer every home-channel message.
 
-**Deploy note (for the merge).** With the desk on, an `awaiting_you` feed line is routine: the board no longer posts it and the question card replaces it. Restart the bridge after the merge (`tmux-ctl discord bridge stop` / `start`), or parked questions post nowhere until it runs the new code.
+**Other readings this plan makes (no ruling needed; reversible inside the desk):**
+1. `enqueue` from Discord queues the spec as lead-run, so the engine never runs workers out of the main checkout; the on-demand lead picks the worktree.
+2. An on-demand lead's question is a wait whose spec is `lead:<ask id>` (no `specs` row), kind `needs_you`; a lead that fails to start parks a `lead:<id>` wait with options `retry|drop`.
+
+**Default path in the suites.** `tools/tests/lib.zsh` and four engine test files run today's path (`TC_DESK=0`); every suite that covers the new default sets `TC_DESK=1` explicitly (`test_desk_e2e.zsh`, `desk_cli.test.js`, `desk_cards.test.js`, the orchestrator's `desk on` checks) or passes `desk: true` to the core (`desk_core`, `desk_read`, `desk_lead`).
+
+**Deploy:** with the desk on, an `awaiting_you` feed line is routine (the question card replaces the board's post), so the bridge must run the new code. The restart is a runbook step for the lead after the merge (Task 12, Step 1), not an implementer's step.
 
 ---
 
@@ -787,7 +791,9 @@ test("a desk event with a card is a routine card line; with the desk on an await
   assert.deepEqual(l, { ts: 5, src: "desk", project: "p", spec: "", kind: "card", tier: "routine", text: "queue: 2 specs", refs: {}, card });
   const old = process.env.TC_DESK;
   try {
-    delete process.env.TC_DESK;
+    process.env.TC_DESK = "1";
+    assert.equal(feed.line("p", { ts: 1, kind: "awaiting_you", spec: "s", detail: "{}" }).tier, "routine");
+    delete process.env.TC_DESK; // unset is on
     assert.equal(feed.line("p", { ts: 1, kind: "awaiting_you", spec: "s", detail: "{}" }).tier, "routine");
     process.env.TC_DESK = "0";
     assert.equal(feed.line("p", { ts: 1, kind: "awaiting_you", spec: "s", detail: "{}" }).tier, "decision");
@@ -2396,6 +2402,8 @@ function context(o) {
 
 ```js
 "use strict";
+// The desk's default path, set explicitly (tools/tests/lib.zsh and some engine tests set TC_DESK=0).
+process.env.TC_DESK = "1";
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -3224,7 +3232,7 @@ tt_done
 - none (runs the suites)
 
 **Acceptance Criteria:**
-- [ ] before: the branch is merged to main, the bridge is restarted (`tmux-ctl discord bridge stop` then `start`) so it runs the desk code, and no lead runs in the project's window `claude` (the lead checks `tmux-ctl engine status` and the window)
+- [ ] before: the branch is merged to main, the lead has restarted the bridge (runbook Step 1: `tmux-ctl discord bridge stop` then `start`) so it runs the desk code, and no lead runs in the project's window `claude` (the lead checks `tmux-ctl engine status` and the window)
 - [ ] a parked spec's question card shows on the phone with one button per option; the tap leaves `wait_answered` for it in `tmux-ctl engine events <spec>` and the user's chosen option in the signal
 - [ ] `status` typed on the phone gets a reply card listing the specs
 - [ ] `lead write a one-line note saying the desk works` gets a Confirm card; after the tap a `lead started` card, then within about 15 minutes a `lead done` card; `lead_asks` holds the note (`node -e` query on the engine database, read-only) and window `claude` is closed
@@ -3236,12 +3244,12 @@ tt_done
 
 The spec's Testing section names this check as the user's ("Real-state gate (user)"). It runs after the merge, on the live install, with the user on the phone; the lead relays the three steps on Discord, sets SPEC to the spec the user answered, and records the evidence (the events lines, the `lead_asks` row, the user's confirmation).
 
-- [ ] **Step 1:** Merge, restart the bridge, check that no lead runs in window `claude`.
+- [ ] **Step 1 (runbook, the lead after the merge; not the implementer):** restart the bridge so it runs the desk code: `tmux-ctl discord bridge stop` then `tmux-ctl discord bridge start` (typed by a person, `start` clears the `bridge.stopped` marker; it prints `bridge: running (pid N)`). Then check that no lead runs in window `claude`.
 - [ ] **Step 2:** Ask the user to tap an option on a parked spec's card; capture `tmux-ctl engine events <spec> | tail -5`.
 - [ ] **Step 3:** Ask the user to type `status`; capture the reply card line from the feed file (`grep '"kind": "card"' ~/.local/state/agent-board/feed/agent-board.jsonl | tail -1`).
 - [ ] **Step 4:** Ask the user to send the `lead …` ask and tap Confirm; capture the `lead_asks` row and `tmux list-windows -t '=agent-board:'` after the done card.
 - [ ] **Step 5:** The user's confirmation on Discord.
 
 ```json:metadata
-{"files": [], "verifyCommand": "tmux-ctl engine events \"$SPEC\" | grep -E 'wait_answered|signal' && node -e 'const {DatabaseSync}=require(\"node:sqlite\"); const d=new DatabaseSync(process.env.HOME+\"/.local/state/agent-board/engine/agent-board.sqlite\",{readOnly:true}); console.log(d.prepare(\"SELECT id,state,length(note) n FROM lead_asks ORDER BY created_at DESC LIMIT 1\").get())'", "acceptanceCriteria": ["before: the branch is merged to main, the bridge is restarted (`tmux-ctl discord bridge stop` then `start`) so it runs the desk code, and no lead runs in the project's window `claude` (the lead checks `tmux-ctl engine status` and the window)", "a parked spec's question card shows on the phone with one button per option; the tap leaves `wait_answered` for it in `tmux-ctl engine events <spec>` and the user's chosen option in the signal", "`status` typed on the phone gets a reply card listing the specs", "`lead write a one-line note saying the desk works` gets a Confirm card; after the tap a `lead started` card, then within about 15 minutes a `lead done` card; `lead_asks` holds the note (`node -e` query on the engine database, read-only) and window `claude` is closed", "the user confirms on Discord that each of the three steps worked as seen on the phone"], "modelTier": "standard", "userGate": true, "tags": ["user-gate"]}
+{"files": [], "verifyCommand": "tmux-ctl engine events \"$SPEC\" | grep -E 'wait_answered|signal' && node -e 'const {DatabaseSync}=require(\"node:sqlite\"); const d=new DatabaseSync(process.env.HOME+\"/.local/state/agent-board/engine/agent-board.sqlite\",{readOnly:true}); console.log(d.prepare(\"SELECT id,state,length(note) n FROM lead_asks ORDER BY created_at DESC LIMIT 1\").get())'", "acceptanceCriteria": ["before: the branch is merged to main, the lead has restarted the bridge (runbook Step 1: `tmux-ctl discord bridge stop` then `start`) so it runs the desk code, and no lead runs in the project's window `claude` (the lead checks `tmux-ctl engine status` and the window)", "a parked spec's question card shows on the phone with one button per option; the tap leaves `wait_answered` for it in `tmux-ctl engine events <spec>` and the user's chosen option in the signal", "`status` typed on the phone gets a reply card listing the specs", "`lead write a one-line note saying the desk works` gets a Confirm card; after the tap a `lead started` card, then within about 15 minutes a `lead done` card; `lead_asks` holds the note (`node -e` query on the engine database, read-only) and window `claude` is closed", "the user confirms on Discord that each of the three steps worked as seen on the phone"], "modelTier": "standard", "userGate": true, "tags": ["user-gate"]}
 ```
