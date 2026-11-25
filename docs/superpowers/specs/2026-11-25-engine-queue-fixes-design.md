@@ -1,6 +1,6 @@
 # Engine queue fixes (group 3)
 
-Date: 2026-11-25. Status: draft for the user's approval (D11-D14 added 22:20Z). Queue: first, ahead of every other pending spec; the desk spec (PCEE stage 7 A+B+C) runs right after it (user, Discord 2026-11-25 22:13Z and 22:17Z).
+Date: 2026-11-25. Status: approved (D1-D10 at 17:41Z; D11-D14 at 22:29Z, Discord). Queue: first, ahead of every other pending spec; the desk spec (PCEE stage 7 A+B+C) runs right after it (user, Discord 2026-11-25 22:13Z and 22:17Z).
 
 ## Problem
 
