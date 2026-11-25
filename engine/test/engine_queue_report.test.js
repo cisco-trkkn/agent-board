@@ -102,7 +102,7 @@ test("render: the headings, in order, the first three lines, the marker; two spe
   const rel = h.of("queue_finished")[0].detail.report;
   assert.equal(rel, "docs/superpowers/reports/2026-01-01-queue.md", "named for the start date, though it ended on 2026-01-02");
   const md = fs.readFileSync(path.join(h.wt, rel), "utf8");
-  assert.deepEqual(H2(md), ["## Specs", "## Awaiting you", "## Metrics", "## Sleep", "## Improve"]);
+  assert.deepEqual(H2(md), ["## Specs", "## Awaiting you", "## Metrics", "## Seen", "## Sleep", "## Improve"]);
   assert.deepEqual(md.split("\n").slice(0, 3), ["# Queue report 2026-01-01", "", "Written by the engine (demo)."]);
   assert.equal(md.trimEnd().split("\n").pop(), `<!-- engine-queue: demo ${h.of("spec_added")[0].seq} -->`);
   assert.deepEqual(md.split("\n").filter((l) => l.startsWith("### ")).slice(0, 2), [`### ${S1}`, `### ${S2}`]);
@@ -127,7 +127,7 @@ test("render: a lead-run spec has the one rulings line and no Spend line; pure o
   const md = qr.render({ db: d, project: "demo", outputs: {}, now: () => 1 });
   assert.ok(md.includes("- Rulings:\n  - (lead-run: the lead appends its rulings)"));
   assert.ok(!md.includes("- Spend:"));
-  assert.deepEqual(H2(md), ["## Specs", "## Awaiting you", "## Metrics", "## Sleep", "## Improve"]);
+  assert.deepEqual(H2(md), ["## Specs", "## Awaiting you", "## Metrics", "## Seen", "## Sleep", "## Improve"]);
   assert.equal(md, qr.render({ db: d, project: "demo", outputs: {}, now: () => 1 }), "render is deterministic");
 });
 
@@ -387,4 +387,41 @@ test("the live-checkout check runs in full when the report file itself is the on
   assert.equal(qr.write(c2), rel);
   assert.equal(h.commits().length, 0, "not committed while a git process is in the checkout");
   assert.match(h.of("report_uncommitted")[0].detail.reason, /busy/);
+});
+
+// D5 and D11 of the engine queue fixes (2026-11-25): the run watch's kills and the engine's flake events in the report.
+test("render: Seen lists this project's kills from the queue start on, skips others, counts bad lines; no file is none", (t) => {
+  const env = tmpEnv(); t.after(() => env.restore());
+  const d = dbm.open("demo");
+  dbm.put(d, "specs", { id: "docs/s.md", position: 0, runner: "engine", state: "done", integration: "keep", push: 0, batch: null, created_at: 1, updated_at: 1 });
+  dbm.event(d, { spec: "docs/s.md", kind: "spec_added", ts: T_START, queued: true, rows: [] });
+  const k = (at, project, window) => JSON.stringify({ at, project, window, pid: 42, cmd: "zsh tools/tests/all.zsh", elapsed_s: 1700, cap_s: 1620 });
+  const kills = [k("2026-01-01T23:40:00Z", "demo", "✦ old"), k("2026-01-02T00:10:00Z", "demo", "✦ impl-3"), k("2026-01-02T00:11:00Z", "other", "✦ x"), "{not json", ""];
+  const seen = (o) => { const md = qr.render({ db: d, project: "demo", outputs: o, now: () => T_START }); return md.slice(md.indexOf("## Seen"), md.indexOf("## Sleep")).trim().split("\n").slice(2); };
+  // mutation: drop the project check -> the `other` line shows; drop the start check -> the 23:40 line shows
+  assert.deepEqual(seen({ kills }), ["2026-01-02T00:10:00Z demo ✦ impl-3: killed zsh tools/tests/all.zsh after 28 min (cap 27 min)", "(1 unreadable lines)"]);
+  assert.deepEqual(seen({ kills: null }), ["none"]);
+  assert.deepEqual(seen({}), ["none"]);
+});
+
+test("write: the kills file under TC_STATE/watch is read into the report's Seen section", async (t) => {
+  const h = mk(t);
+  fs.mkdirSync(path.join(h.env.state, "watch"), { recursive: true });
+  fs.writeFileSync(path.join(h.env.state, "watch", "kills.jsonl"), JSON.stringify({ at: "2026-01-02T00:10:00Z", project: "demo", window: "✦ impl-3", pid: 7, cmd: "npm test", elapsed_s: 400, cap_s: 360 }) + "\n");
+  h.enqueue("one");
+  await h.finishQueue();
+  const md = fs.readFileSync(path.join(h.wt, h.of("queue_finished")[0].detail.report), "utf8");
+  // mutation: never read the file in write (o.kills stays undefined) -> Seen is none
+  assert.ok(md.includes("## Seen\n\n2026-01-02T00:10:00Z demo ✦ impl-3: killed npm test after 6 min (cap 6 min)\n"), md);
+});
+
+test("render: a flake event shows as `- flaky: <jobs>` under its spec", (t) => {
+  const env = tmpEnv(); t.after(() => env.restore());
+  const d = dbm.open("demo");
+  dbm.put(d, "specs", { id: "docs/s.md", position: 0, runner: "engine", state: "done", outcome: "merged", integration: "merge", push: 0, batch: null, created_at: 1, updated_at: 1 });
+  dbm.event(d, { spec: "docs/s.md", kind: "spec_added", ts: 1, queued: true, rows: [] });
+  dbm.event(d, { spec: "docs/s.md", kind: "flake", ts: 2, phase: "before", jobs: ["engine", "zsh/test_x.zsh"], logs: ["/l/a.log", "/l/b.log"], rows: [] });
+  const md = qr.render({ db: d, project: "demo", outputs: {}, now: () => 1 });
+  // mutation: drop the flake loop -> no flaky line
+  assert.ok(md.slice(md.indexOf("### docs/s.md"), md.indexOf("## Awaiting you")).includes("- flaky: engine, zsh/test_x.zsh\n"), md);
 });
