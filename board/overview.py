@@ -297,8 +297,30 @@ def _is_bash_tool(cmd):
 
 
 def _is_claude(cmd):
+    """claude itself (argv0 `claude` or its version), or node running claude: `node …/claude` or `node …/claude-code/cli.js`."""
     a = _argv0(cmd)
-    return a == "claude" or bool(_VERSION_RE.match(a))
+    if a == "claude" or _VERSION_RE.match(a):
+        return True
+    if a == "node":
+        arg = next((w for w in str(cmd).split()[1:] if not w.startswith("-")), "")
+        return arg.endswith("/claude") or arg.endswith("claude-code/cli.js")
+    return False
+
+
+# Secrets a command line can carry; redact() runs before a command is shown anywhere or written to kills.jsonl (run watch M5).
+_REDACT = [
+    (re.compile(r"(--(?:token|password|secret)=)\S+"), r"\1***"),
+    (re.compile(r"(Bearer\s+)\S+"), r"\1***"),
+    (re.compile(r"\b([A-Za-z0-9_]*(?:TOKEN|KEY|SECRET|PASS)[A-Za-z0-9_]*=)\S+"), r"\1***"),
+    (re.compile(r"(://[^/\s:@]+:)[^@\s/]+@"), r"\1***@"),
+]
+
+
+def redact(cmd):
+    s = str(cmd or "")
+    for rx, sub in _REDACT:
+        s = rx.sub(sub, s)
+    return s
 
 
 def run_roots(pid, procs, kids, root=False):
@@ -330,9 +352,31 @@ def _subtree(pid, kids):
     return out
 
 
-def pane_runs(name, tmux, procs):
-    """One entry per watched run in the project's `✦ <name>` panes: {window, pane, pid, cmd, elapsed_s, cpu_s, pids}.
-    cpu_s is the CPU time of the run and all its descendants; pids lists them, the run first. [] when tmux fails."""
+def _open_runs(state_dir, name):
+    """bg window name -> agent of the open `tmux-ctl run` record there (the newest record of its id has exit null), read
+    from <state_dir>/runs-<project>.jsonl (bin/tmux-ctl run_record). {} when there is no file."""
+    newest = {}
+    try:
+        lines = (Path(state_dir) / f"runs-{name}.jsonl").read_text().splitlines()
+    except (OSError, TypeError):
+        return {}
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and r.get("id"):
+            newest[r["id"]] = r
+    return {r["win"]: r.get("agent") for r in newest.values() if r.get("exit") is None and r.get("win")}
+
+
+def pane_runs(name, tmux, procs, state_dir=None):
+    """One entry per watched run in the project's `✦ <name>` panes: {window, pane, pid, cmd, elapsed_s, cpu_s, pids, pcmds, chain}.
+    chain: the commands collapsed above the run (zsh tools/tests/all.zsh above its one python child), for the cap match.
+    cpu_s is the CPU time of the run and all its descendants; pids lists them, the run first. [] when tmux fails.
+    Also the busy panes of `<project>-bg` (tmux-ctl run's tests window and lanes), with bg: True: one with an open run
+    record of a teammate is reported as `✦ <agent>`; one with no record, or the lead's (agent `claude`), is shown with
+    window `<project>-bg:<win>` and nokill: True. Every cmd and pcmds entry is redact()ed."""
     try:
         rows = tmux("list-panes", "-s", "-t", f"={name}", "-F", "#{window_name}\t#{pane_id}\t#{pane_pid}")
     except Exception:   # noqa: BLE001 - a failing tmux leaves the field empty
@@ -341,16 +385,44 @@ def pane_runs(name, tmux, procs):
     for pid in sorted(procs):
         if procs[pid]["ppid"] != pid:
             kids.setdefault(procs[pid]["ppid"], []).append(pid)
+    def chain(r, top):
+        """The commands run_roots collapsed above the run (a shell with one child stands for it), outermost first;
+        claude's own Bash tool shell is not one of them."""
+        out, q = [], top if r == top else procs[r]["ppid"]   # a pane that is the run has nothing above it
+        while q != top and q in procs and q != procs[q]["ppid"]:
+            if not _is_bash_tool(procs[q]["cmd"]):
+                out.append(redact(procs[q]["cmd"]))
+            q = procs[q]["ppid"]
+        return out[::-1]
+
+    def entry(window, pane, r, top, **extra):
+        pids = _subtree(r, kids)
+        return {"window": window, "pane": pane, "pid": r, "cmd": redact(procs[r]["cmd"]), "elapsed_s": procs[r]["elapsed_s"],
+                "cpu_s": round(sum(procs[q]["cpu_s"] for q in pids), 2), "pids": pids,
+                "pcmds": [redact(procs[q]["cmd"]) for q in pids], "chain": chain(r, top), **extra}
     out = []
     for line in str(rows).splitlines():
         f = line.split("\t")
         if len(f) != 3 or not f[0].startswith("✦ ") or not f[2].isdigit():
             continue
         for r in run_roots(int(f[2]), procs, kids, root=True):
-            pids = _subtree(r, kids)
-            out.append({"window": f[0], "pane": f[1], "pid": r, "cmd": procs[r]["cmd"], "elapsed_s": procs[r]["elapsed_s"],
-                        "cpu_s": round(sum(procs[q]["cpu_s"] for q in pids), 2), "pids": pids,
-                        "pcmds": [procs[q]["cmd"] for q in pids]})
+            out.append(entry(f[0], f[1], r, int(f[2])))
+    try:
+        bg = tmux("list-panes", "-s", "-t", f"={name}-bg", "-F", "#{window_name}\t#{pane_id}\t#{pane_pid}")
+    except Exception:   # noqa: BLE001 - no bg session yet
+        bg = ""
+    owners = _open_runs(state_dir, name) if str(bg).strip() else {}
+    for line in str(bg).splitlines():
+        f = line.split("\t")
+        if len(f) != 3 or not f[2].isdigit():
+            continue
+        agent = owners.get(f[0])
+        mate = agent if agent and agent != "claude" else None
+        top = int(f[2])
+        # the bg pane's root is its shell: what it started are the runs, never the shell (killing it closes the window)
+        heads = kids.get(top, []) if top in procs and _is_shell(procs[top]["cmd"]) else [top]
+        for r in [r for h in heads for r in run_roots(h, procs, kids)]:
+            out.append(entry(f"✦ {mate}" if mate else f"{name}-bg:{f[0]}", f[1], r, top, bg=True, nokill=mate is None))
     return out
 
 
@@ -387,7 +459,7 @@ def record(s, live, now, *, home, state_dir, tmux, th, spend, activity, mods=Non
             "alerts": project_alerts(s, live, spent, th) + agent_alerts(s, mods, now, th), "spend_today": spent,
             "queue": queue, "owned": owned_tasks(name, view, tmux, mods, now) if queue else [],
             "awake": awake_live(state_dir, pid_alive), "pace": weekly_pace(limits, now),
-            "runs": pane_runs(name, tmux, ps()) if (queue and ps) else [], "agents": agents(s, mods, now)}
+            "runs": pane_runs(name, tmux, ps(), state_dir) if (queue and ps) else [], "agents": agents(s, mods, now)}
 
 
 def build(sessions, live, now, *, home, state_dir, tmux, th=None, spend=None, activity=None, mods=None, limits=None, pid_alive=_pid_alive,

@@ -51,8 +51,11 @@ def load_caps(path=None):
 
 
 def cap_for(cmd, caps):
-    """The first cap whose `match` is a substring of the command line, else default_s."""
-    return next((c["cap_s"] for c in caps["caps"] if c["match"] in cmd), caps["default_s"])
+    """The cap of the first line that any cap's `match` is a substring of (within one line, the first such cap), else
+    default_s. `cmd` is one command line or a list, outermost first: the run's collapsed chain, the run, its subtree.
+    The line nearest the top decides, so a full all.zsh keeps its cap while its `node --test` job runs below it."""
+    cmds = [cmd] if isinstance(cmd, str) else [str(x) for x in cmd]
+    return next((c["cap_s"] for x in cmds for c in caps["caps"] if c["match"] in x), caps["default_s"])
 
 
 def iso(ts):
@@ -219,6 +222,8 @@ class Watch:
         changed, seen, caps = False, set(), None
         for project, rec in recs.items():
             for r in rec.get("runs") or []:
+                if r.get("nokill"):
+                    continue   # a bg run nobody owns (lead-typed or unknown): shown on the board, never alerted or killed
                 k = f"{r['window']}:{r['pid']}"
                 seen.add(k)
                 st = self.runs.get(k)
@@ -229,7 +234,7 @@ class Watch:
                     changed = True
                 if st is None:
                     caps = caps or load_caps(self.caps_file)
-                    cap = cap_for(r["cmd"], caps)
+                    cap = cap_for([*(r.get("chain") or []), r["cmd"], *(r.get("pcmds") or [])], caps)
                     if r["elapsed_s"] <= cap:
                         continue
                     st = self.runs[k] = {"project": project, "first_at": now, "cpu": r["cpu_s"], "flat_count": 0, "flat_since": None,
@@ -283,7 +288,8 @@ class Watch:
             except OSError:
                 pass
         n = r["elapsed_s"] // 60
-        st.update(killed_at=now, pids=list(r["pids"]), pcmds={str(q): c for q, c in zip(r["pids"], r.get("pcmds") or [])}, escalated=False, told=None, nudged_at=None, min=n, window=r["window"])
+        st.update(killed_at=now, pids=list(r["pids"]), pcmds={str(q): c for q, c in zip(r["pids"], r.get("pcmds") or [])}, escalated=False, told=None, nudged_at=None, min=n, window=r["window"],
+                  pane=r.get("pane"), bg=bool(r.get("bg")))
         line = {"at": iso(now), "project": project, "window": r["window"], "pid": r["pid"], "cmd": st["cmd"],
                 "elapsed_s": r["elapsed_s"], "cap_s": st["cap_s"]}
         try:
@@ -299,7 +305,9 @@ class Watch:
         changed, project = False, rec["project"]
         cmd80, n, window = notify.flat_cmd(st["cmd"], 80), st.get("min", 0), st.get("window") or k.rsplit(":", 1)[0]
         if st.get("told") is None:
-            mate = next((a for a in rec.get("agents") or [] if a.get("window") == window), None)
+            # the run's own pane; a bg run's notice goes to its agent's pane (the window's claude pane)
+            pane = None if st.get("bg") else st.get("pane")
+            mate = next((a for a in rec.get("agents") or [] if (a.get("pane") == pane if pane else a.get("window") == window)), None)
             if mate is None:
                 st["told"] = "no pane"   # the window has no claude pane any more: nobody to tell
                 changed = True
