@@ -22,6 +22,7 @@ const cp = require("node:child_process");
 const { open, tx, put, event } = require("./db");
 const paths = require("./paths");
 const policy = require("./policy");
+const evidence = require("./evidence");
 const { compile } = require("./compile");
 const report = require("./report");
 const bounce = require("./bounce");
@@ -65,6 +66,8 @@ const STATUS_SHAPES = {
 };
 const STOP = Symbol("stop drain");
 const ENDED_AT_PROMPT = ["worker_busy", "job_ended"]; // how a needs-you wait closes without the user
+const RED_RUN_FIELDS = ["command", "rc", "log", "failed", "rerun"]; // of an integrate result whose tests are red
+const TEST_LOG_DAYS = 14; // how long a merge test run's log is kept (queue-fixes D2)
 const NOT_LEAD = "COALESCE(runner, 'engine') != 'lead'"; // a lead-run spec never reaches the strategy, a job or the policy check (R7)
 
 const parse = (s) => {
@@ -146,6 +149,17 @@ function tapReset(t) {
   return full.length ? Math.max(...full.map((w) => w.resets_at)) : null;
 }
 
+// Removes the test logs older than TEST_LOG_DAYS. Best effort: a log that cannot be read or removed stays.
+function pruneTestLogs() {
+  const dir = path.join(paths.engineDir(), "logs");
+  const oldest = Date.now() - TEST_LOG_DAYS * 86400 * 1000;
+  let names = [];
+  try { names = fs.readdirSync(dir).filter((f) => f.endsWith(".log")); } catch (_) { return; }
+  for (const f of names) {
+    try { if (fs.statSync(path.join(dir, f)).mtimeMs < oldest) fs.rmSync(path.join(dir, f)); } catch (_) { /* gone, or not ours to remove */ }
+  }
+}
+
 // ---- the engine ------------------------------------------------------------------------------------------------
 
 function start(opts) {
@@ -155,6 +169,7 @@ function start(opts) {
   let db;
   try { db = open(project); } catch (e) { fs.rmSync(lockFile, { force: true }); throw e; }
   locks.clearAll(db); // this process is the project's one engine: a lock row here was left by a killed one
+  pruneTestLogs();
 
   const now = opts.now || (() => Date.now() / 1000);
   const strategy = opts.strategy || specDriven;
@@ -1041,7 +1056,9 @@ function start(opts) {
       if (run.err) throw run.err;
       const res = run.res;
       if (res.outcome === "parked") { park(get("specs", spec.id), res.question, "core:integrate", { kind: "stop_class", recommendation: res.recommendation }); return true; }
-      emit("integrated", { spec: spec.id, rows: [finished(res)], outcome: res.outcome, merge: res.merge, text: String(res.outcome) });
+      // a red test run's evidence goes with the result, for the ask and the architect (queue-fixes D13)
+      const proof = Object.fromEntries(RED_RUN_FIELDS.filter((k) => res[k] !== undefined).map((k) => [k, res[k]]));
+      emit("integrated", { spec: spec.id, rows: [finished(res)], outcome: res.outcome, merge: res.merge, ...proof, text: String(res.outcome) });
     }
     return true;
   }
@@ -1156,7 +1173,10 @@ function start(opts) {
     }
     if (d.case === "blocked") finding += `\nThe implementer reported blocked: ${(((lastOf("job_done", (e) => e.job === d.target).status) || {}).concerns || []).join("; ")}`;
     if (d.case === "failed_twice") finding += `\nFailures: ${all("SELECT * FROM events WHERE spec=? AND kind='job_failed' ORDER BY seq", spec.id).map((e) => `${e.job} ${(parse(e.detail) || {}).reason}`).join(", ")}`;
-    if (d.case === "tests_red_after_merge") finding += `\nThe project tests are red after the merge (merge commit ${lastOf("integrated").merge || "unknown"}).`;
+    if (d.case === "tests_red_after_merge") {
+      const run = lastOf("integrated");
+      finding += `\n${evidence.question(`The project tests are red after the merge (merge commit ${run.merge || "unknown"}).`, run, null)}`;
+    }
     return architect.build({
       kase: d.case, spec: spec.id, job: d.target, task: taskN, finding,
       report: target ? readOr(target.report, "") : "", review: review ? readOr(review.report, "") : "",

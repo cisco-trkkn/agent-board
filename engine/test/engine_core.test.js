@@ -88,7 +88,8 @@ function mk(t, o = {}) {
   const reverts = [];
   const eng = core.start({
     project: o.project || "demo", repo: wt, backend, now: () => clock.t, tmuxCtl: ctl,
-    integrate: o.integrate || (async (spec) => { integrations.push(spec.id); return { outcome: "merged" }; }),
+    // o.real: the engine's own integrate (the project tests of the engine.json that o.config wrote)
+    integrate: o.real ? undefined : o.integrate || (async (spec) => { integrations.push(spec.id); return { outcome: "merged" }; }),
     revert: o.revert || (async (spec) => { reverts.push(spec.id); }),
     finalize: o.finalize || (async (spec, outcome) => { finals.push(outcome); }), strategy: o.strategy,
     tell: (handle, text) => tells.push({ window: handle.window, text }),
@@ -487,6 +488,84 @@ test("architect: proceed after tests red after the merge finalizes, then ends th
   await h.until(h.done);
   assert.equal(h.spec().outcome, "tests_red — proceed: ruling proceed");
   assert.deepEqual(calls, ["finalize tests_red — proceed: ruling proceed"]);
+});
+
+// ---- queue-fixes D2, D11, D13: the evidence of a red run reaches the event, the ask and the architect -------------
+// Mutations run for these guards (each made the named test fail):
+//   the park question stays bare                   fails "a red run and a red rerun park with a question"
+//   the integrated event drops the evidence        fails "the integrated event carries the evidence"
+//   the architect's case file has no evidence      fails "the integrated event carries the evidence"
+//   no log pruning at start                       fails "an engine's start deletes test logs older than 14 days"
+const EVIDENCE = { command: "zsh tools/tests/all.zsh", rc: 1, log: "/e/logs/demo-tests-after-1.log", failed: { jobs: ["zsh/test_x.zsh"] },
+  rerun: { state: "still_red", log: "/e/logs/demo-tests-rerun-2.log", rc: 1 } };
+const GREEN_RUN = { implement1: worker(DONE), review1: worker(PASS), final_review: worker(PASS) };
+
+test("tests red after the merge: the integrated event carries the evidence and the architect's case file names the job and the log", async (t) => {
+  const h = mk(t, { script: { ...GREEN_RUN, architect: worker(DECIDE("park")) }, integrate: async () => ({ outcome: "tests_red", merge: "abc", ...EVIDENCE }) });
+  h.add();
+  await h.until(() => h.spec().state === "awaiting_you");
+  const d = h.of("integrated")[0].detail;
+  assert.deepEqual({ command: d.command, rc: d.rc, log: d.log, failed: d.failed, rerun: d.rerun }, EVIDENCE);
+  const file = fs.readFileSync(h.jobs().find((j) => j.kind === "architect").brief, "utf8");
+  assert.ok(file.includes("The project tests are red after the merge (merge commit abc)."), file);
+  assert.ok(file.includes("failing: zsh/test_x.zsh"), file);
+  assert.ok(file.includes("/e/logs/demo-tests-after-1.log"), file);
+  assert.ok(file.includes("rerun: still red alone (/e/logs/demo-tests-rerun-2.log)"), file);
+});
+
+test("an integrated event without evidence has none of its fields", async (t) => {
+  const h = mk(t, { script: GREEN_RUN });
+  h.add();
+  await h.until(h.done);
+  const d = h.of("integrated")[0].detail;
+  for (const k of ["command", "rc", "log", "failed", "rerun"]) assert.ok(!(k in d), k);
+});
+
+// the engine's own integrate on a `keep` spec: the pre-merge run of a stub suite, in the spec's worktree
+const stubConfig = (lines) => ({ test: `${lines}; exit 1`, test_rerun: "echo again {jobs}; exit 1" });
+
+test("a red run and a red rerun park with a question naming the job, the rerun log and both log paths", async (t) => {
+  const h = mk(t, { real: true, script: GREEN_RUN, config: stubConfig("echo 'FAIL zsh/test_x.zsh (3s) /x.log'; echo 'FAIL 1/3: zsh/test_x.zsh'") });
+  h.add();
+  await h.until(() => h.spec().state === "awaiting_you");
+  const d = h.of("integrated")[0].detail;
+  const q = h.wait().question;
+  assert.equal(d.outcome, "tests_red_before");
+  assert.match(d.log, /demo-tests-before-\d+\.log$/);
+  assert.match(d.rerun.log, /demo-tests-rerun-\d+\.log$/);
+  assert.equal(fs.readFileSync(d.rerun.log, "utf8"), "again --job zsh/test_x.zsh\n");
+  assert.ok(q.startsWith("project tests are red before the merge — "), q);
+  for (const part of ["failing: zsh/test_x.zsh", `rerun: still red alone (${d.rerun.log})`, `logs: ${d.log}, ${d.rerun.log}`]) assert.ok(q.includes(part), `${part} in ${q}`);
+});
+
+test("a red run with no FAIL line parks with `no rerun` and the last 10 lines", async (t) => {
+  const h = mk(t, { real: true, script: GREEN_RUN, config: stubConfig("for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo \"line $i\"; done") });
+  h.add();
+  await h.until(() => h.spec().state === "awaiting_you");
+  const q = h.wait().question;
+  assert.ok(q.includes("rerun: no rerun: no FAIL line in the output"), q);
+  assert.ok(q.includes(`last lines: ${[3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((i) => `line ${i}`).join(" | ")}`), q);
+});
+
+test("an engine's start deletes test logs older than 14 days and keeps newer ones", (t) => {
+  const env = tmpEnv();
+  t.after(() => env.restore());
+  const dir = path.join(env.engineDir, "logs");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = (name, days) => {
+    const f = path.join(dir, name);
+    fs.writeFileSync(f, "x\n");
+    const at = new Date(Date.now() - days * 86400 * 1000);
+    fs.utimesSync(f, at, at);
+  };
+  file("a-tests-before-1.log", 15);
+  file("b-tests-rerun-2.log", 400);
+  file("c-tests-after-3.log", 13);
+  file("d-tests-before-4.log", 0);
+  file("notes.txt", 30);
+  const eng = core.start({ project: "demo", repo: env.root, backend: fake.createBackend({ script: {} }), tmuxCtl: "/usr/bin/true" });
+  eng.stop();
+  assert.deepEqual(fs.readdirSync(dir).sort(), ["c-tests-after-3.log", "d-tests-before-4.log", "notes.txt"]);
 });
 
 test("architect: a refused retry_higher_tier goes back with the refusal in the case file; a second refusal parks", async (t) => {

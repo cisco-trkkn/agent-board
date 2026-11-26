@@ -57,16 +57,21 @@ const DEFAULT_RETRY = {
   fix_round: row(5, 0, null, [], "architect"),
 };
 
+// The command that reruns a red project test run's failed jobs alone (queue-fixes D11): engine.json `test_rerun` as
+// given (`null` disables it); without the key, all.zsh's own rerun when `test` runs tools/tests/all.zsh, else none.
+const ALL_ZSH = /(^|\s|\/)tools\/tests\/all\.zsh(\s|$)/;
+const testRerun = (j) => (j.test_rerun !== undefined ? j.test_rerun : (j.test && ALL_ZSH.test(j.test) ? "zsh tools/tests/all.zsh {jobs}" : null));
+
 function loadConfig(repo) {
   const file = path.join(repo, "docs/superpowers/engine.json");
   let raw;
   try { raw = fs.readFileSync(file, "utf8"); } catch (e) {
-    if (e.code === "ENOENT") return { test: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, holds: [], raw: "{}" };
+    if (e.code === "ENOENT") return { test: null, test_rerun: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, holds: [], raw: "{}" };
     throw e;
   }
   const j = JSON.parse(raw);
   if (j.holds !== undefined && !Array.isArray(j.holds)) throw new Error("engine.json holds must be a list");
-  return { holds: j.holds || [], test: j.test || null, test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) }, raw };
+  return { holds: j.holds || [], test: j.test || null, test_rerun: testRerun(j), test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) }, raw };
 }
 
 function retryFor(config, kind) {

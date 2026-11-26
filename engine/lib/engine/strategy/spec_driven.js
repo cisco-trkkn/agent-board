@@ -15,6 +15,9 @@
 // - state.retry[kind]: the loaded retryFor row for bounce, fix_round and each job kind.
 // - job_done of a fix job: fix_stats {lines, files, added, tests_removed} for FIX_BASE..HEAD of the round.
 
+const evidence = require("../evidence");
+const { SITE_RECS } = require("../policy");
+
 const BOUNCE_MAX_LINES = 60; // cap of the bounce text, in lines (E2); bounce.js imports it
 
 const BATCH_MAX = 5;
@@ -239,7 +242,9 @@ function onCheck(ctx, d) {
 
 function onIntegrated(ctx, d) {
   if (d.outcome === "tests_red") return [escalate("tests_red_after_merge")];
-  if (d.outcome === "tests_red_before") return [{ type: "park", question: TESTS_RED_BEFORE, step: "integrate", kind: "stop_class", site: "tests_red" }];
+  if (d.outcome === "tests_red_before") {
+    return [{ type: "park", question: evidence.question(TESTS_RED_BEFORE, d, SITE_RECS.tests_red), step: "integrate", kind: "stop_class", site: "tests_red" }];
+  }
   return [done(d.outcome)];
 }
 

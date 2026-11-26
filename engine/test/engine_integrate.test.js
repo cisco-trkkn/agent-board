@@ -79,7 +79,10 @@ test("merge: tests before and after, merge commit with trailer, ledger, metrics 
 
 test("tests red before: nothing merged", async () => {
   const s = setup({ test: "false" });
-  assert.deepEqual(await integrate.run(s.ctx, s.spec), { outcome: "tests_red_before" });
+  const r = await integrate.run(s.ctx, s.spec);
+  const { log, ...rest } = r;
+  assert.deepEqual(rest, { outcome: "tests_red_before", command: "false", rc: 1, failed: { tail: [] }, rerun: { state: "none", why: "no test_rerun command" } });
+  assert.ok(fs.existsSync(log), String(log));
   assert.ok(!fs.existsSync(path.join(s.g.dir, "feature.txt")));
   assert.deepEqual(s.keys(), []);
   assert.deepEqual(s.calls(), []);
@@ -578,4 +581,243 @@ test("a suite that traps SIGTERM is killed 10 s after the stop, even when the en
   assert.ok(alive(shellPid) && alive(sleeper), "the suite ignores the SIGTERM and has its 10 s");
   while ((alive(shellPid) || alive(sleeper)) && Date.now() - ended.at < 25000) await pause(100);
   assert.ok(!alive(shellPid) && !alive(sleeper), "the suite's shell and its child are gone");
+});
+
+// ---- queue-fixes D2, D11, D13: test logs, one rerun of the failed jobs, the evidence of a red run -----------------
+// Mutations run for these guards (each made the named test fail):
+//   no rerun: a red first run decides            fails "a red pre-merge run whose one rerun passes"
+//   the rerun takes the suite lock again          fails "the rerun runs under the same hold of the suite lock"
+//   the post-merge run has no rerun              fails "a red post-merge run whose rerun passes"
+//   no flake event                               fails "a red pre-merge run whose one rerun passes"
+//   a shell that never ran counts as still red    fails "a rerun that cannot start is `no rerun: …`"
+//   test_rerun null takes the default             fails "test_rerun: used as given, null disables it"
+//   nothing appended to the log                  fails "runTests resolves {ok, command, rc, log, tail, output}"
+//   a tail of 41 lines                           fails "runTests resolves {ok, command, rc, log, tail, output}"
+const policy = require("../lib/engine/policy");
+
+const logsDir = (s) => path.join(s.e.engineDir, "logs");
+const read = (f) => fs.readFileSync(f, "utf8");
+const flakes = (db) => db.prepare("SELECT spec, detail FROM events WHERE kind='flake' ORDER BY seq").all()
+  .map((e) => ({ spec: e.spec, ...JSON.parse(e.detail) }));
+
+// A stub project suite in the main repo's engine.json. `suite.sh` is red in the directories named in `redIn` (their
+// basenames): noise lines on stdout, one stderr line, then all.zsh's two FAIL lines (none with `summary: false`).
+// `rerun.sh` appends its arguments, one per line, to `rerun.args` and exits `rerunRc`; `before` and `rerunBody` are
+// extra shell lines of the two scripts. `config` replaces keys of engine.json.
+function stubSuite(s, { redIn = ["wt"], summary = true, rerunRc = 0, before = "", rerunBody = "", config = {} } = {}) {
+  const root = s.e.root;
+  const suite = path.join(root, "suite.sh");
+  const rerun = path.join(root, "rerun.sh");
+  const args = path.join(root, "rerun.args");
+  fs.writeFileSync(suite, [
+    `d=$(basename "$PWD")`,
+    before,
+    `case " ${redIn.join(" ")} " in *" $d "*) ;; *) echo "green in $d"; exit 0 ;; esac`,
+    `i=1; while [ $i -le 40 ]; do echo "noise $i in $d"; i=$((i+1)); done`,
+    summary ? `echo "FAIL zsh/test_x.zsh (3s) /x.log"; echo "FAIL 1/3: zsh/test_x.zsh"` : `echo "not ok 7 - boom"`,
+    `echo "stderr of $d" >&2`,
+    `exit 1`,
+  ].join("\n"));
+  fs.writeFileSync(rerun, [`printf '%s\\n' "$@" >> "${args}"`, `echo "rerun output"; echo "rerun stderr" >&2`, rerunBody, `exit ${rerunRc}`].join("\n"));
+  const cfg = { test: `sh ${suite}`, test_rerun: `sh ${rerun} {jobs}`, ...config };
+  fs.writeFileSync(path.join(s.g.dir, "docs/superpowers/engine.json"), JSON.stringify(cfg));
+  s.g.git("commit", "-q", "-am", "stub suite");
+  return { suite: `sh ${suite}`, args: () => lines(args) };
+}
+
+test("runTests resolves {ok, command, rc, log, tail, output}; the log holds stdout then stderr; tail is the last 40 lines", async () => {
+  const s = setup();
+  const stub = stubSuite(s);
+  const r = await integrate.runTests(s.ctx, s.wt, s.spec, "before");
+  assert.deepEqual(Object.keys(r).sort(), ["command", "log", "ok", "output", "rc", "tail"]);
+  assert.deepEqual({ ok: r.ok, command: r.command, rc: r.rc }, { ok: false, command: stub.suite, rc: 1 });
+  assert.equal(path.dirname(r.log), logsDir(s));
+  assert.match(path.basename(r.log), /^s1-tests-before-\d+\.log$/);
+  assert.equal(read(r.log), r.output);
+  assert.ok(r.output.startsWith("noise 1 in wt\n"), r.output.slice(0, 80));
+  assert.ok(r.output.endsWith("FAIL 1/3: zsh/test_x.zsh\nstderr of wt\n"), r.output.slice(-120));
+  assert.equal(r.tail.length, 40);
+  assert.deepEqual(r.tail, r.output.trimEnd().split("\n").slice(-40));
+  const green = await integrate.runTests(s.ctx, s.g.dir, s.spec, "after");
+  assert.deepEqual({ ok: green.ok, command: green.command, rc: green.rc, output: green.output, tail: green.tail },
+    { ok: true, command: stub.suite, rc: 0, output: "green in " + path.basename(s.g.dir) + "\n", tail: ["green in " + path.basename(s.g.dir)] });
+  assert.match(path.basename(green.log), /^s1-tests-after-\d+\.log$/);
+  assert.equal(read(green.log), green.output);
+});
+
+// Mutation: skip the rerun (a red first run decides) → this test fails (tests_red_before instead of merged).
+test("a red pre-merge run whose one rerun passes: merged, one flake event, the rerun named the failed job", async () => {
+  const s = setup();
+  const stub = stubSuite(s);
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.equal(r.outcome, "merged");
+  assert.ok(fs.existsSync(path.join(s.g.dir, "feature.txt")));
+  assert.deepEqual(stub.args(), ["--job", "zsh/test_x.zsh"], "one rerun, of the failed job only");
+  const f = flakes(s.db);
+  assert.equal(f.length, 1);
+  assert.deepEqual({ spec: f[0].spec, phase: f[0].phase, jobs: f[0].jobs }, { spec: "s1", phase: "before", jobs: ["zsh/test_x.zsh"] });
+  assert.equal(f[0].logs.length, 2);
+  assert.match(path.basename(f[0].logs[0]), /^s1-tests-before-\d+\.log$/);
+  assert.match(path.basename(f[0].logs[1]), /^s1-tests-rerun-\d+\.log$/);
+  assert.ok(read(f[0].logs[0]).includes("noise 40 in wt") && read(f[0].logs[0]).includes("stderr of wt"));
+  assert.equal(read(f[0].logs[1]), "rerun output\nrerun stderr\n");
+  assert.deepEqual(lockRows(s.db), []);
+});
+
+test("a red pre-merge run whose rerun is red: tests_red_before with command, rc, log, failed and rerun; no output; nothing merged", async () => {
+  const s = setup();
+  const stub = stubSuite(s, { rerunRc: 3 });
+  const r = await integrate.run(s.ctx, s.spec);
+  const { log, rerun, ...rest } = r;
+  assert.deepEqual(rest, { outcome: "tests_red_before", command: stub.suite, rc: 1, failed: { jobs: ["zsh/test_x.zsh"] } });
+  assert.ok(read(log).includes("FAIL 1/3: zsh/test_x.zsh") && read(log).includes("stderr of wt"));
+  assert.deepEqual({ state: rerun.state, rc: rerun.rc }, { state: "still_red", rc: 3 });
+  assert.match(path.basename(rerun.log), /^s1-tests-rerun-\d+\.log$/);
+  assert.equal(read(rerun.log), "rerun output\nrerun stderr\n");
+  assert.deepEqual(stub.args(), ["--job", "zsh/test_x.zsh"], "one rerun only");
+  assert.deepEqual(flakes(s.db), []);
+  assert.ok(!fs.existsSync(path.join(s.g.dir, "feature.txt")));
+  assert.deepEqual(s.keys(), []);
+});
+
+test("a rerun's exit status is judged by test_ok, like the first run's", async () => {
+  const s = setup({ integration: "keep" });
+  stubSuite(s, { rerunRc: 4, config: { test_ok: [0, 4] } });
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "kept feat-a");
+  assert.equal(flakes(s.db).length, 1);
+});
+
+test("no FAIL n/total line in the output: no rerun, and failed is the last 10 lines", async () => {
+  const s = setup();
+  const stub = stubSuite(s, { summary: false });
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.equal(r.outcome, "tests_red_before");
+  assert.deepEqual(r.rerun, { state: "none", why: "no FAIL line in the output" });
+  assert.deepEqual(r.failed, { tail: [...[33, 34, 35, 36, 37, 38, 39, 40].map((i) => `noise ${i} in wt`), "not ok 7 - boom", "stderr of wt"] });
+  assert.deepEqual(stub.args(), []);
+});
+
+test("test_rerun null: no rerun, whatever the output says", async () => {
+  const s = setup();
+  const stub = stubSuite(s, { config: { test_rerun: null } });
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.deepEqual(r.rerun, { state: "none", why: "no test_rerun command" });
+  assert.deepEqual(r.failed, { jobs: ["zsh/test_x.zsh"] });
+  assert.deepEqual(stub.args(), []);
+});
+
+test("a rerun that cannot start is `no rerun: …`; a rerun that is killed is still red", async () => {
+  // the suite removes its own directory, so the rerun has no directory to start in
+  const s = setup();
+  const stub = stubSuite(s, { before: `[ "$d" = wt ] && rm -rf "$PWD"` });
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.equal(r.outcome, "tests_red_before");
+  assert.equal(r.rerun.state, "none");
+  assert.match(r.rerun.why, /^the rerun did not start: .*ENOENT/);
+  assert.deepEqual(stub.args(), []);
+
+  const k = setup();
+  stubSuite(k, { rerunBody: "kill -KILL $$" });
+  const killed = await integrate.run(k.ctx, k.spec);
+  assert.equal(killed.rerun.state, "still_red");
+  assert.ok(fs.existsSync(killed.rerun.log));
+});
+
+test("a red post-merge run whose rerun passes: the merge stays, outcome merged, a flake with phase after", async () => {
+  const s = setup();
+  const dir = path.basename(s.g.dir);
+  const stub = stubSuite(s, { redIn: [dir] });
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.equal(r.outcome, "merged");
+  assert.ok(fs.existsSync(path.join(s.g.dir, "feature.txt")), "the merge stays");
+  assert.deepEqual(stub.args(), ["--job", "zsh/test_x.zsh"]);
+  const f = flakes(s.db);
+  assert.deepEqual(f.map((x) => [x.phase, x.jobs]), [["after", ["zsh/test_x.zsh"]]]);
+  assert.match(path.basename(f[0].logs[0]), /^s1-tests-after-\d+\.log$/);
+  assert.match(path.basename(f[0].logs[1]), /^s1-tests-rerun-\d+\.log$/);
+  assert.ok(read(f[0].logs[0]).includes(`stderr of ${dir}`));
+  assert.ok(!fs.existsSync(s.wt), "the spec is finalized as merged");
+});
+
+test("a red post-merge run and red rerun: tests_red with the merge, the log and the evidence", async () => {
+  const s = setup();
+  const dir = path.basename(s.g.dir);
+  const stub = stubSuite(s, { redIn: [dir], rerunRc: 1 });
+  const r = await integrate.run(s.ctx, s.spec);
+  const { log, rerun, merge, ...rest } = r;
+  assert.deepEqual(rest, { outcome: "tests_red", command: stub.suite, rc: 1, failed: { jobs: ["zsh/test_x.zsh"] } });
+  assert.equal(merge, s.g.git("rev-parse", "HEAD").trim());
+  assert.match(path.basename(log), /^s1-tests-after-\d+\.log$/);
+  assert.ok(read(log).includes(`noise 1 in ${dir}`));
+  assert.equal(rerun.state, "still_red");
+});
+
+// Mutation: the rerun takes the suite lock again (released between the two runs) → this test fails (s2's suite runs first).
+test("the rerun runs under the same hold of the suite lock, with the lock's age refreshed", async () => {
+  const gate = gateDir();
+  const s = setup({ integration: "keep" });
+  const log = path.join(s.e.root, "suite.log");
+  stubSuite(s, {
+    before: `echo "S $d" >> "${log}"; [ "$d" = wt ] && { ${waitFor(gate, "go1")}; }`,
+    rerunBody: `echo "R $(basename "$PWD")" >> "${log}"; ${waitFor(gate, "go2")}`,
+  });
+  const b = second(s);
+  let clock = 1000;
+  const timed = { sleep: () => pause(20), now: () => clock };
+  const p1 = integrate.run({ ...s.ctx, ...timed }, s.spec);
+  await until(() => lines(log).length === 1, "s1's suite runs");
+  const p2 = integrate.run({ ...b.ctx, ...timed }, b.spec);
+  await until(() => lockWaits(s.db, "s2").length === 1, "s2 waits");
+  clock = 2000;
+  fs.writeFileSync(path.join(gate, "go1"), "");
+  await until(() => lines(log).includes("R wt"), "s1's rerun runs");
+  assert.deepEqual(s.db.prepare("SELECT name, holder, taken_at FROM locks").all().map((r) => ({ ...r })), [{ name: "suite", holder: "s1", taken_at: 2000 }]);
+  fs.writeFileSync(path.join(gate, "go2"), "");
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.outcome, "kept feat-a");
+  assert.equal(r2.outcome, "kept feat-b");
+  assert.deepEqual(lines(log), ["S wt", "R wt", "S wt2"]);
+});
+
+// The rerun rests on all.zsh's own output and flags, so this one runs the real script, on a scratch project in the
+// spec's worktree: one green job, one that fails the first time only, and later one that always fails.
+test("with the real all.zsh and the default test_rerun: a failed job is rerun alone with --job", async () => {
+  const s = setup({ integration: "keep", test: "zsh tools/tests/all.zsh" });
+  const mark = path.join(s.e.root, "ran");
+  const dir = path.join(s.wt, "tools/tests");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.copyFileSync(path.resolve(__dirname, "../../tools/tests/all.zsh"), path.join(dir, "all.zsh"));
+  fs.writeFileSync(path.join(dir, "test_flaky.zsh"), `echo run >> "${mark}"; [ "$(grep -c run "${mark}")" -gt 1 ]\n`);
+  fs.writeFileSync(path.join(dir, "test_green.zsh"), "echo ok\n");
+  // its root, else an outer run's from the environment; its TMPDIR, because a red run keeps its run dir there
+  Object.assign(s.ctx.env, { TC_TEST_ROOT: s.wt, TMPDIR: s.e.root });
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "kept feat-a");
+  const [f] = flakes(s.db);
+  assert.deepEqual(f.jobs, ["zsh/test_flaky.zsh"]);
+  assert.match(read(f.logs[0]), /^FAIL 1\/2: zsh\/test_flaky\.zsh$/m);
+  assert.match(read(f.logs[1]), /^ALL PASS 1 jobs in /m);
+
+  fs.writeFileSync(path.join(dir, "test_red.zsh"), "exit 1\n");
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.equal(r.outcome, "tests_red_before");
+  assert.deepEqual(r.failed, { jobs: ["zsh/test_red.zsh"] });
+  assert.equal(r.rerun.state, "still_red");
+  assert.match(read(r.rerun.log), /^FAIL 1\/1: zsh\/test_red\.zsh$/m);
+});
+
+test("test_rerun: used as given, null disables it, and the all.zsh default applies only when the key is absent", () => {
+  const s = setup();
+  const file = path.join(s.g.dir, "docs/superpowers/engine.json");
+  const rerun = (cfg) => { fs.writeFileSync(file, JSON.stringify(cfg)); return policy.loadConfig(s.g.dir).test_rerun; };
+  const dflt = "zsh tools/tests/all.zsh {jobs}";
+  assert.equal(rerun({ test: "make t", test_rerun: "make one {jobs}" }), "make one {jobs}");
+  assert.equal(rerun({ test: "zsh tools/tests/all.zsh", test_rerun: null }), null);
+  for (const cmd of ["zsh tools/tests/all.zsh", "tools/tests/all.zsh", "zsh /repo/tools/tests/all.zsh --serial"]) assert.equal(rerun({ test: cmd }), dflt, cmd);
+  for (const cmd of ["make t", "zsh tools/tests/all.zsh.bak", "zsh mytools/tests/all.zsh"]) assert.equal(rerun({ test: cmd }), null, cmd);
+  assert.equal(rerun({}), null);
+  const raw = JSON.stringify({ test: "zsh tools/tests/all.zsh" });
+  fs.writeFileSync(file, raw);
+  assert.equal(policy.loadConfig(s.g.dir).raw, raw, "raw is the file's text, so the default does not change the policy hash");
+  fs.unlinkSync(file);
+  assert.equal(policy.loadConfig(s.g.dir).test_rerun, null);
 });
