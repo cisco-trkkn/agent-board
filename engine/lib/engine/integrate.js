@@ -284,21 +284,20 @@ function refusal(r) {
   return reason && reason !== last ? `${last} (${reason})` : last;
 }
 
-// One look at the PR's checks: "merge" | "wait" | {red: [check names]}. gh exits 8 while checks are pending and still
-// prints them, so its JSON is read first; no answer at all is a wait. A PR with no check merges (the pre-merge suite was
-// green), but only when `noneCounts`: right after `pr create`, CI may not have reported its checks yet.
-function checksOf(ctx, url, noneCounts) {
+// One look at the PR's checks: "merge" | "wait" | {red: [check names]} | {noAnswer: why}. gh exits 8 while checks are
+// pending and still prints them, so its JSON is read first. All green, or no check at all (the pre-merge suite was
+// green), merges only once the watch is `settled`: right after `pr create`, CI may not have registered every check yet.
+function checksOf(ctx, url, settled) {
   const r = spawn(ctx, "gh", ["pr", "checks", url, "--json", "name,state,bucket"], { cwd: ctx.repo });
   let list = null;
   try { list = JSON.parse(r.stdout); } catch (_) { /* no JSON: stderr says why */ }
   if (!Array.isArray(list)) {
-    if (!/no checks reported/.test(r.stderr || "")) return "wait";
+    if (!/no checks reported/.test(r.stderr || "")) return { noAnswer: steps.ghWhy(r) };
     list = [];
   }
-  if (!list.length) return noneCounts ? "merge" : "wait";
   const red = list.filter((c) => c.bucket === "fail" || c.bucket === "cancel").map((c) => c.name);
   if (red.length) return { red };
-  return list.every((c) => c.bucket === "pass" || c.bucket === "skipping") ? "merge" : "wait";
+  return settled && list.every((c) => c.bucket === "pass" || c.bucket === "skipping") ? "merge" : "wait";
 }
 
 // Watches the checks until they decide: null to merge, else the park. The `pr_watch` row is at intent while it watches
@@ -322,8 +321,11 @@ async function prWatch(ctx, spec, url) {
     if (seen === "merge") return decided("merge");
     if (seen.red) return decided("red", prParked(`checks red on ${url}: ${seen.red.join(", ")}`, SITE_RECS.pr_red));
     if (at - since >= minutes * 60) {
+      const what = `checks still pending after ${minutes} min on ${url}`;
+      // gh was silent on this look: the ask carries why, as waiting longer will not help (D13)
+      if (seen.noAnswer) return decided("pending", prParked(`${what} (gh gave no answer: ${seen.noAnswer})`, SITE_RECS.pr_noanswer));
       const rec = { ...SITE_RECS.pr_pending, why: SITE_RECS.pr_pending.why.replace("<n>", minutes) };
-      return decided("pending", prParked(`checks still pending after ${minutes} min on ${url}`, rec));
+      return decided("pending", prParked(what, rec));
     }
     while (nowOf(ctx) - at < PR_POLL_S) {
       await pause(ctx);
@@ -333,23 +335,39 @@ async function prWatch(ctx, spec, url) {
 }
 
 // `gh pr merge <url> --merge`, once: a PR that already reads MERGED (an engine killed after the merge, or a merge by
-// hand) completes the step. -> {sha, number}, or the park.
+// hand) completes the step, and a PR that cannot be read is not merged, as it may be merged already.
+// -> {sha, number}, or the park.
 function prMerge(ctx, spec, url) {
   try {
     return run(ctx, spec, "pr_merge", `pr_merge:${spec.id}`, { url }, () => {
-      let pr = steps.prView(ctx, url);
-      if (!pr || pr.state !== "MERGED") {
+      let { pr, why } = steps.askPr(ctx, url);
+      if (!pr) throw Object.assign(new Error(why), { unread: true });
+      if (pr.state !== "MERGED") {
         const m = spawn(ctx, "gh", ["pr", "merge", url, "--merge"], { cwd: ctx.repo });
         if (m.error || m.status !== 0) throw new Error(refusal(m));
-        pr = steps.prView(ctx, url);
+        ({ pr } = steps.askPr(ctx, url));
         // exit 0 is not a merge: with a merge queue gh only queues the PR
         if (!pr || pr.state !== "MERGED") throw new Error(`it exited 0 but the PR reads ${pr ? pr.state : "nothing (gh pr view failed)"}`);
       }
       return { url, sha: pr.sha, number: pr.number };
     }).result;
   } catch (e) {
+    if (e.unread) return prParked(`cannot tell whether ${url} is merged: ${e.message}`, SITE_RECS.pr_noanswer);
     return prParked(`gh pr merge refused on ${url}: ${e.message}`, SITE_RECS.pr_refused);
   }
+}
+
+// Why a `git pull` failed: git puts the fetch progress on stderr and CONFLICT on stdout, so both are read for its last
+// fatal, error or CONFLICT line, with the file names indented under it; else the last line of the two.
+function pullReason(r) {
+  if (r.error) return r.error.message;
+  const lines = `${r.stdout}\n${r.stderr}`.split("\n");
+  let at = -1;
+  lines.forEach((l, i) => { if (/^(fatal|error|CONFLICT)/.test(l)) at = i; });
+  if (at < 0) return lines.map((l) => l.trim()).filter(Boolean).pop() || `exit ${r.status}`;
+  const files = [];
+  for (let i = at + 1; /^\s+\S/.test(lines[i] || ""); i += 1) files.push(lines[i].trim());
+  return files.length ? `${lines[at].trim()} ${files.join(", ")}` : lines[at].trim();
 }
 
 // Brings the target in the main checkout up to the merge on the remote, when it is clean and on the target. The caller
@@ -364,7 +382,7 @@ function pullTarget(ctx) {
   const r = git(ctx, ctx.repo, ["pull", "--no-rebase", "origin", target(ctx)]);
   if (!r.error && r.status === 0) return null;
   git(ctx, ctx.repo, ["merge", "--abort"]);
-  return `pull failed: ${lastLine(r)}`;
+  return `pull failed: ${pullReason(r)}`;
 }
 
 // GitHub: watch the checks, merge, pull. The PR's checks were the post-merge run. -> {outcome} (a park's is "parked").

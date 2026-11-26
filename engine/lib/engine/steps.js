@@ -87,13 +87,21 @@ function metricsHas(which) {
   };
 }
 
-// A PR as `gh pr view` reports it: {state, sha (the merge commit, or null), number}, or null when gh cannot say.
-function prView(ctx, url) {
-  const r = spawn("gh", ["pr", "view", url, "--json", "state,number,mergeCommit"], { cwd: mainRepo(ctx), env: { ...process.env, ...(ctx.env || {}) } });
-  if (r.error || r.status !== 0) return null;
-  const v = parse(r.stdout);
-  return v && typeof v.state === "string" ? { state: v.state, sha: (v.mergeCommit && v.mergeCommit.oid) || null, number: v.number } : null;
+// What a gh call that gave no answer says: its last line, or `spawn gh <code>` when it did not run to its end.
+function ghWhy(r) {
+  if (r.error) return `spawn gh ${r.error.code || r.error.message}`;
+  const lines = String(r.stderr || r.stdout || "").split("\n").map((l) => l.trim()).filter(Boolean);
+  return lines.pop() || `exit ${r.status}`;
 }
+
+// A PR as `gh pr view` reports it: {pr: {state, sha (the merge commit, or null), number}}, or {why} when gh cannot say.
+function askPr(ctx, url) {
+  const r = spawn("gh", ["pr", "view", url, "--json", "state,number,mergeCommit"], { cwd: mainRepo(ctx), env: { ...process.env, ...(ctx.env || {}) } });
+  const v = r.error || r.status !== 0 ? null : parse(r.stdout);
+  if (!v || typeof v.state !== "string") return { why: ghWhy(r) };
+  return { pr: { state: v.state, sha: (v.mergeCommit && v.mergeCommit.oid) || null, number: v.number } };
+}
+const prView = (ctx, url) => askPr(ctx, url).pr || null;
 
 const norm = (p) => {
   try { return fs.realpathSync(p); } catch (_) {
@@ -214,4 +222,4 @@ function reconcile(db, ctx, { now, only } = {}) {
 
 const listWindows = (ctx, session) => tmuxList(ctx, ["list-windows", "-t", `=${session}:`, "-F", "#{window_name}"]);
 
-module.exports = { listWindows, run, begin, finish, fail, reconcile, CHECKS, getRow, prView };
+module.exports = { listWindows, run, begin, finish, fail, reconcile, CHECKS, getRow, askPr, ghWhy };

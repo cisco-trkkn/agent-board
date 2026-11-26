@@ -131,7 +131,7 @@ test("all checks pass or skipping: gh pr merge once, the outcome names the merge
   const s = setup();
   s.checks(check("ci/test", "pass"), check("ci/docs", "skipping"));
   assert.deepEqual(await s.run(), { outcome: `merged ${SHA} (PR #7)` });
-  assert.deepEqual(s.calls("gh pr checks"), [`gh pr checks ${GH_URL} --json name,state,bucket`]);
+  assert.deepEqual(s.calls("gh pr checks"), Array(2).fill(`gh pr checks ${GH_URL} --json name,state,bucket`), "a first look never merges");
   assert.deepEqual(s.calls("gh pr merge"), [`gh pr merge ${GH_URL} --merge`]);
   assert.deepEqual(s.calls("gh pr view"), Array(2).fill(`gh pr view ${GH_URL} --json state,number,mergeCommit`), "before and after the merge");
   assert.equal(s.row("pr_watch:s1").state, "done");
@@ -151,6 +151,19 @@ test("no checks reported (rc 1): merges, but not on the first look after the PR 
   s.clock.onSleep = () => mergesWhileWaiting.push(s.calls("gh pr merge").length);
   assert.deepEqual(await s.run(), { outcome: `merged ${SHA} (PR #7)` });
   assert.deepEqual(s.checkedAt(), [1000, 1063], "the first look waits, the later one merges");
+  assert.deepEqual(mergesWhileWaiting, Array(9).fill(0), "nothing merged between the two looks");
+  assert.equal(s.calls("gh pr merge").length, 1);
+});
+
+// A slower CI job may not be registered yet right after `pr create`. Mutation: green counted on the watch's first look →
+// merged at t=1000 after one look.
+test("green on the first look waits; green on a look 60 s later merges", async () => {
+  const s = setup();
+  s.checks(check("lint", "pass"));
+  const mergesWhileWaiting = [];
+  s.clock.onSleep = () => mergesWhileWaiting.push(s.calls("gh pr merge").length);
+  assert.deepEqual(await s.run(), { outcome: `merged ${SHA} (PR #7)` });
+  assert.deepEqual(s.checkedAt(), [1000, 1063]);
   assert.deepEqual(mergesWhileWaiting, Array(9).fill(0), "nothing merged between the two looks");
   assert.equal(s.calls("gh pr merge").length, 1);
 });
@@ -223,14 +236,41 @@ test("a longer watch looks once a minute until the checks are green", async () =
   assert.ok(gaps(s.checkedAt()).every((g) => g >= 60 && g < 70), String(s.checkedAt()));
 });
 
-// Mutation: a gh error (no JSON) read as green → merged although gh answered nothing.
-test("a gh that cannot answer is not green: the watch waits, then parks as pending", async () => {
+const NOANSWER = { option: "approve", why: "fix gh (auth, network, PATH) first; approve watches again", confidence: "medium" };
+const NOANSWER_TAIL = `I recommend approve (medium): ${NOANSWER.why}`;
+// `gh pr checks` failing without an answer
+const silent = (s, err) => { s.drop("checks.json"); s.put("checks_err", `${err}\n`); s.put("checks_rc", "1"); };
+
+// Mutations: a gh error (no JSON) read as green → merged although gh answered nothing; its last line dropped → the plain
+// "still pending" question with the pr_pending recommendation.
+test("a gh that gives no answer is not green: the park quotes its last line and says to fix gh first", async () => {
   const s = setup({ config: { pr_watch_timeout_min: 1 } });
-  s.drop("checks.json");
-  s.put("checks_err", "HTTP 401: Bad credentials\n");
-  s.put("checks_rc", "1");
-  assert.match((await s.run()).question, /^checks still pending after 1 min on /);
+  silent(s, "error connecting to api.github.com\nHTTP 401: Bad credentials");
+  assert.deepEqual(await s.run(), { outcome: "parked", options: "approve|fail", recommendation: NOANSWER,
+    question: `checks still pending after 1 min on ${GH_URL} (gh gave no answer: HTTP 401: Bad credentials) — ${NOANSWER_TAIL}` });
+  assert.deepEqual(policy.SITE_RECS.pr_noanswer, NOANSWER);
   assert.deepEqual(s.calls("gh pr merge"), []);
+});
+
+// Mutation: spawnSync's own message quoted → `spawnSync gh ENOENT`.
+test("a gh that is not on the engine's PATH parks with `spawn gh ENOENT`", async () => {
+  const s = setup({ config: { pr_watch_timeout_min: 1 } });
+  s.checks(check("ci/test", "fail"));
+  await s.run(); // the PR is opened while gh is there
+  assert.deepEqual(["/usr/bin/gh", "/bin/gh"].filter((f) => fs.existsSync(f)), [], "no real gh on the PATH below");
+  fs.rmSync(path.join(s.e.root, "bin/gh"));
+  s.ctx.env.PATH = `${path.join(s.e.root, "bin")}:/usr/bin:/bin`;
+  assert.equal((await s.run()).question, `checks still pending after 1 min on ${GH_URL} (gh gave no answer: spawn gh ENOENT) — ${NOANSWER_TAIL}`);
+});
+
+// Mutation: an earlier look's error kept after gh answers again → "gh gave no answer" about checks that are pending.
+test("only the timeout look's silence is quoted: a gh that answers again parks as plain pending", async () => {
+  const s = setup({ config: { pr_watch_timeout_min: 1 } });
+  silent(s, "HTTP 502");
+  s.clock.onSleep = () => { s.drop("checks_err"); s.pending(); };
+  const r = await s.run();
+  assert.ok(r.question.startsWith(`checks still pending after 1 min on ${GH_URL} — `), r.question);
+  assert.equal(r.recommendation.why, "approve watches the checks for another 1 minutes");
 });
 
 test("the default pr_watch_timeout_min is 60, with or without an engine.json", () => {
@@ -324,6 +364,20 @@ test("killed after gh pr merge: reconcile finishes the step from the PR's view",
   assert.equal(s.calls("gh pr merge").length, 1);
 });
 
+// The engine was killed after `gh pr merge` and GitHub cannot be read on the restart. Mutation: a failed first view
+// counted as not merged → `gh pr merge` is logged twice.
+test("killed after gh pr merge and the view fails once: parks without merging; an approve views again", async () => {
+  const s = await killedAfterMerge();
+  s.drop("view.json");
+  assert.deepEqual(await s.run(), { outcome: "parked", options: "approve|fail", recommendation: NOANSWER,
+    question: `cannot tell whether ${GH_URL} is merged: HTTP 502 — ${NOANSWER_TAIL}` });
+  assert.equal(s.calls("gh pr merge").length, 1);
+  assert.equal(s.row("pr_merge:s1").state, "failed");
+  s.put("view.json", MERGED);
+  assert.deepEqual(await s.run(), { outcome: `merged ${SHA} (PR #7)` });
+  assert.equal(s.calls("gh pr merge").length, 1);
+});
+
 // Mutation: any state but MERGED answered not_done → the unreadable and the CLOSED views are rerun.
 test("reconcile of pr_merge: OPEN is not done, any other answer or none is unknown", async () => {
   const s = await killedAfterMerge();
@@ -403,16 +457,50 @@ test("a main checkout on another branch is not pulled", async () => {
   assert.equal(s.head(), before);
 });
 
-// Mutation: drop the `merge --abort` after a failed pull → the checkout is left mid-merge.
+// Mutations: drop the `merge --abort` after a failed pull → the checkout is left mid-merge; the reason taken from
+// stderr's last line → a fetch progress line instead of git's CONFLICT (which is on stdout).
 test("a pull that conflicts is aborted: the checkout is left as it was", async () => {
   const s = setup();
   const origin = realOrigin(s);
   const mine = localCommit(s, "feature.txt", "mine\n");
   const r = await s.run();
-  assert.ok(r.outcome.startsWith(`merged ${origin()} (PR #7); local main not pulled: pull failed: `), r.outcome);
+  assert.equal(r.outcome, `merged ${origin()} (PR #7); local main not pulled: pull failed: CONFLICT (add/add): Merge conflict in feature.txt`);
   assert.equal(s.head(), mine);
   assert.ok(!mergeHead(s));
   assert.equal(s.g.git("status", "--porcelain").trim(), "");
+});
+
+// docs/superpowers/metrics/ does not count as dirty, so the pull is tried and git refuses to overwrite the file.
+// Mutations: the reason taken from stderr's last line → `Aborting`; the file lines under git's error line dropped.
+test("a pull that would overwrite a dirty file names git's error line and the file", async () => {
+  const s = setup();
+  const origin = realOrigin(s);
+  const file = "docs/superpowers/metrics/runs.jsonl";
+  fs.mkdirSync(path.join(s.g.dir, path.dirname(file)), { recursive: true });
+  localCommit(s, file, "1\n");
+  s.g.git("push", "-q", "origin", "main");
+  s.g.git("-C", s.wt, "merge", "-q", "--no-edit", "main");
+  fs.writeFileSync(path.join(s.wt, file), "1\n2\n");
+  s.g.git("-C", s.wt, "commit", "-q", "-m", "runs", "--", file);
+  fs.writeFileSync(path.join(s.g.dir, file), "mine\n");
+  const before = s.head();
+  assert.deepEqual(await s.run(), { outcome: `merged ${origin()} (PR #7); local main not pulled: pull failed: `
+    + `error: Your local changes to the following files would be overwritten by merge: ${file}` });
+  assert.equal(s.head(), before);
+  assert.equal(fs.readFileSync(path.join(s.g.dir, file), "utf8"), "mine\n");
+});
+
+// A hook's refusal has no fatal, error or CONFLICT line. Mutation: no fallback to the last line → `exit 1`.
+test("a failed pull with no error line is named by its last line", async () => {
+  const s = setup();
+  const origin = realOrigin(s);
+  const mine = localCommit(s, "local.txt", "l\n");
+  s.g.git("config", "core.hooksPath", ".git/hooks");
+  fs.writeFileSync(path.join(s.g.dir, ".git/hooks/pre-merge-commit"), "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n", { mode: 0o755 });
+  assert.deepEqual(await s.run(), { outcome: `merged ${origin()} (PR #7); local main not pulled: pull failed: `
+    + "Not committing merge; use 'git commit' to complete the merge." });
+  assert.equal(s.head(), mine);
+  assert.ok(!mergeHead(s));
 });
 
 // A merge the user left uncommitted with a clean status. Mutation: drop the MERGE_HEAD check → the failed pull's
@@ -437,7 +525,11 @@ test("the pull waits for the main lock", async () => {
   const before = s.head();
   locks.take(s.db, locks.MAIN, "other", s.clock.t);
   const seen = [];
-  s.clock.onSleep = () => { seen.push(s.head()); if (seen.length === 3) locks.release(s.db, locks.MAIN, "other"); };
+  s.clock.onSleep = () => {
+    if (!s.calls("gh pr merge").length) return; // the watch's own sleeps
+    seen.push(s.head());
+    if (seen.length === 3) locks.release(s.db, locks.MAIN, "other");
+  };
   assert.deepEqual(await s.run(), { outcome: `merged ${origin()} (PR #7)` });
   assert.deepEqual(seen.slice(0, 3), [before, before, before]);
   assert.equal(s.head(), origin());

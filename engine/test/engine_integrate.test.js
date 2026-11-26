@@ -155,7 +155,10 @@ esac
   s.g.git("remote", "set-url", "--push", "origin", s.bare);
   s.g.git("config", "url." + s.bare + ".insteadOf", "https://github.com/o/r.git");
   s.g.git("remote", "set-url", "origin", "https://github.com/o/r.git");
-  s.ctx.sleep = async () => { throw new Error("the watch never ended"); }; // green on the first look
+  let at = 1000; // the watch merges on a look 60 s after its first one
+  let sleeps = 0;
+  s.ctx.now = () => at;
+  s.ctx.sleep = async () => { at += 61; if ((sleeps += 1) > 5) throw new Error("the watch never ended"); };
   const r = await integrate.run(s.ctx, s.spec);
   assert.equal(r.outcome, "merged abc1234 (PR #1)");
   assert.ok(s.g.git("--git-dir", s.bare, "branch", "--list", "feat-a").includes("feat-a"));
