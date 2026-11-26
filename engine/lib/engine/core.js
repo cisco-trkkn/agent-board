@@ -270,6 +270,14 @@ function start(opts) {
 
   // ---- parking (spec 10.3) ----
 
+  // What a core park of an architect case asks. After a red post-merge run it carries that run's evidence (queue-fixes
+  // D13), and `short_question` keeps the reason alone: what a denied answer names.
+  function caseAsk(specId, kase, reason, rec) {
+    if (kase !== "tests_red_after_merge") return { question: reason };
+    const run = (lastEvent(specId, "integrated") || { detail: {} }).detail;
+    return { question: evidence.question(reason, run, rec), short_question: reason };
+  }
+
   // extra: {kind (required), recommendation?, options?, stored?, ...tag}. The recommendation is the site's, else the kind's default.
   function park(spec, question, step, extra = {}) {
     const { kind, recommendation, options: opts, ...rest } = extra;
@@ -663,7 +671,8 @@ function start(opts) {
     const goesOn = wait.answer === "approve" || (wait.answer === "deny" && String(wait.step).startsWith("core:hold:"));
     if (goesOn) rows.push(["specs", { ...spec, state: asked.prev_state || "running", outcome: null, updated_at: now() }]);
     emit("signal", { spec: spec.id, rows, answer: wait.answer, note: wait.note, step: wait.step, question: wait.question, wait: wait.id, kind: wait.kind,
-      recommendation: parse(wait.recommendation), stored: asked.stored, answered_at: wait.answered_at, text: `${wait.answer}: ${wait.question}` });
+      recommendation: parse(wait.recommendation), stored: asked.stored, short_question: asked.short_question, answered_at: wait.answered_at,
+      text: `${wait.answer}: ${wait.question}` });
   }
 
   function onSignal(row) {
@@ -795,7 +804,7 @@ function start(opts) {
     }
     if (d.answer !== "approve") {
       if (what === "policy") return [done("failed — policy changed")];
-      return [done(d.answer === "deny" ? `denied: ${d.question}` : `failed — ${d.note === null || d.note === undefined ? "" : d.note}`)];
+      return [done(d.answer === "deny" ? `denied: ${d.short_question || d.question}` : `failed — ${d.note === null || d.note === undefined ? "" : d.note}`)];
     }
     if (what === "gate" && d.stored) return [{ ...d.stored, gate_ok: true }];
     if (what === "refused" && d.stored) return [{ ...d.stored, refusal: undefined }];
@@ -852,7 +861,8 @@ function start(opts) {
     });
     if (ev.kind === "job_failed" && d.exhausted && job) {
       const what = `${label(job)} failed: ${d.reason}`;
-      if (d.on_exhausted === "park") out.push({ type: "park", question: what, step: `core:exhausted:${job.id}`, kind: "architect_park", recommendation: policy.SITE_RECS.exhausted });
+      const rec = policy.SITE_RECS.exhausted;
+      if (d.on_exhausted === "park") out.push({ type: "park", ...caseAsk(spec.id, detailOf(job).case, what, rec), step: `core:exhausted:${job.id}`, kind: "architect_park", recommendation: rec });
       if (d.on_exhausted === "fail_spec") out.push(done(`failed — ${label(job)}: ${d.reason}`));
     }
     // 8b: a finished job whose cost cannot be measured parks the spec (only a finished job; a failed attempt is a lower bound)
@@ -878,7 +888,8 @@ function start(opts) {
       const row = { key: `integrate:${spec.id}:${tag.cause}`, spec: spec.id, kind: "integrate", state: "intent", result: "{}", created_at: t, updated_at: t };
       emit("integrate_requested", { ...base, rows: [["steps", row]] });
     } else if (c.type === "park") {
-      if (!park(spec, c.question, c.step, { options: c.options, stored: c.stored, kind: c.kind, recommendation: c.recommendation || policy.SITE_RECS[c.site], ...tag })) emit("park_skipped", { ...base, question: c.question, step: c.step });
+      const extra = { options: c.options, stored: c.stored, short_question: c.short_question, kind: c.kind, recommendation: c.recommendation || policy.SITE_RECS[c.site], ...tag };
+      if (!park(spec, c.question, c.step, extra)) emit("park_skipped", { ...base, question: c.question, step: c.step });
     } else if (c.type === "escalate") {
       applyEscalate(spec, c, base);
     } else if (c.type === "record_ruling") {
@@ -968,8 +979,9 @@ function start(opts) {
       const n = all("SELECT * FROM events WHERE spec=? AND kind='refused' AND seq>?", spec.id, since)
         .map((e) => parse(e.detail) || {}).filter((d) => d.case === c.case && d.target === c.job).length;
       if (n >= 2) {
-        const question = `retry_higher_tier refused twice for ${c.job === undefined ? c.case : c.job}`;
-        if (!park(spec, question, `core:refused:${c.case}`, { stored: c, kind: "architect_park", recommendation: policy.SITE_RECS.refused, ...base })) emit("park_skipped", { ...base, question });
+        const rec = policy.SITE_RECS.refused;
+        const { question, short_question } = caseAsk(spec.id, c.case, `retry_higher_tier refused twice for ${c.job === undefined ? c.case : c.job}`, rec);
+        if (!park(spec, question, `core:refused:${c.case}`, { stored: c, short_question, kind: "architect_park", recommendation: rec, ...base })) emit("park_skipped", { ...base, question });
         return;
       }
     }

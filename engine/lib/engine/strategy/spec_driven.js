@@ -69,6 +69,7 @@ function newModel(state) {
     failures: {}, failReason: {}, tierUsed: new Set(),
     wave: [], residual: [], waveJob: undefined,
     ruling: "", blocked: "",
+    integrated: {}, // the last integrate's result: a red post-merge run's evidence
   };
 }
 
@@ -241,6 +242,7 @@ function onCheck(ctx, d) {
 }
 
 function onIntegrated(ctx, d) {
+  ctx.integrated = d;
   if (d.outcome === "tests_red") return [escalate("tests_red_after_merge")];
   if (d.outcome === "tests_red_before") {
     return [{ type: "park", question: evidence.question(TESTS_RED_BEFORE, d, SITE_RECS.tests_red), step: "integrate", kind: "stop_class", site: "tests_red" }];
@@ -320,7 +322,9 @@ function onArchitect(ctx, d, job) {
   if (d.decision === "retry_higher_tier") return out.concat(retryHigher(ctx, d.case, row, job, task));
   if (d.decision === "park") {
     const step = `architect:${d.case}:${task === undefined ? "" : task}:${job === undefined ? "" : job}`;
-    return out.concat([{ type: "park", question: d.ruling, step, kind: "architect_park", ...(d.recommend ? { recommendation: d.recommend } : {}) }]);
+    // a park after a red post-merge run carries that run's evidence (D13); a denied answer names the ruling (onSignal)
+    const question = d.case === "tests_red_after_merge" ? evidence.question(d.ruling, ctx.integrated, d.recommend) : d.ruling;
+    return out.concat([{ type: "park", question, step, kind: "architect_park", ...(d.recommend ? { recommendation: d.recommend } : {}) }]);
   }
   if (d.decision === "fail_spec") return out.concat([done(`failed — ${d.ruling}`)]);
   return [];

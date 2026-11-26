@@ -496,6 +496,10 @@ test("architect: proceed after tests red after the merge finalizes, then ends th
 //   the integrated event drops the evidence        fails "the integrated event carries the evidence"
 //   the architect's case file has no evidence      fails "the integrated event carries the evidence"
 //   no log pruning at start                       fails "an engine's start deletes test logs older than 14 days"
+//   the architect's park is the bare ruling      fails "a tests_red park by the architect"
+//   the exhausted park is the bare failure        fails "a tests_red park by an exhausted architect job"
+//   the refused-twice park is the bare refusal    fails "a tests_red park by a second refusal"
+//   a denied core park names the whole question   fails both of the last two
 const EVIDENCE = { command: "zsh tools/tests/all.zsh", rc: 1, log: "/e/logs/demo-tests-after-1.log", failed: { jobs: ["zsh/test_x.zsh"] },
   rerun: { state: "still_red", log: "/e/logs/demo-tests-rerun-2.log", rc: 1 } };
 const GREEN_RUN = { implement1: worker(DONE), review1: worker(PASS), final_review: worker(PASS) };
@@ -511,6 +515,51 @@ test("tests red after the merge: the integrated event carries the evidence and t
   assert.ok(file.includes("failing: zsh/test_x.zsh"), file);
   assert.ok(file.includes("/e/logs/demo-tests-after-1.log"), file);
   assert.ok(file.includes("rerun: still red alone (/e/logs/demo-tests-rerun-2.log)"), file);
+});
+
+// the three parks of a red post-merge run (the merge is in main): each names the failing job, the rerun and the logs
+async function redPark(t, architect) {
+  const calls = [];
+  const h = mk(t, { script: { ...GREEN_RUN, architect }, integrate: async () => ({ outcome: "tests_red", merge: "abc", ...EVIDENCE }),
+    revert: async () => { calls.push("revert"); }, finalize: async (spec, outcome) => { calls.push(`finalize ${outcome}`); } });
+  h.add();
+  await h.until(() => h.spec().state === "awaiting_you");
+  const q = h.wait().question;
+  assert.ok(q.length <= 1500, String(q.length));
+  for (const part of ["command: zsh tools/tests/all.zsh (rc 1)", "failing: zsh/test_x.zsh", "rerun: still red alone (/e/logs/demo-tests-rerun-2.log)",
+    "logs: /e/logs/demo-tests-after-1.log, /e/logs/demo-tests-rerun-2.log"]) assert.ok(q.includes(part), `${part} in ${q}`);
+  const deny = async () => {
+    h.signal("deny");
+    await h.until(h.done);
+    assert.deepEqual(calls, ["revert", `finalize ${h.spec().outcome}`]);
+    return h.spec().outcome;
+  };
+  return { h, q, deny };
+}
+
+test("a tests_red park by the architect carries the evidence, within 1500 characters of a long ruling", async (t) => {
+  const ruling = `revert the merge? ${"r".repeat(2000)}`;
+  const answer = report({ decision: "park", ruling, cost_if_wrong: "a day", recommend: { option: "fail", why: `broken ${"w".repeat(2000)}`, confidence: "high" } });
+  const { h, q, deny } = await redPark(t, worker(answer));
+  assert.match(h.wait().step, /^architect:tests_red_after_merge:/);
+  assert.ok(q.startsWith("revert the merge? rrr") && q.includes("I recommend fail (high): broken www"), q);
+  assert.equal(await deny(), `denied: ${ruling}`);
+});
+
+test("a tests_red park by an exhausted architect job carries the evidence; deny names the failure alone", async (t) => {
+  const { h, q, deny } = await redPark(t, [{ gone: true, at: 1 }]);
+  assert.match(h.wait().step, /^core:exhausted:/);
+  assert.match(q, /^architect failed: gone — /);
+  assert.ok(q.endsWith("I recommend approve (low): approve runs the job once more"), q);
+  assert.equal(await deny(), "denied: architect failed: gone");
+});
+
+test("a tests_red park by a second refusal carries the evidence; deny names the refusal alone", async (t) => {
+  const { h, q, deny } = await redPark(t, worker(DECIDE("retry_higher_tier")));
+  assert.equal(h.wait().step, "core:refused:tests_red_after_merge");
+  assert.match(q, /^retry_higher_tier refused twice for tests_red_after_merge — /);
+  assert.ok(q.endsWith("I recommend approve (low): approve sends the case to the architect once more"), q);
+  assert.equal(await deny(), "denied: retry_higher_tier refused twice for tests_red_after_merge");
 });
 
 test("an integrated event without evidence has none of its fields", async (t) => {

@@ -657,11 +657,30 @@ test("architect park parks the spec with the ruling as the question", () => {
   for (const [name, mk] of Object.entries(CASES)) {
     const [h, esc] = mk();
     const recommend = { option: "fail", why: "the plan is wrong", confidence: "high" };
+    // the park on a red post-merge run carries that run's evidence (queue-fixes D13), here the recommendation alone
+    const question = name === "tests_red_after_merge" ? evidence.question("should we drop task 1?", {}, recommend) : "should we drop task 1?";
     assert.deepEqual(h.feed("architect_decision", { case: name, decision: "park", ruling: "should we drop task 1?", cost_if_wrong: "a day", recommend, ...at(esc) }), [
       ruling("should we drop task 1?", "a day"),
-      { type: "park", question: "should we drop task 1?", step: `architect:${name}:${esc.task || ""}:${esc.job || ""}`, kind: "architect_park", recommendation: recommend },
+      { type: "park", question, step: `architect:${name}:${esc.task || ""}:${esc.job || ""}`, kind: "architect_park", recommendation: recommend },
     ], name);
   }
+});
+
+// Mutation: the architect park's question stays the bare ruling → this test fails.
+test("architect park after a red post-merge run: the question carries the run's evidence; deny names the ruling alone (D13)", () => {
+  const run = { outcome: "tests_red", merge: "abc", command: "zsh tools/tests/all.zsh", rc: 1, log: "/e/logs/s-tests-after-1.log",
+    failed: { jobs: ["zsh/test_x.zsh"] }, rerun: { state: "still_red", log: "/e/logs/s-tests-rerun-2.log", rc: 1 } };
+  const h = harness(plan("standard"));
+  h.throughTasks();
+  h.done("final_review");
+  const [esc] = h.feed("integrated", run);
+  const recommend = { option: "deny", why: "the merge is broken", confidence: "high" };
+  const [, park] = h.feed("architect_decision", { case: esc.case, decision: "park", ruling: "revert the merge?", cost_if_wrong: "a day", recommend });
+  assert.equal(park.question, evidence.question("revert the merge?", run, recommend));
+  for (const part of ["failing: zsh/test_x.zsh", "rerun: still red alone (/e/logs/s-tests-rerun-2.log)", "/e/logs/s-tests-after-1.log", "I recommend deny (high): the merge is broken"]) {
+    assert.ok(park.question.includes(part), part);
+  }
+  assert.deepEqual(h.feed("signal", { answer: "deny", note: null, step: park.step }), [{ type: "set_state", state: "done", outcome: "denied: revert the merge?" }]);
 });
 
 test("architect fail_spec ends the spec as failed with the ruling", () => {

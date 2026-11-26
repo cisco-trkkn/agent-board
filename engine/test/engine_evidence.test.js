@@ -41,3 +41,32 @@ test("question: stays under 1500 characters with 300 failing jobs, and says how 
   assert.ok(q.length <= ev.QUESTION_MAX, String(q.length));
   assert.match(q, /… and \d+ more — rerun: still red alone \(\/l\/b\.log\) — logs: \/l\/a\.log, \/l\/b\.log — I recommend approve/);
 });
+
+// The end of the output is where the error is (D13). Mutation: cut the joined lines from the end → this test fails.
+test("question: long last lines lose their front, never the final line", () => {
+  const log = "/Users/someone/.local/state/agent-board/engine/logs/engine-queue-fixes-tests-before-1764100000000.log";
+  const tail = [...Array.from({ length: 9 }, (_, i) => `ctx${i} ${"x".repeat(175)}`), "FINAL: AssertionError boom in test_x"];
+  const d = { command: "make test", rc: 1, log, failed: { tail }, rerun: { state: "none", why: "no FAIL line in the output" } };
+  const rec = { option: "approve", why: "approve runs the project tests again", confidence: "low" };
+  const q = ev.question("project tests are red before the merge", d, rec);
+  assert.ok(q.length <= ev.QUESTION_MAX, String(q.length));
+  assert.ok(q.includes(" | FINAL: AssertionError boom in test_x — rerun: no rerun"), q);
+  assert.ok(q.includes(`last lines: ctx`) && q.includes("ctx8 ") && !q.includes("ctx0 "), "whole lines go from the front");
+  // one line longer than the room: `…` and the end of it
+  const one = ev.question("b", { ...d, failed: { tail: ["first", `${"y".repeat(3000)} END boom`] } }, rec);
+  assert.ok(one.length <= ev.QUESTION_MAX, String(one.length));
+  assert.match(one, / — last lines: …y+ END boom — rerun: no rerun/);
+  assert.ok(one.includes(`logs: ${log}`) && one.endsWith("I recommend approve (low): approve runs the project tests again"), one);
+});
+
+// Mutation: leave the reason, the command or the recommendation's why uncut → this test fails.
+test("question: a long reason, command and why are cut, so the failing jobs, the rerun and the logs stay", () => {
+  const log = "/Users/someone/.local/state/agent-board/engine/logs/engine-queue-fixes-tests-after-1764100000000.log";
+  const rerun = log.replace("-after-", "-rerun-");
+  const d = { command: `make ${"c".repeat(3000)}`, rc: 1, log, failed: { jobs: ["zsh/test_x.zsh"] }, rerun: { state: "still_red", log: rerun } };
+  const q = ev.question(`ruling ${"r".repeat(3000)}`, d, { option: "fail", why: `why ${"w".repeat(3000)}`, confidence: "high" });
+  assert.ok(q.length <= ev.QUESTION_MAX, String(q.length));
+  assert.match(q, /^ruling r+… — command: make c+… \(rc 1\) — /);
+  for (const part of ["failing: zsh/test_x.zsh", `rerun: still red alone (${rerun})`, `logs: ${log}, ${rerun}`, "I recommend fail (high): why www"]) assert.ok(q.includes(part), `${part} in ${q}`);
+  assert.ok(q.endsWith("w…"), q.slice(-40));
+});

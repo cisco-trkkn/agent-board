@@ -4,6 +4,11 @@
 // Pure: no I/O.
 
 const QUESTION_MAX = 1500;
+// The free text of a question (a ruling, a verify command, a recommendation's why) is cut, so the evidence has room.
+const BASE_MAX = 400;
+const COMMAND_MAX = 160;
+const WHY_MAX = 250;
+const clip = (s, max) => (String(s).length > max ? `${String(s).slice(0, max - 1)}…` : String(s));
 const SUMMARY = /^FAIL (\d+)\/(\d+): (.*)$/;
 const JOB_LINE = /^FAIL (\S+) \(\d+s\)/;
 
@@ -29,13 +34,13 @@ const rerunArgv = (template, jobs) => String(template).replace("{jobs}", jobs.ma
 // The park question: `base`, then what failed, the rerun, the logs and the recommendation. d = {command, rc, log,
 // failed: {jobs}|{tail}, rerun: {state: "still_red", log} | {state: "none", why}}; rec = {option, why, confidence}.
 function question(base, d, rec) {
-  const parts = [base];
-  if (d.command) parts.push(`command: ${d.command} (rc ${d.rc === undefined || d.rc === null ? "none" : d.rc})`);
+  const parts = [clip(base, BASE_MAX)];
+  if (d.command) parts.push(`command: ${clip(d.command, COMMAND_MAX)} (rc ${d.rc === undefined || d.rc === null ? "none" : d.rc})`);
   const f = d.failed || {};
   const logs = [d.log, d.rerun && d.rerun.log].filter(Boolean);
   const rerun = !d.rerun ? null : d.rerun.state === "still_red" ? `rerun: still red alone (${d.rerun.log})` : `rerun: no rerun: ${d.rerun.why}`;
   const tailParts = [rerun, logs.length ? `logs: ${logs.join(", ")}` : null,
-    rec ? `I recommend ${rec.option} (${rec.confidence}): ${rec.why}` : null].filter(Boolean);
+    rec ? `I recommend ${rec.option} (${rec.confidence}): ${clip(rec.why, WHY_MAX)}` : null].filter(Boolean);
   const room = QUESTION_MAX - [...parts, ...tailParts].join(" — ").length - 3 - "failing: ".length;
   let what = "";
   if (f.jobs) {
@@ -49,8 +54,13 @@ function question(base, d, rec) {
     const rest = f.jobs.length - kept.length;
     what = `failing: ${kept.join(", ")}${rest ? `${kept.length ? ", " : ""}… and ${rest} more` : ""}`;
   } else if (f.tail) {
-    what = `last lines: ${f.tail.join(" | ")}`;
-    if (what.length > room + "failing: ".length) what = `${what.slice(0, Math.max(0, room + "failing: ".length - 1))}…`;
+    // the end of the output is where the error is: whole lines go from the front, then the front of the last one
+    const head = "last lines: ";
+    const max = room + "failing: ".length - head.length;
+    let from = 0;
+    while (from < f.tail.length - 1 && f.tail.slice(from).join(" | ").length > max) from += 1;
+    const text = f.tail.slice(from).join(" | ");
+    what = head + (text.length > max ? `…${text.slice(-Math.max(1, max - 1))}` : text);
   }
   const out = [...parts, ...(what ? [what] : []), ...tailParts].join(" — ");
   return out.length > QUESTION_MAX ? `${out.slice(0, QUESTION_MAX - 1)}…` : out;
