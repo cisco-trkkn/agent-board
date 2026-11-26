@@ -1,6 +1,6 @@
 # Stall watch: catch an agent that looks busy but makes no progress
 
-Status: draft, for the user's approval (Discord, 2026-11-26)
+Status: approved by the user (Discord "1", 2026-11-26T18:48Z)
 Queue: after engine-queue-fixes, before engine-desk (user's choice "2", Discord 18:45Z)
 Extends: `docs/superpowers/specs/2026-11-23-night-watch-design.md`, `docs/superpowers/specs/2026-11-24-run-watch-design.md`
 
