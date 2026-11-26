@@ -1,6 +1,7 @@
 """Run watch fixes of the engine queue fixes spec (docs/superpowers/specs/2026-11-25-engine-queue-fixes-design.md D6, D7):
 a node-run claude, caps matched over the run's subtree, the kill notice to the run's own pane, redacted command lines,
 and `tmux-ctl run` commands in `<project>-bg` attributed to their agent through the open run record."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -17,7 +18,7 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "tests"))
 os.environ.setdefault("TMUX_DASH_TOKEN", "test-token")
-import discord_feed, overview, watch  # noqa: E402
+import discord_feed, discover_tests, overview, watch  # noqa: E402
 from test_watch_runs import BASH, CLAUDE, T0, Base, project, ps  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("tmux_dash_server_runs", HERE / "server.py")
@@ -443,6 +444,23 @@ class ShownRunCmdTest(unittest.TestCase):
         # mutation: truncate to 200 characters before redact() -> the @ is gone and zz66… is posted
         self.assertNotIn("zz66", got[0])
         self.assertIn("https://u:***@host/r", got[0])
+
+
+    def test_a_discover_finding_about_a_failing_run_is_redacted(self):
+        # the second command is cut (title 60, evidence 80 characters) before the @ that ends its password
+        for cmd, shown in ((self.CMD, "env GH_TOKEN=*** npm test"),
+                           ("x" * 40 + " https://u:zz66" + "q" * 60 + "@host/r", "x" * 40 + " https://u:***@host/r")):
+            self.record(cmd=cmd, cwd=str(self.dir), ts=int(T0) - 2 * 86400)
+            got = discover_tests.failed_runs(self.dir / "runs-p.jsonl", self.dir, T0)
+            self.assertEqual(len(got), 1)
+            text = json.dumps([got[0]["title"], got[0]["evidence"][0]["text"]])
+            # mutation: put the raw cmd in the title or the evidence, or cut it before redact() -> ghp_SECRET / zz66
+            self.assertNotIn("ghp_SECRET", json.dumps(got))
+            self.assertNotIn("zz66", json.dumps(got))
+            self.assertEqual(got[0]["title"], f"Failing run: {shown[:60]}", text)
+            self.assertTrue(got[0]["evidence"][0]["text"].endswith(f"rc=1 {shown[:80]}"), text)
+            # the finding's key stays the hash of the command as recorded, so known findings keep their identity
+            self.assertEqual(got[0]["key"], "failed_run:" + hashlib.sha1(cmd.encode()).hexdigest()[:10])
 
 
 if __name__ == "__main__":
