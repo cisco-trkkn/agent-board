@@ -1464,3 +1464,55 @@ test("kill mid-suite: the restarted engine runs the integrate again and the spec
   assert.equal(e2.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='integrated' AND spec=?").get(SPEC).n, 2, "tests_red_before, then merged: the killed run emitted nothing");
   assert.throws(() => process.kill(firstShell, 0), "the killed engine's suite shell is gone");
 });
+
+// A run in the engine that waits for a lock is woken by the tick: the real core and the real integrate.js, two specs
+// approved together. Mutation: no wakeWaiters() in the tick → this test fails (the second suite never starts).
+test("two integrate-only specs approved together: the second waits for the test lock, says so in engine status, and runs after the first", async (t) => {
+  const gate = fs.mkdtempSync(path.join(os.tmpdir(), "ecore-gate-"));
+  t.after(() => fs.rmSync(gate, { recursive: true, force: true })); // a failed assertion must not leave a stub suite waiting
+  const log = path.join(gate, "log");
+  const lines = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
+  // red until gate/pass exists; then each run logs its start, waits for gate/go-<worktree> and logs its end
+  const stub = `[ -f "${gate}/pass" ] || exit 1; d=$(basename "$PWD"); echo "S $d" >> "${log}"; ` +
+    `while [ -d "${gate}" ] && [ ! -f "${gate}/go-$d" ]; do sleep 0.05; done; echo "E $d" >> "${log}"`;
+  const r = realMerge(t, { tasks: [task("T1")], script: { implement1: worker(DONE), review1: worker(PASS), final_review: worker(PASS) }, test: stub });
+  const wt2 = path.join(path.dirname(r.wt), "wt2");
+  r.g.git("worktree", "add", "-q", "-b", "spec-other", wt2, "main");
+  fs.mkdirSync(path.join(wt2, "docs/superpowers/plans"), { recursive: true });
+  fs.mkdirSync(path.join(wt2, "docs/superpowers/specs"), { recursive: true });
+  fs.writeFileSync(path.join(wt2, `${PLAN_B}.tasks.json`), JSON.stringify({ tasks: [task("T1")] }));
+  fs.writeFileSync(path.join(wt2, SPEC_B), "# Other\n\n## Decisions\n\n- D1: keep it small.\n");
+  cp.execFileSync("git", ["-C", wt2, "add", "docs"]);
+  cp.execFileSync("git", ["-C", wt2, "commit", "-q", "-m", "feat other"]);
+  r.eng.addSpec({ id: SPEC, plan: PLAN, worktree: r.wt, branch: "spec-demo", integration: "keep", push: 0, batch: null });
+  r.eng.addSpec({ id: SPEC_B, plan: PLAN_B, worktree: wt2, branch: "spec-other", integration: "keep", push: 0, batch: null });
+  const specOf = (id) => r.eng.db.prepare("SELECT * FROM specs WHERE id=?").get(id);
+  await r.until(() => [SPEC, SPEC_B].every((id) => specOf(id).state === "awaiting_you"));
+  for (const id of [SPEC, SPEC_B]) assert.equal(inbox.openWaitFor(r.eng.db, id).step, "integrate");
+  fs.writeFileSync(path.join(gate, "pass"), "");
+  for (const id of [SPEC, SPEC_B]) assert.equal(inbox.signal(r.eng.db, id, "approve", undefined, r.clock.t).rc, 0);
+
+  const waits = () => r.eng.db.prepare("SELECT spec, detail FROM events WHERE kind='lock_wait' ORDER BY seq").all()
+    .map((e) => [e.spec, JSON.parse(e.detail).text]);
+  await r.until(() => lines().length === 1 && waits().length === 1);
+  assert.deepEqual(waits(), [[SPEC_B, `waiting for the test lock (${SPEC})`]]);
+  const status = () => {
+    const out = cp.spawnSync(process.execPath, [path.resolve(__dirname, "../bin/engine.js"), "status", "--project", "demo"], { encoding: "utf8" });
+    assert.equal(out.status, 0, out.stderr);
+    return out.stdout.trim().split("\n");
+  };
+  assert.deepEqual(status(), [`${SPEC}  integrating  -  keep`, `${SPEC_B}  integrating  -  keep  waiting for the test lock (${SPEC})`]);
+  assert.deepEqual(lines(), ["S wt"], "the second suite has not started while the first runs");
+
+  fs.writeFileSync(path.join(gate, "go-wt"), "");
+  await r.until(() => lines().length === 3);
+  assert.deepEqual(lines(), ["S wt", "E wt", "S wt2"]);
+  assert.equal(status().find((l) => l.startsWith(SPEC_B)), `${SPEC_B}  integrating  -  keep`, "the wait is over");
+  fs.writeFileSync(path.join(gate, "go-wt2"), "");
+  await r.until(() => [SPEC, SPEC_B].every((id) => specOf(id).state === "done"));
+  assert.deepEqual(lines(), ["S wt", "E wt", "S wt2", "E wt2"], "one suite at a time");
+  assert.deepEqual([specOf(SPEC).outcome, specOf(SPEC_B).outcome], ["kept spec-demo", "kept spec-other"]);
+  assert.equal(waits().length, 1);
+  assert.equal(r.eng.db.prepare("SELECT COUNT(*) AS n FROM locks").get().n, 0);
+  assert.equal(r.eng.halted, null);
+});

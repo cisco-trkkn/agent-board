@@ -325,11 +325,19 @@ test("metrics record carries the spec's budget spend, lower_bound from an ended 
 //   locks.take always answers true                  fails "two runs started together: their suites never overlap"
 //   the main lock is not taken (runIntegrate)        fails "the second merge waits for the main lock"
 const locks = require("../lib/engine/locks");
-const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const realTimeout = setTimeout; // `pause` keeps working in a test that mocks the timers
+const pause = (ms) => new Promise((r) => realTimeout(r, ms));
 const lockWaits = (db, spec) => db.prepare("SELECT detail FROM events WHERE spec=? AND kind='lock_wait' ORDER BY seq").all(spec).map((e) => JSON.parse(e.detail).text);
 const lockRows = (db) => db.prepare("SELECT name, holder FROM locks ORDER BY name").all().map((r) => ({ ...r }));
 const lines = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean) : []);
 const until = async (pred, what) => { for (let i = 0; i < 400; i++) { if (pred()) return; await pause(25); } assert.fail(`not reached: ${what}`); };
+// A directory a stub suite waits in: removed at the end of the file's tests, which ends any stub still looping.
+function gateDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "eint-gate-"));
+  cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+const waitFor = (gate, file) => `while [ -d "${gate}" ] && [ ! -f "${gate}/${file}" ]; do sleep 0.05; done`;
 
 // A second spec (s2, branch feat-b, its own worktree) beside setup()'s s1, on the same repo and database.
 function second(s) {
@@ -360,13 +368,26 @@ test("run and runTests return promises, and a running suite does not block the e
   assert.equal((await q).outcome, "kept feat-a");
 });
 
-test("a red suite and a failing command release the suite lock", async () => {
+// Mutation: withLock releases only after `fn` returns (no `finally`) → this test fails (the aborted run keeps both locks).
+test("a red suite, a failing command and a run that throws release the locks", async () => {
   const s = setup({ test: "exit 3" });
   const r = await integrate.runTests(s.ctx, s.wt, s.spec);
   assert.deepEqual({ ok: r.ok, command: r.command, rc: r.rc }, { ok: false, command: "exit 3", rc: 3 });
   assert.deepEqual(lockRows(s.db), []);
   assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "tests_red_before");
   assert.deepEqual(lockRows(s.db), []);
+
+  // a run that throws while it holds both locks: green in the worktree, aborted during the post-merge run
+  const gate = gateDir();
+  const t = setup({ test: `[ "$(basename "$PWD")" = wt ] && exit 0; touch "${gate}/main"; ${waitFor(gate, "go")}` });
+  const ac = new AbortController();
+  const p = integrate.run({ ...t.ctx, signal: ac.signal }, t.spec);
+  const rejected = assert.rejects(p, /engine stopped/);
+  await until(() => fs.existsSync(path.join(gate, "main")), "the post-merge suite runs");
+  assert.deepEqual(lockRows(t.db), [{ name: "main", holder: "s1" }, { name: "suite", holder: "s1" }]);
+  ac.abort();
+  await rejected;
+  assert.deepEqual(lockRows(t.db), []);
 });
 
 test("two runs started together: their suites never overlap, and the second has a lock_wait naming the first", async () => {
@@ -439,4 +460,97 @@ test("a stopped engine (ctx.signal aborted) ends the run without merging and kil
   assert.ok(!fs.existsSync(path.join(s.g.dir, "feature.txt")), "nothing merged");
   assert.deepEqual(s.keys(), []);
   await until(() => { try { process.kill(pid, 0); return false; } catch (_) { return true; } }, "the suite's shell is gone");
+});
+
+// ---- queue-fixes D10 fix round 1: the whole suite is killed, and the lock's age is per command ---------------------
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
+// A suite whose shell starts a child sleeper and waits for it. `started()` waits for both pids; the test's own cleanup
+// kills them by pid, so a failed assertion leaves no process.
+function sleeperSuite(t) {
+  const gate = gateDir();
+  const file = path.join(gate, "pids");
+  const pids = () => lines(file).join(" ").split(" ").filter(Boolean).map(Number);
+  t.after(() => { for (const p of pids()) if (alive(p)) process.kill(p, "SIGKILL"); });
+  return {
+    test: `sleep 30 & echo "$$ $!" > "${file}"; wait`,
+    async started() {
+      await until(() => pids().length === 2, "the suite runs");
+      const [shellPid, sleeper] = pids();
+      assert.ok(alive(sleeper));
+      return { shellPid, sleeper };
+    },
+  };
+}
+
+// Mutation: the stop kills the shell only (`child.kill` instead of the process group) → this test fails.
+test("a stopped engine kills the suite's child processes too", async (t) => {
+  const suite = sleeperSuite(t);
+  const s = setup({ test: suite.test });
+  const ac = new AbortController();
+  const rejected = assert.rejects(integrate.runTests({ ...s.ctx, signal: ac.signal }, s.wt, s.spec), /engine stopped/);
+  const { shellPid, sleeper } = await suite.started();
+  ac.abort();
+  await until(() => !alive(sleeper) && !alive(shellPid), "the suite's shell and its child are gone");
+  await rejected;
+});
+
+// Mutations: the timeout kills the shell only (`child.kill` instead of the process group) → this test fails; the exit
+// status alone decides a run past the timeout → this test fails (the suite traps the kill and exits 0).
+test("a suite past the test timeout is killed with its child processes, and the run is red", async (t) => {
+  const suite = sleeperSuite(t);
+  const s = setup({ test: `trap 'exit 0' TERM; ${suite.test}` });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let result = null;
+  integrate.runTests(s.ctx, s.wt, s.spec).then((r) => { result = r; });
+  const { shellPid, sleeper } = await suite.started();
+  t.mock.timers.tick(integrate.TEST_TIMEOUT - 1);
+  await pause(100);
+  assert.ok(alive(sleeper) && result === null, "not killed before the timeout");
+  t.mock.timers.tick(1);
+  await until(() => !alive(sleeper) && !alive(shellPid), "the suite's shell and its child are gone");
+  await until(() => result !== null, "the run ends");
+  assert.equal(result.ok, false);
+  assert.deepEqual(lockRows(s.db), []);
+});
+
+// Mutation: no locks.touch before each command → this test fails (both locks expire during the second command).
+test("a run of two commands, each near the test timeout, keeps its locks from expiring", async () => {
+  const gate = gateDir();
+  const s = setup();
+  fs.unlinkSync(path.join(s.g.dir, "docs/superpowers/engine.json"));
+  s.g.git("commit", "-q", "-am", "drop engine.json");
+  const command = (n) => `touch "${gate}/at${n}"; ${waitFor(gate, `go${n}`)}`;
+  let clock = 1000;
+  const ctx = { ...s.ctx, now: () => clock, tasks: [{ n: 1, verifyCommand: command(1) }, { n: 2, verifyCommand: command(2) }] };
+  const near = integrate.TEST_TIMEOUT / 1000 - 60;
+  const maxAge = integrate.TEST_TIMEOUT / 1000 + 600; // the age at which the core expires a lock
+  locks.take(s.db, "main", "s1", clock); // as in a post-merge run, which holds both
+  const p = integrate.runTests(ctx, s.wt, s.spec);
+  for (const n of [1, 2]) {
+    await until(() => fs.existsSync(path.join(gate, `at${n}`)), `command ${n} runs`);
+    clock += near;
+    assert.deepEqual(locks.expire(s.db, maxAge, clock), [], `no lock expired during command ${n}`);
+    fs.writeFileSync(path.join(gate, `go${n}`), "");
+  }
+  assert.equal((await p).ok, true);
+  assert.ok(2 * near > maxAge, "the whole run is longer than the lock's age limit");
+});
+
+// The suite leads its own process group, so a closed terminal's SIGHUP reaches the engine only.
+// Mutation: no SIGHUP handler while a suite runs → this test fails (the suite outlives the engine).
+test("a hangup of the engine's terminal kills the running suite, and still ends the engine", async (t) => {
+  const suite = sleeperSuite(t);
+  const s = setup({ test: suite.test });
+  const lib = path.resolve(__dirname, "../lib/engine");
+  const script = `const integrate = require("${lib}/integrate"); const db = require("${lib}/db").open("p");
+    integrate.runTests({ db, repo: ${JSON.stringify(s.g.dir)} }, ${JSON.stringify(s.wt)}, { id: "s1" }).then(() => process.exit(0));`;
+  const engine = cp.spawn(process.execPath, ["-e", script], { detached: true, stdio: "ignore" });
+  let ended = null;
+  engine.on("exit", (code, signal) => { ended = { code, signal }; });
+  t.after(() => { if (!ended) engine.kill("SIGKILL"); });
+  const { shellPid, sleeper } = await suite.started();
+  process.kill(-engine.pid, "SIGHUP"); // as the terminal does: to its foreground process group
+  await until(() => ended !== null, "the engine's process ends");
+  assert.deepEqual(ended, { code: null, signal: "SIGHUP" });
+  await until(() => !alive(sleeper) && !alive(shellPid), "the suite's shell and its child are gone");
 });

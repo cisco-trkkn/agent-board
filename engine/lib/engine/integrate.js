@@ -55,10 +55,7 @@ async function takeLock(ctx, spec, name) {
     }
     await pause(ctx);
   }
-  if (!waited) return;
-  lockEvent(ctx, spec, "lock_taken", { lock: name, text: `${name} lock taken` });
-  // a post-merge run that waited for the suite: the main lock it holds meanwhile is not old, its run only starts now
-  if (name !== locks.MAIN) locks.touch(ctx.db, locks.MAIN, spec.id, nowOf(ctx));
+  if (waited) lockEvent(ctx, spec, "lock_taken", { lock: name, text: `${name} lock taken` });
 }
 
 // Runs `fn` holding the lock. The release never throws: a stopped engine's database is closed, and its start clears the table.
@@ -73,26 +70,46 @@ async function withLock(ctx, spec, name, fn) {
 
 const EXIT_GRACE_MS = 1000; // after the shell's exit, how long its output pipes may stay open (a process the suite left behind)
 
-// `zsh -c <command>` in `cwd` as a child process: -> {status, error, output}. Killed at TEST_TIMEOUT and when the engine stops.
+// `zsh -c <command>` in `cwd` as a child process: -> {status, error, output}. The shell leads its own process group,
+// and the group is killed at TEST_TIMEOUT and when the engine stops, so the suite's own processes go with it. A closed
+// terminal's SIGHUP no longer reaches that group: while the suite runs, the engine kills it and then takes the signal.
 function shell(ctx, command, cwd) {
   return new Promise((resolve) => {
+    const stop = ctx.signal;
     let output = "";
     let done = false;
+    let timedOut = false;
     let timer = null;
+    let limit = null;
+    let child = null;
+    const kill = () => {
+      if (!child || !child.pid) return;
+      try { process.kill(-child.pid, "SIGTERM"); } catch (_) { /* the group is gone */ }
+    };
+    const onAbort = () => { kill(); end(null, new Error("engine stopped")); };
+    const onHup = () => { kill(); process.removeListener("SIGHUP", onHup); process.kill(process.pid, "SIGHUP"); };
     const end = (status, error) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      clearTimeout(limit);
+      if (stop) stop.removeEventListener("abort", onAbort);
+      process.removeListener("SIGHUP", onHup);
       resolve({ status, error, output });
     };
-    let child;
+    // a suite past the timeout is red whatever it exits with
+    const why = (sig) => (timedOut ? new Error("test timeout") : sig ? new Error(`killed by ${sig}`) : null);
+    if (stop && stop.aborted) { end(null, new Error("engine stopped")); return; }
     try {
-      child = cp.spawn("zsh", ["-c", command], { cwd, env: envOf(ctx), stdio: ["ignore", "pipe", "pipe"], timeout: TEST_TIMEOUT, signal: ctx.signal });
+      child = cp.spawn("zsh", ["-c", command], { cwd, env: envOf(ctx), stdio: ["ignore", "pipe", "pipe"], detached: true });
     } catch (e) { end(null, e); return; }
+    if (stop) stop.addEventListener("abort", onAbort);
+    process.on("SIGHUP", onHup);
+    limit = setTimeout(() => { timedOut = true; kill(); }, TEST_TIMEOUT);
     for (const s of [child.stdout, child.stderr]) { s.setEncoding("utf8"); s.on("data", (d) => { output += d; }); }
     child.on("error", (e) => end(null, e));
-    child.on("exit", (code, sig) => { if (!done) timer = setTimeout(() => end(code, sig ? new Error(`killed by ${sig}`) : null), EXIT_GRACE_MS); });
-    child.on("close", (code, sig) => end(code, sig ? new Error(`killed by ${sig}`) : null));
+    child.on("exit", (code, sig) => { if (!done) timer = setTimeout(() => end(code, why(sig)), EXIT_GRACE_MS); });
+    child.on("close", (code, sig) => end(code, why(sig)));
   });
 }
 
@@ -104,6 +121,8 @@ function runTests(ctx, cwd, spec) {
   return withLock(ctx, spec, locks.SUITE, async () => {
     let output = "";
     for (const c of cmds) {
+      // each command has its own TEST_TIMEOUT: the age of the locks the run holds counts from its latest command
+      for (const name of [locks.SUITE, locks.MAIN]) locks.touch(ctx.db, name, spec.id, nowOf(ctx));
       const r = await shell(ctx, c, cwd);
       output += r.output;
       live(ctx);
