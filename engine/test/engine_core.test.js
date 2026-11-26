@@ -1235,7 +1235,7 @@ test("I3: a worker adopted after a crash during dispatch gets its brief and repo
 });
 
 // The core with the real integrate.js on a scratch repo for a `merge` spec: no fake integrate, finalize or revert.
-function realMerge(t, { tasks, script, test: testCmd = "true" }) {
+function realMerge(t, { tasks, script, test: testCmd = "true", env: extraEnv }) {
   const env = tmpEnv();
   const g = gitRepo();
   fs.mkdirSync(path.join(g.dir, "docs/superpowers"), { recursive: true });
@@ -1256,7 +1256,7 @@ function realMerge(t, { tasks, script, test: testCmd = "true" }) {
   const clock = { t: 1000 };
   const backend = wrap(fake.createBackend({ script, now: () => clock.t }), clock);
   const eng = core.start({ project: "demo", repo: g.dir, backend, now: () => clock.t, tmuxCtl: ctl, tell: () => {}, notify: () => {},
-    transcriptRoot: path.join(env.root, "transcripts"), sleep: async () => { clock.t += 5; } });
+    transcriptRoot: path.join(env.root, "transcripts"), sleep: async () => { clock.t += 5; }, env: extraEnv });
   t.after(() => { eng.stop(); g.cleanup(); env.restore(); });
   const spec = () => eng.db.prepare("SELECT * FROM specs WHERE id=?").get(SPEC);
   return { g, wt, eng, clock, spec,
@@ -1666,3 +1666,78 @@ for (const [speed, ticks] of [["fast", 0], ["slow", 10]]) {
     assert.deepEqual(h.events().filter(mine).map((e) => e.kind), ["integrate_requested", "step_intent", "step_done", "integrated", "spec_done"]);
   });
 }
+
+// Queue-fixes D12: a spec watching its PR's checks holds no turn, the park its watch raises offers approve|fail, and an
+// approve is applied at once. The real core and integrate.js; gh is a stub on the engine's PATH, origin a bare repository.
+// Mutations: integrateOnly without the pr_watch row → A is never dispatched while B watches; core's act() drops the
+// park's options → the wait offers approve|deny|fail.
+test("a spec in pr_watch does not hold the turn while another spec runs; an approve to its park is applied at once", async (t) => {
+  const forge = fs.mkdtempSync(path.join(os.tmpdir(), "ecore-forge-"));
+  t.after(() => fs.rmSync(forge, { recursive: true, force: true }));
+  const url = "https://github.com/o/r/pull/7";
+  const answer = (bucket, rc) => {
+    fs.writeFileSync(path.join(forge, "checks.json"), JSON.stringify([{ name: "ci/test", state: bucket.toUpperCase(), bucket }]));
+    fs.writeFileSync(path.join(forge, "checks_rc"), String(rc));
+  };
+  answer("pending", 8);
+  fs.writeFileSync(path.join(forge, "view.json"), JSON.stringify({ state: "OPEN", number: 7, mergeCommit: null }));
+  fs.writeFileSync(path.join(forge, "gh"), `#!/bin/sh
+d="${forge}"
+echo "$1 $2" >> "$d/calls"
+case "$1 $2" in
+  "pr create") echo "${url}" ;;
+  "pr checks") cat "$d/checks.json"; exit "$(cat "$d/checks_rc")" ;;
+  "pr view") cat "$d/view.json" ;;
+  "pr merge") echo '{"state":"MERGED","number":7,"mergeCommit":{"oid":"abc123"}}' > "$d/view.json" ;;
+esac
+`, { mode: 0o755 });
+  const script = GOOD2();
+  const r = realMerge(t, { tasks: [task("T1"), task("T2")], script, env: { PATH: `${forge}:${process.env.PATH}`, GH_CONFIG_DIR: forge } });
+  const bare = path.join(forge, "remote.git");
+  cp.execFileSync("git", ["init", "-q", "--bare", bare]);
+  r.g.git("remote", "add", "origin", bare);
+  r.g.git("push", "-q", "origin", "main");
+  r.g.git("config", `url.${bare}.insteadOf`, "https://github.com/o/r.git");
+  r.g.git("remote", "set-url", "origin", "https://github.com/o/r.git");
+  const wt2 = path.join(path.dirname(r.wt), "wt2");
+  r.g.git("worktree", "add", "-q", "-b", "spec-other", wt2, "main");
+  fs.mkdirSync(path.join(wt2, "docs/superpowers/plans"), { recursive: true });
+  fs.mkdirSync(path.join(wt2, "docs/superpowers/specs"), { recursive: true });
+  fs.writeFileSync(path.join(wt2, `${PLAN_B}.tasks.json`), JSON.stringify({ tasks: [task("T1")] }));
+  fs.writeFileSync(path.join(wt2, SPEC_B), "# Other\n\n## Decisions\n\n- D1: keep it small.\n");
+  cp.execFileSync("git", ["-C", wt2, "add", "docs"]);
+  cp.execFileSync("git", ["-C", wt2, "commit", "-q", "-m", "feat other"]);
+  const db = () => r.eng.db;
+  const specOf = (id) => db().prepare("SELECT * FROM specs WHERE id=?").get(id);
+  const ofB = (kind) => db().prepare("SELECT * FROM events WHERE spec=? AND kind=?").all(SPEC_B, kind);
+  const watch = () => db().prepare("SELECT state FROM steps WHERE kind='pr_watch' AND spec=?").get(SPEC_B);
+  const dispatchedA = () => !!db().prepare("SELECT 1 FROM jobs WHERE spec=? AND state='running'").get(SPEC);
+
+  r.eng.addSpec({ id: SPEC_B, plan: PLAN_B, worktree: wt2, branch: "spec-other", integration: "mr", push: 1, batch: null });
+  r.eng.addSpec({ id: SPEC, plan: PLAN, worktree: r.wt, branch: "spec-demo", integration: "keep", push: 0, batch: null });
+  await r.until(() => specOf(SPEC_B).state === "integrating");
+  assert.equal(specOf(SPEC).state, "queued");
+  script.implement1 = [{ status: "busy", at: 1 }]; // A's first job stays at work for the rest of the test
+  await r.until(dispatchedA);
+  assert.equal(specOf(SPEC_B).state, "integrating");
+  assert.equal(watch().state, "intent", "B is still watching");
+
+  answer("fail", 1);
+  await r.until(() => specOf(SPEC_B).state === "awaiting_you");
+  const wait = inbox.openWaitFor(db(), SPEC_B);
+  assert.deepEqual([wait.step, wait.options], ["core:integrate", "approve|fail"]);
+  assert.ok(wait.question.startsWith(`checks red on ${url}: ci/test`), wait.question);
+  assert.equal(specOf(SPEC).state, "running", "A holds the turn");
+
+  answer("pass", 0);
+  assert.equal(inbox.signal(db(), SPEC_B, "approve", undefined, r.clock.t).rc, 0);
+  r.clock.t += 5;
+  await r.eng.tick();
+  assert.equal(ofB("signal").length, 1, "applied at once");
+  assert.equal(ofB("answer_held").length, 0);
+  await r.until(() => specOf(SPEC_B).state === "done");
+  assert.equal(specOf(SPEC_B).outcome, "merged abc123 (PR #7)");
+  assert.equal(specOf(SPEC).state, "running");
+  assert.ok(dispatchedA(), "A was at work the whole time");
+  assert.equal(r.eng.halted, null);
+});

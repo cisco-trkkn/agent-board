@@ -141,17 +141,27 @@ test("tests red after the merge: tests_red, then revert commit, branch kept, nev
   assert.equal(s.db.prepare("SELECT count(*) c FROM steps WHERE key=?").get(`revert:${r.merge}`).c, 1);
 });
 
-test("mr on github.com: push then gh pr create", async () => {
+// The watch, the merge and the pull of a GitHub PR are engine_pr_watch.test.js's; here gh only has to let them pass.
+test("mr on github.com: push then gh pr create, then the merge of the green PR", async () => {
   const s = setup({ integration: "mr", remoteUrl: null });
+  fs.writeFileSync(path.join(s.e.root, "bin/gh"), `#!/bin/sh
+echo "gh $@" >> "${path.join(s.e.root, "calls.log")}"
+case "$2" in
+  create) echo https://example.test/pr/1 ;;
+  checks) echo '[{"name":"ci","state":"SUCCESS","bucket":"pass"}]' ;;
+  view) echo '{"state":"MERGED","number":1,"mergeCommit":{"oid":"abc1234"}}' ;;
+esac
+`, { mode: 0o755 });
   s.g.git("remote", "set-url", "--push", "origin", s.bare);
   s.g.git("config", "url." + s.bare + ".insteadOf", "https://github.com/o/r.git");
   s.g.git("remote", "set-url", "origin", "https://github.com/o/r.git");
+  s.ctx.sleep = async () => { throw new Error("the watch never ended"); }; // green on the first look
   const r = await integrate.run(s.ctx, s.spec);
-  assert.equal(r.outcome, "mr https://example.test/pr/1");
+  assert.equal(r.outcome, "merged abc1234 (PR #1)");
   assert.ok(s.g.git("--git-dir", s.bare, "branch", "--list", "feat-a").includes("feat-a"));
   assert.ok(s.calls().includes("gh pr create --base main --head feat-a --fill"));
-  assert.ok(s.calls().includes(record("mr https://example.test/pr/1")));
-  assert.ok(!fs.existsSync(path.join(s.g.dir, "feature.txt")), "mr does not merge");
+  assert.ok(s.calls().includes(record("merged abc1234 (PR #1)")));
+  assert.ok(!fs.existsSync(path.join(s.g.dir, "feature.txt")), "mr does not merge locally");
   assert.ok(fs.existsSync(s.wt), "mr keeps the worktree");
   assert.equal(s.keys().filter((k) => k.key.startsWith("push:")).length, 1);
   assert.deepEqual(s.keys().filter((k) => k.state !== "done"), []);
@@ -280,12 +290,7 @@ for (const outcome of ["failed — implement1: gone", "failed", "denied: user ga
 for (const integration of ["keep", "mr", "merge"]) {
   test(`${integration} with no batch: metrics record is not run, the outcome is reached`, async () => {
     const s = setup({ integration, remoteUrl: null });
-    if (integration === "mr") {
-      s.g.git("remote", "set-url", "--push", "origin", s.bare);
-      s.g.git("config", "url." + s.bare + ".insteadOf", "https://github.com/o/r.git");
-      s.g.git("remote", "set-url", "origin", "https://github.com/o/r.git");
-    }
-    s.spec.batch = null;
+    s.spec.batch = null; // `mr` on the local bare origin goes the glab way: set auto-merge, no watch
     const r = await integrate.run(s.ctx, s.spec);
     assert.match(r.outcome, integration === "keep" ? /^kept / : integration === "mr" ? /^mr / : /^merged$/);
     assert.ok(!s.calls().some((c) => c.startsWith("tmux-ctl")), s.calls().join("|"));

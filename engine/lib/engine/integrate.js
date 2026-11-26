@@ -1,5 +1,5 @@
 "use strict";
-// Engine-core step 7 (spec §3) and the revert of §4. Every outside action is a `steps.run` row.
+// Engine-core step 7 (spec §3) and the revert of §4. Every outside action that cannot simply be repeated is a `steps` row.
 // ctx = {db, repo (main checkout), worktree, tmuxCtl, tasks?, now?, env?, target?, sleep?, signal?}.
 // `run` and `runTests` are async (queue-fixes D10): the suite runs as a child process while the engine keeps ticking.
 // `sleep()` is one tick's pause (a lock wait re-checks after it) and `signal` an AbortSignal the engine aborts when it stops.
@@ -266,7 +266,131 @@ function doMr(ctx, spec) {
     const m = out.match(/https?:\/\/\S+/g);
     return { url: m ? m[m.length - 1] : out.split("\n").pop() };
   });
-  return { url: r.result.url };
+  return { url: r.result.url, github };
+}
+
+// ---- the PR after `mr create` (queue-fixes D12) -------------------------------------------------------------
+
+const PR_POLL_S = 60; // a PR's checks are looked at no more often than this
+
+// A park about a PR: the question of an ask (D13), answered with approve or fail.
+const prParked = (what, rec) => ({ ...parked(evidence.question(what, {}, rec), rec), options: "approve|fail" });
+const linesOf = (r) => String(r.stderr || r.stdout || (r.error && r.error.message) || "").split("\n").map((l) => l.trim()).filter(Boolean);
+const lastLine = (r) => linesOf(r).pop() || `exit ${r.status}`;
+// What a refused `gh pr merge` says: its last line, and gh's reason when hint lines follow it.
+function refusal(r) {
+  const last = lastLine(r);
+  const reason = linesOf(r).find((l) => l.includes("is not mergeable"));
+  return reason && reason !== last ? `${last} (${reason})` : last;
+}
+
+// One look at the PR's checks: "merge" | "wait" | {red: [check names]}. gh exits 8 while checks are pending and still
+// prints them, so its JSON is read first; no answer at all is a wait. A PR with no check merges (the pre-merge suite was
+// green), but only when `noneCounts`: right after `pr create`, CI may not have reported its checks yet.
+function checksOf(ctx, url, noneCounts) {
+  const r = spawn(ctx, "gh", ["pr", "checks", url, "--json", "name,state,bucket"], { cwd: ctx.repo });
+  let list = null;
+  try { list = JSON.parse(r.stdout); } catch (_) { /* no JSON: stderr says why */ }
+  if (!Array.isArray(list)) {
+    if (!/no checks reported/.test(r.stderr || "")) return "wait";
+    list = [];
+  }
+  if (!list.length) return noneCounts ? "merge" : "wait";
+  const red = list.filter((c) => c.bucket === "fail" || c.bucket === "cancel").map((c) => c.name);
+  if (red.length) return { red };
+  return list.every((c) => c.bucket === "pass" || c.bucket === "skipping") ? "merge" : "wait";
+}
+
+// Watches the checks until they decide: null to merge, else the park. The `pr_watch` row is at intent while it watches
+// and holds the watch's start, so a restarted engine keeps the timeout; it is done once the watch has decided, and an
+// approve starts a new watch. No lock is held: the spec holds no turn while it waits (core's integrateOnly).
+async function prWatch(ctx, spec, url) {
+  const minutes = loadConfig(ctx.repo).pr_watch_timeout_min;
+  const desc = { key: `pr_watch:${spec.id}`, spec: spec.id, kind: "pr_watch" };
+  const have = steps.getRow(ctx.db, desc.key);
+  const resumed = !!have && have.state === "intent";
+  const since = resumed ? have.result.since : nowOf(ctx);
+  if (!resumed) steps.begin(ctx.db, { ...desc, facts: { url, since } }, stepOpts(ctx));
+  const decided = (decision, park = null) => {
+    steps.finish(ctx.db, desc, { url, since, decision }, stepOpts(ctx));
+    return park;
+  };
+  for (;;) {
+    live(ctx);
+    const at = nowOf(ctx);
+    const seen = checksOf(ctx, url, at - since >= PR_POLL_S);
+    if (seen === "merge") return decided("merge");
+    if (seen.red) return decided("red", prParked(`checks red on ${url}: ${seen.red.join(", ")}`, SITE_RECS.pr_red));
+    if (at - since >= minutes * 60) {
+      const rec = { ...SITE_RECS.pr_pending, why: SITE_RECS.pr_pending.why.replace("<n>", minutes) };
+      return decided("pending", prParked(`checks still pending after ${minutes} min on ${url}`, rec));
+    }
+    while (nowOf(ctx) - at < PR_POLL_S) {
+      await pause(ctx);
+      live(ctx);
+    }
+  }
+}
+
+// `gh pr merge <url> --merge`, once: a PR that already reads MERGED (an engine killed after the merge, or a merge by
+// hand) completes the step. -> {sha, number}, or the park.
+function prMerge(ctx, spec, url) {
+  try {
+    return run(ctx, spec, "pr_merge", `pr_merge:${spec.id}`, { url }, () => {
+      let pr = steps.prView(ctx, url);
+      if (!pr || pr.state !== "MERGED") {
+        const m = spawn(ctx, "gh", ["pr", "merge", url, "--merge"], { cwd: ctx.repo });
+        if (m.error || m.status !== 0) throw new Error(refusal(m));
+        pr = steps.prView(ctx, url);
+        // exit 0 is not a merge: with a merge queue gh only queues the PR
+        if (!pr || pr.state !== "MERGED") throw new Error(`it exited 0 but the PR reads ${pr ? pr.state : "nothing (gh pr view failed)"}`);
+      }
+      return { url, sha: pr.sha, number: pr.number };
+    }).result;
+  } catch (e) {
+    return prParked(`gh pr merge refused on ${url}: ${e.message}`, SITE_RECS.pr_refused);
+  }
+}
+
+// Brings the target in the main checkout up to the merge on the remote, when it is clean and on the target. The caller
+// holds the main lock. No step row: a repeated pull changes nothing. -> why nothing moved, or null.
+function pullTarget(ctx) {
+  const busy = liveCheckoutBusy(ctx);
+  if (busy) return busy;
+  const cur = (git(ctx, ctx.repo, ["rev-parse", "--abbrev-ref", "HEAD"]).stdout || "").trim();
+  if (cur !== target(ctx)) return `on ${cur}`;
+  // a merge the user has not committed: the pull would fail, and the abort below would throw that merge away
+  if (git(ctx, ctx.repo, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]).status === 0) return "a merge is in progress";
+  const r = git(ctx, ctx.repo, ["pull", "--no-rebase", "origin", target(ctx)]);
+  if (!r.error && r.status === 0) return null;
+  git(ctx, ctx.repo, ["merge", "--abort"]);
+  return `pull failed: ${lastLine(r)}`;
+}
+
+// GitHub: watch the checks, merge, pull. The PR's checks were the post-merge run. -> {outcome} (a park's is "parked").
+async function landPr(ctx, spec, url) {
+  if ((steps.getRow(ctx.db, `pr_merge:${spec.id}`) || {}).state !== "done") {
+    const park = await prWatch(ctx, spec, url);
+    if (park) return park;
+  }
+  const merged = prMerge(ctx, spec, url);
+  if (merged.outcome === "parked") return merged;
+  const why = await withLock(ctx, spec, locks.MAIN, async () => pullTarget(ctx));
+  return { outcome: `merged ${merged.sha} (PR #${merged.number})${why ? `; local ${target(ctx)} not pulled: ${why}` : ""}` };
+}
+
+// GitLab: auto-merge set once; GitLab merges when the pipeline succeeds. -> {outcome} (a park's is "parked").
+function autoMerge(ctx, spec, url) {
+  try {
+    run(ctx, spec, "mr_automerge", `mr_automerge:${spec.id}`, { url }, () => {
+      const r = spawn(ctx, "glab", ["mr", "merge", url, "--auto-merge", "--yes"], { cwd: ctx.repo });
+      if (r.error || r.status !== 0) throw new Error(lastLine(r));
+      return { url };
+    });
+  } catch (e) {
+    return prParked(`glab mr merge refused on ${url}: ${e.message}`, SITE_RECS.pr_refused);
+  }
+  return { outcome: `mr ${url} (auto-merge set)` };
 }
 
 // The ledger commit: `merge` -> the target branch in the main checkout (after the merge); `mr` and `keep` -> the
@@ -438,8 +562,10 @@ function mergeBranch(ctx, { branch, key, proposal }) {
 async function runIntegrate(ctx, spec) {
   const wt = spec.worktree || ctx.worktree;
   const merged = spec.integration === "merge";
-  const mergeDone = merged && (steps.getRow(ctx.db, mergeKey(ctx, spec)) || {}).state === "done";
-  if (!mergeDone) {
+  const stepDone = (key) => (steps.getRow(ctx.db, key) || {}).state === "done";
+  // past its merge, or with its PR open, the spec is not tested again here: the post-merge run or the PR's checks follow
+  const tested = merged ? stepDone(mergeKey(ctx, spec)) : spec.integration === "mr" && stepDone(`mr_create:${spec.id}`);
+  if (!tested) {
     const before = await testsWithRerun(ctx, wt, spec, "before");
     if (!before.ok) return { outcome: "tests_red_before", ...evidenceOf(before) };
   }
@@ -457,7 +583,9 @@ async function runIntegrate(ctx, spec) {
   } else if (spec.integration === "mr") {
     const m = doMr(ctx, spec);
     if (m.outcome === "parked") return m;
-    outcome = `mr ${m.url}`;
+    const landed = m.github ? await landPr(ctx, spec, m.url) : autoMerge(ctx, spec, m.url);
+    if (landed.outcome === "parked") return landed;
+    outcome = landed.outcome;
   } else if (spec.integration === "keep") {
     outcome = `kept ${spec.branch}`;
   } else {

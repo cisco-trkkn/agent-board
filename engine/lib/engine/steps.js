@@ -87,6 +87,14 @@ function metricsHas(which) {
   };
 }
 
+// A PR as `gh pr view` reports it: {state, sha (the merge commit, or null), number}, or null when gh cannot say.
+function prView(ctx, url) {
+  const r = spawn("gh", ["pr", "view", url, "--json", "state,number,mergeCommit"], { cwd: mainRepo(ctx), env: { ...process.env, ...(ctx.env || {}) } });
+  if (r.error || r.status !== 0) return null;
+  const v = parse(r.stdout);
+  return v && typeof v.state === "string" ? { state: v.state, sha: (v.mergeCommit && v.mergeCommit.oid) || null, number: v.number } : null;
+}
+
 const norm = (p) => {
   try { return fs.realpathSync(p); } catch (_) {
     try { return path.join(fs.realpathSync(path.dirname(p)), path.basename(p)); } catch (_2) { return path.resolve(p); }
@@ -126,6 +134,13 @@ const CHECKS = {
     const r = launchd.launchctl(["list"]);
     if (r.status !== 0) return "unknown";
     return r.stdout.split("\n").some((l) => l.trim().split(/\s+/).pop() === f.label) ? "not_done" : "done";
+  },
+  // a PR's watch only reads: the integrate step runs it again (queue-fixes D12)
+  pr_watch: () => "not_done",
+  pr_merge(ctx, row) {
+    const v = prView(ctx, (row.result || {}).url);
+    if (v && v.state === "MERGED") { row.found = { sha: v.sha, number: v.number }; return "done"; }
+    return v && v.state === "OPEN" ? "not_done" : "unknown";
   },
   merge(ctx, row) {
     const f = row.result || {};
@@ -199,4 +214,4 @@ function reconcile(db, ctx, { now, only } = {}) {
 
 const listWindows = (ctx, session) => tmuxList(ctx, ["list-windows", "-t", `=${session}:`, "-F", "#{window_name}"]);
 
-module.exports = { listWindows, run, begin, finish, fail, reconcile, CHECKS, getRow };
+module.exports = { listWindows, run, begin, finish, fail, reconcile, CHECKS, getRow, prView };

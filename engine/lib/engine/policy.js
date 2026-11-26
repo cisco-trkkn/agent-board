@@ -24,8 +24,13 @@ const SITE_RECS = {
   budget_extend: { option: "approve", why: "extend by 50%", confidence: "medium" },
   budget_loop: { option: "fail", why: "the spec is looping", confidence: "medium" },
   refused: { option: "approve", why: "approve sends the case to the architect once more", confidence: "low" },
+  // a PR's watch and merge (queue-fixes D12); integrate puts pr_watch_timeout_min in place of `<n>`
+  pr_red: { option: "approve", why: "approve watches the checks again after a re-run in CI", confidence: "low" },
+  pr_pending: { option: "approve", why: "approve watches the checks for another <n> minutes", confidence: "medium" },
+  pr_refused: { option: "approve", why: "approve tries the merge again once the PR is mergeable", confidence: "low" },
 };
 const DEFAULT_BUDGET = { attempts: 60, tokens: 5000000 };
+const PR_WATCH_TIMEOUT_MIN = 60; // how long a PR's checks may stay pending before the engine asks
 
 function recommendationFor(kind, override) {
   if (override) return override;
@@ -66,12 +71,13 @@ function loadConfig(repo) {
   const file = path.join(repo, "docs/superpowers/engine.json");
   let raw;
   try { raw = fs.readFileSync(file, "utf8"); } catch (e) {
-    if (e.code === "ENOENT") return { test: null, test_rerun: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, holds: [], raw: "{}" };
+    if (e.code === "ENOENT") return { test: null, test_rerun: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, holds: [], pr_watch_timeout_min: PR_WATCH_TIMEOUT_MIN, raw: "{}" };
     throw e;
   }
   const j = JSON.parse(raw);
   if (j.holds !== undefined && !Array.isArray(j.holds)) throw new Error("engine.json holds must be a list");
-  return { holds: j.holds || [], test: j.test || null, test_rerun: testRerun(j), test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) }, raw };
+  return { holds: j.holds || [], test: j.test || null, test_rerun: testRerun(j), test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) },
+    pr_watch_timeout_min: j.pr_watch_timeout_min || PR_WATCH_TIMEOUT_MIN, raw };
 }
 
 function retryFor(config, kind) {

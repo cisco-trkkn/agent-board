@@ -641,8 +641,10 @@ function start(opts) {
   }
   // Integrate-only (queue-fixes D10): all the spec has left is its tests and merge. Its newest wait has step `integrate`
   // (tests red before the merge), or was asked while it was integrating (a park raised by the integrate itself, or
-  // after it). An answer to such a parked spec is applied at once, and while it integrates it does not hold the turn.
+  // after it), or its PR is open and watched or merged (a `pr_watch` row, D12). An answer to such a parked spec is
+  // applied at once, and while it integrates it does not hold the turn.
   function integrateOnly(spec) {
+    if (db.prepare("SELECT 1 FROM steps WHERE spec=? AND kind='pr_watch' LIMIT 1").get(spec.id)) return true;
     const wait = newestWait(spec.id);
     if (!wait) return false;
     if (wait.step === "integrate") return true;
@@ -1067,7 +1069,10 @@ function start(opts) {
       integrating.delete(st.key);
       if (run.err) throw run.err;
       const res = run.res;
-      if (res.outcome === "parked") { park(get("specs", spec.id), res.question, "core:integrate", { kind: "stop_class", recommendation: res.recommendation }); return true; }
+      if (res.outcome === "parked") {
+        park(get("specs", spec.id), res.question, "core:integrate", { kind: "stop_class", recommendation: res.recommendation, options: res.options });
+        return true;
+      }
       // a red test run's evidence goes with the result, for the ask and the architect (queue-fixes D13)
       const proof = Object.fromEntries(RED_RUN_FIELDS.filter((k) => res[k] !== undefined).map((k) => [k, res[k]]));
       emit("integrated", { spec: spec.id, rows: [finished(res)], outcome: res.outcome, merge: res.merge, ...proof, text: String(res.outcome) });
@@ -1587,7 +1592,7 @@ function start(opts) {
     // every job marked running. The ticks that follow fire due timers, drain the inbox and compare the policy.
     async resume() {
       try {
-        const rec = steps.reconcile(db, opts.stepsCtx || { repo, mainRepo: repo, tmuxCtl, session: opts.session, tmuxArgs: opts.tmuxArgs, project }, { now });
+        const rec = steps.reconcile(db, opts.stepsCtx || { repo, mainRepo: repo, tmuxCtl, session: opts.session, tmuxArgs: opts.tmuxArgs, project, env: opts.env }, { now });
         for (const r of rec.rerun) {
           const sp = r.kind === "metrics_start" && r.spec ? get("specs", r.spec) : null;
           if (sp) metricsStart(sp); // the start never ran
