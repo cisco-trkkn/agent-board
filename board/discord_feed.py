@@ -428,7 +428,8 @@ def _failed_run_log(project, now, worktree=None, root=None):
         return None
     m = re.search(r"/\.claude/worktrees/([^/]+)", str(r.get("cwd", "")))
     where = m.group(1) if m else os.path.basename(str(r.get("cwd", "")).rstrip("/"))
-    cmd = " ".join(str(r.get("cmd", "")).split())
+    import overview
+    cmd = overview.redact(" ".join(str(r.get("cmd", "")).split()))   # before the cut: half a secret would not match
     cmd = (cmd[:200] + "…") if len(cmd) > 200 else cmd
     at = datetime.datetime.fromtimestamp(r["ts"]).strftime("%H:%M")
     return {"log_file": str(dest), "log_cmd": cmd or str(r["id"]), "log_exit": r["exit"], "log_where": where, "log_at": at}
