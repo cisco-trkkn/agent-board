@@ -46,7 +46,7 @@ const NEEDS_YOU_PARK_S = 600;
 const REPORT_GRACE_S = 300; // told the report path and still idle without one
 const USAGE_FALLBACK_S = 3600;
 const CHECK_TIMEOUT_MS = 30 * 60 * 1000;
-const INTEGRATE_GRACE_MS = 50; // how long a tick waits for an integrate run: a fast one (keep, a park) ends in the tick that started it
+const INTEGRATE_GRACE_MS = 50; // how long a later tick waits for an integrate run still going: ticks that follow each other at once give it time
 const LOCK_MAX_AGE_S = realIntegrate.TEST_TIMEOUT / 1000 + 600; // a lock older than the test timeout plus 10 minutes is cleared
 
 const INPUTS = ["spec_started", "stale_result", "job_done", "job_failed", "check_result", "architect_decision", "integrated", "signal"];
@@ -184,7 +184,8 @@ function start(opts) {
   const pumped = new Map(); // spec id -> seq of the last input whose commands are all applied
   const plans = new Map();
   const closed = new Set();
-  const integrating = new Map(); // `integrate` step key -> its run in flight {promise, settled, res, err} (memory only)
+  const integrating = new Map(); // `integrate` step key -> its run in flight {tick, promise, settled, res, err} (memory only)
+  let ticks = 0;
   const graceMs = opts.integrateGraceMs === undefined ? INTEGRATE_GRACE_MS : opts.integrateGraceMs;
   const effects = []; // actions to run after the drain's transaction commits (a tell)
   let inTx = false;
@@ -1023,10 +1024,13 @@ function start(opts) {
     } else if (st.kind === "integrate") {
       let run = integrating.get(st.key);
       if (!run) {
-        run = { settled: false };
+        run = { settled: false, tick: ticks };
         run.promise = (async () => integrateFn(spec))().then((res) => { run.res = res || {}; }, (err) => { run.err = err; }).then(() => { run.settled = true; });
         integrating.set(st.key, run);
       }
+      // The result is emitted by a later tick than the one that started the run, however fast the run was: the tick that
+      // starts it goes on to close the last job's window first, so the order of the events never depends on the run's time.
+      if (run.tick === ticks) return false;
       if (!run.settled) {
         let timer;
         await Promise.race([run.promise, new Promise((r) => { timer = setTimeout(r, graceMs); })]);
@@ -1486,6 +1490,7 @@ function start(opts) {
     // One tick (spec section 10). After an internal error it does nothing: `engine resume` continues.
     async tick() {
       if (halted || stopped) return;
+      ticks += 1;
       try {
         wakeWaiters(); // a run waiting for a lock re-checks now
         for (const l of locks.expire(db, LOCK_MAX_AGE_S, now())) {

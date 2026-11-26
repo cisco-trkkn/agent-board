@@ -473,6 +473,8 @@ function sleeperSuite(t) {
   t.after(() => { for (const p of pids()) if (alive(p)) process.kill(p, "SIGKILL"); });
   return {
     test: `sleep 30 & echo "$$ $!" > "${file}"; wait`,
+    // the same, with a shell and a child that both ignore SIGTERM; the child writes the pids once it does
+    ignoresTerm: `trap '' TERM; /bin/sh -c 'trap "" TERM; echo "$PPID $$" > "${file}"; exec sleep 30' & wait`,
     async started() {
       await until(() => pids().length === 2, "the suite runs");
       const [shellPid, sleeper] = pids();
@@ -553,4 +555,27 @@ test("a hangup of the engine's terminal kills the running suite, and still ends 
   await until(() => ended !== null, "the engine's process ends");
   assert.deepEqual(ended, { code: null, signal: "SIGHUP" });
   await until(() => !alive(sleeper) && !alive(shellPid), "the suite's shell and its child are gone");
+});
+
+// A stop is followed at once by the engine's exit (cli.js), so the SIGKILL cannot be a timer of the engine's process.
+// Mutations: no SIGKILL after the SIGTERM → this test fails; the SIGKILL as a setTimeout in the engine → this test fails.
+test("a suite that traps SIGTERM is killed 10 s after the stop, even when the engine has exited", async (t) => {
+  const suite = sleeperSuite(t);
+  const s = setup({ test: suite.ignoresTerm });
+  const lib = path.resolve(__dirname, "../lib/engine");
+  const script = `const integrate = require("${lib}/integrate"); const db = require("${lib}/db").open("p");
+    const ac = new AbortController(); process.once("SIGINT", () => { ac.abort(); process.exit(130); });
+    integrate.runTests({ db, repo: ${JSON.stringify(s.g.dir)}, signal: ac.signal }, ${JSON.stringify(s.wt)}, { id: "s1" }).catch(() => {});`;
+  const engine = cp.spawn(process.execPath, ["-e", script], { stdio: "ignore" });
+  let ended = null;
+  engine.on("exit", (code) => { ended = { code, at: Date.now() }; });
+  t.after(() => { if (!ended) engine.kill("SIGKILL"); });
+  const { shellPid, sleeper } = await suite.started();
+  engine.kill("SIGINT");
+  await until(() => ended !== null, "the engine's process ends");
+  assert.equal(ended.code, 130);
+  await pause(5000);
+  assert.ok(alive(shellPid) && alive(sleeper), "the suite ignores the SIGTERM and has its 10 s");
+  while ((alive(shellPid) || alive(sleeper)) && Date.now() - ended.at < 25000) await pause(100);
+  assert.ok(!alive(shellPid) && !alive(sleeper), "the suite's shell and its child are gone");
 });

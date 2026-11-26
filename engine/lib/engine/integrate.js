@@ -69,6 +69,16 @@ async function withLock(ctx, spec, name, fn) {
 // ---- tests ------------------------------------------------------------------------------------------------
 
 const EXIT_GRACE_MS = 1000; // after the shell's exit, how long its output pipes may stay open (a process the suite left behind)
+const KILL_GRACE_S = 10; // after a SIGTERM, how long the suite's process group has before the SIGKILL
+// Waits for the group `$1` to end and sends SIGKILL to what is left after the grace. A process of its own, because a
+// stopped engine exits at once (cli.js) and no timer of its would fire.
+const KILL_WATCH = `n=0; while kill -0 -- "-$1" 2>/dev/null; do if [ $n -ge ${KILL_GRACE_S * 10} ]; then kill -KILL -- "-$1"; exit; fi; sleep 0.1; n=$((n+1)); done`;
+
+// SIGTERM to the process group `pgid`, then SIGKILL after the grace if any of it is still alive.
+function killGroup(pgid) {
+  try { process.kill(-pgid, "SIGTERM"); } catch (_) { return; } // the group is gone
+  cp.spawn("/bin/sh", ["-c", KILL_WATCH, "sh", String(pgid)], { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
+}
 
 // `zsh -c <command>` in `cwd` as a child process: -> {status, error, output}. The shell leads its own process group,
 // and the group is killed at TEST_TIMEOUT and when the engine stops, so the suite's own processes go with it. A closed
@@ -82,10 +92,7 @@ function shell(ctx, command, cwd) {
     let timer = null;
     let limit = null;
     let child = null;
-    const kill = () => {
-      if (!child || !child.pid) return;
-      try { process.kill(-child.pid, "SIGTERM"); } catch (_) { /* the group is gone */ }
-    };
+    const kill = () => { if (child && child.pid) killGroup(child.pid); };
     const onAbort = () => { kill(); end(null, new Error("engine stopped")); };
     const onHup = () => { kill(); process.removeListener("SIGHUP", onHup); process.kill(process.pid, "SIGHUP"); };
     const end = (status, error) => {

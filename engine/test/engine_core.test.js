@@ -1516,3 +1516,25 @@ test("two integrate-only specs approved together: the second waits for the test 
   assert.equal(r.eng.db.prepare("SELECT COUNT(*) AS n FROM locks").get().n, 0);
   assert.equal(r.eng.halted, null);
 });
+
+// The engine emits an integrate's result in a later tick than the one that starts the run, so the order of the events does
+// not depend on how long the integrate takes: the last job's window is closed first, then `integrated` and `spec_done`.
+// Mutation: restore the 50 ms timer (the starting tick waits for the run) → the fast case fails.
+for (const [speed, ticks] of [["fast", 0], ["slow", 10]]) {
+  test(`a ${speed} integrate: the last window is closed before the integrated event`, async (t) => {
+    let release = null;
+    const integrate = ticks ? () => new Promise((r) => { release = r; }) : async () => ({ outcome: "merged" });
+    const h = mk(t, { script: { implement1: worker(DONE), review1: worker(PASS), final_review: worker(PASS) }, integrate, integrateGraceMs: 1 });
+    h.add();
+    await h.until(() => h.of("integrate_requested").length === 1);
+    if (ticks) {
+      await h.step(ticks);
+      assert.equal(h.of("integrated").length, 0);
+      release({ outcome: "merged" });
+    }
+    await h.until(h.done);
+    const mine = (e) => ["integrate_requested", "integrated", "spec_done"].includes(e.kind)
+      || (e.kind.startsWith("step_") && String(e.detail.key).startsWith("close_window:demo:final_review"));
+    assert.deepEqual(h.events().filter(mine).map((e) => e.kind), ["integrate_requested", "step_intent", "step_done", "integrated", "spec_done"]);
+  });
+}
