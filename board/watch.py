@@ -176,7 +176,7 @@ class Watch:
         self.kill = kill     # kill(pid, sig), os.kill's shape
         self.caps_file = caps_file
         self.keys = keys or (lambda pane, key: (_ for _ in ()).throw(RuntimeError("no key sender")))   # keys(pane, "Escape")
-        self.stall = None    # stall watch entries, "<project>\tstall\t<window>" -> {...}, from the same file
+        self.stall = None    # stall watch entries, "<project>\tstall\t<window>\t<pane>" -> {...}, from the same file
         self.hold = None     # usage-limit holds (D9), project -> {until, since, ends_at, parsed, ended_at}, from the same file
         self.moved = {}      # queue standstill, project -> {sig, moved_at, posted_at}; memory only (a restart restarts the hour)
 
@@ -490,7 +490,8 @@ class Watch:
         lead, name = w == "claude", ("lead" if w == "claude" else w.removeprefix("✦ "))
         st, changed = self.stall.get(k), False
         counted = bool(a.get("spinner")) and a.get("tokens") is not None   # a row cut off before its count says nothing
-        live = counted and a.get("tool_child") is False   # a live Bash child: the run watch's case (D1)
+        # flat-capable: a live Bash child is the run watch's case (D1); a waiting pane holds a dialog the Escape would answer
+        live = counted and a.get("tool_child") is False and a.get("state") not in ("waiting", "waiting-on-lead")
         if st is not None and st.get("esc_at") is not None:
             if not (counted and a.get("tokens") != st.get("tokens")):
                 return self._after_esc(p, a, k, st, lead, name, live, now, th, acts)
@@ -519,7 +520,9 @@ class Watch:
             st["nudge"] = text if (queue and not lead) else None   # D4: a hung lead never reads a nudge; D7: no nudge outside queue mode
             changed = True
         changed |= self._stall_nudge(p, k, st, acts)
-        if queue and flat_s >= th["interrupt_s"]:
+        # the warning has to be old enough: after a gap in observations one pass must not both warn and interrupt
+        if (queue and flat_s >= th["interrupt_s"] and st.get("warned_at") is not None
+                and now - st["warned_at"] >= th["interrupt_s"] - th["warn_s"]):
             try:
                 self.keys(a["pane"], "Escape")
             except Exception as e:   # noqa: BLE001 - try again on the next overview

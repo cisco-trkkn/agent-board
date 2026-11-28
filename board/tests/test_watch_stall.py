@@ -524,6 +524,85 @@ class PerPaneTest(Base):
         self.assertEqual(self.texts(), [D2])
 
 
+class GapTest(Base):
+    """No overview for a while (the Mac slept, the board was down): the first one after it never warns and interrupts at
+    once. The Escape comes at least interrupt_s - warn_s (15 min) after the warning."""
+
+    def test_the_first_overview_after_a_gap_only_warns(self):
+        self.at(0)
+        self.at(1)
+        self.at(181)   # longer than standstill_s too: that post goes out, the key does not
+        warn = D2.replace("15 min", "181 min")
+        # mutation: send the Escape on flat_s alone -> warning and Escape in this one pass, this fails
+        self.assertEqual((self.texts(), self.nudges, self.keys), ([warn], [warn], []))
+        self.assertEqual(self.texts("standstill"), ["nothing has moved for 181 min (2 open tasks; lead working)"])
+        for m in range(182, 196):
+            self.at(m)
+        self.assertEqual(self.keys, [])
+        self.at(196)
+        self.assertEqual(self.keys, [("%9", "Escape")])
+
+    def test_the_lead_too(self):
+        busy = lead(state="working", spinner=True, tokens="88.1k")
+        for m in (0, 1, 181):
+            self.at(m, busy)
+        self.assertEqual((self.texts(), self.keys), (["[Watch] lead busy 181 min with no progress (↓ 88.1k tokens unchanged)."], []))
+        for m in range(182, 196):
+            self.at(m, busy)
+        self.assertEqual(self.keys, [])
+        self.at(196, busy)
+        self.assertEqual(self.keys, [("%1", "Escape")])
+
+    def test_a_board_down_across_the_gap(self):
+        self.run_minutes(1)
+        self.w = self.watch()   # the entry comes from watch.json
+        self.at(181)
+        self.assertEqual((len(self.texts()), self.keys), (1, []))
+        self.at(196)
+        self.assertEqual(self.keys, [("%9", "Escape")])
+
+    def test_a_late_warning_moves_the_escape(self):
+        self.at(0)
+        self.at(20)
+        self.assertEqual(self.texts(), [D2.replace("15 min", "20 min")])
+        for m in range(21, 35):
+            self.at(m)
+        # mutation: ask only for an earlier warning (warned_at < now) -> an Escape at 30, this fails
+        self.assertEqual(self.keys, [])
+        self.at(35)
+        self.assertEqual(self.keys, [("%9", "Escape")])
+
+
+class WaitingPaneTest(Base):
+    """A pane the board reads as waiting (a dialog, a permission request) is never flat: an Escape there answers it."""
+
+    def waiting(self):
+        return (lead(state="waiting", spinner=True, tokens="88.1k"), rev(state="waiting"),
+                agent("✦ rev2", "%10", state="waiting-on-lead", tokens="5.0k"))
+
+    def test_never_flat(self):
+        for m in range(0, 46):
+            self.at(m, *self.waiting())
+        # mutation: drop the state test from the flat rule (or name only "waiting") -> alerts at 15 and Escapes at 30, this fails
+        self.assertEqual((self.texts(), self.nudges, self.keys, self.w.stall), ([], [], [], {}))
+
+    def test_it_ends_a_stretch(self):
+        self.run_minutes(10)
+        self.at(11, lead(), rev(state="waiting"))
+        for m in range(12, 27):
+            self.at(m)
+        self.assertEqual((self.texts(), self.keys), ([], []))
+        self.at(27)
+        self.assertEqual(self.texts(), [D2])
+
+    def test_after_the_escape_it_is_not_still_flat(self):
+        self.run_minutes(30)
+        for m in range(31, 46):
+            self.at(m, lead(), rev(state="waiting"))
+        self.assertEqual((self.texts(), self.nudges, self.told), ([D2, D3_LEAD], [D2, D3_LEAD], []))
+        self.assertEqual(self.keys, [("%9", "Escape")])
+
+
 class NeverRaisesTest(Base):
     def test_a_failing_escape_and_a_malformed_agent(self):
         def boom(pane, key):
