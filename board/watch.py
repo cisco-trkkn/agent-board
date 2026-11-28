@@ -1,5 +1,7 @@
 """watch: the night watch. Acts on the notifier's events for projects in queue mode: one nudge to the lead per stall,
 the awake fix, one re-alert after REALERT_S, a heartbeat on every overview. Spec docs/superpowers/specs/2026-11-23-night-watch-design.md.
+The stall watch (spec 2026-11-26-stall-watch-design.md): a Claude pane whose live spinner's token count stays flat is
+alerted, then interrupted with one Escape; a queue where nothing moves for an hour is posted.
 
 Deterministic, no LLM, no thread of its own: server.py calls Watch.observe(ov, events) after Notifier.observe on each
 overview. Clock, tmux-ctl runner, nudge and alert sinks are injected. State: <state_dir>/watch.json (open stalls),
@@ -27,6 +29,8 @@ DEFAULT_CAPS = {"default_s": 900, "caps": [
     {"match": "node --test", "cap_s": 360}, {"match": "npm test", "cap_s": 360},
     {"match": "unittest discover -s board/tests", "cap_s": 1080},
     {"match": "tools/tests/all.zsh", "cap_s": 1620}, {"match": "tools/tests/run-all.zsh", "cap_s": 1620}]}
+STALL_DEFAULTS = {"warn_s": 900, "interrupt_s": 1800, "esc_grace_s": 600, "standstill_s": 3600}   # run-caps.json "stall"
+STALL_KEEP_S = 3600   # an interrupted pane's entry never outlives this after its Esc, unless it is still flat (no response)
 FLAT_KILL = 2
 FLAT_KILL_S = 120
 KILL_GRACE_S = 10
@@ -48,6 +52,21 @@ def load_caps(path=None):
             _caps_logged.add(k)
             print(f"watch: run caps {p}: {type(e).__name__}: {e}; using the defaults", file=sys.stderr, flush=True)
         return DEFAULT_CAPS
+
+
+def load_stall(path=None):
+    """The stall thresholds {warn_s, interrupt_s, esc_grace_s, standstill_s}: the run-caps file's "stall" key (same lookup
+    as load_caps), each missing or unreadable value from STALL_DEFAULTS."""
+    p = Path(path or os.environ.get("TC_RUN_CAPS") or CAPS_FILE)
+    try:
+        d = json.loads(p.read_text()).get("stall") or {}
+        return {k: int(d.get(k, v)) for k, v in STALL_DEFAULTS.items()}
+    except (OSError, ValueError, TypeError, AttributeError) as e:
+        k = (str(p), "stall", type(e).__name__)
+        if k not in _caps_logged:
+            _caps_logged.add(k)
+            print(f"watch: stall thresholds {p}: {type(e).__name__}: {e}; using the defaults", file=sys.stderr, flush=True)
+        return dict(STALL_DEFAULTS)
 
 
 def cap_for(cmd, caps):
@@ -99,7 +118,8 @@ def nudge_line(kind, key, rec, stall):
 
 
 class Watch:
-    def __init__(self, now=time.time, run=None, nudge=None, alert=None, state_dir=None, tell=None, kill=os.kill, caps_file=None):
+    def __init__(self, now=time.time, run=None, nudge=None, alert=None, state_dir=None, tell=None, kill=os.kill, caps_file=None,
+                 keys=None):
         """run(argv) -> output, raises on failure (argv starts with "awake"; the caller prefixes tmux-ctl).
         nudge(project, line) queues one line for the lead's pane. alert(event) posts one Discord line (notify.discord_sink)."""
         self.now = now
@@ -113,6 +133,9 @@ class Watch:
         self.tell = tell or (lambda pane, line: False)   # tell(pane, line) -> True when typed into a teammate's pane
         self.kill = kill     # kill(pid, sig), os.kill's shape
         self.caps_file = caps_file
+        self.keys = keys or (lambda pane, key: (_ for _ in ()).throw(RuntimeError("no key sender")))   # keys(pane, "Escape")
+        self.stall = None    # stall watch entries, "<project>\tstall\t<window>" -> {...}, from the same file
+        self.moved = {}      # queue standstill, project -> {sig, moved_at, posted_at}; memory only (a restart restarts the hour)
 
     @property
     def dir(self):
@@ -140,7 +163,7 @@ class Watch:
 
     def _save(self):
         try:
-            _write_json(self.file, {"stalls": self.stalls, "runs": self.runs or {}})
+            _write_json(self.file, {"stalls": self.stalls, "runs": self.runs or {}, "stall": self.stall or {}})
         except OSError as e:
             print(f"watch: save failed: {e}", file=sys.stderr, flush=True)
 
@@ -160,6 +183,8 @@ class Watch:
             self._queue = frozenset(k.split("\t")[0] for k in self.stalls)
         if self.runs is None:
             self.runs = self._load("runs")
+        if self.stall is None:
+            self.stall = self._load("stall")
         recs = {p["project"]: p for p in ov.get("projects") or [] if p.get("queue")}
         try:
             _write_json(self.heartbeat, {"at": iso(now), "queue": sorted(recs)})
@@ -212,6 +237,12 @@ class Watch:
                 changed = True
                 acts.append(("realert", project, kind, key, text))
         if self._watch_runs(recs, now, acts):
+            changed = True
+        try:
+            if self._watch_stalls(ov, recs, now, acts):
+                changed = True
+        except Exception as e:   # noqa: BLE001 - observe never raises; the rest of the watch has run
+            print(f"watch: stall watch failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
             changed = True
         if changed:
             self._save()
@@ -350,3 +381,136 @@ class Watch:
             st["escalated"] = True
             changed = True
         return changed
+
+    # ---------------------------------------------------------------- stall watch (spec 2026-11-26-stall-watch-design.md)
+
+    def _watch_stalls(self, ov, recs, now, acts):
+        """D1-D7 for every project (queue mode or not): each `✦` pane and the lead's `claude` pane; D5 for queue-mode
+        projects. True when self.stall changed (self.moved is memory only: its changes never write watch.json)."""
+        th, changed, seen = load_stall(self.caps_file), False, set()
+        for p in ov.get("projects") or []:
+            project, queue = p["project"], p["project"] in recs
+            for a in p.get("agents") or []:
+                w = a.get("window") or ""
+                if w != "claude" and not w.startswith("✦ "):
+                    continue
+                k = _key(project, "stall", w)
+                seen.add(k)
+                changed |= self._stall_pane(p, queue, a, k, now, th, acts)
+            if queue and p.get("progress") is not None:   # no fingerprint: unknown is never read as standing still
+                self._standstill(p, now, th, acts)
+        for k in [k for k in self.stall if k not in seen]:
+            del self.stall[k]   # the window is gone, or its project closed
+            changed = True
+        for project in [x for x in self.moved if x not in recs]:
+            del self.moved[project]   # queue mode off
+        return changed
+
+    def _stall_pane(self, p, queue, a, k, now, th, acts):
+        project, w = p["project"], a["window"]
+        lead, name = w == "claude", ("lead" if w == "claude" else w.removeprefix("✦ "))
+        st, changed = self.stall.get(k), False
+        if st is not None and st.get("pane") != a.get("pane"):
+            del self.stall[k]   # another pane in the same window (a replaced teammate): a fresh stretch
+            st, changed = None, True
+        live = bool(a.get("spinner")) and a.get("tool_child") is False   # a live Bash child: the run watch's case (D1)
+        if st is not None and st.get("esc_at") is not None:
+            return self._after_esc(p, a, k, st, lead, name, live, now, th, acts) or changed
+        if not live:
+            if st is not None:
+                del self.stall[k]
+                changed = True
+            return changed
+        if st is None or st.get("tokens") != a.get("tokens"):
+            self.stall[k] = {"project": project, "pane": a["pane"], "tokens": a.get("tokens"), "flat_since": now,
+                             "warned_at": None, "nudge": None, "esc_at": None}
+            return True
+        flat_s = now - st["flat_since"]
+        n, tok = int(flat_s // 60), st.get("tokens") or "?"
+        if st.get("warned_at") is None and flat_s >= th["warn_s"]:
+            text = (f"[Watch] lead busy {n} min with no progress (↓ {tok} tokens unchanged)." if lead else
+                    f"[Watch] teammate {name} busy {n} min with no progress (↓ {tok} tokens unchanged): check it.")
+            self._alert(project, text, kind="stall", key=k)
+            acts.append(("alert", project, "stall", k, text))
+            st["warned_at"] = now
+            st["nudge"] = text if (queue and not lead) else None   # D4: a hung lead never reads a nudge; D7: no nudge outside queue mode
+            changed = True
+        changed |= self._stall_nudge(p, k, st, acts)
+        if queue and flat_s >= th["interrupt_s"]:
+            try:
+                self.keys(a["pane"], "Escape")
+            except Exception as e:   # noqa: BLE001 - try again on the next overview
+                print(f"watch: Escape to {a['pane']} failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+                return changed
+            st.update(esc_at=now, esc_min=n, told=None, noresp_at=None)
+            acts.append(("esc", project, "stall", k, a["pane"]))
+            changed = True
+        return changed
+
+    def _stall_nudge(self, p, k, st, acts):
+        """The pending lead nudge of one entry, typed through the nudge sink once the lead's pane is ready."""
+        if not st.get("nudge") or not _lead_ready(p):
+            return False
+        try:
+            self.nudge(p["project"], st["nudge"])
+        except Exception as e:   # noqa: BLE001 - try again on the next overview
+            print(f"watch: nudge failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            return False
+        acts.append(("nudge", p["project"], "stall", k, st["nudge"]))
+        st["nudge"] = None
+        return True
+
+    def _after_esc(self, p, a, k, st, lead, name, live, now, th, acts):
+        """D3/D4 after the Escape: the typed line once the pane is ready, the lead nudge and Discord post, the
+        no-response alert after esc_grace_s; then the entry is dropped and a new stretch can start."""
+        project, n, changed = p["project"], st.get("esc_min", 0), False
+        if st.get("told") is None and a.get("state") == "ready":
+            line = (f"[Watch] you were interrupted after {n} min with no output: continue the queue." if lead else
+                    f"[Watch] you were interrupted after {n} min with no output: re-read your brief and report to the lead.")
+            try:
+                typed = self.tell(a["pane"], line)
+            except Exception as e:   # noqa: BLE001 - try again on the next overview
+                print(f"watch: tell failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+                typed = False
+            if typed:
+                st["told"] = now
+                acts.append(("tell", project, "stall", k, line))
+                text = (f"[Watch] interrupted the lead after {n} min with no progress: told it to continue the queue." if lead else
+                        f"[Watch] interrupted {name} after {n} min with no progress: read its report or replace it.")
+                self._alert(project, text, kind="stall", key=k)
+                acts.append(("alert", project, "stall", k, text))
+                st["nudge"] = None if lead else text
+                changed = True
+        changed |= self._stall_nudge(p, k, st, acts)
+        still = live and a.get("tokens") == st.get("tokens")
+        if st.get("told") is None and st.get("noresp_at") is None and still and now - st["esc_at"] >= th["esc_grace_s"]:
+            text = f"{name} did not respond to Esc"
+            self._alert(project, text, kind="stall", key=k)
+            acts.append(("alert", project, "stall", k, text))
+            st["noresp_at"] = now
+            changed = True
+        settled = st.get("told") is not None and not st.get("nudge")
+        if settled or (not still and now - st["esc_at"] > STALL_KEEP_S):
+            del self.stall[k]   # done, or the pane moved on long ago: the next flat stretch starts fresh
+            changed = True
+        return changed
+
+    def _standstill(self, p, now, th, acts):
+        """D5: post once per standstill_s while nothing in a queue-mode project changes (tasks, branch heads, the last run,
+        any Claude pane's token count)."""
+        project, r = p["project"], p.get("last_run") or {}
+        panes = sorted([a.get("window") or "", a.get("pane") or "", a.get("tokens") or ""] for a in p.get("agents") or [])
+        sig = json.dumps([p.get("progress"), [r.get("id"), r.get("exit")], panes], sort_keys=True)
+        m = self.moved.get(project)
+        if m is None or m.get("sig") != sig:
+            self.moved[project] = {"sig": sig, "moved_at": now, "posted_at": None}
+            return
+        idle = now - m["moved_at"]
+        if idle < th["standstill_s"] or (m.get("posted_at") is not None and now - m["posted_at"] < th["standstill_s"]):
+            return
+        plan, lead = p.get("plan") or {}, p.get("lead") or {}
+        text = (f"nothing has moved for {int(idle // 60)} min ({(plan.get('total') or 0) - (plan.get('done') or 0)} open tasks; "
+                f"lead {lead.get('status') or 'missing'})")
+        self._alert(project, text, kind="standstill", key="queue")
+        acts.append(("alert", project, "standstill", "queue", text))
+        m["posted_at"] = now
