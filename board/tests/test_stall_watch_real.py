@@ -24,6 +24,7 @@ import paneclass  # noqa: E402
 REAL_TMUX = os.environ.get("TC_REAL_TMUX") or paneclass.tmux_bin()
 FAKE_C = BOARD / "tests" / "fixtures" / "stall" / "fake_claude.c"
 T0 = 1_800_000_000.0
+RULE = "─" * 40   # the input box's rule, as fixtures/stall/fake_claude.c draws it
 QUEUE_VIEW = {"name": "plan", "active": True,
               "tasks": [{"id": "1", "subject": "Plan & run: d.md", "status": "in_progress", "owner": "", "state": "", "queue": True}]}
 
@@ -98,6 +99,17 @@ class StallWatchRealTest(unittest.TestCase):
         log = log or self.log
         return self.until(lambda: log.exists() and text in log.read_text(), secs)
 
+    def shows(self, window, tail):
+        """Wait until the window's last drawn (non-blank) rows are `tail`. The fake writes a screen line by line, so only
+        its last rows say that the whole screen has arrived."""
+        rows = []
+
+        def drawn():
+            screen = self.server.tmux("capture-pane", "-p", "-t", f"=proj:{window}", check=True)
+            rows[:] = [r.rstrip() for r in screen.splitlines() if r.strip()]
+            return rows[-len(tail):] == tail
+        self.assertTrue(self.until(drawn), f"{window} never showed {tail}, last capture: {rows}")
+
     def observe(self, minutes):
         self.clock[0] = T0 + minutes * 60
         self.server._last["panes"] = []
@@ -108,7 +120,8 @@ class StallWatchRealTest(unittest.TestCase):
         return ov, self.w.observe(ov, [])
 
     def test_frozen_spinner_gets_the_escape_and_the_line(self):
-        time.sleep(0.5)   # let both panes draw
+        self.shows("claude", ["⏺ Waiting for the queue", RULE, "❯", RULE])
+        self.shows("✦ rev", ["✽ Nesting… (16h 21m · ↓ 21.0k tokens · thinking)", RULE, "❯", RULE])
         ov, _ = self.observe(0)
         self.assertEqual([x["project"] for x in ov["projects"]], ["proj"])   # the scratch session only, before the clock jumps
         p = ov["projects"][0]
@@ -126,7 +139,7 @@ class StallWatchRealTest(unittest.TestCase):
         _, acts = self.observe(30)
         self.assertIn("esc", [a[0] for a in acts])
         self.assertTrue(self.wait_for("key:1b"), self.log.read_text() if self.log.exists() else "no log")
-        time.sleep(0.5)   # the fake redraws as a ready prompt
+        self.shows("✦ rev", ["  ⎿  Interrupted by user", RULE, "❯"])   # the fake redraws as a ready prompt
         ov, acts = self.observe(31)
         rev = next(a for a in ov["projects"][0]["agents"] if a["window"] == "✦ rev")
         self.assertEqual((rev["state"], rev["spinner"]), ("ready", False))
