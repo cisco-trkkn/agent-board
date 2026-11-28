@@ -386,7 +386,9 @@ class Watch:
 
     def _watch_stalls(self, ov, recs, now, acts):
         """D1-D7 for every project (queue mode or not): each `✦` pane and the lead's `claude` pane; D5 for queue-mode
-        projects. True when self.stall changed (self.moved is memory only: its changes never write watch.json)."""
+        projects. self.stall holds one stretch per pane and the lead nudges still owed after an interrupt (entries with
+        `owed_at`, kept at most STALL_KEEP_S). True when self.stall changed (self.moved is memory only: its changes never
+        write watch.json)."""
         th, changed, seen = load_stall(self.caps_file), False, set()
         for p in ov.get("projects") or []:
             project, queue = p["project"], p["project"] in recs
@@ -394,14 +396,21 @@ class Watch:
                 w = a.get("window") or ""
                 if w != "claude" and not w.startswith("✦ "):
                     continue
-                k = _key(project, "stall", w)
+                k = _key(project, "stall", f"{w}\t{a.get('pane')}")   # per pane (D1): a split window holds two
                 seen.add(k)
                 changed |= self._stall_pane(p, queue, a, k, now, th, acts)
+            for k, st in list(self.stall.items()):
+                if "owed_at" in st and st.get("project") == project and self._stall_nudge(p, k, st, acts):
+                    del self.stall[k]
+                    changed = True
             if queue and p.get("progress") is not None:   # no fingerprint: unknown is never read as standing still
                 self._standstill(p, now, th, acts)
-        for k in [k for k in self.stall if k not in seen]:
-            del self.stall[k]   # the window is gone, or its project closed
-            changed = True
+        names = {p["project"] for p in ov.get("projects") or []}
+        for k, st in list(self.stall.items()):
+            owed = st.get("owed_at")
+            if (k not in seen) if owed is None else (st.get("project") not in names or now - owed > STALL_KEEP_S):
+                del self.stall[k]   # the pane is gone, its project closed, or an owed nudge is too old to send
+                changed = True
         for project in [x for x in self.moved if x not in recs]:
             del self.moved[project]   # queue mode off
         return changed
@@ -410,12 +419,15 @@ class Watch:
         project, w = p["project"], a["window"]
         lead, name = w == "claude", ("lead" if w == "claude" else w.removeprefix("✦ "))
         st, changed = self.stall.get(k), False
-        if st is not None and st.get("pane") != a.get("pane"):
-            del self.stall[k]   # another pane in the same window (a replaced teammate): a fresh stretch
-            st, changed = None, True
         live = bool(a.get("spinner")) and a.get("tool_child") is False   # a live Bash child: the run watch's case (D1)
         if st is not None and st.get("esc_at") is not None:
-            return self._after_esc(p, a, k, st, lead, name, live, now, th, acts) or changed
+            if not (a.get("spinner") and a.get("tokens") != st.get("tokens")):
+                return self._after_esc(p, a, k, st, lead, name, live, now, th, acts)
+            # the pane resumed: the interrupted stretch is over, nothing is typed into it, and a new one can start
+            if not st.get("reported"):
+                self._interrupted(p, k, st, lead, name, now, acts)
+            del self.stall[k]
+            st, changed = None, True
         if not live:
             if st is not None:
                 del self.stall[k]
@@ -442,7 +454,7 @@ class Watch:
             except Exception as e:   # noqa: BLE001 - try again on the next overview
                 print(f"watch: Escape to {a['pane']} failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
                 return changed
-            st.update(esc_at=now, esc_min=n, told=None, noresp_at=None)
+            st.update(esc_at=now, esc_min=n, gave_up_at=None)
             acts.append(("esc", project, "stall", k, a["pane"]))
             changed = True
         return changed
@@ -461,10 +473,13 @@ class Watch:
         return True
 
     def _after_esc(self, p, a, k, st, lead, name, live, now, th, acts):
-        """D3/D4 after the Escape: the typed line once the pane is ready, the lead nudge and Discord post, the
-        no-response alert after esc_grace_s; then the entry is dropped and a new stretch can start."""
+        """D3/D4 after the Escape, while the pane's token count is the stretch's: the typed line once the pane is ready,
+        tried for esc_grace_s. A line that went in ends the stretch. When the grace runs out the watch stops typing and
+        reports once: a still flat pane, and the lead in any state, "did not respond to Esc"; any other teammate pane the
+        interrupt itself (Discord and the lead nudge)."""
         project, n, changed = p["project"], st.get("esc_min", 0), False
-        if st.get("told") is None and a.get("state") == "ready":
+        waited = now - st["esc_at"]
+        if a.get("state") == "ready" and waited <= th["esc_grace_s"]:
             line = (f"[Watch] you were interrupted after {n} min with no output: continue the queue." if lead else
                     f"[Watch] you were interrupted after {n} min with no output: re-read your brief and report to the lead.")
             try:
@@ -473,27 +488,39 @@ class Watch:
                 print(f"watch: tell failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
                 typed = False
             if typed:
-                st["told"] = now
                 acts.append(("tell", project, "stall", k, line))
-                text = (f"[Watch] interrupted the lead after {n} min with no progress: told it to continue the queue." if lead else
-                        f"[Watch] interrupted {name} after {n} min with no progress: read its report or replace it.")
-                self._alert(project, text, kind="stall", key=k)
-                acts.append(("alert", project, "stall", k, text))
-                st["nudge"] = None if lead else text
-                changed = True
+                self._interrupted(p, k, st, lead, name, now, acts, told=True)
+                del self.stall[k]
+                return True
         changed |= self._stall_nudge(p, k, st, acts)
         still = live and a.get("tokens") == st.get("tokens")
-        if st.get("told") is None and st.get("noresp_at") is None and still and now - st["esc_at"] >= th["esc_grace_s"]:
-            text = f"{name} did not respond to Esc"
-            self._alert(project, text, kind="stall", key=k)
-            acts.append(("alert", project, "stall", k, text))
-            st["noresp_at"] = now
+        if st.get("gave_up_at") is None and waited >= th["esc_grace_s"]:
+            if lead or still:
+                text = f"{name} did not respond to Esc"
+                self._alert(project, text, kind="stall", key=k)
+                acts.append(("alert", project, "stall", k, text))
+            else:
+                self._interrupted(p, k, st, lead, name, now, acts)
+            st["gave_up_at"] = now
             changed = True
-        settled = st.get("told") is not None and not st.get("nudge")
-        if settled or (not still and now - st["esc_at"] > STALL_KEEP_S):
-            del self.stall[k]   # done, or the pane moved on long ago: the next flat stretch starts fresh
+        if not still and waited > STALL_KEEP_S:
+            del self.stall[k]   # the pane moved on long ago: the next flat stretch starts fresh
             changed = True
         return changed
+
+    def _interrupted(self, p, k, st, lead, name, now, acts, told=False):
+        """Post that the pane was interrupted (D3, D4) and owe the lead the teammate's line. The owed nudge is an entry of
+        its own, so it outlives the pane's stretch; it replaces a D2 nudge not yet sent. `told`: the line was typed."""
+        project, n = p["project"], st.get("esc_min", 0)
+        if lead:
+            text = f"[Watch] interrupted the lead after {n} min with no progress" + (": told it to continue the queue." if told else ".")
+        else:
+            text = f"[Watch] interrupted {name} after {n} min with no progress: read its report or replace it."
+        self._alert(project, text, kind="stall", key=k)
+        acts.append(("alert", project, "stall", k, text))
+        st.update(nudge=None, reported=True)
+        if not lead:
+            self.stall[_key(project, "stall-nudge", st["pane"])] = {"project": project, "nudge": text, "owed_at": now}
 
     def _standstill(self, p, now, th, acts):
         """D5: post once per standstill_s while nothing in a queue-mode project changes (tasks, branch heads, the last run,

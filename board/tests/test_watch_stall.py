@@ -1,5 +1,7 @@
 """Stall watch (spec docs/superpowers/specs/2026-11-26-stall-watch-design.md): fake clock, shape-exact overview records
 (RECORD_KEYS) built here, recorder seams for nudge, alert, tell and keys. Every test runs in a temp state dir (TC_STATE too)."""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -82,6 +84,7 @@ D2 = "[Watch] teammate rev busy 15 min with no progress (↓ 21.0k tokens unchan
 D3_TELL = "[Watch] you were interrupted after 30 min with no output: re-read your brief and report to the lead."
 D3_LEAD = "[Watch] interrupted rev after 30 min with no progress: read its report or replace it."
 D4_TELL = "[Watch] you were interrupted after 30 min with no output: continue the queue."
+LEAD_CUT = "[Watch] interrupted the lead after 30 min with no progress."   # resumed: no line was typed
 
 
 class TeammateWarnTest(Base):
@@ -124,7 +127,13 @@ class TeammateInterruptTest(Base):
         self.assertEqual((len(self.told), len(self.nudges), len(self.keys)), (1, 2, 1))
 
     def test_still_flat_10_min_after_the_escape(self):
-        self.run_minutes(45)
+        self.run_minutes(39)
+        # mutation: drop the esc_grace_s condition -> "did not respond" one overview after the Esc, this fails
+        self.assertNotIn("rev did not respond to Esc", self.texts())
+        self.at(40)
+        self.assertEqual(self.texts()[-1], "rev did not respond to Esc")
+        for m in range(41, 46):
+            self.at(m)
         # mutation: drop the esc_at branch (an entry with esc_at goes through the warn/Esc path again) -> a second Escape, this fails
         self.assertEqual(self.keys, [("%9", "Escape")])
         self.assertEqual(self.texts().count("rev did not respond to Esc"), 1)
@@ -258,6 +267,216 @@ class ThresholdTest(Base):
         self.assertEqual(json.loads(watch.CAPS_FILE.read_text())["stall"], watch.STALL_DEFAULTS)
 
 
+def idle_rev(state="ready"):
+    return rev(state=state, spinner=False)
+
+
+class ResumedAfterEscTest(Base):
+    """A live spinner with another token count after the Esc ends the interrupted stretch."""
+
+    def test_a_second_hang_after_the_interrupt_is_warned_at_its_own_15_min(self):
+        self.run_minutes(30)
+        for m in range(31, 61):
+            self.at(m, lead(), rev(tokens="30.0k"))
+        second = "[Watch] teammate rev busy 15 min with no progress (↓ 30.0k tokens unchanged): check it."
+        # mutation: keep the entry on a changed count (every esc_at entry goes to _after_esc) -> no second warning, this fails
+        self.assertEqual(self.nudges, [D2, D3_LEAD, second])
+        self.assertEqual(self.texts(), [D2, D3_LEAD, second])
+        self.assertEqual(self.alerts[-1]["ts"], T0 + 46 * MIN)   # the new stretch counts from the first changed sample
+        self.assertEqual(self.keys, [("%9", "Escape")])
+        self.at(61, lead(), rev(tokens="30.0k"))
+        self.assertEqual(self.keys, [("%9", "Escape")] * 2)
+        self.assertEqual(self.told, [])
+
+    def test_a_pane_that_resumed_and_finished_is_never_typed_into(self):
+        self.run_minutes(30)
+        for m in range(31, 70):
+            self.at(m, lead(), rev(tokens=f"{m}.0k"))
+        for m in range(70, 90):
+            self.at(m, lead(), idle_rev())
+        self.assertEqual(self.told, [])
+        self.assertEqual(self.nudges, [D2, D3_LEAD])
+        self.assertEqual(self.texts(), [D2, D3_LEAD])
+        self.assertEqual(self.alerts[-1]["ts"], T0 + 31 * MIN)
+
+    def test_a_resumed_pane_running_a_bash_command_ends_the_stretch_too(self):
+        self.run_minutes(30)
+        self.at(31, lead(), rev(tokens="30.0k", tool_child=True))
+        self.at(32, lead(), idle_rev())
+        self.assertEqual((self.told, self.nudges), ([], [D2, D3_LEAD]))
+
+    def test_the_interrupt_nudge_waits_for_the_lead_through_a_new_stretch_and_a_restart(self):
+        self.run_minutes(30)
+        for m in range(31, 40):
+            self.at(m, lead(state="working"), rev(tokens="30.0k"))
+        self.w = self.watch()
+        for m in range(40, 45):
+            self.at(m, lead(state="working"), idle_rev())   # the new stretch is over too: the nudge is still owed
+        self.assertEqual((self.nudges, self.told), ([D2], []))
+        self.at(45, lead(), idle_rev())
+        self.at(46, lead(), idle_rev())
+        self.assertEqual(self.nudges, [D2, D3_LEAD])
+        self.assertEqual(self.w.stall, {})
+
+    def test_a_resume_after_did_not_respond_still_reports_the_interrupt(self):
+        self.run_minutes(44)
+        self.at(45, lead(), rev(tokens="30.0k"))
+        self.at(46, lead(), rev(tokens="31.0k"))
+        want = [D2, "rev did not respond to Esc", D3_LEAD]
+        self.assertEqual((self.texts(), self.nudges, self.told), (want, [D2, D3_LEAD], []))
+
+    def test_a_resume_after_the_interrupt_report_says_nothing_more(self):
+        self.run_minutes(30)
+        for m in range(31, 45):
+            self.at(m, lead(), idle_rev(state="waiting"))
+        self.at(45, lead(), rev(tokens="30.0k"))
+        self.assertEqual((self.texts(), self.nudges), ([D2, D3_LEAD], [D2, D3_LEAD]))
+
+    def test_the_interrupt_nudge_survives_the_teammate_window_closing(self):
+        self.run_minutes(30)
+        self.at(31, lead(state="working"), rev(tokens="30.0k"))
+        self.at(32, lead(state="working"))   # rev is gone
+        self.assertEqual(self.nudges, [D2])
+        self.at(33, lead())
+        self.assertEqual(self.nudges, [D2, D3_LEAD])
+        self.assertEqual(self.w.stall, {})
+
+    def test_the_interrupt_nudge_is_dropped_when_its_project_closes(self):
+        self.run_minutes(30)
+        self.at(31, lead(state="working"), rev(tokens="30.0k"))
+        self.clock.t = T0 + 32 * MIN
+        self.w.observe({"projects": []}, [])
+        self.at(33, lead(), idle_rev())
+        self.assertNotIn(D3_LEAD, self.nudges)
+
+    def test_the_interrupt_nudge_replaces_an_unsent_warning(self):
+        self.w.tell = lambda pane, line: False
+        for m in range(0, 31):
+            self.at(m, lead(state="working"), rev())
+        for m in range(31, 41):
+            self.at(m, lead(state="working"), idle_rev(state="waiting"))
+        self.at(41, lead(), idle_rev(state="waiting"))
+        self.at(42, lead(), idle_rev(state="waiting"))
+        self.assertEqual(self.nudges, [D3_LEAD])
+
+    def test_an_owed_nudge_expires_after_an_hour(self):
+        self.run_minutes(30)
+        for m in range(31, 100):
+            self.at(m, lead(state="working"), idle_rev() if m > 31 else rev(tokens="30.0k"))
+        self.at(100, lead(), idle_rev())
+        self.assertEqual((self.nudges, self.told, self.w.stall), ([D2], [], {}))
+
+    def test_a_resumed_lead_gets_the_short_alert_only(self):
+        for m in range(0, 31):
+            self.at(m, lead(state="working", spinner=True, tokens="88.1k"))
+        self.at(31, lead(state="working", spinner=True, tokens="90.0k"))
+        for m in range(32, 45):
+            self.at(m, lead())
+        self.assertEqual(self.texts()[-1], LEAD_CUT)
+        self.assertEqual(len(self.texts()), 2)
+        self.assertEqual((self.nudges, self.told), ([], []))
+
+
+class HeldLineTest(Base):
+    """The typed line cannot go in: after esc_grace_s the interrupt is reported without it."""
+
+    def hold_line(self, raises=False):
+        self.tries = []
+
+        def tell(pane, line):
+            self.tries.append(self.clock.t)
+            if raises:
+                raise RuntimeError("capture failed")
+            return False
+        self.w.tell = tell
+
+    def after_esc(self, first, last, pane=None):
+        for m in range(first, last + 1):
+            self.at(m, lead(), pane or idle_rev())
+
+    def check_reported_once_at_40(self):
+        self.run_minutes(30)
+        self.after_esc(31, 39)
+        self.assertEqual((self.nudges, self.texts()), ([D2], [D2]))
+        self.after_esc(40, 40)
+        # mutation: report only when tell succeeds -> nothing is ever said about the interrupt, this fails
+        self.assertEqual((self.nudges, self.texts()), ([D2, D3_LEAD], [D2, D3_LEAD]))
+        n = len(self.tries)
+        self.w.tell = lambda pane, line: self.told.append((pane, line)) or True   # the input is free again: too late
+        self.after_esc(41, 120)
+        self.assertEqual((len(self.tries), self.told), (n, []))
+        self.assertEqual((self.nudges, self.texts()), ([D2, D3_LEAD], [D2, D3_LEAD]))
+        self.assertEqual(self.keys, [("%9", "Escape")])
+
+    def test_tell_returns_false(self):
+        self.hold_line()
+        self.check_reported_once_at_40()
+        self.assertEqual(self.tries[0], T0 + 31 * MIN)
+
+    def test_tell_raises(self):
+        self.hold_line(raises=True)
+        self.check_reported_once_at_40()
+
+    def test_a_pane_that_never_gets_ready(self):
+        self.run_minutes(30)
+        self.after_esc(31, 80, idle_rev(state="waiting"))
+        self.assertEqual((self.nudges, self.texts(), self.told), ([D2, D3_LEAD], [D2, D3_LEAD], []))
+        self.assertEqual(self.alerts[-1]["ts"], T0 + 40 * MIN)
+
+    def test_a_line_held_a_few_minutes_still_goes_in(self):
+        self.hold_line()
+        self.run_minutes(30)
+        self.after_esc(31, 34)
+        self.w.tell = lambda pane, line: self.told.append((pane, line)) or True
+        self.after_esc(35, 60)
+        self.assertEqual(self.told, [("%9", D3_TELL)])
+        self.assertEqual((self.nudges, self.texts()), ([D2, D3_LEAD], [D2, D3_LEAD]))
+
+    def test_nothing_is_typed_when_the_board_comes_back_after_the_grace(self):
+        self.run_minutes(30)
+        self.w = self.watch()
+        self.at(120, lead(), idle_rev())
+        self.assertEqual((self.told, self.nudges), ([], [D2, D3_LEAD]))
+
+    def test_the_lead_gets_did_not_respond(self):
+        self.hold_line()
+        for m in range(0, 31):
+            self.at(m, lead(state="working", spinner=True, tokens="88.1k"))
+        for m in range(31, 40):
+            self.at(m, lead())
+        self.assertEqual(len(self.texts()), 1)
+        for m in range(40, 90):
+            self.at(m, lead())
+        self.assertEqual(self.texts()[1:], ["lead did not respond to Esc"])
+        self.assertEqual((self.nudges, len(self.tries)), ([], 10))   # one try an overview, 31 to 40
+
+
+class PerPaneTest(Base):
+    def test_a_flat_pane_is_detected_beside_a_ready_one_in_the_same_window(self):
+        other = agent("✦ rev", "%10", state="ready", spinner=False)
+        for m in range(0, 31):
+            self.at(m, lead(), rev(), other)
+        # mutation: key the entry by window only -> the two panes replace each other's entry, nothing happens, this fails
+        self.assertEqual(self.nudges, [D2])
+        self.assertEqual(self.keys, [("%9", "Escape")])
+
+    def test_two_flat_panes_in_one_window_are_each_interrupted(self):
+        for m in range(0, 31):
+            self.at(m, lead(), rev(), agent("✦ rev", "%10", tokens="5.0k"))
+        self.assertEqual(self.keys, [("%9", "Escape"), ("%10", "Escape")])
+
+    def test_a_watch_json_with_the_old_key_shape_loads(self):
+        (self.dir / "watch.json").write_text(json.dumps({"stall": {"p\tstall\t✦ rev": {
+            "project": "p", "pane": "%9", "tokens": "21.0k", "flat_since": T0 - 20 * MIN, "warned_at": T0 - 5 * MIN,
+            "nudge": None, "esc_at": None}}}))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.run_minutes(15)
+        self.assertNotIn("stall watch failed", err.getvalue())
+        self.assertNotIn("p\tstall\t✦ rev", self.w.stall)
+        self.assertEqual(self.texts(), [D2])
+
+
 class NeverRaisesTest(Base):
     def test_a_failing_escape_and_a_malformed_agent(self):
         def boom(pane, key):
@@ -267,6 +486,14 @@ class NeverRaisesTest(Base):
         self.assertEqual(self.keys, [])
         self.at(32, {"window": "✦ odd"}, lead(), rev())   # an agent entry missing every field
         self.assertIn(D2, self.texts())
+
+    def test_an_error_inside_the_stall_watch_does_not_leave_observe(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            acts = self.at(0, {"window": "✦ odd", "spinner": True, "tool_child": False}, lead(), rev())   # flat, no pane id
+        # mutation: drop the try around _watch_stalls -> observe raises KeyError, this fails
+        self.assertEqual(acts, [])
+        self.assertIn("watch: stall watch failed: KeyError", err.getvalue())
 
 
 if __name__ == "__main__":
