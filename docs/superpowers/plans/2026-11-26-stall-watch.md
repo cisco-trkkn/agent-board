@@ -80,7 +80,7 @@
 - A3. A record whose `progress` is None (outside queue mode, or a hand-built fixture) is never read as standing still.
 - A4. Only a live Bash tool child exempts a pane (spec D1). A long Agent or MCP tool call with a static token count would count as flat; the spec does not exempt it.
 - A5. The `30 min` in the D3/D4 lines is the minutes flat at the Escape (30 with the defaults). The D3 Discord post and lead nudge are sent when the line is typed (the pane is ready again), not at the Escape; a pane that never returns gets the no-response alert instead.
-- A7. D9's "the lead's pane shows a usage-limit line" means: the lowest `You've hit your … limit · resets <when>` row in the pane's 40 captured rows, with no `⏺` (assistant output) row after it; `<when>` joins a wrapped `(<zone>)` row. A pane redrawn after a later turn no longer counts. Consequence: the hold ends only when the lead produces output again. If nobody writes to the lead after the reset, the hold stays open; the spec says "once the line is gone" and does not ask for reset-time parsing.
+- A7. D9's "the lead's pane shows a usage-limit line" means: the lowest `You've hit your … limit · resets <when>` row in the pane's 40 captured rows, with no `⏺` (assistant output) row after it; `<when>` joins a wrapped `(<zone>)` row. Lead ruling (2026-11-28): ending the hold only when the line is gone would deadlock, because a held lead is woken only by a nudge and the hold blocks nudges. So the hold ends at the first of: the line is gone; the reset time parsed from `<when>` (`<Mon> <D> at <h>[:mm]am|pm (<zone>)`, zone default the local zone; the real time-only form `1pm (<zone>)` is read as today, or tomorrow when it is more than 12 h past); or, when `<when>` does not parse, 60 min, after which the hold is re-taken while the line is still the lowest. The first nudge after the hold ends goes at once.
 - A8. During a hold the watch also resets the standstill (D5) count and holds the run watch's teammate line and lead nudge; the run watch's kill still runs (it is not a nudge). The night watch's one Discord re-alert per stall is not held (the spec holds nudges and Esc, not Discord posts). The `limit_hold` post goes out only for a queue-mode project.
 - A9. Base: the branch `stall-watch` sits at 119693d. Main (6cdfc62) adds only D9 and its acceptance bullet to the spec; every diff here applies on either commit.
 - A6. `claude/orchestrator.md` is not changed: the new `[Watch]` lines say what to do. `docs/ARCHITECTURE.md` gets one `**Stalled agents.**` bullet in `## Night watch`.
@@ -1589,12 +1589,12 @@ index 0000000..fa5be4c
 
 ### Task 6: Usage-limit hold (D9)
 
-**Goal:** While the lead's pane shows a usage-limit line, the watch sends no nudge, typed line or Escape for that project, posts `usage limit until <when>; the watch holds its nudges` once, and when the line is gone its flat, idle and standstill counts start from that moment (spec D9, added on main in 6cdfc62).
+**Goal:** While the lead's pane shows a usage-limit line, the watch sends no nudge, typed line or Escape for that project and posts `usage limit until <when>; the watch holds its nudges` once. The hold ends at the first of: the line is gone, the reset time parsed from the line, or 60 min when the time does not parse. Held nudges then go at once (the first one wakes the lead), and the flat and standstill counts restart from that moment (spec D9, added on main in 6cdfc62; the lead's ruling of 2026-11-28 on the end of the hold).
 
 **Files:**
 - Modify: `board/paneclass.py` (new `LIMIT_RE`, `usage_limit(rows)`)
 - Modify: `board/overview.py` (`agents()` entries gain `limit`), `board/server.py` (pane dict `limit`; import `usage_limit`)
-- Modify: `board/watch.py` (`self.hold`, persisted under `hold` in `watch.json`; `_limits`, `_may_nudge`; the night-watch nudge, the run watch's teammate line and lead nudge, and `_watch_stalls` respect the hold)
+- Modify: `board/watch.py` (`reset_at`, `RESET_RE`, `HOLD_CAP_S`; `self.hold`, persisted under `hold` in `watch.json`; `_limits`, `_may_nudge`; the night-watch nudge, the run watch's teammate line and lead nudge, and `_watch_stalls` respect the hold)
 - Modify: `board/notify.py`, `board/discord_feed.py` (kind `limit_hold`, tier `critical`)
 - Modify: `board/tests/test_paneclass.py` (class `UsageLimitTest`), `board/tests/test_overview.py`, `board/tests/test_overview_api.py` (agent dicts gain `"limit": None`), `board/tests/test_overview_stall.py`, `board/tests/test_stall_wiring.py`
 - Create: `board/tests/test_watch_limit.py`
@@ -1602,8 +1602,11 @@ index 0000000..fa5be4c
 **Acceptance Criteria:**
 - [ ] `usage_limit` on the rows a real teammate pane drew on 2026-11-28 (`  ⎿  You've hit your weekly limit · resets Nov 28 at 1pm` / `     (America/New_York)` / `/upgrade …`) returns `Nov 28 at 1pm (America/New_York)`; the one-row form `… resets 1pm (America/New_York)` returns `1pm (America/New_York)`; with a `⏺` row after the line, or no line, it returns None.
 - [ ] `build_state` gives a claude pane showing those rows `"limit": "Nov 28 at 1pm (America/New_York)"`, and `overview.agents()` carries it as `limit`.
-- [ ] Spec acceptance: the lead pane shows the limit line, the lead is idle (the `lead_idle` stall holds) and `✦ rev` is flat for 40 min: no nudge, no typed line, no Escape, no `stall` alert, and exactly one `limit_hold` post `usage limit until Nov 28 at 1pm (America/New_York); the watch holds its nudges`. The line is gone at minute 41: nothing until 56, at 56 the `lead_idle` nudge and the D2 nudge, and the Escape at 71 (30 min after the end).
+- [ ] Spec acceptance: the lead pane shows the limit line, the lead is idle (the `lead_idle` stall holds) and `✦ rev` is flat for 40 min: no nudge, no typed line, no Escape, no `stall` alert, and exactly one `limit_hold` post `usage limit until Nov 28 at 1pm (America/New_York); the watch holds its nudges`. The line is gone at minute 41: the held `lead_idle` nudge goes at once at 41, the D2 nudge at 56, and the Escape at 71 (rev's stretch restarted at the end).
 - [ ] A board restart during the limit does not post a second time and does not nudge.
+- [ ] Lead ruling: the reset time passes with the line still on screen (nobody wrote to the lead) → exactly one `lead_idle` nudge at the reset minute, one `limit_hold` post in all, and the stale line is not re-taken.
+- [ ] Lead ruling: an unparseable `<when>` (`soon`) → the first nudge at 60 min; on the next overview, with the line still the lowest, the hold is re-taken with no second post.
+- [ ] `reset_at`: `Nov 28 at 1pm (America/New_York)` → 13:00 New York on Nov 28; `Nov 28 at 1:30pm` (no zone) → local 13:30; `1pm (…)` at 9am → today, `1am (…)` at 11pm → tomorrow, `1pm (…)` at 3pm → today (stale); `Jan 2 at 9am (UTC)` on Dec 30 → next year; `soon`, an unknown month, an unknown zone, `Feb 30` → None.
 - [ ] During the limit the run watch still kills an overdue run, but its teammate line and lead nudge wait; both go out on the first overview after the line is gone.
 - [ ] `limit_hold` is in `notify.KINDS` and maps to `critical`.
 
@@ -1612,9 +1615,12 @@ index 0000000..fa5be4c
 **Steps:**
 
 - [ ] **Step 1: Add the failing tests.** Apply the six test-file sections of the diff below (`test_paneclass.py`, `test_overview.py`, `test_overview_api.py`, `test_overview_stall.py`, `test_stall_wiring.py`, `test_watch_limit.py`). Run the Verify line. Expected: `AttributeError: … 'usage_limit'`, `KeyError: 'limit'`, and the `test_watch_limit` nudge, Escape and kind assertions failing.
-- [ ] **Step 2: Implement.** Apply the `board/paneclass.py`, `board/overview.py`, `board/server.py`, `board/watch.py`, `board/notify.py` and `board/discord_feed.py` sections. How the hold works: `observe` calls `_limits` first. It opens a hold for a project whose `claude` agent has `limit` set (posting once in queue mode), marks it `ended_at` when the line is gone, and forgets it 30 min after that. `_may_nudge(project, kind, now)` is False while a hold is open. After a hold ends, `lead_idle` waits `notify.IDLE_S` and `teammate_silent` waits `notify.SILENT_S` from the end, and other kinds go at once. `_watch_stalls` skips a held project, so its stall entries are dropped and its standstill state is reset, and both restart from the end. The run watch's kill is not a nudge and still runs.
+- [ ] **Step 2: Implement.** Apply the `board/paneclass.py`, `board/overview.py`, `board/server.py`, `board/watch.py`, `board/notify.py` and `board/discord_feed.py` sections. How the hold works: `observe` calls `_limits` first. It opens a hold for a project whose `claude` agent has `limit` set, with `ends_at` = `reset_at(<when>, now)` or `now + HOLD_CAP_S` (3600) when that is None, and posts once per new line in queue mode. It marks the hold `ended_at` once `now >= ends_at`, and drops it when the line is gone. A capped hold is re-taken on the next overview while the same line is still the lowest; a hold that ended at a parsed reset time is not re-taken for the same line. `_may_nudge` is False only while a hold is open, so every held nudge goes in the same overview the hold ends. `_watch_stalls` skips a held project, so its stall entries are dropped and its standstill state is reset, and both restart from the end. The run watch's kill is not a nudge and still runs.
 - [ ] **Step 3: Mutation checks** (each must fail the named test; restore after each):
-  - `_may_nudge` returns True at once → all three `LimitHoldTest` behaviour tests.
+  - `_may_nudge` returns `h is None` (a hold never releases) → `test_the_reset_time_passes_with_the_line_still_on_screen`, `test_an_unparsed_reset_time_holds_at_most_60_min`.
+  - in `_limits`, never end an open hold at `ends_at` (`if False:`) → `test_the_reset_time_passes_with_the_line_still_on_screen`, `test_an_unparsed_reset_time_holds_at_most_60_min`.
+  - `ends_at = float("inf")` for an unparsed time (no `HOLD_CAP_S`) → `test_an_unparsed_reset_time_holds_at_most_60_min`.
+  - `hour = int(m.group("h"))` (am/pm ignored) → `test_the_real_line`, `test_minutes_and_the_local_zone`, `test_time_only_today_tomorrow_or_stale`.
   - `_save` writes no `hold` key → `test_one_post_per_hold_and_a_restart_does_not_post_again`.
   - drop the `_may_nudge` gate in `_after_kill` → `test_a_killed_run_is_not_reported_while_held`.
   - drop the `⏺` check in `usage_limit` → `test_assistant_output_after_it_ends_the_limit`.
@@ -1696,10 +1702,10 @@ index bd2ce7d..42f784f 100644
          if wname == "claude" and kind == "claude" and mate != "1" and f[16].isdigit():
              leads.append((pid, int(f[16])))
 diff --git a/board/watch.py b/board/watch.py
-index fbee2c6..a5b06a3 100644
+index fbee2c6..3c0ae49 100644
 --- a/board/watch.py
 +++ b/board/watch.py
-@@ -1,7 +1,8 @@
+@@ -1,18 +1,22 @@
  """watch: the night watch. Acts on the notifier's events for projects in queue mode: one nudge to the lead per stall,
  the awake fix, one re-alert after REALERT_S, a heartbeat on every overview. Spec docs/superpowers/specs/2026-11-23-night-watch-design.md.
  The stall watch (spec 2026-11-26-stall-watch-design.md): a Claude pane whose live spinner's token count stays flat is
@@ -1709,15 +1715,81 @@ index fbee2c6..a5b06a3 100644
  
  Deterministic, no LLM, no thread of its own: server.py calls Watch.observe(ov, events) after Notifier.observe on each
  overview. Clock, tmux-ctl runner, nudge and alert sinks are injected. State: <state_dir>/watch.json (open stalls),
-@@ -132,6 +133,7 @@ class Watch:
+ <state_dir>/watch/heartbeat ({"at", "queue"}). Never raises from observe: a failing piece is logged to stderr.
+ """
++import datetime
+ import json
+ import os
++import re
+ import signal
+ import sys
+ import time
+ from pathlib import Path
++from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+ 
+ sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I does not add the script dir
+ import notify, tc_env  # noqa: E402
+@@ -30,6 +34,7 @@ DEFAULT_CAPS = {"default_s": 900, "caps": [
+     {"match": "unittest discover -s board/tests", "cap_s": 1080},
+     {"match": "tools/tests/all.zsh", "cap_s": 1620}, {"match": "tools/tests/run-all.zsh", "cap_s": 1620}]}
+ STALL_DEFAULTS = {"warn_s": 900, "interrupt_s": 1800, "esc_grace_s": 600, "standstill_s": 3600}   # run-caps.json "stall"
++HOLD_CAP_S = 3600     # a usage-limit hold whose reset time does not parse lasts at most this, then is re-taken (D9)
+ STALL_KEEP_S = 3600   # an interrupted pane's entry never outlives this after its Esc, unless it is still flat (no response)
+ FLAT_KILL = 2
+ FLAT_KILL_S = 120
+@@ -69,6 +74,43 @@ def load_stall(path=None):
+         return dict(STALL_DEFAULTS)
+ 
+ 
++_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
++RESET_RE = re.compile(r"^(?:(?P<mon>[A-Za-z]{3})[a-z]*\.?\s+(?P<day>\d{1,2})\s+at\s+)?(?P<h>\d{1,2})(?::(?P<mi>\d{2}))?\s*(?P<ap>am|pm)"
++                      r"\s*(?:\((?P<zone>[^)]+)\))?\s*$", re.I)
++
++
++def reset_at(when, since):
++    """The epoch of a usage-limit reset time as the line draws it (`Nov 28 at 1pm (America/New_York)`, `1pm (UTC)`,
++    `Nov 28 at 1:30pm`; zone default the local zone) relative to `since`: a date with no year is this year, or next year
++    when it lies more than a day before `since`; a time-only form is today, or tomorrow when it lies more than 12 h before
++    `since`. A time already past (a stale line) is returned as is. None when it does not parse."""
++    m = RESET_RE.match(str(when or "").strip())
++    if not m:
++        return None
++    tz = None
++    if m.group("zone"):
++        try:
++            tz = ZoneInfo(m.group("zone").strip())
++        except (ZoneInfoNotFoundError, ValueError):
++            return None
++    base = datetime.datetime.fromtimestamp(since, tz) if tz else datetime.datetime.fromtimestamp(since).astimezone()
++    hour = int(m.group("h")) % 12 + (12 if m.group("ap").lower() == "pm" else 0)
++    try:
++        dt = base.replace(hour=hour, minute=int(m.group("mi") or 0), second=0, microsecond=0)
++        if m.group("mon"):
++            mon = m.group("mon").lower()
++            if mon not in _MONTHS:
++                return None
++            dt = dt.replace(month=_MONTHS.index(mon) + 1, day=int(m.group("day")))
++            if dt < base - datetime.timedelta(days=1):
++                dt = dt.replace(year=dt.year + 1)
++        elif base - dt > datetime.timedelta(hours=12):
++            dt += datetime.timedelta(days=1)   # `1am` seen at 11pm is tomorrow; `1pm` seen at 3pm is a stale line
++    except ValueError:
++        return None
++    return dt.timestamp()
++
++
+ def cap_for(cmd, caps):
+     """The first cap whose `match` is a substring of the command line, else default_s."""
+     return next((c["cap_s"] for c in caps["caps"] if c["match"] in cmd), caps["default_s"])
+@@ -132,6 +174,7 @@ class Watch:
          self.caps_file = caps_file
          self.keys = keys or (lambda pane, key: (_ for _ in ()).throw(RuntimeError("no key sender")))   # keys(pane, "Escape")
          self.stall = None    # stall watch entries, "<project>\tstall\t<window>" -> {...}, from the same file
-+        self.hold = None     # usage-limit holds (D9), project -> {until, since, ended_at}, from the same file
++        self.hold = None     # usage-limit holds (D9), project -> {until, since, ends_at, parsed, ended_at}, from the same file
          self.moved = {}      # queue standstill, project -> {sig, moved_at, posted_at}; memory only (a restart restarts the hour)
  
      @property
-@@ -160,7 +162,7 @@ class Watch:
+@@ -160,7 +203,7 @@ class Watch:
  
      def _save(self):
          try:
@@ -1726,7 +1798,7 @@ index fbee2c6..a5b06a3 100644
          except OSError as e:
              print(f"watch: save failed: {e}", file=sys.stderr, flush=True)
  
-@@ -182,15 +184,21 @@ class Watch:
+@@ -182,15 +225,21 @@ class Watch:
              self.runs = self._load("runs")
          if self.stall is None:
              self.stall = self._load("stall")
@@ -1749,7 +1821,7 @@ index fbee2c6..a5b06a3 100644
          # The watch latches on the record fields, not on the notifier's events (its RATE_S would swallow a second stall).
          for k, c in cur.items():
              if k in self.stalls or c["kind"] not in STALL_KINDS:
-@@ -218,7 +226,7 @@ class Watch:
+@@ -218,7 +267,7 @@ class Watch:
                  text = f"awake hold restarted: {st['fix']}"
                  self._alert(project, text)
                  acts.append(("fix", project, kind, key, text))
@@ -1758,7 +1830,7 @@ index fbee2c6..a5b06a3 100644
                  line = nudge_line(kind, key, rec, st)
                  try:
                      self.nudge(project, line)
-@@ -329,7 +337,9 @@ class Watch:
+@@ -329,7 +378,9 @@ class Watch:
          """The teammate line, the lead nudge and the KILL escalation of one killed run, each once; True when st changed."""
          changed, project = False, rec["project"]
          cmd80, n, window = notify.flat_cmd(st["cmd"], 80), st.get("min", 0), st.get("window") or k.rsplit(":", 1)[0]
@@ -1769,7 +1841,7 @@ index fbee2c6..a5b06a3 100644
              mate = next((a for a in rec.get("agents") or [] if a.get("window") == window), None)
              if mate is None:
                  st["told"] = "no pane"   # the window has no claude pane any more: nobody to tell
-@@ -343,7 +353,7 @@ class Watch:
+@@ -343,7 +394,7 @@ class Watch:
                          acts.append(("tell", project, "run_overdue", k, line))
                  except Exception as e:   # noqa: BLE001 - try again on the next overview
                      print(f"watch: tell failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
@@ -1778,7 +1850,7 @@ index fbee2c6..a5b06a3 100644
              line = f"[Watch] killed {window.removeprefix('✦ ')}'s {cmd80} after {n} min, no progress: read its report."
              try:
                  self.nudge(project, line)
-@@ -382,6 +392,9 @@ class Watch:
+@@ -382,6 +433,9 @@ class Watch:
          th, changed, seen = load_stall(self.caps_file), False, set()
          for p in ov.get("projects") or []:
              project, queue = p["project"], p["project"] in recs
@@ -1788,7 +1860,7 @@ index fbee2c6..a5b06a3 100644
              for a in p.get("agents") or []:
                  w = a.get("window") or ""
                  if w != "claude" and not w.startswith("✦ "):
-@@ -506,3 +519,43 @@ class Watch:
+@@ -506,3 +560,48 @@ class Watch:
          self._alert(project, text, kind="standstill", key="queue")
          acts.append(("alert", project, "standstill", "queue", text))
          m["posted_at"] = now
@@ -1796,42 +1868,47 @@ index fbee2c6..a5b06a3 100644
 +    # ---------------------------------------------------------------- usage-limit hold (stall watch spec D9)
 +
 +    def _limits(self, ov, recs, now, acts):
-+        """Open a hold when a project's lead pane shows a usage-limit line (one Discord post in queue mode), mark it
-+        ended when the line is gone, forget it once every deferred count has run. True when self.hold changed."""
++        """Open a hold when a project's lead pane shows a usage-limit line (one Discord post per new line, queue mode
++        only). It ends at the first of: the line is gone, the reset time parsed from it (reset_at), or HOLD_CAP_S
++        after it opened when the time does not parse; a capped hold is re-taken while the line is still the lowest.
++        A hold ended at its reset time is not re-taken for the same line. True when self.hold changed."""
 +        changed, names = False, set()
 +        for p in ov.get("projects") or []:
 +            project = p["project"]
 +            names.add(project)
 +            lim = next((a.get("limit") for a in p.get("agents") or [] if a.get("window") == "claude" and a.get("limit")), None)
 +            h = self.hold.get(project)
-+            if lim:
-+                if h is None or h.get("ended_at") is not None:
-+                    self.hold[project] = {"until": lim, "since": now, "ended_at": None}
++            if not lim:
++                if h is not None:
++                    del self.hold[project]   # the line is gone: the hold (open or ended) is over
 +                    changed = True
-+                    if project in recs:
-+                        text = f"usage limit until {lim}; the watch holds its nudges"
-+                        self._alert(project, text, kind="limit_hold", key="lead")
-+                        acts.append(("alert", project, "limit_hold", "lead", text))
-+            elif h is not None and h.get("ended_at") is None:
-+                h["ended_at"] = now
-+                changed = True
-+            elif h is not None and now - h["ended_at"] > max(notify.IDLE_S, notify.SILENT_S):
-+                del self.hold[project]
-+                changed = True
++                continue
++            if h is not None and h.get("ended_at") is None:
++                if now >= h["ends_at"]:
++                    h["ended_at"] = now   # the reset time (or the cap) has passed with the line still on screen
++                    changed = True
++                continue
++            if h is not None and h.get("until") == lim and h.get("parsed"):
++                continue   # ended at its reset time: the line is stale until the lead writes again
++            parsed = reset_at(lim, now)
++            new = h is None or h.get("until") != lim
++            self.hold[project] = {"until": lim, "since": now, "ended_at": None, "parsed": parsed is not None,
++                                  "ends_at": parsed if parsed is not None else now + HOLD_CAP_S}
++            changed = True
++            if new and project in recs:
++                text = f"usage limit until {lim}; the watch holds its nudges"
++                self._alert(project, text, kind="limit_hold", key="lead")
++                acts.append(("alert", project, "limit_hold", "lead", text))
 +        for project in [x for x in self.hold if x not in names]:
 +            del self.hold[project]
 +            changed = True
 +        return changed
 +
 +    def _may_nudge(self, project, kind, now):
-+        """False while the project's usage-limit hold is open; after it ends, an idle kind waits its own threshold
-+        again from the end (lead_idle IDLE_S, teammate_silent SILENT_S), other kinds go at once."""
++        """False while the project's usage-limit hold is open. Once it ends every held nudge goes at once: the first
++        one is what wakes a lead that was blocked by the limit."""
 +        h = (self.hold or {}).get(project)
-+        if h is None:
-+            return True
-+        if h.get("ended_at") is None:
-+            return False
-+        return now - h["ended_at"] >= {"lead_idle": notify.IDLE_S, "teammate_silent": notify.SILENT_S}.get(kind, 0)
++        return h is None or h.get("ended_at") is not None
 diff --git a/board/notify.py b/board/notify.py
 index 94ce704..c460836 100644
 --- a/board/notify.py
@@ -1980,15 +2057,16 @@ index 65f080a..b2556e5 100644
      def test_a_pane_without_a_pid(self):
          self.layout = [row("proj", "✦ rev", "2.1.332", "%9", "")]
          self.assertIsNone(self.panes()["%9"]["pid"])
-diff --git a/private/tmp/claude-503/-Users-francisco-ruiz-agent-board/a446b302-8669-4f44-8ea0-1fa02f947fd2/scratchpad/sw2/board/tests/test_watch_limit.py b/board/tests/test_watch_limit.py
+diff --git a/private/tmp/claude-503/-Users-francisco-ruiz-agent-board/a446b302-8669-4f44-8ea0-1fa02f947fd2/scratchpad/sw3/board/tests/test_watch_limit.py b/board/tests/test_watch_limit.py
 new file mode 100644
-index 0000000..cf309d5
+index 0000000..fd1bb54
 --- /dev/null
 +++ b/board/tests/test_watch_limit.py
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,191 @@
 +"""Stall watch D9 (spec docs/superpowers/specs/2026-11-26-stall-watch-design.md): while the lead's pane shows a usage-limit
 +line the watch sends no nudge, typed line or Escape, posts once, and restarts its counts when the line is gone. Fake
 +clock, shape-exact records, recorder seams; temp state dir (TC_STATE too)."""
++import datetime
 +import json
 +import os
 +import signal
@@ -1996,6 +2074,7 @@ index 0000000..cf309d5
 +import tempfile
 +import unittest
 +from pathlib import Path
++from zoneinfo import ZoneInfo
 +
 +HERE = Path(__file__).resolve().parent.parent
 +sys.path.insert(0, str(HERE))
@@ -2066,12 +2145,13 @@ index 0000000..cf309d5
 +        self.assertEqual((self.nudges, self.keys, self.told), ([], [], []))
 +        self.assertEqual(self.holds(), [f"usage limit until {WHEN}; the watch holds its nudges"])
 +        self.assertEqual([ev["kind"] for ev in self.alerts if ev["kind"] == "stall"], [])
-+        for m in range(41, 56):   # the line is gone at 41: nothing for 15 min
++        self.at(41, limited=False)   # the line is gone: the held lead nudge goes at once (it wakes the lead)
++        self.assertEqual(self.nudges, ["[Watch] you have been idle 41 min with 5 open tasks: continue the queue."])
++        for m in range(42, 56):   # rev's flat stretch restarted at 41
 +            self.at(m, limited=False)
-+        self.assertEqual(self.nudges, [])
++        self.assertEqual(len(self.nudges), 1)
 +        self.at(56, limited=False)
-+        self.assertEqual(self.nudges, ["[Watch] you have been idle 56 min with 5 open tasks: continue the queue.",
-+                                       "[Watch] teammate rev busy 15 min with no progress (↓ 21.0k tokens unchanged): check it."])
++        self.assertEqual(self.nudges[1:], ["[Watch] teammate rev busy 15 min with no progress (↓ 21.0k tokens unchanged): check it."])
 +        for m in range(57, 71):
 +            self.at(m, limited=False)
 +        self.assertEqual(self.keys, [])
@@ -2102,9 +2182,74 @@ index 0000000..cf309d5
 +        self.assertTrue(self.told[0].startswith("[Watch] killed node /usr/local/bin/npm test after "))
 +        self.assertTrue(any("killed rev's" in n for n in self.nudges))
 +
++    def lead_only(self, minute, when):
++        self.clock.t = T0 + minute * MIN
++        lead = agent("claude", "%1", state="ready", limit=when)
++        self.w.observe({"projects": [project([lead], idle_s=int(minute * MIN))]}, [])
++
++    def test_the_reset_time_passes_with_the_line_still_on_screen(self):
++        when = datetime.datetime.fromtimestamp(T0 + 60 * MIN, datetime.timezone.utc).strftime("%b %d at %I%p (UTC)").replace(" at 0", " at ").replace("AM", "am").replace("PM", "pm")
++        self.assertEqual(watch.reset_at(when, T0), T0 + 60 * MIN)
++        for m in range(0, 60):
++            self.lead_only(m, when)
++        self.assertEqual(self.nudges, [])
++        for m in range(60, 121):   # nobody wrote to the lead: its pane still shows the same line
++            self.lead_only(m, when)
++        # mutation: in _limits, never end an open hold at ends_at (only when the line is gone) -> no nudge, this fails
++        self.assertEqual(self.nudges, ["[Watch] you have been idle 60 min with 5 open tasks: continue the queue."])
++        self.assertEqual(len(self.holds()), 1)   # the stale line is not re-taken or re-posted
++
++    def test_an_unparsed_reset_time_holds_at_most_60_min(self):
++        for m in range(0, 60):
++            self.lead_only(m, "soon")
++        self.assertEqual(self.nudges, [])
++        self.lead_only(60, "soon")
++        # mutation: ends_at = None (no HOLD_CAP_S) for an unparsed time -> no nudge at 60, this fails
++        self.assertEqual(self.nudges, ["[Watch] you have been idle 60 min with 5 open tasks: continue the queue."])
++        self.lead_only(61, "soon")   # the line is still the lowest: re-taken, not re-posted
++        self.assertIsNone(self.w.hold["p"]["ended_at"])
++        self.assertEqual(len(self.holds()), 1)
++
++    def test_a_new_line_after_the_reset_is_a_new_hold(self):
++        self.lead_only(0, "soon")
++        self.lead_only(1, None)
++        self.assertNotIn("p", self.w.hold)
++        self.lead_only(2, "later")
++        self.assertEqual(len(self.holds()), 2)
++
 +    def test_kind_and_tier(self):
 +        self.assertIn("limit_hold", notify.KINDS)
 +        self.assertEqual(discord_feed.NOTIFY_TIERS["limit_hold"], "critical")
++
++
++
++class ResetAtTest(unittest.TestCase):
++    NY = ZoneInfo("America/New_York")
++
++    def ts(self, *a, tz=None):
++        return datetime.datetime(*a, tzinfo=tz or self.NY).timestamp()
++
++    def test_the_real_line(self):
++        since = self.ts(2026, 11, 26, 18, 0)
++        # mutation: hour = int(h) (no am/pm) -> 1:00, this fails
++        self.assertEqual(watch.reset_at("Nov 28 at 1pm (America/New_York)", since), self.ts(2026, 11, 28, 13, 0))
++
++    def test_minutes_and_the_local_zone(self):
++        since = datetime.datetime(2026, 11, 28, 9, 0).astimezone().timestamp()
++        self.assertEqual(watch.reset_at("Nov 28 at 1:30pm", since), datetime.datetime(2026, 11, 28, 13, 30).astimezone().timestamp())
++
++    def test_time_only_today_tomorrow_or_stale(self):
++        self.assertEqual(watch.reset_at("1pm (America/New_York)", self.ts(2026, 11, 28, 9, 0)), self.ts(2026, 11, 28, 13, 0))
++        self.assertEqual(watch.reset_at("1am (America/New_York)", self.ts(2026, 11, 28, 23, 0)), self.ts(2026, 11, 29, 1, 0))
++        self.assertEqual(watch.reset_at("1pm (America/New_York)", self.ts(2026, 11, 28, 15, 0)), self.ts(2026, 11, 28, 13, 0))
++
++    def test_a_date_across_new_year(self):
++        self.assertEqual(watch.reset_at("Jan 2 at 9am (UTC)", self.ts(2026, 12, 30, 12, 0, tz=datetime.timezone.utc)),
++                         self.ts(2027, 1, 2, 9, 0, tz=datetime.timezone.utc))
++
++    def test_unparsed(self):
++        for when in ("soon", "Foo 3 at 1pm", "Nov 28 at 1pm (Mars/Olympus)", "Feb 30 at 1pm (UTC)", ""):
++            self.assertIsNone(watch.reset_at(when, self.ts(2026, 11, 28, 9, 0)), when)
 +
 +
 +if __name__ == "__main__":
@@ -2112,7 +2257,7 @@ index 0000000..cf309d5
 ```
 
 ```json:metadata
-{"files": ["board/paneclass.py", "board/overview.py", "board/server.py", "board/watch.py", "board/notify.py", "board/discord_feed.py", "board/tests/test_paneclass.py", "board/tests/test_overview.py", "board/tests/test_overview_api.py", "board/tests/test_overview_stall.py", "board/tests/test_stall_wiring.py", "board/tests/test_watch_limit.py"], "verifyCommand": "TC_STATE=$(mktemp -d) python3 -m unittest board.tests.test_watch_limit board.tests.test_paneclass board.tests.test_overview_stall board.tests.test_overview board.tests.test_overview_api board.tests.test_stall_wiring board.tests.test_watch_stall board.tests.test_watch board.tests.test_watch_runs", "acceptanceCriteria": ["usage_limit reads Nov 28 at 1pm (America/New_York) from the real wrapped rows, the one-row form, None after a ⏺ row or without a line", "build_state pane and overview agent carry limit", "limited lead + idle lead + flat rev for 40 min: no nudge, typed line, Escape or stall alert; one limit_hold post naming the reset; after the line goes at 41: nudges at 56, Escape at 71", "a restart during the limit posts no second time", "run watch kills during the limit but its teammate line and lead nudge wait until the line is gone", "limit_hold is a critical notify kind"], "modelTier": "standard"}
+{"files": ["board/paneclass.py", "board/overview.py", "board/server.py", "board/watch.py", "board/notify.py", "board/discord_feed.py", "board/tests/test_paneclass.py", "board/tests/test_overview.py", "board/tests/test_overview_api.py", "board/tests/test_overview_stall.py", "board/tests/test_stall_wiring.py", "board/tests/test_watch_limit.py"], "verifyCommand": "TC_STATE=$(mktemp -d) python3 -m unittest board.tests.test_watch_limit board.tests.test_paneclass board.tests.test_overview_stall board.tests.test_overview board.tests.test_overview_api board.tests.test_stall_wiring board.tests.test_watch_stall board.tests.test_watch board.tests.test_watch_runs", "acceptanceCriteria": ["usage_limit reads Nov 28 at 1pm (America/New_York) from the real wrapped rows, the one-row form, None after a ⏺ row or without a line", "build_state pane and overview agent carry limit", "limited lead + idle lead + flat rev for 40 min: no nudge, typed line, Escape or stall alert; one limit_hold post naming the reset; after the line goes at 41: lead_idle nudge at 41, D2 at 56, Escape at 71", "a restart during the limit posts no second time", "run watch kills during the limit but its teammate line and lead nudge wait until the line is gone", "limit_hold is a critical notify kind", "reset time passing with the line on screen: one lead_idle nudge, no re-take", "unparseable when: first nudge at 60 min, re-taken with no second post", "reset_at parses the date, minutes, local zone, time-only, new-year forms and rejects bad ones"], "modelTier": "standard"}
 ```
 
 ---
@@ -2140,14 +2285,14 @@ index 0000000..cf309d5
 
 ```diff
 diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
-index 953f1bb..b2f5a37 100644
+index 953f1bb..165cb9e 100644
 --- a/docs/ARCHITECTURE.md
 +++ b/docs/ARCHITECTURE.md
 @@ -251,6 +251,7 @@ While a queue runs (queue mode: the lead's live task list holds an open `Plan &
  - **Actions.** `board/watch.py`, called by `server.observe_overview` after the notifier. Per stall (those kinds except `weekly_pace`, plus `lead_idle`): one `[Watch] …` line for the lead, queued like `[Board]` lines and typed only while the lead's own pane is ready; for `awake_dropped`, one `tmux-ctl awake on --queue --lid`, its result posted and put in the line; one re-alert `… — lead did not react (15 min)` when the stall still holds 15 min after it opened. `weekly_pace` is alert only. Open stalls live in `watch.json`, so a board restart does not nudge twice. `TC_WATCH=0` turns the watch off.
  - **Board down.** Every overview writes `watch/heartbeat` (`{"at", "queue"}`). Each project's Discord bridge (`tools/discord-bridge/lib/watch.js`) reads it every minute. While its project was in queue mode in the last heartbeat read, a heartbeat older than 5 min gets one `⚠️ <project>: board down, night watch off (last heartbeat <at>)` post, and the next fresh one gets `<project>: board back, night watch on`.
  - **Overdue runs.** In queue mode the overview also samples `ps` once (`overview.PS_ARGV`) and lists each run in a `✦` pane (`runs`): a descendant of the pane's process reached through a Bash tool shell (`-c` with a `.claude/shell-snapshots/` path), not the `claude` process, its MCP servers and their start scripts, or an idle shell; its CPU time counts its whole subtree. `board/watch.py` gives a run past its cap (`docs/superpowers/run-caps.json`: the first `match` substring of the command line, else `default_s`; built-in defaults when the file is missing) one `run_overdue` alert; with its CPU time not risen and the same processes on two overviews in a row and for at least 2 minutes it sends TERM to the run and its descendants by PID, and KILL 10 s later (dropped when it would come more than 60 s after the TERM) only to a PID still in the current ps sample with the same command (the pane's root process is never a run), types `[Watch] killed <cmd> …: report to the lead` into the teammate's pane, nudges the lead once and appends a line to `watch/kills.jsonl`, which the morning report lists under **Seen**. The entries live in `watch.json` under `runs`, so a restart neither alerts nor kills a PID twice (`docs/superpowers/specs/2026-11-24-run-watch-design.md` §b). Commands run with `tmux-ctl run` execute in the `<project>-bg` session's windows, which are not `✦` panes, so they are not watched.
-+- **Stalled agents.** Every overview samples each Claude pane's live spinner row (`paneclass.spinner_sample`: live, and the token count it shows, e.g. `21.0k`) and, with a live spinner, whether its `claude` has a Bash tool shell child (`agents[].spinner`, `tokens`, `tool_child`). `board/watch.py` treats a `✦` pane or the lead's `claude` pane as flat while its spinner is live, it has no Bash child (a run is the run watch's case) and its token count does not change; the stretch's start lives in `watch.json` under `stall`, so a restart keeps it. After 15 min flat: a `stall` alert (`critical`) and, in queue mode, one `[Watch] teammate <name> busy <n> min with no progress …: check it.` nudge to the lead (none for the lead's own pane). After 30 min, in queue mode only: one `Escape` to the pane (`server.send_key`), then once it is ready one typed `[Watch] you were interrupted after <n> min with no output: …` line (`re-read your brief and report to the lead`, or for the lead `continue the queue`), an alert, and for a teammate one lead nudge `[Watch] interrupted <name> …: read its report or replace it.`; a pane still flat 10 min after the Escape gets one `<name> did not respond to Esc` alert and nothing more. In queue mode the watch also keeps, in memory, when anything last moved (the task list's ids, statuses and owners and the local branch heads, both in the record's `progress`; the last run; any Claude pane's token count) and posts `nothing has moved for <n> min (<k> open tasks; lead <status>)` (`standstill`, `critical`) after an hour and every hour while it lasts. While the lead's pane shows a usage-limit line (`You've hit your … limit · resets <when>` with no `⏺` output after it, `paneclass.usage_limit`, `agents[].limit`), the watch holds that project's nudges, typed lines and Escapes, posts `usage limit until <when>; the watch holds its nudges` (`limit_hold`, `critical`, once per hold, kept in `watch.json` under `hold`), and when the line is gone restarts its flat and standstill counts and waits `lead_idle`'s 15 min and `teammate_silent`'s 30 min again from that moment. Thresholds: `stall` in `docs/superpowers/run-caps.json` (`warn_s`, `interrupt_s`, `esc_grace_s`, `standstill_s`; spec `docs/superpowers/specs/2026-11-26-stall-watch-design.md`).
++- **Stalled agents.** Every overview samples each Claude pane's live spinner row (`paneclass.spinner_sample`: live, and the token count it shows, e.g. `21.0k`) and, with a live spinner, whether its `claude` has a Bash tool shell child (`agents[].spinner`, `tokens`, `tool_child`). `board/watch.py` treats a `✦` pane or the lead's `claude` pane as flat while its spinner is live, it has no Bash child (a run is the run watch's case) and its token count does not change; the stretch's start lives in `watch.json` under `stall`, so a restart keeps it. After 15 min flat: a `stall` alert (`critical`) and, in queue mode, one `[Watch] teammate <name> busy <n> min with no progress …: check it.` nudge to the lead (none for the lead's own pane). After 30 min, in queue mode only: one `Escape` to the pane (`server.send_key`), then once it is ready one typed `[Watch] you were interrupted after <n> min with no output: …` line (`re-read your brief and report to the lead`, or for the lead `continue the queue`), an alert, and for a teammate one lead nudge `[Watch] interrupted <name> …: read its report or replace it.`; a pane still flat 10 min after the Escape gets one `<name> did not respond to Esc` alert and nothing more. In queue mode the watch also keeps, in memory, when anything last moved (the task list's ids, statuses and owners and the local branch heads, both in the record's `progress`; the last run; any Claude pane's token count) and posts `nothing has moved for <n> min (<k> open tasks; lead <status>)` (`standstill`, `critical`) after an hour and every hour while it lasts. While the lead's pane shows a usage-limit line (`You've hit your … limit · resets <when>` with no `⏺` output after it, `paneclass.usage_limit`, `agents[].limit`), the watch holds that project's nudges, typed lines and Escapes, posts `usage limit until <when>; the watch holds its nudges` (`limit_hold`, `critical`, once per hold, kept in `watch.json` under `hold`), and ends the hold at the first of: the line is gone, the reset time parsed from it (`watch.reset_at`, zone default the local zone), or 60 min when it does not parse (then re-taken while the line is still the lowest; a hold ended at its reset time is not re-taken for the same line). When it ends, held nudges go at once (the first one wakes the lead), and the flat and standstill counts restart from that moment. Thresholds: `stall` in `docs/superpowers/run-caps.json` (`warn_s`, `interrupt_s`, `esc_grace_s`, `standstill_s`; spec `docs/superpowers/specs/2026-11-26-stall-watch-design.md`).
  
  ## Handoff relay
  
