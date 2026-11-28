@@ -30,7 +30,7 @@ TMUX_CTL = str(BIN / "tmux-ctl")
 DEV = str(BIN / "dev")
 sys.path.insert(0, str(HERE))
 import tc_env  # noqa: E402
-from paneclass import SHELLS, VERSION_RE, WAITING_RE, WORKING_RE, classify, input_has_text, is_claude_cmd, mod_records, mod_states, spinner_sample, tmux_cmd  # noqa: E402,F401
+from paneclass import SHELLS, VERSION_RE, WAITING_RE, WORKING_RE, classify, input_has_text, is_claude_cmd, mod_records, mod_states, spinner_sample, tmux_cmd, usage_limit  # noqa: E402,F401
 TMUX = tmux_cmd()   # which tmux server the board shows: bin/_tc_bins.zsh decides (tmux-dash passes TMUX_DASH_TMUX_ARGS)
 import activity, artifacts, dirs, discord_controls, discord_dialogs, discord_digest, discord_feed, engine_lines, discord_ideas, discord_merge, discord_ops, gitlab_sync, ideas, lead_state, newproject, notify, overview, planview, relay, restore, usage, watch, worktree_safety  # noqa: E402
 from worktree_safety import claude_lock_owner  # noqa: E402,F401
@@ -462,6 +462,7 @@ def build_state():
             "active": pact == "1", "kind": kind, "status": status, "preview": preview(rows), "discord": False,
             "spinner": list(spinner_sample(rows)) if kind == "claude" else [False, None],   # the stall watch's sample (D1)
             "pid": int(f[16]) if f[16].isdigit() else None,
+            "limit": usage_limit(rows) if kind == "claude" else None,   # the stall watch's hold (D9)
         })
         if wname == "claude" and kind == "claude" and mate != "1" and f[16].isdigit():
             leads.append((pid, int(f[16])))

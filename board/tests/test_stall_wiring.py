@@ -16,6 +16,8 @@ import server  # noqa: E402
 
 SEP = server.SEP
 RULE = "─" * 40
+LIMITED = ["  ⎿  You've hit your weekly limit · resets Nov 28 at 1pm", "     (America/New_York)",
+           "     /upgrade or /usage-credits to finish what you’re working on.", "", RULE, "❯ ", RULE]
 FLAT = ["⏺ Reading the diff", "", "✽ Nesting… (16h 21m · ↓ 21.0k tokens · thinking)", "", RULE, "❯ ", RULE]
 
 
@@ -47,6 +49,12 @@ class PaneSampleTest(unittest.TestCase):
         # mutation: leave "spinner" out of the pane dict -> overview.agents reads not live, the watch never fires; this fails
         self.assertEqual((got["%9"]["spinner"], got["%9"]["pid"]), ([True, "21.0k"], 500))
         self.assertEqual(got["%3"]["spinner"], [False, None])   # not a claude pane: never sampled
+
+    def test_a_claude_pane_carries_its_usage_limit(self):
+        self.layout = [row("proj", "claude", "2.1.332", "%1", "400")]
+        self.rows = {"%1": LIMITED}
+        # mutation: leave "limit" out of the pane dict -> None, this fails
+        self.assertEqual(self.panes()["%1"]["limit"], "Nov 28 at 1pm (America/New_York)")
 
     def test_a_pane_without_a_pid(self):
         self.layout = [row("proj", "✦ rev", "2.1.332", "%9", "")]

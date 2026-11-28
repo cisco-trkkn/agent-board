@@ -672,5 +672,29 @@ class SpinnerSampleTest(unittest.TestCase):
             self.assertEqual(paneclass.spinner_live(rows), paneclass.spinner_sample(rows)[0], rows)
 
 
+class UsageLimitTest(unittest.TestCase):
+    """paneclass.usage_limit (stall watch spec D9). Rows as a real teammate pane drew them on 2026-11-28."""
+    REAL = ["  Searched for 2 patterns, listed 1 directory, ran 6 shell commands",
+            "  ⎿  You've hit your weekly limit · resets Nov 28 at 1pm", "     (America/New_York)",
+            "     /upgrade or /usage-credits to finish what you’re working on.", "", RULE, "❯ ", RULE]
+
+    def test_the_real_rows_give_the_reset_time(self):
+        # mutation: drop the wrapped `(<zone>)` join -> "Nov 28 at 1pm", this fails
+        self.assertEqual(paneclass.usage_limit(self.REAL), "Nov 28 at 1pm (America/New_York)")
+
+    def test_one_row_form_and_the_spec_form(self):
+        self.assertEqual(paneclass.usage_limit(["⎿  You've hit your weekly limit · resets 1pm (America/New_York)", RULE]),
+                         "1pm (America/New_York)")
+        self.assertEqual(paneclass.usage_limit(["You've hit your weekly limit · resets Nov 28 at 1pm"]), "Nov 28 at 1pm")
+
+    def test_assistant_output_after_it_ends_the_limit(self):
+        rows = self.REAL[:4] + ["", "› Message from @team-lead", "⏺ Picking up Task 10.", "", RULE, "❯ ", RULE]
+        # mutation: drop the `⏺` check -> the hold never ends after the reset; this fails
+        self.assertIsNone(paneclass.usage_limit(rows))
+
+    def test_no_limit_line(self):
+        self.assertIsNone(paneclass.usage_limit(["⏺ done", "", RULE, "❯ ", RULE]))
+
+
 if __name__ == "__main__":
     unittest.main()

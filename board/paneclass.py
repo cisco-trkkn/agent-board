@@ -154,6 +154,23 @@ def spinner_sample(rows):
     return row is not None, (m.group(1).replace(" ", "") if m else None)
 
 
+LIMIT_RE = re.compile(r"You['’]ve hit your (?:\S+ )*?limit\s*·\s*resets\s+(.+?)\s*$")   # `⎿  You've hit your weekly limit · resets Nov 28 at 1pm`
+
+
+def usage_limit(rows):
+    """The reset time of the lowest usage-limit line (stall watch spec D9), e.g. `Nov 28 at 1pm (America/New_York)` (a
+    wrapped `(<zone>)` row is joined), when no assistant output (a `⏺` row) follows it; else None."""
+    for n in range(len(rows) - 1, -1, -1):
+        m = LIMIT_RE.search(rows[n])
+        if not m:
+            continue
+        if any(r.lstrip().startswith("⏺") for r in rows[n + 1:]):
+            return None   # the lead worked after it: the limit has passed
+        when, nxt = m.group(1), (rows[n + 1].strip() if n + 1 < len(rows) else "")
+        return f"{when} {nxt}" if nxt.startswith("(") and nxt.endswith(")") and "(" not in when else when
+    return None
+
+
 def _live_spinner_row(rows):
     """The lowest spinner line (joined when the pane width wrapped it) when it is in the live area above the input box's
     rule, else None.

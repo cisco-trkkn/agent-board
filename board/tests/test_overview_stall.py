@@ -72,6 +72,13 @@ class AgentSampleTest(unittest.TestCase):
         a = overview.agents(session(spinner=(False, None)), {}, NOW, lambda: calls.append(1) or TEAMMATE_IDLE)[0]
         self.assertEqual((a["spinner"], a["tokens"], a["tool_child"], calls), (False, None, None, []))
 
+    def test_the_pane_limit_is_carried(self):
+        s = session()
+        s["windows"][0]["panes"][0]["limit"] = "Nov 28 at 1pm (America/New_York)"
+        # mutation: leave "limit" out of the agent entry -> the watch never holds; this fails
+        self.assertEqual(overview.agents(s, {}, NOW)[0]["limit"], "Nov 28 at 1pm (America/New_York)")
+        self.assertIsNone(overview.agents(session(), {}, NOW)[0]["limit"])
+
     def test_a_pane_without_a_sample_reads_not_live(self):
         s = session()
         del s["windows"][0]["panes"][0]["spinner"]

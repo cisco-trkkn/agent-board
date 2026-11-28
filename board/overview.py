@@ -54,6 +54,7 @@ def _tool_text(rec):
 def agents(s, mods, now, procs=None):
     """One entry per claude pane in window order; state_s / turn_s / tool come from the pane's fresh agent-status record, else None.
     spinner / tokens: the pane's spinner sample (server.build_state's pane "spinner", paneclass.spinner_sample), else False / None.
+    limit: the reset time of a usage-limit line the pane shows (pane "limit", paneclass.usage_limit), else None (spec D9).
     tool_child (stall watch spec D1): with a live spinner, True when the pane's claude has a Bash tool shell child, False
     when it has none, None when unknown (no process sample, no pane pid, no claude process recognised); None without a
     live spinner. procs() -> parse_ps dict, called only for a live spinner."""
@@ -71,7 +72,8 @@ def agents(s, mods, now, procs=None):
             out.append({"window": w["name"], "pane": p["id"], "state": p.get("status"),
                         "state_s": _secs(now, rec.get("since")) if rec else None,
                         "turn_s": _secs(now, rec.get("turnStartedAt")) if rec else None, "tool": tool,
-                        "spinner": bool(live), "tokens": tokens if live else None, "tool_child": child})
+                        "spinner": bool(live), "tokens": tokens if live else None, "tool_child": child,
+                        "limit": p.get("limit")})
     return out
 
 

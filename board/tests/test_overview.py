@@ -227,14 +227,14 @@ class AgentsTest(Base):
 
     def test_without_mods_every_agent_has_null_extras_and_no_new_alerts(self):
         self.assertEqual(self.agents(), [
-            {"window": "claude", "pane": "%82", "state": "working", "state_s": None, "turn_s": None, "tool": None, "spinner": False, "tokens": None, "tool_child": None},
-            {"window": "✦ parse", "pane": "%90", "state": "working", "state_s": None, "turn_s": None, "tool": None, "spinner": False, "tokens": None, "tool_child": None}])
+            {"window": "claude", "pane": "%82", "state": "working", "state_s": None, "turn_s": None, "tool": None, "spinner": False, "tokens": None, "tool_child": None, "limit": None},
+            {"window": "✦ parse", "pane": "%90", "state": "working", "state_s": None, "turn_s": None, "tool": None, "spinner": False, "tokens": None, "tool_child": None, "limit": None}])
         self.assertEqual(self.alerts(None), [])
 
     def test_fresh_file_gives_durations_and_tool(self):
         a = self.agents(mods=self.mods(lead=rec("busy-tool.json")))
         self.assertEqual(a[0], {"window": "claude", "pane": "%82", "state": "working", "state_s": 600, "turn_s": 600,
-                                "tool": "Bash: zsh tools/tests/run-all.zsh", "spinner": False, "tokens": None, "tool_child": None})
+                                "tool": "Bash: zsh tools/tests/run-all.zsh", "spinner": False, "tokens": None, "tool_child": None, "limit": None})
         self.assertEqual((a[1]["state_s"], a[1]["turn_s"], a[1]["tool"]), (None, None, None))   # no file for the teammate
 
     def test_a_status_file_captured_from_a_real_run_with_the_new_mod(self):
@@ -243,7 +243,7 @@ class AgentsTest(Base):
         now = r["updatedAt"] + 1
         p = self.build(mods={"%82": r}, now=now)["projects"][0]
         self.assertEqual(p["agents"][0], {"window": "claude", "pane": "%82", "state": "working", "state_s": 11, "turn_s": 11,
-                                          "tool": "Bash: sleep 20; echo done", "spinner": False, "tokens": None, "tool_child": None})
+                                          "tool": "Bash: sleep 20; echo done", "spinner": False, "tokens": None, "tool_child": None, "limit": None})
         self.assertEqual([a for a in p["alerts"] if a["kind"] in ("failing", "stuck")], [])
 
     def test_a_tool_with_no_arg_is_just_its_name(self):
