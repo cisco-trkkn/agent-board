@@ -364,8 +364,23 @@ not the session's checkout); 4 an engine for the project already runs (its windo
   run). `tmux-ctl engine start` has its own codes, above. `done`: 2 `no lead turn
   open for <spec>`. `status --unfinished`: 0 an unfinished queue (ids on stdout), 1 none.
   Any bad subcommand or option: 2 with a usage line.
-- **Project test command.** `docs/superpowers/engine.json` (`test`, `test_ok` exit codes, `retry` overrides); this
-  repo's is `zsh tools/tests/all.zsh` with `[0, 4]` (all.zsh exits 4 when every job passed but over its time budget).
+- **Project test command.** `docs/superpowers/engine.json` (`test`, `test_ok` exit codes, `test_rerun`,
+  `pr_watch_timeout_min`, `retry` overrides); this repo's `test` is `zsh tools/tests/all.zsh` with `[0, 4]` (all.zsh
+  exits 4 when every job passed but over its time budget). A red run reruns the jobs named by its final
+  `FAIL <n>/<total>: …` line once, alone, with `test_rerun` (`{jobs}` becomes `--job <name>` per job; `null` disables
+  it); a green rerun counts as passed and is recorded as a `flake`. Without the key it is
+  `zsh tools/tests/all.zsh {jobs}` only when `test` is exactly `zsh tools/tests/all.zsh`.
+- **`mr` specs (GitHub).** After `gh pr create` the engine looks at the PR once a minute and merges it
+  (`gh pr merge --merge --match-head-commit <head seen green>`) into the remote target once a look at least 60 s in
+  finds every check passed or skipped, or none; then it pulls a clean main checkout. A red check, checks still pending
+  after `pr_watch_timeout_min` (default 60) or a refused merge parks the spec. GitLab gets
+  `glab mr merge --auto-merge` once instead. The watching spec does not hold the turn.
+- **Suite and main locks.** One project test run at a time (`suite`), and one merge into the main checkout at a time
+  (`main`: from the merge to the end of its post-merge run, and for a pull or a revert). They are rows of the `locks`
+  table, cleared at engine start and after 40 minutes without a refresh by their holder. A merge also waits, holding no
+  lock, while another spec's post-merge run is red and that spec is not done (`waiting for the red merge (<spec>) to be
+  decided`). The revert of a failed red merge takes the main lock, retrying each tick; it is not started over staged
+  changes or another revert in the main checkout, and a revert that fails is aborted and stops the engine.
 - **The turn and parked specs.** One spec holds the turn at a time (concurrency 1). When it ends or parks, an answered
   parked spec resumes first (oldest answer first), then the next queued spec starts. A lead-run spec reaches its turn
   as a `lead_turn` event (its gate runs first; a failing gate fails the spec with `failed — gate <id>: <line>`); the
