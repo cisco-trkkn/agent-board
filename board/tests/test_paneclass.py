@@ -578,5 +578,38 @@ class ModStatesTest(unittest.TestCase):
         self.assertEqual(paneclass.pane_status(tmux, "%7"), ("claude", "waiting"))
 
 
+RULE = "─" * 40
+STALL_ROW = "✽ Nesting… (16h 21m · ↓ 21.0k tokens · thinking)"   # rev-t9's row, 2026-11-26 (stall watch spec)
+
+
+class SpinnerSampleTest(unittest.TestCase):
+    """paneclass.spinner_sample (stall watch spec D1): (live, tokens) from the lowest spinner row."""
+
+    def test_the_16h_row_reads_21k(self):
+        rows = ["⏺ Reading the diff", "", STALL_ROW, "", RULE, "❯ ", RULE]
+        # mutation: drop the `.` from TOKENS_RE's number class -> `21.0k` does not match, tokens None, this fails
+        self.assertEqual(paneclass.spinner_sample(rows), (True, "21.0k"))
+
+    def test_a_transcript_spinner_has_no_tokens(self):
+        rows = [STALL_ROW, "⏺ Done.", "", RULE, "❯ ", RULE]
+        # mutation: compute tokens from any SPINNER_RE row without the live check -> (False, "21.0k"), this fails
+        self.assertEqual(paneclass.spinner_sample(rows), (False, None))
+
+    def test_a_real_row_with_thought_for(self):
+        rows = ["· Scampering… (3m 38s · ↓ 16.7k tokens · thought for 16s)", "", RULE, "❯ ", RULE]   # captured 2026-11-26
+        self.assertEqual(paneclass.spinner_sample(rows), (True, "16.7k"))
+
+    def test_a_wrapped_row_and_a_plain_count(self):
+        rows = ["✻ Cogitating… (2s · ↓ 512", "tokens)", "", RULE, "❯ ", RULE]
+        self.assertEqual(paneclass.spinner_sample(rows), (True, "512"))
+
+    def test_a_first_frame_is_live_with_no_count(self):
+        self.assertEqual(paneclass.spinner_sample(["✢ Thinking…", "", RULE, "❯ ", RULE]), (True, None))
+
+    def test_spinner_live_agrees(self):
+        for rows in ([STALL_ROW, "", RULE], [STALL_ROW, "⏺ x", RULE], ["✢ Thinking…", "", RULE], ["❯ "]):
+            self.assertEqual(paneclass.spinner_live(rows), paneclass.spinner_sample(rows)[0], rows)
+
+
 if __name__ == "__main__":
     unittest.main()
