@@ -271,6 +271,53 @@ def idle_rev(state="ready"):
     return rev(state=state, spinner=False)
 
 
+class TokenlessSpinnerTest(Base):
+    """A live spinner with no token count (a task label cut off before it) says nothing about progress."""
+
+    def test_it_is_never_flat(self):
+        for m in range(0, 46):
+            self.at(m, lead(), rev(tokens=None))
+        # mutation: let tokens None start a stretch -> an alert at 15 and an Escape at 30, this fails
+        self.assertEqual((self.alerts, self.nudges, self.keys, self.w.stall), ([], [], [], {}))
+
+    def test_it_ends_a_stretch(self):
+        self.run_minutes(10)
+        self.at(11, lead(), rev(tokens=None))
+        for m in range(12, 27):
+            self.at(m)
+        # mutation: leave the entry alone on a tokenless sample -> a warning at 15, this fails
+        self.assertEqual((self.texts(), self.keys), ([], []))
+        self.at(27)
+        self.assertEqual(self.texts(), [D2])
+
+    def test_after_the_escape_it_is_not_a_resume(self):
+        self.run_minutes(30)
+        for m in range(31, 34):
+            self.at(m, lead(), rev(tokens=None))
+        # mutation: read a changed count of None as resumed -> the interrupt is reported at 31, this fails
+        self.assertEqual((self.texts(), self.told), ([D2], []))
+        self.at(34, lead(), idle_rev())
+        self.assertEqual(self.told, [("%9", D3_TELL)])
+        self.assertEqual((self.nudges, self.texts()), ([D2, D3_LEAD], [D2, D3_LEAD]))
+
+    def test_a_teammate_still_without_a_count_at_the_grace_gets_the_interrupt_report(self):
+        self.run_minutes(30)
+        for m in range(31, 61):
+            self.at(m, lead(), rev(tokens=None))
+        self.assertEqual((self.texts(), self.nudges, self.told), ([D2, D3_LEAD], [D2, D3_LEAD], []))
+        self.assertEqual(self.alerts[-1]["ts"], T0 + 40 * MIN)
+        self.assertEqual(self.keys, [("%9", "Escape")])
+
+    def test_a_lead_still_without_a_count_at_the_grace_did_not_respond(self):
+        for m in range(0, 31):
+            self.at(m, lead(state="working", spinner=True, tokens="88.1k"))
+        for m in range(31, 61):
+            self.at(m, lead(state="working", spinner=True, tokens=None))
+        self.assertEqual(self.texts()[1:], ["lead did not respond to Esc"])
+        self.assertEqual(self.alerts[-1]["ts"], T0 + 40 * MIN)
+        self.assertEqual(self.keys, [("%1", "Escape")])
+
+
 class ResumedAfterEscTest(Base):
     """A live spinner with another token count after the Esc ends the interrupted stretch."""
 
@@ -490,7 +537,7 @@ class NeverRaisesTest(Base):
     def test_an_error_inside_the_stall_watch_does_not_leave_observe(self):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            acts = self.at(0, {"window": "✦ odd", "spinner": True, "tool_child": False}, lead(), rev())   # flat, no pane id
+            acts = self.at(0, {"window": "✦ odd", "spinner": True, "tool_child": False, "tokens": "1k"}, lead(), rev())   # flat, no pane id
         # mutation: drop the try around _watch_stalls -> observe raises KeyError, this fails
         self.assertEqual(acts, [])
         self.assertIn("watch: stall watch failed: KeyError", err.getvalue())

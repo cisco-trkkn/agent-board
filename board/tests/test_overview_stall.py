@@ -56,6 +56,17 @@ class AgentSampleTest(unittest.TestCase):
         self.assertIsNone(self.agent(TEAMMATE_IDLE, pid=None)["tool_child"])
         self.assertIsNone(overview.agents(session(), {}, NOW)[0]["tool_child"])   # no procs getter
 
+    def test_unknown_when_no_claude_is_recognised_under_the_pane_pid(self):
+        shell_only = ps("  400     1  16:00:00  0:01.00 -zsh", f"  402   400     02:00  0:00.01 {BASH}")
+        other_node = ps("  400     1  16:00:00  0:01.00 -zsh", "  401   400  16:00:00  1:00.00 node /usr/local/bin/some-wrapper")
+        for procs in (shell_only, other_node):
+            # mutation: answer False without a recognised claude -> an unknown process tree reads flat, this fails
+            self.assertIsNone(overview.agents(session(pid=400), {}, NOW, lambda: procs)[0]["tool_child"])
+
+    def test_the_lead_layout_without_a_bash_child_is_false(self):
+        idle = ps("  400     1  16:00:00  0:01.00 -zsh", "  401   400  16:00:00  1:00.00 claude --model opus")
+        self.assertIs(overview.agents(session(pid=400), {}, NOW, lambda: idle)[0]["tool_child"], False)
+
     def test_no_live_spinner_skips_the_sample(self):
         calls = []
         a = overview.agents(session(spinner=(False, None)), {}, NOW, lambda: calls.append(1) or TEAMMATE_IDLE)[0]

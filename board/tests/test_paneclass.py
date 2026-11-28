@@ -606,6 +606,21 @@ class SpinnerSampleTest(unittest.TestCase):
     def test_a_first_frame_is_live_with_no_count(self):
         self.assertEqual(paneclass.spinner_sample(["✢ Thinking…", "", RULE, "❯ ", RULE]), (True, None))
 
+    def test_a_team_row_with_one_count_is_skipped(self):   # a real lead pane, 2026-11-28: the capture read (False, None)
+        for team in ("ready 2" + " " * 35 + "[-]", "busy 2 [-]", "ready 2", "busy 2", "busy 1 · ready 1" + " " * 20 + "[-]"):
+            rows = ["✽ Building stall-watch… (31s · ↓ 3.3k tokens)", "  ⎿  ◼ Plan & run: …", "     … +4 tasks (1 open, 3 done)",
+                    team, RULE, "❯ ", RULE]
+            with self.subTest(team=team):
+                # mutation: require both counts (`busy N · ready N`) -> the one-count rows read as transcript, this fails
+                self.assertEqual(paneclass.spinner_sample(rows), (True, "3.3k"))
+
+    def test_other_column0_rows_that_start_like_a_team_row_are_transcript(self):
+        for row in ("ready 2 reviewers are waiting", "busy 2 [-] and more", "busy 1 · ready 1 reviews done",
+                    "ready 1 · busy 1", "ready", "ready 2[-]"):
+            with self.subTest(row=row):
+                # mutation: drop the end anchor from TEAM_ROW_RE -> prose after the count is skipped, this fails
+                self.assertEqual(paneclass.spinner_sample([STALL_ROW, row, "", RULE, "❯ ", RULE]), (False, None))
+
     def test_spinner_live_agrees(self):
         for rows in ([STALL_ROW, "", RULE], [STALL_ROW, "⏺ x", RULE], ["✢ Thinking…", "", RULE], ["❯ "]):
             self.assertEqual(paneclass.spinner_live(rows), paneclass.spinner_sample(rows)[0], rows)

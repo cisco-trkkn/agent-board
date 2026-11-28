@@ -1,6 +1,7 @@
 """One real run of the stall watch (spec docs/superpowers/specs/2026-11-26-stall-watch-design.md D2, D3): a scratch tmux
 server (-f /dev/null) with a fake claude pane (fixtures/stall/fake_claude.c, built as `claude`) showing a frozen spinner
-row. The real server.build_state, overview.build (real ps, real git heads) and Watch run on a fake clock; the Escape goes
+row. The real server.build_state, overview.build (real ps; branch_heads runs git in the temp dir, which is not a repo, so
+the heads fingerprint is None: test_stall_wiring covers real heads) and Watch run on a fake clock; the Escape goes
 through server.send_key and the typed line through server.tell_pane. The one stub is the lead's task list (planview.view,
 so the project is in queue mode). Nothing reaches a live pane: TMUX is empty and every tmux call names the scratch socket."""
 import importlib.util

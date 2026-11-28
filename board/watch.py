@@ -419,9 +419,10 @@ class Watch:
         project, w = p["project"], a["window"]
         lead, name = w == "claude", ("lead" if w == "claude" else w.removeprefix("✦ "))
         st, changed = self.stall.get(k), False
-        live = bool(a.get("spinner")) and a.get("tool_child") is False   # a live Bash child: the run watch's case (D1)
+        counted = bool(a.get("spinner")) and a.get("tokens") is not None   # a row cut off before its count says nothing
+        live = counted and a.get("tool_child") is False   # a live Bash child: the run watch's case (D1)
         if st is not None and st.get("esc_at") is not None:
-            if not (a.get("spinner") and a.get("tokens") != st.get("tokens")):
+            if not (counted and a.get("tokens") != st.get("tokens")):
                 return self._after_esc(p, a, k, st, lead, name, live, now, th, acts)
             # the pane resumed: the interrupted stretch is over, nothing is typed into it, and a new one can start
             if not st.get("reported"):
@@ -438,7 +439,7 @@ class Watch:
                              "warned_at": None, "nudge": None, "esc_at": None}
             return True
         flat_s = now - st["flat_since"]
-        n, tok = int(flat_s // 60), st.get("tokens") or "?"
+        n, tok = int(flat_s // 60), st["tokens"]
         if st.get("warned_at") is None and flat_s >= th["warn_s"]:
             text = (f"[Watch] lead busy {n} min with no progress (↓ {tok} tokens unchanged)." if lead else
                     f"[Watch] teammate {name} busy {n} min with no progress (↓ {tok} tokens unchanged): check it.")
@@ -473,7 +474,7 @@ class Watch:
         return True
 
     def _after_esc(self, p, a, k, st, lead, name, live, now, th, acts):
-        """D3/D4 after the Escape, while the pane's token count is the stretch's: the typed line once the pane is ready,
+        """D3/D4 after the Escape, until a spinner shows another token count: the typed line once the pane is ready,
         tried for esc_grace_s. A line that went in ends the stretch. When the grace runs out the watch stops typing and
         reports once: a still flat pane, and the lead in any state, "did not respond to Esc"; any other teammate pane the
         interrupt itself (Discord and the lead nudge)."""

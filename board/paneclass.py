@@ -31,7 +31,8 @@ SPINNER_GLYPHS = "·✢✳✶✻✽*"
 SPINNER_FIRST_RE = re.compile(r"^[·✢✳✶✻✽*]\s+\S.*…\s*$")   # first frame of a turn, before the "(elapsed" part appears
 TIP_RE = re.compile(r"^\s*⎿\s+Tip:")   # the tip row a turn starts with, under a first-frame spinner
 TASKLIST_RE = re.compile(r"^\s+(?:⎿\s*\xa0?\s*[◼◻✔☐☒]|[◼◻✔☐☒]|…\s+\+\d)")   # task-list rows under a task-label spinner: `  ⎿  ◼ …`, `     ◻ …`, `      … +13 pending`
-TEAM_ROW_RE = re.compile(r"^busy \d+ · ready \d+")   # the teammate status row, at column 0, above the input rule
+# the teammate status row, at column 0, above the input rule: `busy N`, `ready N` or `busy N · ready M`, then `[-]` or nothing
+TEAM_ROW_RE = re.compile(r"^(?:busy \d+(?: · ready \d+)?|ready \d+)(?: +\[-\])?\s*$")
 SEP = "~|~"   # printable: tmux 3.4 on Linux prints control characters as octal escapes (\037) in list output
 
 
@@ -157,7 +158,7 @@ def _live_spinner_row(rows):
     Rows between the spinner and the rule may be blank or indented (a tip, its wrapped line, a task list); a row at
     column 0 (a finished line, `⏺` output, an open prompt) means the spinner is transcript. The first-frame form
     (`✢ Thinking…`, no parenthesis) is live only when the rows before the rule are blank, `⎿ Tip:` rows, a tip's
-    indented continuation lines directly after it, or task-list rows; the `busy N · ready N` teammate row is skipped for both forms; any other indented row means it is transcript."""
+    indented continuation lines directly after it, or task-list rows; the teammate status row (TEAM_ROW_RE) is skipped for both forms; any other indented row means it is transcript."""
     for n in range(len(rows) - 1, -1, -1):
         row, skip = rows[n], 1
         if row[:1] in SPINNER_GLYPHS and (row.count("(") > row.count(")") or not (SPINNER_FIRST_RE.match(row) or SPINNER_RE.match(row))) \

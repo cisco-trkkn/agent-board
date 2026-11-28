@@ -55,8 +55,8 @@ def agents(s, mods, now, procs=None):
     """One entry per claude pane in window order; state_s / turn_s / tool come from the pane's fresh agent-status record, else None.
     spinner / tokens: the pane's spinner sample (server.build_state's pane "spinner", paneclass.spinner_sample), else False / None.
     tool_child (stall watch spec D1): with a live spinner, True when the pane's claude has a Bash tool shell child, False
-    when it has none, None when unknown (no process sample, no pane pid); None without a live spinner. procs() -> parse_ps
-    dict, called only for a live spinner."""
+    when it has none, None when unknown (no process sample, no pane pid, no claude process recognised); None without a
+    live spinner. procs() -> parse_ps dict, called only for a live spinner."""
     out = []
     for w in s.get("windows") or []:
         for p in w.get("panes") or []:
@@ -368,11 +368,14 @@ def _kids(procs):
 
 def tool_child(pid, procs):
     """True when the pane's claude process (the pane root, or a claude child of a root shell: a lead's window) has a Bash
-    tool shell child; False when not; None when the pane pid is not in the sample (an empty or failed ps)."""
+    tool shell child; False when not; None when unknown: the pane pid is not in the sample (an empty or failed ps), or no
+    claude process is recognised there."""
     if pid not in procs:
         return None
     kids = _kids(procs)
     roots = [pid] if _is_claude(procs[pid]["cmd"]) else [c for c in kids.get(pid, []) if _is_claude(procs[c]["cmd"])]
+    if not roots:
+        return None
     return any(_is_bash_tool(procs[c]["cmd"]) for r in roots for c in kids.get(r, []))
 
 
