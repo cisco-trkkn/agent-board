@@ -94,12 +94,13 @@ function ghWhy(r) {
   return lines.pop() || `exit ${r.status}`;
 }
 
-// A PR as `gh pr view` reports it: {pr: {state, sha (the merge commit, or null), number}}, or {why} when gh cannot say.
+// A PR as `gh pr view` reports it: {pr: {state, sha (the merge commit, or null), number, head (its head commit, or
+// null)}}, or {why} when gh cannot say.
 function askPr(ctx, url) {
-  const r = spawn("gh", ["pr", "view", url, "--json", "state,number,mergeCommit"], { cwd: mainRepo(ctx), env: { ...process.env, ...(ctx.env || {}) } });
+  const r = spawn("gh", ["pr", "view", url, "--json", "state,number,mergeCommit,headRefOid"], { cwd: mainRepo(ctx), env: { ...process.env, ...(ctx.env || {}) } });
   const v = r.error || r.status !== 0 ? null : parse(r.stdout);
   if (!v || typeof v.state !== "string") return { why: ghWhy(r) };
-  return { pr: { state: v.state, sha: (v.mergeCommit && v.mergeCommit.oid) || null, number: v.number } };
+  return { pr: { state: v.state, sha: (v.mergeCommit && v.mergeCommit.oid) || null, number: v.number, head: v.headRefOid || null } };
 }
 const prView = (ctx, url) => askPr(ctx, url).pr || null;
 

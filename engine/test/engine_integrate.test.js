@@ -149,7 +149,7 @@ echo "gh $@" >> "${path.join(s.e.root, "calls.log")}"
 case "$2" in
   create) echo https://example.test/pr/1 ;;
   checks) echo '[{"name":"ci","state":"SUCCESS","bucket":"pass"}]' ;;
-  view) echo '{"state":"MERGED","number":1,"mergeCommit":{"oid":"abc1234"}}' ;;
+  view) echo '{"state":"MERGED","number":1,"mergeCommit":{"oid":"abc1234"},"headRefOid":"def5678"}' ;;
 esac
 `, { mode: 0o755 });
   s.g.git("remote", "set-url", "--push", "origin", s.bare);
@@ -820,12 +820,226 @@ test("test_rerun: used as given, null disables it, and the all.zsh default appli
   const dflt = "zsh tools/tests/all.zsh {jobs}";
   assert.equal(rerun({ test: "make t", test_rerun: "make one {jobs}" }), "make one {jobs}");
   assert.equal(rerun({ test: "zsh tools/tests/all.zsh", test_rerun: null }), null);
-  for (const cmd of ["zsh tools/tests/all.zsh", "tools/tests/all.zsh", "zsh /repo/tools/tests/all.zsh --serial"]) assert.equal(rerun({ test: cmd }), dflt, cmd);
-  for (const cmd of ["make t", "zsh tools/tests/all.zsh.bak", "zsh mytools/tests/all.zsh"]) assert.equal(rerun({ test: cmd }), null, cmd);
+  for (const cmd of ["zsh tools/tests/all.zsh", "  zsh tools/tests/all.zsh \n"]) assert.equal(rerun({ test: cmd }), dflt, JSON.stringify(cmd));
+  // a command that chains more would merge on a green rerun of all.zsh alone, with the rest never run
+  for (const more of [" && npm test", "; npm test", " || true", "\nnpm test", " | tee log", " & npm test", " --serial"]) {
+    assert.equal(rerun({ test: `zsh tools/tests/all.zsh${more}` }), null, JSON.stringify(more));
+  }
+  for (const cmd of ["npm test && zsh tools/tests/all.zsh", "tools/tests/all.zsh", "zsh /repo/tools/tests/all.zsh", "make t", "zsh tools/tests/all.zsh.bak"]) {
+    assert.equal(rerun({ test: cmd }), null, cmd);
+  }
   assert.equal(rerun({}), null);
   const raw = JSON.stringify({ test: "zsh tools/tests/all.zsh" });
   fs.writeFileSync(file, raw);
   assert.equal(policy.loadConfig(s.g.dir).raw, raw, "raw is the file's text, so the default does not change the policy hash");
   fs.unlinkSync(file);
   assert.equal(policy.loadConfig(s.g.dir).test_rerun, null);
+});
+
+// ---- queue-fixes final wave: a red post-merge merge is isolated, and reverted under the main lock ------------------
+// Mutations run for these guards (each made the named test fail) are listed above each test.
+const paths = require("../lib/engine/paths");
+const mergesOnMain = (g) => Number(g.git("rev-list", "--merges", "--count", "main").trim());
+// a row of the specs table: how the wait learns that a red spec was decided
+const specState = (db, id, state) => dbm.tx(db, () => dbm.put(db, "specs", { id, state, integration: "merge", push: 0, position: 0, runner: "engine", created_at: 1, updated_at: 1 }));
+const integrated = (db, spec, outcome) => dbm.tx(db, () => dbm.event(db, { spec, kind: "integrated", ts: 1, outcome }));
+// green in a spec worktree, red in the main checkout while `<gate>/red` exists
+const redOnMain = (gate) => `[ "$(git rev-parse --abbrev-ref HEAD)" != main ] || [ ! -f "${gate}/red" ]`;
+// setup() whose project test is red on main until `<gate>/red` is removed
+function redSetup() {
+  const gate = gateDir();
+  fs.writeFileSync(path.join(gate, "red"), "");
+  const s = setup({ test: redOnMain(gate) });
+  return { ...s, gate };
+}
+// A run that must still be waiting: `stop()` ends it, so a failed assertion leaves nothing looping.
+function waiting(ctx, spec) {
+  const ac = new AbortController();
+  const run = { settled: false, res: null, stop: () => ac.abort() };
+  run.promise = integrate.run({ ...ctx, ...tick, signal: ac.signal }, spec).then((r) => { run.settled = true; run.res = r; return r; });
+  run.promise.catch(() => {});
+  cleanups.push(() => ac.abort());
+  return run;
+}
+
+// Mutations: no red-merge check before the main lock → s2 merges while s1 is red; only the `integrated` event read →
+// the same (core writes it a tick after the run released the lock); the lock held while it waits → a main lock row.
+test("a merge waits while another spec's post-merge run is red and undecided, holds no lock, and says which spec", async () => {
+  const s = redSetup();
+  const b = second(s);
+  assert.equal((await integrate.run({ ...s.ctx, ...tick }, s.spec)).outcome, "tests_red");
+  assert.equal(mergesOnMain(s.g), 1);
+  fs.rmSync(path.join(s.gate, "red"));
+  const run = waiting(b.ctx, b.spec);
+  await until(() => lockWaits(s.db, "s2").length === 1, "s2 waits");
+  await pause(150); // several re-checks
+  assert.equal(run.settled, false);
+  assert.equal(mergesOnMain(s.g), 1, "s2 did not merge onto the red main");
+  assert.deepEqual(lockRows(s.db), [], "no lock is held while it waits");
+  assert.deepEqual(lockWaits(s.db, "s2"), ["waiting for the red merge (s1) to be decided"], "one event for the whole wait");
+  assert.equal(locks.waitingText(s.db, "s2"), "waiting for the red merge (s1) to be decided");
+  specState(s.db, "s1", "done"); // decided
+  assert.equal((await run.promise).outcome, "merged");
+  assert.equal(mergesOnMain(s.g), 2);
+  assert.equal(locks.waitingText(s.db, "s2"), null);
+  assert.deepEqual(lockRows(s.db), []);
+});
+
+// Mutation: `integrated` with outcome tests_red not counted → the first run merges; a later green post-merge run not
+// counted → the last run never ends.
+test("an `integrated` tests_red event alone makes a merge wait; a later green post-merge run of that spec ends the wait", async () => {
+  const s = setup();
+  const b = second(s);
+  integrated(s.db, "s1", "tests_red");
+  const run = waiting(b.ctx, b.spec);
+  await until(() => lockWaits(s.db, "s2").length === 1, "s2 waits");
+  await pause(100);
+  assert.equal(mergesOnMain(s.g), 0);
+  dbm.tx(s.db, () => dbm.event(s.db, { spec: "s1", kind: "post_merge", ts: 2, ok: true }));
+  assert.equal((await run.promise).outcome, "merged");
+});
+
+// Mutation: the wait applied to a spec that already merged → two red specs wait for each other and neither run ends.
+test("a spec whose own merge is already on main is not held back by another red merge: no two specs wait for each other", async () => {
+  const s = redSetup();
+  assert.equal((await integrate.run({ ...s.ctx, ...tick }, s.spec)).outcome, "tests_red");
+  integrated(s.db, "s2", "tests_red"); // another spec is red too
+  const again = waiting(s.ctx, s.spec); // s1's integrate runs again, as after a restart
+  await until(() => again.settled, "s1's run ends");
+  assert.equal(again.res.outcome, "tests_red");
+  const post = s.db.prepare("SELECT detail FROM events WHERE spec='s1' AND kind='post_merge' ORDER BY seq").all().map((e) => JSON.parse(e.detail).ok);
+  assert.deepEqual(post, [false, false]);
+  assert.deepEqual(lockWaits(s.db, "s1"), []);
+});
+
+// A post-commit hook that writes the lock rows it sees: what is held while the revert commits.
+function lockSpy(s) {
+  const hooks = path.join(s.e.root, "hooks");
+  const seen = path.join(s.e.root, "locks.seen");
+  fs.mkdirSync(hooks);
+  const code = `const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1],{readOnly:true});` +
+    `require("node:fs").writeFileSync(process.argv[2],JSON.stringify(d.prepare("SELECT name, holder FROM locks ORDER BY name").all()))`;
+  fs.writeFileSync(path.join(hooks, "post-commit"), `#!/bin/sh\nexec "${process.execPath}" -e '${code}' "${paths.dbPath("p")}" "${seen}" 2>/dev/null\n`, { mode: 0o755 });
+  s.g.git("config", "core.hooksPath", hooks);
+  return () => JSON.parse(fs.readFileSync(seen, "utf8"));
+}
+
+// Mutations: the revert takes no lock → it reverts under another's lock and the hook sees no row; the lock not released
+// → a row is left; a `lock_wait` per attempt → two events; the lock asked for a step already done → `waiting` again.
+test("the revert holds the main lock, and while another spec holds it the revert answers `waiting` and changes nothing", async () => {
+  const s = redSetup();
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "tests_red");
+  const merge = s.g.git("rev-parse", "HEAD").trim();
+  const held = lockSpy(s);
+  locks.take(s.db, locks.MAIN, "other", 1);
+  for (let i = 0; i < 2; i++) assert.deepEqual(integrate.revert(s.ctx, s.spec), { outcome: "waiting", merge });
+  assert.equal(s.g.git("rev-parse", "HEAD").trim(), merge);
+  assert.equal(s.g.git("status", "--porcelain").trim(), "");
+  assert.deepEqual(lockWaits(s.db, "s1"), ["waiting for the main lock (other)"]);
+  assert.equal(locks.waitingText(s.db, "s1"), "waiting for the main lock (other)");
+  locks.release(s.db, locks.MAIN, "other");
+  assert.equal(integrate.revert(s.ctx, s.spec).outcome, "reverted");
+  assert.deepEqual(held(), [{ name: "main", holder: "s1" }]);
+  assert.deepEqual(lockRows(s.db), []);
+  assert.equal(s.db.prepare("SELECT COUNT(*) AS n FROM events WHERE spec='s1' AND kind='lock_taken'").get().n, 1);
+  locks.take(s.db, locks.MAIN, "other", 2);
+  assert.equal(integrate.revert(s.ctx, s.spec).outcome, "reverted", "a finished revert needs no lock");
+});
+
+// A red merge on main, then a commit that changes the merged file: reverting the merge conflicts.
+async function conflicting() {
+  const s = redSetup();
+  fs.writeFileSync(path.join(s.g.dir, "other.txt"), "kept\n");
+  s.g.git("add", "other.txt");
+  s.g.git("commit", "-q", "-m", "other");
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "tests_red");
+  fs.writeFileSync(path.join(s.g.dir, "feature.txt"), "changed since\n");
+  s.g.git("commit", "-q", "-am", "later");
+  return { ...s, head: s.g.git("rev-parse", "HEAD").trim(), merge: s.g.git("rev-parse", "HEAD~1").trim() };
+}
+const inProgress = (s) => ["REVERT_HEAD", "MERGE_HEAD", "sequencer"].filter((f) => fs.existsSync(path.join(s.g.dir, ".git", f)));
+const status = (s) => s.g.git("status", "--porcelain").replace(/\n$/, "");
+
+// Mutation: no `git revert --abort` after a failed revert → REVERT_HEAD and an unmerged feature.txt are left.
+test("a conflicting revert fails and leaves no revert in progress: HEAD unmoved, status clean, lock released", async () => {
+  const s = await conflicting();
+  assert.throws(() => integrate.revert(s.ctx, s.spec), /^Error: git revert failed: /);
+  assert.deepEqual(inProgress(s), []);
+  assert.equal(status(s), "");
+  assert.equal(s.g.git("rev-parse", "HEAD").trim(), s.head);
+  assert.deepEqual(lockRows(s.db), []);
+  assert.equal(s.db.prepare("SELECT state FROM steps WHERE key=?").get(`revert:${s.merge}`).state, "failed");
+});
+
+// Mutation: the abort only around `git revert`, not the commit → the staged revert and REVERT_HEAD are left.
+test("a revert whose commit fails is aborted too", async () => {
+  const s = redSetup();
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "tests_red");
+  const hooks = path.join(s.e.root, "hooks");
+  fs.mkdirSync(hooks);
+  fs.writeFileSync(path.join(hooks, "pre-commit"), "#!/bin/sh\necho refused >&2\nexit 1\n", { mode: 0o755 });
+  s.g.git("config", "core.hooksPath", hooks);
+  assert.throws(() => integrate.revert(s.ctx, s.spec), /^Error: git commit failed: refused/);
+  assert.deepEqual(inProgress(s), []);
+  assert.equal(status(s), "");
+});
+
+// `git revert --abort` drops every staged change, the user's too (git 2.54). Mutation: the staged-change check removed
+// → after the conflicting revert's abort other.txt is back to "kept" and nothing is staged.
+test("a staged change of the user's in the main checkout: no revert is started, and the change stays staged", async () => {
+  const s = await conflicting();
+  fs.writeFileSync(path.join(s.g.dir, "other.txt"), "the user's\n");
+  s.g.git("add", "other.txt");
+  assert.throws(() => integrate.revert(s.ctx, s.spec), /git revert failed: the main checkout has staged changes/);
+  assert.equal(status(s), "M  other.txt");
+  assert.equal(fs.readFileSync(path.join(s.g.dir, "other.txt"), "utf8"), "the user's\n");
+  assert.deepEqual(inProgress(s), []);
+  assert.deepEqual(lockRows(s.db), []);
+});
+
+// Mutation: the in-progress check removed → the failing revert's abort ends the user's own revert.
+test("another revert in progress in the main checkout is left alone", async () => {
+  const s = await conflicting();
+  // the user's own revert of the same history's merge-less commit, stopped on a conflict
+  fs.writeFileSync(path.join(s.g.dir, "feature.txt"), "changed again\n");
+  s.g.git("commit", "-q", "-am", "later 2");
+  const theirs = s.g.git("rev-parse", "HEAD~1").trim();
+  assert.throws(() => s.g.git("revert", "--no-commit", theirs), /Command failed/);
+  const before = status(s);
+  assert.throws(() => integrate.revert(s.ctx, s.spec), /git revert failed: another revert is in progress/);
+  assert.equal(fs.readFileSync(path.join(s.g.dir, ".git/REVERT_HEAD"), "utf8").trim(), theirs);
+  assert.equal(status(s), before);
+});
+
+// The engine was killed between `git revert --no-commit` and the commit. Mutation: the in-progress or staged check
+// applied to its own revert → it throws instead of finishing.
+test("the engine's own half-done revert (killed before the commit) is finished", async () => {
+  const s = redSetup();
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "tests_red");
+  const merge = s.g.git("rev-parse", "HEAD").trim();
+  s.g.git("revert", "-m", "1", "--no-commit", merge);
+  const r = integrate.revert(s.ctx, s.spec);
+  assert.equal(r.outcome, "reverted");
+  assert.equal(s.g.git("rev-parse", "HEAD~1").trim(), merge);
+  assert.equal(status(s), "");
+  assert.deepEqual(inProgress(s), []);
+});
+
+// Mutation: no touch of its own locks while a run waits → the main lock keeps its first time and expires.
+test("a holder of the main lock that waits for the suite keeps its lock fresh, so it does not expire", async () => {
+  const s = redSetup();
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "tests_red"); // its next run starts at the main lock
+  locks.take(s.db, locks.SUITE, "s9", 1000);
+  const clock = { t: 1000 };
+  const ac = new AbortController();
+  const p = integrate.run({ ...s.ctx, sleep: () => pause(20), now: () => clock.t, signal: ac.signal }, s.spec);
+  p.catch(() => {});
+  cleanups.push(() => ac.abort());
+  await until(() => lockWaits(s.db, "s1").length >= 1 && lockRows(s.db).some((r) => r.name === "main"), "s1 holds main and waits for the suite");
+  clock.t = 1000 + 3000; // past the 40 minutes a lock may be old
+  await until(() => locks.holderOf(s.db, locks.MAIN).taken_at === clock.t, "the main lock's age is refreshed while it waits");
+  assert.deepEqual(locks.expire(s.db, 2400, clock.t).map((r) => r.name), ["suite"], "only the idle suite row is old");
+  assert.equal(locks.holderOf(s.db, locks.MAIN).holder, "s1");
+  ac.abort();
+  await assert.rejects(p, /engine stopped/);
 });

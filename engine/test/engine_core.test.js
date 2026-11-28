@@ -1680,7 +1680,7 @@ test("a spec in pr_watch does not hold the turn while another spec runs; an appr
     fs.writeFileSync(path.join(forge, "checks_rc"), String(rc));
   };
   answer("pending", 8);
-  fs.writeFileSync(path.join(forge, "view.json"), JSON.stringify({ state: "OPEN", number: 7, mergeCommit: null }));
+  fs.writeFileSync(path.join(forge, "view.json"), JSON.stringify({ state: "OPEN", number: 7, mergeCommit: null, headRefOid: "abc999" }));
   fs.writeFileSync(path.join(forge, "gh"), `#!/bin/sh
 d="${forge}"
 echo "$1 $2" >> "$d/calls"
@@ -1741,3 +1741,151 @@ esac
   assert.ok(dispatchedA(), "A was at work the whole time");
   assert.equal(r.eng.halted, null);
 });
+
+// ---- queue-fixes final wave: the ask reaches the feed whole ----------------------------------------------------------
+// Mutations: the feed line cut at 300 characters -> the log paths and the end are gone; park() always puts the
+// recommendation first -> it is in the line twice.
+test("an ask with evidence is one whole feed line: both log paths, the end of the question, the recommendation once", async (t) => {
+  const evidence = require("../lib/engine/evidence");
+  const run = { ...EVIDENCE, log: `/e/${"deep/".repeat(30)}demo-tests-before-1.log`, rerun: { state: "still_red", log: `/e/${"deep/".repeat(30)}demo-tests-rerun-2.log`, rc: 1 } };
+  const h = mk(t, { script: GREEN_RUN, integrate: async () => ({ outcome: "tests_red_before", ...run }) });
+  h.add();
+  await h.until(() => h.spec().state === "awaiting_you");
+  const q = h.wait().question;
+  assert.ok(q.length > 300 && q.length <= evidence.QUESTION_MAX, String(q.length));
+  const [line] = h.feed().filter((l) => l.kind === "awaiting_you");
+  assert.equal(line.tier, "decision");
+  assert.equal(line.text, `awaiting_you: ${q} — answer with: tmux-ctl engine signal ${SPEC} approve|deny|fail`);
+  for (const part of [run.log, run.rerun.log, "approve runs the project tests again"]) assert.ok(line.text.includes(part), part);
+  assert.equal(line.text.split("I recommend").length, 2, line.text);
+  assert.ok(line.text.length < 2000, "one Discord message");
+});
+
+// ---- queue-fixes final wave: a red post-merge merge is isolated until it is decided --------------------------------
+// The real core and the real integrate.js, two merge specs in their own worktrees. The project test is red in the
+// branch named by a file in `gate` (`red-main`: every post-merge run). Mutations run for these guards:
+//   the wait for a red merge removed                          fails the first two tests (two merges while A is undecided)
+//   integrateOnly without the `prev_state integrating` rule   fails "A parks and is answered while B holds the turn" (answer_held: B never ends)
+//   the revert awaited inside the tick                        fails "a revert that waits for the main lock" (the tick never returns)
+//   a pending revert not counted by atEnd                     fails "a revert that waits for the main lock" (finish() ends the queue)
+//   pump marks a pending command applied                      fails "a revert that waits for the main lock" (A is never done)
+function redPair(t) {
+  const gate = fs.mkdtempSync(path.join(os.tmpdir(), "ecore-red-"));
+  t.after(() => fs.rmSync(gate, { recursive: true, force: true }));
+  const flag = (name, on = true) => (on ? fs.writeFileSync(path.join(gate, name), "") : fs.rmSync(path.join(gate, name), { force: true }));
+  const stub = `[ ! -f "${gate}/red-$(git rev-parse --abbrev-ref HEAD)" ]`;
+  const script = { implement1: worker(DONE), review1: worker(PASS), final_review: worker(PASS), architect: worker(DECIDE("park")) };
+  const r = realMerge(t, { tasks: [task("T1")], script, test: stub });
+  fs.writeFileSync(path.join(r.wt, "a.txt"), "a\n");
+  cp.execFileSync("git", ["-C", r.wt, "add", "a.txt"]);
+  cp.execFileSync("git", ["-C", r.wt, "commit", "-q", "-m", "a"]);
+  const wt2 = path.join(path.dirname(r.wt), "wt2");
+  r.g.git("worktree", "add", "-q", "-b", "spec-other", wt2, "main");
+  fs.mkdirSync(path.join(wt2, "docs/superpowers/plans"), { recursive: true });
+  fs.mkdirSync(path.join(wt2, "docs/superpowers/specs"), { recursive: true });
+  fs.writeFileSync(path.join(wt2, `${PLAN_B}.tasks.json`), JSON.stringify({ tasks: [task("T1")] }));
+  fs.writeFileSync(path.join(wt2, SPEC_B), "# Other\n\n## Decisions\n\n- D1: keep it small.\n");
+  fs.writeFileSync(path.join(wt2, "b.txt"), "b\n");
+  cp.execFileSync("git", ["-C", wt2, "add", "docs", "b.txt"]);
+  cp.execFileSync("git", ["-C", wt2, "commit", "-q", "-m", "b"]);
+  const p = { ...r, flag, engine: r.eng };
+  const db = () => p.engine.db;
+  p.addA = () => p.engine.addSpec({ id: SPEC, plan: PLAN, worktree: r.wt, branch: "spec-demo", integration: "merge", push: 0, batch: null });
+  p.addB = () => p.engine.addSpec({ id: SPEC_B, plan: PLAN_B, worktree: wt2, branch: "spec-other", integration: "merge", push: 0, batch: null });
+  p.spec = (id) => db().prepare("SELECT * FROM specs WHERE id=?").get(id);
+  p.of = (kind, id) => db().prepare("SELECT * FROM events WHERE spec=? AND kind=? ORDER BY seq").all(id, kind);
+  p.signal = (id, answer) => assert.equal(inbox.signal(db(), id, answer, undefined, r.clock.t).rc, 0);
+  p.until = async (pred, what) => {
+    for (let i = 0; i < 400 && !pred(); i++) { r.clock.t += 5; await p.engine.tick(); }
+    assert.ok(pred(), `not reached: ${what}; halted ${p.engine.halted}; events ${db().prepare("SELECT spec, kind, detail FROM events ORDER BY seq DESC LIMIT 8").all().map((e) => `${e.kind} ${e.detail.slice(0, 160)}`).join(" // ")}`);
+  };
+  p.ticks = async (n) => { for (let i = 0; i < n; i++) { r.clock.t += 5; await p.engine.tick(); } };
+  p.merges = () => r.g.git("log", "--first-parent", "--reverse", "--format=%s", "main").split("\n").filter((s) => /^(Merge branch|Revert merge)/.test(s))
+    .map((s) => s.replace(/^Revert merge .*/, "revert").replace(/^Merge branch '(.*)'$/, "$1"));
+  p.waitingText = (id) => locks.waitingText(db(), id);
+  p.restart = async () => {
+    p.engine.stop();
+    p.engine = core.start({ project: "demo", repo: r.g.dir, backend: wrap(fake.createBackend({ script, now: () => r.clock.t }), r.clock), now: () => r.clock.t,
+      tmuxCtl: path.join(path.dirname(r.wt), "tmux-ctl"), tell: () => {}, notify: () => {}, transcriptRoot: path.dirname(r.wt), sleep: async () => { r.clock.t += 5; } });
+    const started = p.engine;
+    t.after(() => started.stop());
+    await started.resume();
+  };
+  return p;
+}
+const RED_WAIT = `waiting for the red merge (${SPEC}) to be decided`;
+
+test("B approved while A's red merge is undecided does not merge until A is decided", async (t) => {
+  const p = redPair(t);
+  p.flag("red-spec-other"); // B's pre-merge run parks it, which makes it integrate-only
+  p.addB();
+  p.flag("red-main");
+  p.addA();
+  await p.until(() => p.spec(SPEC_B).state === "awaiting_you" && p.spec(SPEC).state === "awaiting_you", "both parked");
+  assert.match(inbox.openWaitFor(p.engine.db, SPEC).step, /^architect:tests_red_after_merge:/);
+  p.flag("red-spec-other", false);
+  p.flag("red-main", false);
+  p.signal(SPEC_B, "approve");
+  await p.until(() => p.waitingText(SPEC_B) === RED_WAIT, "B waits for A");
+  await p.ticks(10);
+  assert.deepEqual(p.merges(), ["spec-demo"]);
+  assert.equal(p.spec(SPEC_B).state, "integrating");
+  p.signal(SPEC, "deny");
+  await p.until(() => p.spec(SPEC).state === "done" && p.spec(SPEC_B).state === "done", "both end");
+  assert.match(p.spec(SPEC).outcome, /^denied: /);
+  assert.equal(p.spec(SPEC_B).outcome, "merged");
+  assert.deepEqual(p.merges(), ["spec-demo", "revert", "spec-other"]);
+  assert.equal(p.engine.halted, null);
+});
+
+for (const restart of [false, true]) {
+  test(`A parks and is answered while B holds the turn and waits to merge${restart ? ", across an engine restart" : ""}: no deadlock`, async (t) => {
+    const p = redPair(t);
+    p.flag("red-main");
+    p.addA();
+    p.addB();
+    await p.until(() => p.spec(SPEC).state === "awaiting_you", "A parked");
+    p.flag("red-main", false);
+    await p.until(() => p.waitingText(SPEC_B) === RED_WAIT, "B waits for A");
+    assert.equal(p.spec(SPEC_B).state, "integrating");
+    if (restart) {
+      await p.restart();
+      await p.ticks(10);
+      assert.equal(p.waitingText(SPEC_B), RED_WAIT);
+    }
+    await p.ticks(10);
+    assert.deepEqual(p.merges(), ["spec-demo"], "B did not merge onto the red main");
+    assert.equal(await p.engine.finish(), false, "the queue is not at its end");
+    p.signal(SPEC, "deny");
+    await p.ticks(1);
+    assert.equal(p.of("answer_held", SPEC).length, 0, "applied at once, though B holds the turn");
+    await p.until(() => p.spec(SPEC).state === "done" && p.spec(SPEC_B).state === "done", "both end");
+    assert.deepEqual(p.merges(), ["spec-demo", "revert", "spec-other"]);
+    assert.equal(p.engine.halted, null);
+  });
+}
+
+for (const restart of [false, true]) {
+  test(`a revert that waits for the main lock does not block the tick or end the queue${restart ? ", and runs after a restart" : ""}`, async (t) => {
+    const p = redPair(t);
+    p.flag("red-main");
+    p.addA();
+    await p.until(() => p.spec(SPEC).state === "awaiting_you", "A parked");
+    locks.take(p.engine.db, locks.MAIN, "other", p.clock.t);
+    p.signal(SPEC, "fail"); // A stays awaiting_you until the revert is done
+    await p.ticks(5);
+    assert.equal(p.spec(SPEC).state, "awaiting_you");
+    assert.equal(p.waitingText(SPEC), "waiting for the main lock (other)");
+    assert.equal(p.of("lock_wait", SPEC).filter((e) => JSON.parse(e.detail).lock === "main").length, 1);
+    assert.equal(await p.engine.finish(), false, "a pending revert keeps the queue open");
+    assert.deepEqual(p.merges(), ["spec-demo"]);
+    if (restart) await p.restart(); // the start clears the lock table
+    else locks.release(p.engine.db, locks.MAIN, "other");
+    await p.until(() => p.spec(SPEC).state === "done", "A ends");
+    assert.deepEqual(p.merges(), ["spec-demo", "revert"]);
+    assert.equal(p.engine.db.prepare("SELECT COUNT(*) AS n FROM locks").get().n, 0);
+    assert.equal(p.of("fail_spec", SPEC).length, 1);
+    assert.equal(p.of("ruling", SPEC).filter((e) => JSON.parse(e.detail).by === "user").length, 1, "no command is applied twice");
+    assert.equal(p.engine.halted, null);
+  });
+}

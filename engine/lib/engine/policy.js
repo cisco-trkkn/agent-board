@@ -64,9 +64,10 @@ const DEFAULT_RETRY = {
 };
 
 // The command that reruns a red project test run's failed jobs alone (queue-fixes D11): engine.json `test_rerun` as
-// given (`null` disables it); without the key, all.zsh's own rerun when `test` runs tools/tests/all.zsh, else none.
-const ALL_ZSH = /(^|\s|\/)tools\/tests\/all\.zsh(\s|$)/;
-const testRerun = (j) => (j.test_rerun !== undefined ? j.test_rerun : (j.test && ALL_ZSH.test(j.test) ? "zsh tools/tests/all.zsh {jobs}" : null));
+// given (`null` disables it); without the key, all.zsh's own rerun when `test` is exactly the all.zsh call, else none:
+// after a command that chains more, a green rerun would merge with the rest never run.
+const ALL_ZSH = "zsh tools/tests/all.zsh";
+const testRerun = (j) => (j.test_rerun !== undefined ? j.test_rerun : (String(j.test || "").trim() === ALL_ZSH ? `${ALL_ZSH} {jobs}` : null));
 
 function loadConfig(repo) {
   const file = path.join(repo, "docs/superpowers/engine.json");

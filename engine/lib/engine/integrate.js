@@ -44,26 +44,44 @@ const pause = (ctx) => (typeof ctx.sleep === "function" ? ctx.sleep() : new Prom
 const live = (ctx) => { if (ctx.signal && ctx.signal.aborted) throw new Error("engine stopped"); };
 const specEvent = (ctx, spec, kind, fields) => tx(ctx.db, () => event(ctx.db, { spec: spec.id, kind, ts: nowOf(ctx), ...fields }));
 
-// Takes the lock for the spec, waiting one tick at a time while another spec holds it. One `lock_wait` event per wait
-// (its text is the status line), and a `lock_taken` when the wait ends.
-async function takeLock(ctx, spec, name) {
-  let waited = false;
+// A `lock_wait` event says what the spec waits for (its text is the status line); a `lock_taken` ends the wait.
+const saidWait = (ctx, spec, lock, holder) => specEvent(ctx, spec, "lock_wait", { lock, holder, text: locks.waitText(lock, holder) });
+const saidTaken = (ctx, spec, name) => specEvent(ctx, spec, "lock_taken", { lock: name, text: `${name} lock taken` });
+
+// Takes the lock for the spec, waiting one tick at a time while another spec holds it, and, with `redOf`, while that
+// names a spec whose red merge is undecided (the lock is then left alone). One `lock_wait` per thing waited for. What
+// the spec holds already (the main lock, while it waits for the suite) stays fresh while it waits.
+async function takeLock(ctx, spec, name, redOf = null) {
+  let waitingFor = null;
   for (;;) {
     live(ctx);
-    if (locks.take(ctx.db, name, spec.id, nowOf(ctx))) break;
-    if (!waited) {
-      const holder = (locks.holderOf(ctx.db, name) || {}).holder;
-      specEvent(ctx, spec, "lock_wait", { lock: name, holder, text: locks.waitText(name, holder) });
-      waited = true;
-    }
+    const red = redOf ? redOf() : null;
+    if (!red && locks.take(ctx.db, name, spec.id, nowOf(ctx))) break;
+    const have = locks.holderOf(ctx.db, name);
+    const [lock, holder] = have && have.holder !== spec.id ? [name, have.holder] : [locks.RED, red];
+    if (waitingFor !== lock) saidWait(ctx, spec, lock, holder);
+    waitingFor = lock;
+    for (const held of [locks.SUITE, locks.MAIN]) locks.touch(ctx.db, held, spec.id, nowOf(ctx));
     await pause(ctx);
   }
-  if (waited) specEvent(ctx, spec, "lock_taken", { lock: name, text: `${name} lock taken` });
+  if (waitingFor) saidTaken(ctx, spec, name);
+}
+
+// One try at the lock, for a caller that cannot await (the revert, inside the core's tick) and tries again later.
+function tryLock(ctx, spec, name) {
+  const e = ctx.db.prepare("SELECT kind, detail FROM events WHERE spec=? AND kind IN ('lock_wait','lock_taken') ORDER BY seq DESC LIMIT 1").get(spec.id);
+  const waiting = !!e && e.kind === "lock_wait" && JSON.parse(e.detail).lock === name;
+  if (locks.take(ctx.db, name, spec.id, nowOf(ctx))) {
+    if (waiting) saidTaken(ctx, spec, name);
+    return true;
+  }
+  if (!waiting) saidWait(ctx, spec, name, locks.holderOf(ctx.db, name).holder);
+  return false;
 }
 
 // Runs `fn` holding the lock. The release never throws: a stopped engine's database is closed, and its start clears the table.
-async function withLock(ctx, spec, name, fn) {
-  await takeLock(ctx, spec, name);
+async function withLock(ctx, spec, name, fn, redOf = null) {
+  await takeLock(ctx, spec, name, redOf);
   try { return await fn(); } finally {
     try { locks.release(ctx.db, name, spec.id); } catch (_) { /* the database is closed */ }
   }
@@ -284,10 +302,12 @@ function refusal(r) {
   return reason && reason !== last ? `${last} (${reason})` : last;
 }
 
-// One look at the PR's checks: "merge" | "wait" | {red: [check names]} | {noAnswer: why}. gh exits 8 while checks are
-// pending and still prints them, so its JSON is read first. All green, or no check at all (the pre-merge suite was
-// green), merges only once the watch is `settled`: right after `pr create`, CI may not have registered every check yet.
+// One look at the PR: {head} (merge that commit) | "wait" | {red: [check names]} | {noAnswer: why}. gh exits 8 while
+// checks are pending and still prints them, so its JSON is read first. All green, or no check at all (the pre-merge
+// suite was green), merges only once the watch is `settled`: right after `pr create`, CI may not have registered every
+// check yet. The head is read before the checks, so a push after that read is refused by the merge.
 function checksOf(ctx, url, settled) {
+  const view = steps.askPr(ctx, url);
   const r = spawn(ctx, "gh", ["pr", "checks", url, "--json", "name,state,bucket"], { cwd: ctx.repo });
   let list = null;
   try { list = JSON.parse(r.stdout); } catch (_) { /* no JSON: stderr says why */ }
@@ -297,10 +317,12 @@ function checksOf(ctx, url, settled) {
   }
   const red = list.filter((c) => c.bucket === "fail" || c.bucket === "cancel").map((c) => c.name);
   if (red.length) return { red };
-  return settled && list.every((c) => c.bucket === "pass" || c.bucket === "skipping") ? "merge" : "wait";
+  if (!(settled && list.every((c) => c.bucket === "pass" || c.bucket === "skipping"))) return "wait";
+  const head = view.pr && view.pr.head;
+  return head ? { head } : { noAnswer: view.why || "gh pr view named no head commit" };
 }
 
-// Watches the checks until they decide: null to merge, else the park. The `pr_watch` row is at intent while it watches
+// Watches the checks until they decide: {head} to merge that commit, else {park}. The `pr_watch` row is at intent while it watches
 // and holds the watch's start, so a restarted engine keeps the timeout; it is done once the watch has decided, and an
 // approve starts a new watch. No lock is held: the spec holds no turn while it waits (core's integrateOnly).
 async function prWatch(ctx, spec, url) {
@@ -310,22 +332,23 @@ async function prWatch(ctx, spec, url) {
   const resumed = !!have && have.state === "intent";
   const since = resumed ? have.result.since : nowOf(ctx);
   if (!resumed) steps.begin(ctx.db, { ...desc, facts: { url, since } }, stepOpts(ctx));
-  const decided = (decision, park = null) => {
+  const decided = (decision, answer) => {
     steps.finish(ctx.db, desc, { url, since, decision }, stepOpts(ctx));
-    return park;
+    return answer;
   };
+  const park = (decision, asked) => decided(decision, { park: asked });
   for (;;) {
     live(ctx);
     const at = nowOf(ctx);
     const seen = checksOf(ctx, url, at - since >= PR_POLL_S);
-    if (seen === "merge") return decided("merge");
-    if (seen.red) return decided("red", prParked(`checks red on ${url}: ${seen.red.join(", ")}`, SITE_RECS.pr_red));
+    if (seen.head) return decided("merge", { head: seen.head });
+    if (seen.red) return park("red", prParked(`checks red on ${url}: ${seen.red.join(", ")}`, SITE_RECS.pr_red));
     if (at - since >= minutes * 60) {
       const what = `checks still pending after ${minutes} min on ${url}`;
       // gh was silent on this look: the ask carries why, as waiting longer will not help (D13)
-      if (seen.noAnswer) return decided("pending", prParked(`${what} (gh gave no answer: ${seen.noAnswer})`, SITE_RECS.pr_noanswer));
+      if (seen.noAnswer) return park("pending", prParked(`${what} (gh gave no answer: ${seen.noAnswer})`, SITE_RECS.pr_noanswer));
       const rec = { ...SITE_RECS.pr_pending, why: SITE_RECS.pr_pending.why.replace("<n>", minutes) };
-      return decided("pending", prParked(what, rec));
+      return park("pending", prParked(what, rec));
     }
     while (nowOf(ctx) - at < PR_POLL_S) {
       await pause(ctx);
@@ -334,16 +357,16 @@ async function prWatch(ctx, spec, url) {
   }
 }
 
-// `gh pr merge <url> --merge`, once: a PR that already reads MERGED (an engine killed after the merge, or a merge by
-// hand) completes the step, and a PR that cannot be read is not merged, as it may be merged already.
-// -> {sha, number}, or the park.
-function prMerge(ctx, spec, url) {
+// `gh pr merge <url> --merge --match-head-commit <head>`, once: a PR that already reads MERGED (an engine killed after
+// the merge, or a merge by hand) completes the step, and a PR that cannot be read is not merged, as it may be merged
+// already. `head` is the commit the watch saw green. -> {sha, number}, or the park.
+function prMerge(ctx, spec, url, head) {
   try {
     return run(ctx, spec, "pr_merge", `pr_merge:${spec.id}`, { url }, () => {
       let { pr, why } = steps.askPr(ctx, url);
       if (!pr) throw Object.assign(new Error(why), { unread: true });
       if (pr.state !== "MERGED") {
-        const m = spawn(ctx, "gh", ["pr", "merge", url, "--merge"], { cwd: ctx.repo });
+        const m = spawn(ctx, "gh", ["pr", "merge", url, "--merge", "--match-head-commit", head], { cwd: ctx.repo });
         if (m.error || m.status !== 0) throw new Error(refusal(m));
         ({ pr } = steps.askPr(ctx, url));
         // exit 0 is not a merge: with a merge queue gh only queues the PR
@@ -387,11 +410,13 @@ function pullTarget(ctx) {
 
 // GitHub: watch the checks, merge, pull. The PR's checks were the post-merge run. -> {outcome} (a park's is "parked").
 async function landPr(ctx, spec, url) {
+  let head = null; // a finished merge step needs none
   if ((steps.getRow(ctx.db, `pr_merge:${spec.id}`) || {}).state !== "done") {
-    const park = await prWatch(ctx, spec, url);
-    if (park) return park;
+    const watched = await prWatch(ctx, spec, url);
+    if (watched.park) return watched.park;
+    head = watched.head;
   }
-  const merged = prMerge(ctx, spec, url);
+  const merged = prMerge(ctx, spec, url, head);
   if (merged.outcome === "parked") return merged;
   const why = await withLock(ctx, spec, locks.MAIN, async () => pullTarget(ctx));
   return { outcome: `merged ${merged.sha} (PR #${merged.number})${why ? `; local ${target(ctx)} not pulled: ${why}` : ""}` };
@@ -589,13 +614,18 @@ async function runIntegrate(ctx, spec) {
   }
   let outcome;
   if (merged) {
-    // the main lock: one merge into the main checkout at a time, from the merge to the end of its post-merge run
+    // the main lock: one merge into the main checkout at a time, from the merge to the end of its post-merge run. A
+    // spec not on the target yet also waits out another spec's undecided red merge; one that is on it never does, so no
+    // two specs can wait for each other.
+    const redOf = tested ? null : () => locks.redMerge(ctx.db, spec.id);
     const m = await withLock(ctx, spec, locks.MAIN, async () => {
       const done = doMerge(ctx, spec);
       if (done.outcome === "parked") return done;
       const after = await testsWithRerun(ctx, ctx.repo, spec, "after");
+      // written while the lock is held: the core's `integrated` comes a tick later, and the next merge must see this
+      specEvent(ctx, spec, "post_merge", { ok: after.ok, merge: done.merge, text: `tests ${after.ok ? "green" : "red"} after the merge` });
       return after.ok ? done : { outcome: "tests_red", merge: done.merge, ...evidenceOf(after) };
-    });
+    }, redOf);
     if (m.outcome) return m;
     outcome = "merged";
   } else if (spec.integration === "mr") {
@@ -613,17 +643,41 @@ async function runIntegrate(ctx, spec) {
   return { outcome };
 }
 
+// `git revert` of the merge and its commit. A failure leaves no revert in progress: it is aborted. `--abort` also drops
+// every staged change, so no revert is started over the user's staged changes or their own revert; a half-done revert of
+// this merge (the engine was killed before its commit) is finished.
+function revertMerge(ctx, sha, key) {
+  const head = git(ctx, ctx.repo, ["rev-parse", "-q", "--verify", "REVERT_HEAD"]);
+  const underWay = head.status === 0 ? head.stdout.trim() : null;
+  if (underWay && underWay !== sha) throw new Error("git revert failed: another revert is in progress in the main checkout");
+  if (!underWay && git(ctx, ctx.repo, ["diff", "--cached", "--quiet"]).status !== 0) {
+    throw new Error("git revert failed: the main checkout has staged changes");
+  }
+  try {
+    must(git(ctx, ctx.repo, ["revert", "-m", "1", "--no-commit", sha]), "git revert");
+    must(git(ctx, ctx.repo, ["commit", "-q", "-m", `Revert merge ${sha.slice(0, 12)}\n\nEngine-Step: ${key}`]), "git commit");
+  } catch (e) {
+    git(ctx, ctx.repo, ["revert", "--abort"]);
+    throw e;
+  }
+  return { merge: sha, revert: must(git(ctx, ctx.repo, ["rev-parse", "HEAD"]), "rev-parse") };
+}
+
+// Reverts the spec's merge under the main lock. -> {outcome: "reverted"}, or {outcome: "waiting"} while another spec
+// holds the lock: the caller tries again on a later tick.
 function revert(ctx, spec) {
   const row = ctx.db.prepare("SELECT key FROM steps WHERE spec=? AND kind='merge' AND state='done' ORDER BY created_at DESC LIMIT 1").get(spec.id);
   if (!row) return parked("no merge to revert");
   const sha = steps.getRow(ctx.db, row.key).result.merge;
   const key = `revert:${sha}`;
-  const r = run(ctx, spec, "revert", key, { merge: sha }, () => {
-    must(git(ctx, ctx.repo, ["revert", "-m", "1", "--no-commit", sha]), "git revert");
-    must(git(ctx, ctx.repo, ["commit", "-q", "-m", `Revert merge ${sha.slice(0, 12)}\n\nEngine-Step: ${key}`]), "git commit");
-    return { merge: sha, revert: must(git(ctx, ctx.repo, ["rev-parse", "HEAD"]), "rev-parse") };
-  });
-  return { outcome: "reverted", merge: sha, revert: r.result.revert };
+  const finished = (steps.getRow(ctx.db, key) || {}).state === "done"; // a finished revert is only reported
+  if (!finished && !tryLock(ctx, spec, locks.MAIN)) return { outcome: "waiting", merge: sha };
+  try {
+    const r = run(ctx, spec, "revert", key, { merge: sha }, () => revertMerge(ctx, sha, key));
+    return { outcome: "reverted", merge: sha, revert: r.result.revert };
+  } finally {
+    locks.release(ctx.db, locks.MAIN, spec.id);
+  }
 }
 
 module.exports = { isFailure, run: runIntegrate, revert, finalize, metricsRecordArgv, runTests, withLock, liveCheckoutBusy, mergeBranch, TEST_TIMEOUT };

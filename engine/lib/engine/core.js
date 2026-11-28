@@ -12,6 +12,8 @@
 // - An integrate runs across ticks (queue-fixes D10): the tick starts it and a later tick emits its result. Its `steps`
 //   row stays at `intent` until that result is emitted, so a restarted engine runs it again; the run in flight and the
 //   suite and main locks it holds (locks.js) are memory and runtime rows a start clears.
+// - The revert of a red merge waits for the main lock across ticks too: its `done` command has no event until the revert
+//   has run, so a later tick (or a restarted engine) applies it again.
 // - A worker's latest status (heartbeat, tool, turn times) is memory only: it is re-read from the backend.
 // - An approval hold (spec 13) is an `approval` inbox row written by the worker's PreToolUse hook (hold.js). Its drain
 //   marks the job held and parks the spec; the answer is a `signal` like any other, and its commands (the pass row, the
@@ -202,6 +204,7 @@ function start(opts) {
   const plans = new Map();
   const closed = new Set();
   const integrating = new Map(); // `integrate` step key -> its run in flight {tick, promise, settled, res, err} (memory only)
+  const reverting = new Set(); // specs whose revert waits for the main lock (memory only: the next pump says it again)
   let ticks = 0;
   const graceMs = opts.integrateGraceMs === undefined ? INTEGRATE_GRACE_MS : opts.integrateGraceMs;
   const effects = []; // actions to run after the drain's transaction commits (a tell)
@@ -293,9 +296,11 @@ function start(opts) {
     const wait = { id: `${spec.id}@${t}#${n + 1}`, spec: spec.id, step, question, options,
       asked_at: t, answered_at: null, answer: null, note: null, kind, recommendation: JSON.stringify(rec) };
     const command = `tmux-ctl engine signal ${spec.id} ${options}`;
+    // the text says the recommendation once: a question with evidence (evidence.question) already ends with it
+    const lead = question.includes(`I recommend ${rec.option} (${rec.confidence}): `) ? "" : `I recommend: ${rec.option} (${rec.confidence}): ${rec.why} — `;
     emit("awaiting_you", { spec: spec.id, rows: [["waits", wait], ["specs", { ...spec, state: "awaiting_you", updated_at: t }]],
       question, step, prev_state: spec.state, command, kind, recommendation: rec,
-      text: `I recommend: ${rec.option} (${rec.confidence}): ${rec.why} — ${question} — answer with: ${command}`, ...rest });
+      text: `${lead}${question} — answer with: ${command}`, ...rest });
     return true;
   }
 
@@ -926,6 +931,7 @@ function start(opts) {
     return out;
   }
 
+  // Applies one command. Returns false when it cannot be applied yet and has written no event: a later tick tries again.
   async function apply(spec, c, tag) {
     const t = now();
     const base = { spec: spec.id, ...tag };
@@ -952,8 +958,11 @@ function start(opts) {
       metricsAsk(spec, c, base);
     } else if (c.type === "set_state" && c.state === "done") {
       const merged = lastEvent(spec.id, "integrated");
-      // section 4: a spec that fails after tests red after its merge reverts that merge
-      if (merged && merged.detail.outcome === "tests_red" && realIntegrate.isFailure(c.outcome)) await revertFn(spec);
+      // section 4: a spec that fails after tests red after its merge reverts that merge, under the main lock
+      if (merged && merged.detail.outcome === "tests_red" && realIntegrate.isFailure(c.outcome)) {
+        if (((await revertFn(spec)) || {}).outcome === "waiting") { reverting.add(spec.id); return false; }
+        reverting.delete(spec.id);
+      }
       // every terminal outcome, failed and denied included, gets its ledger archive and metrics record. This runs before
       // the event commits; finalize's steps are keyed per spec, so a replay after a crash runs none of them twice.
       await finalizeFn(spec, c.outcome);
@@ -1054,7 +1063,9 @@ function start(opts) {
     const spec = get("specs", specId);
     const cmds = expand(spec, ev, strategy.decide(stateFor(spec, ev.seq), ev));
     const applied = all("SELECT detail FROM events WHERE spec=? AND seq>?", specId, ev.seq).filter((r) => (parse(r.detail) || {}).cause === ev.seq).length;
-    for (let i = applied; i < cmds.length; i++) await apply(get("specs", specId), cmds[i], { cause: ev.seq, idx: i });
+    for (let i = applied; i < cmds.length; i++) {
+      if ((await apply(get("specs", specId), cmds[i], { cause: ev.seq, idx: i })) === false) return i > applied;
+    }
     pumped.set(specId, ev.seq);
     return applied < cmds.length;
   }
@@ -1463,8 +1474,8 @@ function start(opts) {
   // ---- the end of the queue (spec section 11) ----
 
   // Nothing is runnable: no spec is at work (an open lead turn is; so is a spec that integrates without the turn), none
-  // is queued, no parked spec has an answer waiting and the inbox is empty.
-  const atEnd = () => !active().length && !db.prepare("SELECT 1 FROM specs WHERE state='queued' LIMIT 1").get() && !heldSpecs().length
+  // is queued, no parked spec has an answer waiting, no revert waits for its lock and the inbox is empty.
+  const atEnd = () => !reverting.size && !active().length && !db.prepare("SELECT 1 FROM specs WHERE state='queued' LIMIT 1").get() && !heldSpecs().length
     && !db.prepare("SELECT 1 FROM inbox WHERE state='new' LIMIT 1").get();
   const queueOpen = () => {
     const fin = db.prepare("SELECT MAX(seq) AS s FROM events WHERE kind='queue_finished'").get().s || 0;

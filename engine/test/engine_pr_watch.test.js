@@ -24,8 +24,11 @@ const GH_URL = "https://github.com/o/r/pull/7";
 const GL_URL = "https://gitlab.com/o/r/-/merge_requests/3";
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const check = (name, bucket) => ({ name, state: bucket.toUpperCase(), bucket });
-const OPEN = { state: "OPEN", number: 7, mergeCommit: null };
-const MERGED = { state: "MERGED", number: 7, mergeCommit: { oid: SHA } };
+const HEAD = "aaaa111122223333444455556666777788889999";
+const OPEN = { state: "OPEN", number: 7, mergeCommit: null, headRefOid: HEAD };
+const MERGED = { state: "MERGED", number: 7, mergeCommit: { oid: SHA }, headRefOid: HEAD };
+const MERGE_ARGV = `gh pr merge ${GH_URL} --merge --match-head-commit ${HEAD}`;
+const VIEW_ARGV = `gh pr view ${GH_URL} --json state,number,mergeCommit,headRefOid`;
 
 // The gh stub: it logs argv and answers from files in `d`. `pr merge` fails with merge_rc/merge_err when they exist,
 // else runs `on_merge` (a test's real merge in the bare origin) or writes merged.json over view.json.
@@ -38,8 +41,12 @@ case "$1 $2" in
     [ -f "$d/now" ] && cat "$d/now" >> "$d/checked_at"
     [ -f "$d/checks_err" ] && cat "$d/checks_err" >&2
     [ -f "$d/checks.json" ] && cat "$d/checks.json"
+    [ -f "$d/pushed.json" ] && mv "$d/pushed.json" "$d/view.json" # a push that lands after this answer
     if [ -f "$d/checks_rc" ]; then exit "$(cat "$d/checks_rc")"; fi ;;
   "pr view")
+    if [ -f "$d/view_budget" ]; then # how many more views are answered
+      n=$(cat "$d/view_budget"); [ "$n" -gt 0 ] || { echo "HTTP 502" >&2; exit 1; }; echo $((n - 1)) > "$d/view_budget"
+    fi
     [ -f "$d/view.json" ] || { echo "HTTP 502" >&2; exit 1; }
     cat "$d/view.json" ;;
   "pr merge")
@@ -132,8 +139,10 @@ test("all checks pass or skipping: gh pr merge once, the outcome names the merge
   s.checks(check("ci/test", "pass"), check("ci/docs", "skipping"));
   assert.deepEqual(await s.run(), { outcome: `merged ${SHA} (PR #7)` });
   assert.deepEqual(s.calls("gh pr checks"), Array(2).fill(`gh pr checks ${GH_URL} --json name,state,bucket`), "a first look never merges");
-  assert.deepEqual(s.calls("gh pr merge"), [`gh pr merge ${GH_URL} --merge`]);
-  assert.deepEqual(s.calls("gh pr view"), Array(2).fill(`gh pr view ${GH_URL} --json state,number,mergeCommit`), "before and after the merge");
+  assert.deepEqual(s.calls("gh pr merge"), [MERGE_ARGV]);
+  const look = [VIEW_ARGV, `gh pr checks ${GH_URL} --json name,state,bucket`];
+  assert.deepEqual(s.calls("gh pr ").slice(1), [...look, ...look, VIEW_ARGV, MERGE_ARGV, VIEW_ARGV],
+    "each look reads the head before the checks; the step views before and after the merge");
   assert.equal(s.row("pr_watch:s1").state, "done");
   assert.deepEqual([s.row("pr_merge:s1").state, s.row("pr_merge:s1").result], ["done", { url: GH_URL, sha: SHA, number: 7 }]);
   assert.ok(fs.existsSync(s.wt), "mr keeps the worktree");
@@ -336,6 +345,38 @@ test("a gh pr merge that exits 0 and leaves the PR open is not reported as merge
   assert.equal(s.calls("gh pr merge").length, 1);
 });
 
+// ---- the head the checks belong to (queue-fixes final wave) ------------------------------------------------------
+
+// Mutations: the head read after the checks → the pushed commit is passed; no --match-head-commit → the argv differs.
+test("a push right after the green look: the merge pins the head read before the checks, gh refuses, the spec parks", async () => {
+  const s = setup();
+  const PUSHED = "bbbb111122223333444455556666777788889999";
+  s.clock.onSleep = () => { if (s.clock.t >= 1060) s.put("pushed.json", { ...OPEN, headRefOid: PUSHED }); }; // after the settled look's answer
+  s.put("merge_rc", "1");
+  s.put("merge_err", "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)\n");
+  const r = await s.run();
+  assert.deepEqual(s.calls("gh pr merge"), [MERGE_ARGV]);
+  assert.deepEqual([r.outcome, r.recommendation], ["parked", policy.SITE_RECS.pr_refused]);
+  assert.ok(r.question.startsWith(`gh pr merge refused on ${GH_URL}: GraphQL: Head branch was modified.`), r.question);
+});
+
+// Mutation: a green look without a head merges (or merges unpinned) → `gh pr merge` is logged.
+test("green checks with a head that cannot be read are not merged: the watch goes on and parks quoting gh", async () => {
+  const s = setup({ config: { pr_watch_timeout_min: 1 } });
+  s.drop("view.json");
+  assert.deepEqual(await s.run(), { outcome: "parked", options: "approve|fail", recommendation: NOANSWER,
+    question: `checks still pending after 1 min on ${GH_URL} (gh gave no answer: HTTP 502) — ${NOANSWER_TAIL}` });
+  assert.deepEqual(s.calls("gh pr merge"), []);
+});
+
+// Mutation: a view without headRefOid read as a head → merged with `--match-head-commit null`.
+test("a view that names no head commit is not a head either", async () => {
+  const s = setup({ config: { pr_watch_timeout_min: 1 } });
+  s.put("view.json", { state: "OPEN", number: 7, mergeCommit: null });
+  assert.match((await s.run()).question, /\(gh gave no answer: gh pr view named no head commit\)/);
+  assert.deepEqual(s.calls("gh pr merge"), []);
+});
+
 // ---- crash safety -----------------------------------------------------------------------------------------------
 
 // The engine was killed after `gh pr merge`: the step is at intent and GitHub reads MERGED.
@@ -368,11 +409,12 @@ test("killed after gh pr merge: reconcile finishes the step from the PR's view",
 // counted as not merged → `gh pr merge` is logged twice.
 test("killed after gh pr merge and the view fails once: parks without merging; an approve views again", async () => {
   const s = await killedAfterMerge();
-  s.drop("view.json");
+  s.put("view_budget", "2\n"); // the watch's two looks are answered, the step's view is not
   assert.deepEqual(await s.run(), { outcome: "parked", options: "approve|fail", recommendation: NOANSWER,
     question: `cannot tell whether ${GH_URL} is merged: HTTP 502 — ${NOANSWER_TAIL}` });
   assert.equal(s.calls("gh pr merge").length, 1);
   assert.equal(s.row("pr_merge:s1").state, "failed");
+  s.drop("view_budget");
   s.put("view.json", MERGED);
   assert.deepEqual(await s.run(), { outcome: `merged ${SHA} (PR #7)` });
   assert.equal(s.calls("gh pr merge").length, 1);
