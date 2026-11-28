@@ -12,7 +12,10 @@
 
 ```json:manifest
 {"spec": "docs/superpowers/specs/2026-11-26-stall-watch-design.md",
- "base": "6cdfc6265659e290b960d60027370377342a3aff",
+ "base": "b81c3198140c7de2bf59e4297f42de8b4e85889f",
+ "refreshed_from": {"base": "6cdfc6265659e290b960d60027370377342a3aff",
+  "stale_paths": ["board/discord_feed.py", "board/overview.py", "board/server.py", "board/tests/test_paneclass.py",
+                  "board/tests/test_watch_runs.py", "board/watch.py", "docs/ARCHITECTURE.md"]},
  "depends_on": [{"spec": "docs/superpowers/specs/2026-11-24-run-watch-design.md", "kind": "hard"},
                 {"spec": "docs/superpowers/specs/2026-11-23-night-watch-design.md", "kind": "hard"}],
  "writes": [
@@ -36,7 +39,7 @@
   {"path": "docs/ARCHITECTURE.md", "mode": "modify"}],
  "reads": ["docs/superpowers/specs/2026-11-26-stall-watch-design.md", "docs/superpowers/specs/2026-11-23-night-watch-design.md",
            "docs/superpowers/specs/2026-11-24-run-watch-design.md", "board/tests/test_watch_awake_real.py",
-           "board/tests/test_terminal_session.py", "board/tests/test_watch.py", "board/tests/test_watch_runs.py",
+           "board/tests/test_terminal_session.py", "board/tests/test_watch.py", "board/tests/test_watch_runs.py", "board/tests/test_watch_runs_fixes.py",
            "board/tests/test_watch_runs_wiring.py", "board/tests/test_watch_wiring.py", "board/tests/test_notify_watch.py",
            "board/tests/test_discord_feed.py"],
  "produces": ["paneclass.spinner_sample", "overview.agents[].spinner/tokens/tool_child", "overview.tool_child", "overview.progress",
@@ -65,7 +68,7 @@
 - Watched panes: windows named `claude` (the lead) and `✦ <name>` only, task owner or not (spec gap 1). Outside queue mode only the 15-min alert fires (D7).
 - A pane is flat only while `spinner` is True, `tool_child is False` (a live Bash child, or an unknown process sample, is never flat) and `tokens` equals the stretch's tokens.
 - `Watch.observe` never raises (spec D8); every sink failure is logged to stderr and retried on the next overview. No LLM.
-- Board tests: `python3 -m unittest board.tests.<module>`; modules that read agent-status or statusline state run with `TC_STATE` set to a temp dir (the Verify lines do this). `PaneStatusTest` in `test_paneclass.py` reads the real agent-status dir when run next to other modules; run it alone with `TC_STATE=$(mktemp -d)` before blaming a change.
+- Board tests: `python3 -m unittest board.tests.<module>`; modules that read agent-status or statusline state run with `TC_STATE` set to a temp dir (the Verify lines do this). `PaneStatusTest` in `test_paneclass.py` sets its own temp `TC_STATE` (queue-fixes), so a failure there is a real one.
 - Scratch tmux servers start with `-f /dev/null`; nothing in this plan presses keys in a live pane (Task 5's real run uses a scratch server with `TMUX=` empty).
 - macOS has no `timeout`; no Verify line uses it.
 - Commit steps end the message with the attribution trailer your harness specifies. Stage only the task's paths (`git add <paths>`, `git commit -- <paths>` style); no `stash`, `reset`, `checkout`, `clean` or `rebase`.
@@ -82,7 +85,7 @@
 - A5. The `30 min` in the D3/D4 lines is the minutes flat at the Escape (30 with the defaults). The D3 Discord post and lead nudge are sent when the line is typed (the pane is ready again), not at the Escape; a pane that never returns gets the no-response alert instead.
 - A7. D9's "the lead's pane shows a usage-limit line" means: the lowest `You've hit your … limit · resets <when>` row in the pane's 40 captured rows, with no `⏺` (assistant output) row after it; `<when>` joins a wrapped `(<zone>)` row. Lead ruling (2026-11-28): ending the hold only when the line is gone would deadlock, because a held lead is woken only by a nudge and the hold blocks nudges. So the hold ends at the first of: the line is gone; the reset time parsed from `<when>` (`<Mon> <D> at <h>[:mm]am|pm (<zone>)`, zone default the local zone; the real time-only form `1pm (<zone>)` is read as today, or tomorrow when it is more than 12 h past); or, when `<when>` does not parse, 60 min, after which the hold is re-taken while the line is still the lowest. The first nudge after the hold ends goes at once.
 - A8. During a hold the watch also resets the standstill (D5) count and holds the run watch's teammate line and lead nudge; the run watch's kill still runs (it is not a nudge). The night watch's one Discord re-alert per stall is not held (the spec holds nudges and Esc, not Discord posts). The `limit_hold` post goes out only for a queue-mode project.
-- A9. Base: the branch `stall-watch` sits at 119693d. Main (6cdfc62) adds only D9 and its acceptance bullet to the spec; every diff here applies on either commit.
+- A9. Base: b81c319 (the unmerged branch `queue-fixes`), onto which `stall-watch` is rebased; the spec there carries D9 and its acceptance bullet. What queue-fixes changed beside this plan, and how the stall watch fits it: the overview's `runs` now also lists `tmux-ctl run` commands in `<project>-bg` (`bg`, `nokill`), which the stall watch does not read (it reads `agents[]`); an agent waiting on `tmux-ctl run` keeps a Bash tool shell child, so it is not flat (D1); `_is_claude` now also accepts a node-run claude, which `tool_child` inherits; the run watch's kill notice goes to the run's own pane, and Task 6's hold gate wraps that lookup unchanged.
 - A6. `claude/orchestrator.md` is not changed: the new `[Watch]` lines say what to do. `docs/ARCHITECTURE.md` gets one `**Stalled agents.**` bullet in `## Night watch`.
 
 ## File map
@@ -97,7 +100,7 @@
 | `docs/superpowers/run-caps.json` | the `stall` key |
 | `docs/ARCHITECTURE.md` | `**Stalled agents.**` bullet |
 
-All code below was written and run once by the planner in a scratch copy of `main` at 119693d (`git archive`), and each diff was generated with `git diff --no-index` against that base; Tasks 1-5 and 7 touch disjoint files, so each of those diffs applies on its own to 119693d (or main); Task 6's diff applies on top of Tasks 1-5 (it was generated against the tree they produce). Apply a diff by saving the block to a file and running `git apply <file>` from the worktree root.
+All code below was written and run once by the planner, then refreshed onto b81c319: the seven diffs were applied in task order to a `git archive` of the rebased branch, the three hunks that no longer applied (`pane_runs`' `_kids` line and `record`'s `runs` line in `board/overview.py`; the inserts before `cap_for` and the `_after_kill` gate in `board/watch.py`) were redone by hand, and each diff was regenerated with `git diff`. Each diff applies on top of the tasks before it, so apply them in task order. Apply a diff by saving the block to a file and running `git apply <file>` from the worktree root.
 
 ---
 ### Task 1: Spinner token sample in paneclass
@@ -181,10 +184,10 @@ index ddb0abd..4f0fe75 100644
  
  def is_claude_cmd(cmd):
 diff --git a/board/tests/test_paneclass.py b/board/tests/test_paneclass.py
-index 8cbb6cb..acaa18e 100644
+index 1b255a8..7e80210 100644
 --- a/board/tests/test_paneclass.py
 +++ b/board/tests/test_paneclass.py
-@@ -545,5 +545,38 @@ class ModStatesTest(unittest.TestCase):
+@@ -578,5 +578,38 @@ class ModStatesTest(unittest.TestCase):
          self.assertEqual(paneclass.pane_status(tmux, "%7"), ("claude", "waiting"))
  
  
@@ -236,7 +239,7 @@ index 8cbb6cb..acaa18e 100644
 **Goal:** Each `agents[]` entry carries `spinner`, `tokens` and `tool_child`, and every queue-mode record carries `progress` (`{"tasks", "heads"}` digests), so the watch can tell a flat pane and a standing queue from overview records alone.
 
 **Files:**
-- Modify: `board/overview.py` (`RECORD_KEYS`, `agents`, new `_kids` / `tool_child` / `progress`, `pane_runs` uses `_kids`, `record` and `build` take `heads=`)
+- Modify: `board/overview.py` (`RECORD_KEYS`, `agents`, new `_kids` / `tool_child` / `progress`, `pane_runs` uses `_kids` and keeps its `state_dir` argument and `<project>-bg` listing, `record` and `build` take `heads=`)
 - Modify: `board/tests/test_overview.py`, `board/tests/test_overview_api.py`, `board/tests/test_overview_watch.py` (exact-shape assertions gain the three agent keys and the `progress` record key)
 - Create: `board/tests/test_overview_stall.py`
 
@@ -246,7 +249,7 @@ index 8cbb6cb..acaa18e 100644
 - [ ] `tool_child` is None with no `ps` getter, an empty sample or no pid; with no live spinner the `ps` getter is not called at all.
 - [ ] `progress(view, root, heads)["tasks"]` differs when a task's status, owner or the task count changes; `heads` differs when the `heads(root)` text changes and is None when `heads` raises or is missing; `record()["progress"]` is None outside queue mode.
 
-**Verify:** `TC_STATE=$(mktemp -d) python3 -m unittest board.tests.test_overview_stall board.tests.test_overview board.tests.test_overview_api board.tests.test_overview_watch` → `OK` (82 tests)
+**Verify:** `TC_STATE=$(mktemp -d) python3 -m unittest board.tests.test_overview_stall board.tests.test_overview board.tests.test_overview_api board.tests.test_overview_watch board.tests.test_watch_runs_fixes` → `OK` (130 tests)
 
 **Steps:**
 
@@ -258,7 +261,7 @@ index 8cbb6cb..acaa18e 100644
 
 ```diff
 diff --git a/board/overview.py b/board/overview.py
-index 76196d5..dc4be7c 100755
+index a80859f..09252f1 100755
 --- a/board/overview.py
 +++ b/board/overview.py
 @@ -12,6 +12,7 @@ ${TMUX_DASH_STATE:-~/.local/state/tmux-dash}/token, port TMUX_DASH_PORT); withou
@@ -309,7 +312,7 @@ index 76196d5..dc4be7c 100755
      return out
  
  
-@@ -321,6 +331,37 @@ def run_roots(pid, procs, kids, root=False):
+@@ -348,6 +358,37 @@ def run_roots(pid, procs, kids, root=False):
      return [pid]
  
  
@@ -347,7 +350,7 @@ index 76196d5..dc4be7c 100755
  def _subtree(pid, kids):
      out, todo = [], [pid]
      while todo:
-@@ -337,10 +378,7 @@ def pane_runs(name, tmux, procs):
+@@ -400,10 +441,7 @@ def pane_runs(name, tmux, procs, state_dir=None, now=None):
          rows = tmux("list-panes", "-s", "-t", f"={name}", "-F", "#{window_name}\t#{pane_id}\t#{pane_pid}")
      except Exception:   # noqa: BLE001 - a failing tmux leaves the field empty
          return []
@@ -356,10 +359,10 @@ index 76196d5..dc4be7c 100755
 -        if procs[pid]["ppid"] != pid:
 -            kids.setdefault(procs[pid]["ppid"], []).append(pid)
 +    kids = _kids(procs)
-     out = []
-     for line in str(rows).splitlines():
-         f = line.split("\t")
-@@ -368,7 +406,8 @@ def _once(ps):
+     def chain(r, top):
+         """The commands run_roots collapsed above the run (a shell with one child stands for it), outermost first;
+         claude's own Bash tool shell is not one of them."""
+@@ -463,7 +501,8 @@ def _once(ps):
      return get
  
  
@@ -369,12 +372,12 @@ index 76196d5..dc4be7c 100755
      name = s["name"]
      root = s.get("path")
      try:
-@@ -387,15 +426,16 @@ def record(s, live, now, *, home, state_dir, tmux, th, spend, activity, mods=Non
+@@ -482,15 +521,16 @@ def record(s, live, now, *, home, state_dir, tmux, th, spend, activity, mods=Non
              "alerts": project_alerts(s, live, spent, th) + agent_alerts(s, mods, now, th), "spend_today": spent,
              "queue": queue, "owned": owned_tasks(name, view, tmux, mods, now) if queue else [],
              "awake": awake_live(state_dir, pid_alive), "pace": weekly_pace(limits, now),
--            "runs": pane_runs(name, tmux, ps()) if (queue and ps) else [], "agents": agents(s, mods, now)}
-+            "runs": pane_runs(name, tmux, ps()) if (queue and ps) else [], "agents": agents(s, mods, now, ps),
+-            "runs": pane_runs(name, tmux, ps(), state_dir) if (queue and ps) else [], "agents": agents(s, mods, now)}
++            "runs": pane_runs(name, tmux, ps(), state_dir) if (queue and ps) else [], "agents": agents(s, mods, now, ps),
 +            "progress": progress(view, root, heads) if queue else None}
  
  
@@ -441,29 +444,7 @@ index 5da0378..b755694 100644
  
      def test_tc_overseer_off_never_spawns(self):
          server._last["windows"] = {"proj": {"claude": 1}}     # no overseer running, a project with a claude window
-diff --git a/board/tests/test_overview_watch.py b/board/tests/test_overview_watch.py
-index 6ac709b..7ca97b8 100644
---- a/board/tests/test_overview_watch.py
-+++ b/board/tests/test_overview_watch.py
-@@ -97,7 +97,7 @@ class RecordGatingTest(unittest.TestCase):
-         r = self.rec(view(task(1, "Plan & run: d.md", "in_progress", queue=True), task(2, "Task 2: x", "in_progress", owner="fake")), calls)
-         self.assertTrue(r["queue"])
-         self.assertEqual(len(r["owned"]), 1)
--        self.assertEqual(tuple(r)[-6:], ("queue", "owned", "awake", "pace", "runs", "agents"))
-+        self.assertEqual(tuple(r)[-7:], ("queue", "owned", "awake", "pace", "runs", "agents", "progress"))
- 
- 
- class AwakeTest(unittest.TestCase):
-@@ -140,7 +140,7 @@ class PlanviewQueueFlagTest(unittest.TestCase):
- 
- class RecordKeysTest(unittest.TestCase):
-     def test_new_keys_sit_before_agents(self):
--        self.assertEqual(overview.RECORD_KEYS[-6:], ("queue", "owned", "awake", "pace", "runs", "agents"))
-+        self.assertEqual(overview.RECORD_KEYS[-7:], ("queue", "owned", "awake", "pace", "runs", "agents", "progress"))
- 
- 
- if __name__ == "__main__":
-diff --git a/private/tmp/claude-503/-Users-francisco-ruiz-agent-board/a446b302-8669-4f44-8ea0-1fa02f947fd2/scratchpad/sw/board/tests/test_overview_stall.py b/board/tests/test_overview_stall.py
+diff --git a/board/tests/test_overview_stall.py b/board/tests/test_overview_stall.py
 new file mode 100644
 index 0000000..5ba0aaf
 --- /dev/null
@@ -579,10 +560,32 @@ index 0000000..5ba0aaf
 +
 +if __name__ == "__main__":
 +    unittest.main()
+diff --git a/board/tests/test_overview_watch.py b/board/tests/test_overview_watch.py
+index 6ac709b..7ca97b8 100644
+--- a/board/tests/test_overview_watch.py
++++ b/board/tests/test_overview_watch.py
+@@ -97,7 +97,7 @@ class RecordGatingTest(unittest.TestCase):
+         r = self.rec(view(task(1, "Plan & run: d.md", "in_progress", queue=True), task(2, "Task 2: x", "in_progress", owner="fake")), calls)
+         self.assertTrue(r["queue"])
+         self.assertEqual(len(r["owned"]), 1)
+-        self.assertEqual(tuple(r)[-6:], ("queue", "owned", "awake", "pace", "runs", "agents"))
++        self.assertEqual(tuple(r)[-7:], ("queue", "owned", "awake", "pace", "runs", "agents", "progress"))
+ 
+ 
+ class AwakeTest(unittest.TestCase):
+@@ -140,7 +140,7 @@ class PlanviewQueueFlagTest(unittest.TestCase):
+ 
+ class RecordKeysTest(unittest.TestCase):
+     def test_new_keys_sit_before_agents(self):
+-        self.assertEqual(overview.RECORD_KEYS[-6:], ("queue", "owned", "awake", "pace", "runs", "agents"))
++        self.assertEqual(overview.RECORD_KEYS[-7:], ("queue", "owned", "awake", "pace", "runs", "agents", "progress"))
+ 
+ 
+ if __name__ == "__main__":
 ```
 
 ```json:metadata
-{"files": ["board/overview.py", "board/tests/test_overview.py", "board/tests/test_overview_api.py", "board/tests/test_overview_watch.py", "board/tests/test_overview_stall.py"], "verifyCommand": "TC_STATE=$(mktemp -d) python3 -m unittest board.tests.test_overview_stall board.tests.test_overview board.tests.test_overview_api board.tests.test_overview_watch", "acceptanceCriteria": ["RECORD_KEYS ends with agents, progress", "agents entries carry spinner/tokens/tool_child; MCP child -> False, Bash tool shell child -> True, lead zsh->claude->Bash layout -> True", "tool_child None without a ps getter, sample or pid; no ps call without a live spinner", "progress tasks digest follows status/owner/count, heads digest follows heads(root), None on failure; progress None outside queue mode"], "modelTier": "mechanical"}
+{"files": ["board/overview.py", "board/tests/test_overview.py", "board/tests/test_overview_api.py", "board/tests/test_overview_watch.py", "board/tests/test_overview_stall.py"], "verifyCommand": "TC_STATE=$(mktemp -d) python3 -m unittest board.tests.test_overview_stall board.tests.test_overview board.tests.test_overview_api board.tests.test_overview_watch board.tests.test_watch_runs_fixes", "acceptanceCriteria": ["RECORD_KEYS ends with agents, progress", "agents entries carry spinner/tokens/tool_child; MCP child -> False, Bash tool shell child -> True, lead zsh->claude->Bash layout -> True", "tool_child None without a ps getter, sample or pid; no ps call without a live spinner", "progress tasks digest follows status/owner/count, heads digest follows heads(root), None on failure; progress None outside queue mode"], "modelTier": "mechanical"}
 ```
 
 ---
@@ -609,12 +612,12 @@ index 0000000..5ba0aaf
 - [ ] A raising key sender and a malformed agent entry never make `observe` raise.
 - [ ] Existing watch, run-watch, notify and discord-feed tests still pass.
 
-**Verify:** `TC_STATE=$(mktemp -d) python3 -m unittest board.tests.test_watch_stall board.tests.test_watch board.tests.test_watch_runs board.tests.test_notify_watch board.tests.test_notify board.tests.test_discord_feed` → `OK`
+**Verify:** `TC_STATE=$(mktemp -d) python3 -m unittest board.tests.test_watch_stall board.tests.test_watch board.tests.test_watch_runs board.tests.test_watch_runs_fixes board.tests.test_notify_watch board.tests.test_notify board.tests.test_discord_feed` → `OK`
 
 **Steps:**
 
 - [ ] **Step 1: Add the failing tests.** Apply the `board/tests/test_watch_stall.py` section of the diff below. Run `TC_STATE=$(mktemp -d) python3 -m unittest board.tests.test_watch_stall`. Expected: errors, `TypeError: Watch.__init__() got an unexpected keyword argument 'keys'` (and `AttributeError` for `load_stall`).
-- [ ] **Step 2: Implement.** Apply the `board/watch.py`, `board/notify.py`, `board/discord_feed.py` and `docs/superpowers/run-caps.json` sections. How it fits the existing watch (differences from the run watch it sits beside, checked): it runs for every project in the overview, not only queue-mode ones (`recs`), because D7's alert fires outside queue mode; its entries are keyed `<project>\tstall\t<window>` and reset when the window's pane id changes; the standstill state is memory only (assumption A2) and is skipped for a record whose `progress` is None (A3); `_watch_stalls` runs inside its own `try`, so a bug there never stops the night watch or the run watch.
+- [ ] **Step 2: Implement.** Apply the `board/watch.py`, `board/notify.py`, `board/discord_feed.py` and `docs/superpowers/run-caps.json` sections. How it fits the existing watch (differences from the run watch it sits beside, checked): it runs for every project in the overview, not only queue-mode ones (`recs`), because D7's alert fires outside queue mode; its entries are keyed `<project>\tstall\t<window>` and reset when the window's pane id changes; the standstill state is memory only (assumption A2) and is skipped for a record whose `progress` is None (A3); `_watch_stalls` runs inside its own `try`, so a bug there never stops the night watch or the run watch. `load_stall` goes between `load_caps` and `cap_for`; leave `cap_for` (now matched over a list of command lines), the `nokill` skip and the `pane`/`bg` fields of a killed entry as they are.
 - [ ] **Step 3: Mutation checks** (each must fail the named test; restore after each):
   - `_save` writes no `stall` key → `test_a_board_restart_at_20_min_keeps_the_stretch`.
   - `live = bool(a.get("spinner"))` (ignore `tool_child`) → `test_a_live_bash_child_is_the_run_watch_case`, `test_an_unknown_child_is_not_flat`.
@@ -625,237 +628,19 @@ index 0000000..5ba0aaf
 - [ ] **Step 5: Commit.** `git add board/watch.py board/notify.py board/discord_feed.py docs/superpowers/run-caps.json board/tests/test_watch_stall.py`, commit `feat(board): stall watch, interrupt a flat agent and post a standing queue`, ending with the attribution trailer your harness specifies.
 
 ```diff
-diff --git a/board/watch.py b/board/watch.py
-index c186b92..fbee2c6 100644
---- a/board/watch.py
-+++ b/board/watch.py
-@@ -1,5 +1,7 @@
- """watch: the night watch. Acts on the notifier's events for projects in queue mode: one nudge to the lead per stall,
- the awake fix, one re-alert after REALERT_S, a heartbeat on every overview. Spec docs/superpowers/specs/2026-11-23-night-watch-design.md.
-+The stall watch (spec 2026-11-26-stall-watch-design.md): a Claude pane whose live spinner's token count stays flat is
-+alerted, then interrupted with one Escape; a queue where nothing moves for an hour is posted.
- 
- Deterministic, no LLM, no thread of its own: server.py calls Watch.observe(ov, events) after Notifier.observe on each
- overview. Clock, tmux-ctl runner, nudge and alert sinks are injected. State: <state_dir>/watch.json (open stalls),
-@@ -27,6 +29,8 @@ DEFAULT_CAPS = {"default_s": 900, "caps": [
-     {"match": "node --test", "cap_s": 360}, {"match": "npm test", "cap_s": 360},
-     {"match": "unittest discover -s board/tests", "cap_s": 1080},
-     {"match": "tools/tests/all.zsh", "cap_s": 1620}, {"match": "tools/tests/run-all.zsh", "cap_s": 1620}]}
-+STALL_DEFAULTS = {"warn_s": 900, "interrupt_s": 1800, "esc_grace_s": 600, "standstill_s": 3600}   # run-caps.json "stall"
-+STALL_KEEP_S = 3600   # an interrupted pane's entry never outlives this after its Esc, unless it is still flat (no response)
- FLAT_KILL = 2
- FLAT_KILL_S = 120
- KILL_GRACE_S = 10
-@@ -50,6 +54,21 @@ def load_caps(path=None):
-         return DEFAULT_CAPS
+diff --git a/board/discord_feed.py b/board/discord_feed.py
+index 846c86b..177987d 100644
+--- a/board/discord_feed.py
++++ b/board/discord_feed.py
+@@ -675,7 +675,7 @@ def tick(project, record, root, now, lead_tasks=None, list_id="", live=None, lim
+ NOTIFY_TIERS = {"needs_you": "decision", "test_failed": "critical", "failing": "critical", "stuck": "critical",
+                 "plan_done": "progress", "lead_idle": "routine", "context": "routine", "usage": "routine",
+                 "teammate_gone": "critical", "teammate_silent": "critical", "awake_dropped": "critical", "weekly_pace": "critical",
+-                "watch": "critical", "run_overdue": "critical"}
++                "watch": "critical", "run_overdue": "critical", "stall": "critical", "standstill": "critical"}
  
  
-+def load_stall(path=None):
-+    """The stall thresholds {warn_s, interrupt_s, esc_grace_s, standstill_s}: the run-caps file's "stall" key (same lookup
-+    as load_caps), each missing or unreadable value from STALL_DEFAULTS."""
-+    p = Path(path or os.environ.get("TC_RUN_CAPS") or CAPS_FILE)
-+    try:
-+        d = json.loads(p.read_text()).get("stall") or {}
-+        return {k: int(d.get(k, v)) for k, v in STALL_DEFAULTS.items()}
-+    except (OSError, ValueError, TypeError, AttributeError) as e:
-+        k = (str(p), "stall", type(e).__name__)
-+        if k not in _caps_logged:
-+            _caps_logged.add(k)
-+            print(f"watch: stall thresholds {p}: {type(e).__name__}: {e}; using the defaults", file=sys.stderr, flush=True)
-+        return dict(STALL_DEFAULTS)
-+
-+
- def cap_for(cmd, caps):
-     """The first cap whose `match` is a substring of the command line, else default_s."""
-     return next((c["cap_s"] for c in caps["caps"] if c["match"] in cmd), caps["default_s"])
-@@ -96,7 +115,8 @@ def nudge_line(kind, key, rec, stall):
- 
- 
- class Watch:
--    def __init__(self, now=time.time, run=None, nudge=None, alert=None, state_dir=None, tell=None, kill=os.kill, caps_file=None):
-+    def __init__(self, now=time.time, run=None, nudge=None, alert=None, state_dir=None, tell=None, kill=os.kill, caps_file=None,
-+                 keys=None):
-         """run(argv) -> output, raises on failure (argv starts with "awake"; the caller prefixes tmux-ctl).
-         nudge(project, line) queues one line for the lead's pane. alert(event) posts one Discord line (notify.discord_sink)."""
-         self.now = now
-@@ -110,6 +130,9 @@ class Watch:
-         self.tell = tell or (lambda pane, line: False)   # tell(pane, line) -> True when typed into a teammate's pane
-         self.kill = kill     # kill(pid, sig), os.kill's shape
-         self.caps_file = caps_file
-+        self.keys = keys or (lambda pane, key: (_ for _ in ()).throw(RuntimeError("no key sender")))   # keys(pane, "Escape")
-+        self.stall = None    # stall watch entries, "<project>\tstall\t<window>" -> {...}, from the same file
-+        self.moved = {}      # queue standstill, project -> {sig, moved_at, posted_at}; memory only (a restart restarts the hour)
- 
-     @property
-     def dir(self):
-@@ -137,7 +160,7 @@ class Watch:
- 
-     def _save(self):
-         try:
--            _write_json(self.file, {"stalls": self.stalls, "runs": self.runs or {}})
-+            _write_json(self.file, {"stalls": self.stalls, "runs": self.runs or {}, "stall": self.stall or {}})
-         except OSError as e:
-             print(f"watch: save failed: {e}", file=sys.stderr, flush=True)
- 
-@@ -157,6 +180,8 @@ class Watch:
-             self._queue = frozenset(k.split("\t")[0] for k in self.stalls)
-         if self.runs is None:
-             self.runs = self._load("runs")
-+        if self.stall is None:
-+            self.stall = self._load("stall")
-         recs = {p["project"]: p for p in ov.get("projects") or [] if p.get("queue")}
-         try:
-             _write_json(self.heartbeat, {"at": iso(now), "queue": sorted(recs)})
-@@ -210,6 +235,12 @@ class Watch:
-                 acts.append(("realert", project, kind, key, text))
-         if self._watch_runs(recs, now, acts):
-             changed = True
-+        try:
-+            if self._watch_stalls(ov, recs, now, acts):
-+                changed = True
-+        except Exception as e:   # noqa: BLE001 - observe never raises; the rest of the watch has run
-+            print(f"watch: stall watch failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-+            changed = True
-         if changed:
-             self._save()
-         return acts
-@@ -342,3 +373,136 @@ class Watch:
-             st["escalated"] = True
-             changed = True
-         return changed
-+
-+    # ---------------------------------------------------------------- stall watch (spec 2026-11-26-stall-watch-design.md)
-+
-+    def _watch_stalls(self, ov, recs, now, acts):
-+        """D1-D7 for every project (queue mode or not): each `✦` pane and the lead's `claude` pane; D5 for queue-mode
-+        projects. True when self.stall changed (self.moved is memory only: its changes never write watch.json)."""
-+        th, changed, seen = load_stall(self.caps_file), False, set()
-+        for p in ov.get("projects") or []:
-+            project, queue = p["project"], p["project"] in recs
-+            for a in p.get("agents") or []:
-+                w = a.get("window") or ""
-+                if w != "claude" and not w.startswith("✦ "):
-+                    continue
-+                k = _key(project, "stall", w)
-+                seen.add(k)
-+                changed |= self._stall_pane(p, queue, a, k, now, th, acts)
-+            if queue and p.get("progress") is not None:   # no fingerprint: unknown is never read as standing still
-+                self._standstill(p, now, th, acts)
-+        for k in [k for k in self.stall if k not in seen]:
-+            del self.stall[k]   # the window is gone, or its project closed
-+            changed = True
-+        for project in [x for x in self.moved if x not in recs]:
-+            del self.moved[project]   # queue mode off
-+        return changed
-+
-+    def _stall_pane(self, p, queue, a, k, now, th, acts):
-+        project, w = p["project"], a["window"]
-+        lead, name = w == "claude", ("lead" if w == "claude" else w.removeprefix("✦ "))
-+        st, changed = self.stall.get(k), False
-+        if st is not None and st.get("pane") != a.get("pane"):
-+            del self.stall[k]   # another pane in the same window (a replaced teammate): a fresh stretch
-+            st, changed = None, True
-+        live = bool(a.get("spinner")) and a.get("tool_child") is False   # a live Bash child: the run watch's case (D1)
-+        if st is not None and st.get("esc_at") is not None:
-+            return self._after_esc(p, a, k, st, lead, name, live, now, th, acts) or changed
-+        if not live:
-+            if st is not None:
-+                del self.stall[k]
-+                changed = True
-+            return changed
-+        if st is None or st.get("tokens") != a.get("tokens"):
-+            self.stall[k] = {"project": project, "pane": a["pane"], "tokens": a.get("tokens"), "flat_since": now,
-+                             "warned_at": None, "nudge": None, "esc_at": None}
-+            return True
-+        flat_s = now - st["flat_since"]
-+        n, tok = int(flat_s // 60), st.get("tokens") or "?"
-+        if st.get("warned_at") is None and flat_s >= th["warn_s"]:
-+            text = (f"[Watch] lead busy {n} min with no progress (↓ {tok} tokens unchanged)." if lead else
-+                    f"[Watch] teammate {name} busy {n} min with no progress (↓ {tok} tokens unchanged): check it.")
-+            self._alert(project, text, kind="stall", key=k)
-+            acts.append(("alert", project, "stall", k, text))
-+            st["warned_at"] = now
-+            st["nudge"] = text if (queue and not lead) else None   # D4: a hung lead never reads a nudge; D7: no nudge outside queue mode
-+            changed = True
-+        changed |= self._stall_nudge(p, k, st, acts)
-+        if queue and flat_s >= th["interrupt_s"]:
-+            try:
-+                self.keys(a["pane"], "Escape")
-+            except Exception as e:   # noqa: BLE001 - try again on the next overview
-+                print(f"watch: Escape to {a['pane']} failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-+                return changed
-+            st.update(esc_at=now, esc_min=n, told=None, noresp_at=None)
-+            acts.append(("esc", project, "stall", k, a["pane"]))
-+            changed = True
-+        return changed
-+
-+    def _stall_nudge(self, p, k, st, acts):
-+        """The pending lead nudge of one entry, typed through the nudge sink once the lead's pane is ready."""
-+        if not st.get("nudge") or not _lead_ready(p):
-+            return False
-+        try:
-+            self.nudge(p["project"], st["nudge"])
-+        except Exception as e:   # noqa: BLE001 - try again on the next overview
-+            print(f"watch: nudge failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-+            return False
-+        acts.append(("nudge", p["project"], "stall", k, st["nudge"]))
-+        st["nudge"] = None
-+        return True
-+
-+    def _after_esc(self, p, a, k, st, lead, name, live, now, th, acts):
-+        """D3/D4 after the Escape: the typed line once the pane is ready, the lead nudge and Discord post, the
-+        no-response alert after esc_grace_s; then the entry is dropped and a new stretch can start."""
-+        project, n, changed = p["project"], st.get("esc_min", 0), False
-+        if st.get("told") is None and a.get("state") == "ready":
-+            line = (f"[Watch] you were interrupted after {n} min with no output: continue the queue." if lead else
-+                    f"[Watch] you were interrupted after {n} min with no output: re-read your brief and report to the lead.")
-+            try:
-+                typed = self.tell(a["pane"], line)
-+            except Exception as e:   # noqa: BLE001 - try again on the next overview
-+                print(f"watch: tell failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-+                typed = False
-+            if typed:
-+                st["told"] = now
-+                acts.append(("tell", project, "stall", k, line))
-+                text = (f"[Watch] interrupted the lead after {n} min with no progress: told it to continue the queue." if lead else
-+                        f"[Watch] interrupted {name} after {n} min with no progress: read its report or replace it.")
-+                self._alert(project, text, kind="stall", key=k)
-+                acts.append(("alert", project, "stall", k, text))
-+                st["nudge"] = None if lead else text
-+                changed = True
-+        changed |= self._stall_nudge(p, k, st, acts)
-+        still = live and a.get("tokens") == st.get("tokens")
-+        if st.get("told") is None and st.get("noresp_at") is None and still and now - st["esc_at"] >= th["esc_grace_s"]:
-+            text = f"{name} did not respond to Esc"
-+            self._alert(project, text, kind="stall", key=k)
-+            acts.append(("alert", project, "stall", k, text))
-+            st["noresp_at"] = now
-+            changed = True
-+        settled = st.get("told") is not None and not st.get("nudge")
-+        if settled or (not still and now - st["esc_at"] > STALL_KEEP_S):
-+            del self.stall[k]   # done, or the pane moved on long ago: the next flat stretch starts fresh
-+            changed = True
-+        return changed
-+
-+    def _standstill(self, p, now, th, acts):
-+        """D5: post once per standstill_s while nothing in a queue-mode project changes (tasks, branch heads, the last run,
-+        any Claude pane's token count)."""
-+        project, r = p["project"], p.get("last_run") or {}
-+        panes = sorted([a.get("window") or "", a.get("pane") or "", a.get("tokens") or ""] for a in p.get("agents") or [])
-+        sig = json.dumps([p.get("progress"), [r.get("id"), r.get("exit")], panes], sort_keys=True)
-+        m = self.moved.get(project)
-+        if m is None or m.get("sig") != sig:
-+            self.moved[project] = {"sig": sig, "moved_at": now, "posted_at": None}
-+            return
-+        idle = now - m["moved_at"]
-+        if idle < th["standstill_s"] or (m.get("posted_at") is not None and now - m["posted_at"] < th["standstill_s"]):
-+            return
-+        plan, lead = p.get("plan") or {}, p.get("lead") or {}
-+        text = (f"nothing has moved for {int(idle // 60)} min ({(plan.get('total') or 0) - (plan.get('done') or 0)} open tasks; "
-+                f"lead {lead.get('status') or 'missing'})")
-+        self._alert(project, text, kind="standstill", key="queue")
-+        acts.append(("alert", project, "standstill", "queue", text))
-+        m["posted_at"] = now
+ def channel_of(project):
 diff --git a/board/notify.py b/board/notify.py
 index c80f773..94ce704 100644
 --- a/board/notify.py
@@ -869,31 +654,7 @@ index c80f773..94ce704 100644
  RATE_S = 300      # at most one event of a kind per project in this window
  IDLE_S = 900      # a lead idle this long with open tasks is event 4
  USAGE_KINDS = ("burn", "total", "day_total")
-diff --git a/board/discord_feed.py b/board/discord_feed.py
-index 5266f18..373859f 100644
---- a/board/discord_feed.py
-+++ b/board/discord_feed.py
-@@ -674,7 +674,7 @@ def tick(project, record, root, now, lead_tasks=None, list_id="", live=None, lim
- NOTIFY_TIERS = {"needs_you": "decision", "test_failed": "critical", "failing": "critical", "stuck": "critical",
-                 "plan_done": "progress", "lead_idle": "routine", "context": "routine", "usage": "routine",
-                 "teammate_gone": "critical", "teammate_silent": "critical", "awake_dropped": "critical", "weekly_pace": "critical",
--                "watch": "critical", "run_overdue": "critical"}
-+                "watch": "critical", "run_overdue": "critical", "stall": "critical", "standstill": "critical"}
- 
- 
- def channel_of(project):
-diff --git a/docs/superpowers/run-caps.json b/docs/superpowers/run-caps.json
-index d946c98..f400a9f 100644
---- a/docs/superpowers/run-caps.json
-+++ b/docs/superpowers/run-caps.json
-@@ -4,4 +4,5 @@
-    {"match": "npm test", "cap_s": 360},
-    {"match": "unittest discover -s board/tests", "cap_s": 1080},
-    {"match": "tools/tests/all.zsh", "cap_s": 1620},
--   {"match": "tools/tests/run-all.zsh", "cap_s": 1620}]}
-+   {"match": "tools/tests/run-all.zsh", "cap_s": 1620}],
-+ "stall": {"warn_s": 900, "interrupt_s": 1800, "esc_grace_s": 600, "standstill_s": 3600}}
-diff --git a/private/tmp/claude-503/-Users-francisco-ruiz-agent-board/a446b302-8669-4f44-8ea0-1fa02f947fd2/scratchpad/sw/board/tests/test_watch_stall.py b/board/tests/test_watch_stall.py
+diff --git a/board/tests/test_watch_stall.py b/board/tests/test_watch_stall.py
 new file mode 100644
 index 0000000..178326b
 --- /dev/null
@@ -1172,10 +933,252 @@ index 0000000..178326b
 +
 +if __name__ == "__main__":
 +    unittest.main()
+diff --git a/board/watch.py b/board/watch.py
+index 6d98ec0..4e349df 100644
+--- a/board/watch.py
++++ b/board/watch.py
+@@ -1,5 +1,7 @@
+ """watch: the night watch. Acts on the notifier's events for projects in queue mode: one nudge to the lead per stall,
+ the awake fix, one re-alert after REALERT_S, a heartbeat on every overview. Spec docs/superpowers/specs/2026-11-23-night-watch-design.md.
++The stall watch (spec 2026-11-26-stall-watch-design.md): a Claude pane whose live spinner's token count stays flat is
++alerted, then interrupted with one Escape; a queue where nothing moves for an hour is posted.
+ 
+ Deterministic, no LLM, no thread of its own: server.py calls Watch.observe(ov, events) after Notifier.observe on each
+ overview. Clock, tmux-ctl runner, nudge and alert sinks are injected. State: <state_dir>/watch.json (open stalls),
+@@ -27,6 +29,8 @@ DEFAULT_CAPS = {"default_s": 900, "caps": [
+     {"match": "node --test", "cap_s": 360}, {"match": "npm test", "cap_s": 360},
+     {"match": "unittest discover -s board/tests", "cap_s": 1080},
+     {"match": "tools/tests/all.zsh", "cap_s": 1620}, {"match": "tools/tests/run-all.zsh", "cap_s": 1620}]}
++STALL_DEFAULTS = {"warn_s": 900, "interrupt_s": 1800, "esc_grace_s": 600, "standstill_s": 3600}   # run-caps.json "stall"
++STALL_KEEP_S = 3600   # an interrupted pane's entry never outlives this after its Esc, unless it is still flat (no response)
+ FLAT_KILL = 2
+ FLAT_KILL_S = 120
+ KILL_GRACE_S = 10
+@@ -50,6 +54,21 @@ def load_caps(path=None):
+         return DEFAULT_CAPS
+ 
+ 
++def load_stall(path=None):
++    """The stall thresholds {warn_s, interrupt_s, esc_grace_s, standstill_s}: the run-caps file's "stall" key (same lookup
++    as load_caps), each missing or unreadable value from STALL_DEFAULTS."""
++    p = Path(path or os.environ.get("TC_RUN_CAPS") or CAPS_FILE)
++    try:
++        d = json.loads(p.read_text()).get("stall") or {}
++        return {k: int(d.get(k, v)) for k, v in STALL_DEFAULTS.items()}
++    except (OSError, ValueError, TypeError, AttributeError) as e:
++        k = (str(p), "stall", type(e).__name__)
++        if k not in _caps_logged:
++            _caps_logged.add(k)
++            print(f"watch: stall thresholds {p}: {type(e).__name__}: {e}; using the defaults", file=sys.stderr, flush=True)
++        return dict(STALL_DEFAULTS)
++
++
+ def cap_for(cmd, caps):
+     """The cap of the first line that any cap's `match` is a substring of (within one line, the first such cap), else
+     default_s. `cmd` is one command line or a list, outermost first: the run's collapsed chain, the run, its subtree.
+@@ -99,7 +118,8 @@ def nudge_line(kind, key, rec, stall):
+ 
+ 
+ class Watch:
+-    def __init__(self, now=time.time, run=None, nudge=None, alert=None, state_dir=None, tell=None, kill=os.kill, caps_file=None):
++    def __init__(self, now=time.time, run=None, nudge=None, alert=None, state_dir=None, tell=None, kill=os.kill, caps_file=None,
++                 keys=None):
+         """run(argv) -> output, raises on failure (argv starts with "awake"; the caller prefixes tmux-ctl).
+         nudge(project, line) queues one line for the lead's pane. alert(event) posts one Discord line (notify.discord_sink)."""
+         self.now = now
+@@ -113,6 +133,9 @@ class Watch:
+         self.tell = tell or (lambda pane, line: False)   # tell(pane, line) -> True when typed into a teammate's pane
+         self.kill = kill     # kill(pid, sig), os.kill's shape
+         self.caps_file = caps_file
++        self.keys = keys or (lambda pane, key: (_ for _ in ()).throw(RuntimeError("no key sender")))   # keys(pane, "Escape")
++        self.stall = None    # stall watch entries, "<project>\tstall\t<window>" -> {...}, from the same file
++        self.moved = {}      # queue standstill, project -> {sig, moved_at, posted_at}; memory only (a restart restarts the hour)
+ 
+     @property
+     def dir(self):
+@@ -140,7 +163,7 @@ class Watch:
+ 
+     def _save(self):
+         try:
+-            _write_json(self.file, {"stalls": self.stalls, "runs": self.runs or {}})
++            _write_json(self.file, {"stalls": self.stalls, "runs": self.runs or {}, "stall": self.stall or {}})
+         except OSError as e:
+             print(f"watch: save failed: {e}", file=sys.stderr, flush=True)
+ 
+@@ -160,6 +183,8 @@ class Watch:
+             self._queue = frozenset(k.split("\t")[0] for k in self.stalls)
+         if self.runs is None:
+             self.runs = self._load("runs")
++        if self.stall is None:
++            self.stall = self._load("stall")
+         recs = {p["project"]: p for p in ov.get("projects") or [] if p.get("queue")}
+         try:
+             _write_json(self.heartbeat, {"at": iso(now), "queue": sorted(recs)})
+@@ -213,6 +238,12 @@ class Watch:
+                 acts.append(("realert", project, kind, key, text))
+         if self._watch_runs(recs, now, acts):
+             changed = True
++        try:
++            if self._watch_stalls(ov, recs, now, acts):
++                changed = True
++        except Exception as e:   # noqa: BLE001 - observe never raises; the rest of the watch has run
++            print(f"watch: stall watch failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
++            changed = True
+         if changed:
+             self._save()
+         return acts
+@@ -350,3 +381,136 @@ class Watch:
+             st["escalated"] = True
+             changed = True
+         return changed
++
++    # ---------------------------------------------------------------- stall watch (spec 2026-11-26-stall-watch-design.md)
++
++    def _watch_stalls(self, ov, recs, now, acts):
++        """D1-D7 for every project (queue mode or not): each `✦` pane and the lead's `claude` pane; D5 for queue-mode
++        projects. True when self.stall changed (self.moved is memory only: its changes never write watch.json)."""
++        th, changed, seen = load_stall(self.caps_file), False, set()
++        for p in ov.get("projects") or []:
++            project, queue = p["project"], p["project"] in recs
++            for a in p.get("agents") or []:
++                w = a.get("window") or ""
++                if w != "claude" and not w.startswith("✦ "):
++                    continue
++                k = _key(project, "stall", w)
++                seen.add(k)
++                changed |= self._stall_pane(p, queue, a, k, now, th, acts)
++            if queue and p.get("progress") is not None:   # no fingerprint: unknown is never read as standing still
++                self._standstill(p, now, th, acts)
++        for k in [k for k in self.stall if k not in seen]:
++            del self.stall[k]   # the window is gone, or its project closed
++            changed = True
++        for project in [x for x in self.moved if x not in recs]:
++            del self.moved[project]   # queue mode off
++        return changed
++
++    def _stall_pane(self, p, queue, a, k, now, th, acts):
++        project, w = p["project"], a["window"]
++        lead, name = w == "claude", ("lead" if w == "claude" else w.removeprefix("✦ "))
++        st, changed = self.stall.get(k), False
++        if st is not None and st.get("pane") != a.get("pane"):
++            del self.stall[k]   # another pane in the same window (a replaced teammate): a fresh stretch
++            st, changed = None, True
++        live = bool(a.get("spinner")) and a.get("tool_child") is False   # a live Bash child: the run watch's case (D1)
++        if st is not None and st.get("esc_at") is not None:
++            return self._after_esc(p, a, k, st, lead, name, live, now, th, acts) or changed
++        if not live:
++            if st is not None:
++                del self.stall[k]
++                changed = True
++            return changed
++        if st is None or st.get("tokens") != a.get("tokens"):
++            self.stall[k] = {"project": project, "pane": a["pane"], "tokens": a.get("tokens"), "flat_since": now,
++                             "warned_at": None, "nudge": None, "esc_at": None}
++            return True
++        flat_s = now - st["flat_since"]
++        n, tok = int(flat_s // 60), st.get("tokens") or "?"
++        if st.get("warned_at") is None and flat_s >= th["warn_s"]:
++            text = (f"[Watch] lead busy {n} min with no progress (↓ {tok} tokens unchanged)." if lead else
++                    f"[Watch] teammate {name} busy {n} min with no progress (↓ {tok} tokens unchanged): check it.")
++            self._alert(project, text, kind="stall", key=k)
++            acts.append(("alert", project, "stall", k, text))
++            st["warned_at"] = now
++            st["nudge"] = text if (queue and not lead) else None   # D4: a hung lead never reads a nudge; D7: no nudge outside queue mode
++            changed = True
++        changed |= self._stall_nudge(p, k, st, acts)
++        if queue and flat_s >= th["interrupt_s"]:
++            try:
++                self.keys(a["pane"], "Escape")
++            except Exception as e:   # noqa: BLE001 - try again on the next overview
++                print(f"watch: Escape to {a['pane']} failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
++                return changed
++            st.update(esc_at=now, esc_min=n, told=None, noresp_at=None)
++            acts.append(("esc", project, "stall", k, a["pane"]))
++            changed = True
++        return changed
++
++    def _stall_nudge(self, p, k, st, acts):
++        """The pending lead nudge of one entry, typed through the nudge sink once the lead's pane is ready."""
++        if not st.get("nudge") or not _lead_ready(p):
++            return False
++        try:
++            self.nudge(p["project"], st["nudge"])
++        except Exception as e:   # noqa: BLE001 - try again on the next overview
++            print(f"watch: nudge failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
++            return False
++        acts.append(("nudge", p["project"], "stall", k, st["nudge"]))
++        st["nudge"] = None
++        return True
++
++    def _after_esc(self, p, a, k, st, lead, name, live, now, th, acts):
++        """D3/D4 after the Escape: the typed line once the pane is ready, the lead nudge and Discord post, the
++        no-response alert after esc_grace_s; then the entry is dropped and a new stretch can start."""
++        project, n, changed = p["project"], st.get("esc_min", 0), False
++        if st.get("told") is None and a.get("state") == "ready":
++            line = (f"[Watch] you were interrupted after {n} min with no output: continue the queue." if lead else
++                    f"[Watch] you were interrupted after {n} min with no output: re-read your brief and report to the lead.")
++            try:
++                typed = self.tell(a["pane"], line)
++            except Exception as e:   # noqa: BLE001 - try again on the next overview
++                print(f"watch: tell failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
++                typed = False
++            if typed:
++                st["told"] = now
++                acts.append(("tell", project, "stall", k, line))
++                text = (f"[Watch] interrupted the lead after {n} min with no progress: told it to continue the queue." if lead else
++                        f"[Watch] interrupted {name} after {n} min with no progress: read its report or replace it.")
++                self._alert(project, text, kind="stall", key=k)
++                acts.append(("alert", project, "stall", k, text))
++                st["nudge"] = None if lead else text
++                changed = True
++        changed |= self._stall_nudge(p, k, st, acts)
++        still = live and a.get("tokens") == st.get("tokens")
++        if st.get("told") is None and st.get("noresp_at") is None and still and now - st["esc_at"] >= th["esc_grace_s"]:
++            text = f"{name} did not respond to Esc"
++            self._alert(project, text, kind="stall", key=k)
++            acts.append(("alert", project, "stall", k, text))
++            st["noresp_at"] = now
++            changed = True
++        settled = st.get("told") is not None and not st.get("nudge")
++        if settled or (not still and now - st["esc_at"] > STALL_KEEP_S):
++            del self.stall[k]   # done, or the pane moved on long ago: the next flat stretch starts fresh
++            changed = True
++        return changed
++
++    def _standstill(self, p, now, th, acts):
++        """D5: post once per standstill_s while nothing in a queue-mode project changes (tasks, branch heads, the last run,
++        any Claude pane's token count)."""
++        project, r = p["project"], p.get("last_run") or {}
++        panes = sorted([a.get("window") or "", a.get("pane") or "", a.get("tokens") or ""] for a in p.get("agents") or [])
++        sig = json.dumps([p.get("progress"), [r.get("id"), r.get("exit")], panes], sort_keys=True)
++        m = self.moved.get(project)
++        if m is None or m.get("sig") != sig:
++            self.moved[project] = {"sig": sig, "moved_at": now, "posted_at": None}
++            return
++        idle = now - m["moved_at"]
++        if idle < th["standstill_s"] or (m.get("posted_at") is not None and now - m["posted_at"] < th["standstill_s"]):
++            return
++        plan, lead = p.get("plan") or {}, p.get("lead") or {}
++        text = (f"nothing has moved for {int(idle // 60)} min ({(plan.get('total') or 0) - (plan.get('done') or 0)} open tasks; "
++                f"lead {lead.get('status') or 'missing'})")
++        self._alert(project, text, kind="standstill", key="queue")
++        acts.append(("alert", project, "standstill", "queue", text))
++        m["posted_at"] = now
+diff --git a/docs/superpowers/run-caps.json b/docs/superpowers/run-caps.json
+index d946c98..f400a9f 100644
+--- a/docs/superpowers/run-caps.json
++++ b/docs/superpowers/run-caps.json
+@@ -4,4 +4,5 @@
+    {"match": "npm test", "cap_s": 360},
+    {"match": "unittest discover -s board/tests", "cap_s": 1080},
+    {"match": "tools/tests/all.zsh", "cap_s": 1620},
+-   {"match": "tools/tests/run-all.zsh", "cap_s": 1620}]}
++   {"match": "tools/tests/run-all.zsh", "cap_s": 1620}],
++ "stall": {"warn_s": 900, "interrupt_s": 1800, "esc_grace_s": 600, "standstill_s": 3600}}
 ```
 
 ```json:metadata
-{"files": ["board/watch.py", "board/notify.py", "board/discord_feed.py", "docs/superpowers/run-caps.json", "board/tests/test_watch_stall.py"], "verifyCommand": "TC_STATE=$(mktemp -d) python3 -m unittest board.tests.test_watch_stall board.tests.test_watch board.tests.test_watch_runs board.tests.test_notify_watch board.tests.test_notify board.tests.test_discord_feed", "acceptanceCriteria": ["unowned flat teammate: one D2 nudge and one stall alert at 15 min, none at 14, none again at 20", "one Escape at 30 min; once ready one D3 line and one D3 lead nudge; still flat at 40+: one did-not-respond alert, no second Escape", "tokens change at 20 min: no Escape at 30, fresh alert at 35, Escape at 50", "tool_child True or None: never flat", "lead: alert only at 15, Escape at 30, D4 line and alert once ready, never nudged", "restart at 20 min keeps flat_since: Escape at 30, no repeated nudge", "outside queue mode: only the D2 alert", "standstill posts at 60 and 120 with the D5 text; any change restarts the hour; none outside queue mode", "load_stall reads the stall key with defaults; run-caps.json carries the defaults", "observe never raises on a failing key sender or malformed agent", "existing watch/notify/discord_feed tests pass"], "modelTier": "standard"}
+{"files": ["board/watch.py", "board/notify.py", "board/discord_feed.py", "docs/superpowers/run-caps.json", "board/tests/test_watch_stall.py"], "verifyCommand": "TC_STATE=$(mktemp -d) python3 -m unittest board.tests.test_watch_stall board.tests.test_watch board.tests.test_watch_runs board.tests.test_watch_runs_fixes board.tests.test_notify_watch board.tests.test_notify board.tests.test_discord_feed", "acceptanceCriteria": ["unowned flat teammate: one D2 nudge and one stall alert at 15 min, none at 14, none again at 20", "one Escape at 30 min; once ready one D3 line and one D3 lead nudge; still flat at 40+: one did-not-respond alert, no second Escape", "tokens change at 20 min: no Escape at 30, fresh alert at 35, Escape at 50", "tool_child True or None: never flat", "lead: alert only at 15, Escape at 30, D4 line and alert once ready, never nudged", "restart at 20 min keeps flat_since: Escape at 30, no repeated nudge", "outside queue mode: only the D2 alert", "standstill posts at 60 and 120 with the D5 text; any change restarts the hour; none outside queue mode", "load_stall reads the stall key with defaults; run-caps.json carries the defaults", "observe never raises on a failing key sender or malformed agent", "existing watch/notify/discord_feed tests pass"], "modelTier": "standard"}
 ```
 
 ---
@@ -1207,7 +1210,7 @@ index 0000000..178326b
 
 ```diff
 diff --git a/board/server.py b/board/server.py
-index 550cdae..bd2ce7d 100644
+index c360850..3cb3b8d 100644
 --- a/board/server.py
 +++ b/board/server.py
 @@ -30,7 +30,7 @@ TMUX_CTL = str(BIN / "tmux-ctl")
@@ -1266,7 +1269,7 @@ index 550cdae..bd2ce7d 100644
  
  
  def observe_overview(ov):
-diff --git a/private/tmp/claude-503/-Users-francisco-ruiz-agent-board/a446b302-8669-4f44-8ea0-1fa02f947fd2/scratchpad/sw/board/tests/test_stall_wiring.py b/board/tests/test_stall_wiring.py
+diff --git a/board/tests/test_stall_wiring.py b/board/tests/test_stall_wiring.py
 new file mode 100644
 index 0000000..65f080a
 --- /dev/null
@@ -1408,7 +1411,7 @@ Expected: `%<id> (True, '<n>k')` (the planner's run printed `%339 (True, '60.6k'
 - [ ] **Step 5: Commit.** `git add board/tests/fixtures/stall/fake_claude.c board/tests/test_stall_watch_real.py`, commit `test(board): stall watch real run on a scratch tmux pane`, ending with the attribution trailer your harness specifies.
 
 ```diff
-diff --git a/private/tmp/claude-503/-Users-francisco-ruiz-agent-board/a446b302-8669-4f44-8ea0-1fa02f947fd2/scratchpad/sw/board/tests/fixtures/stall/fake_claude.c b/board/tests/fixtures/stall/fake_claude.c
+diff --git a/board/tests/fixtures/stall/fake_claude.c b/board/tests/fixtures/stall/fake_claude.c
 new file mode 100644
 index 0000000..e8154f5
 --- /dev/null
@@ -1456,7 +1459,7 @@ index 0000000..e8154f5
 +    sleep(600);
 +    return 0;
 +}
-diff --git a/private/tmp/claude-503/-Users-francisco-ruiz-agent-board/a446b302-8669-4f44-8ea0-1fa02f947fd2/scratchpad/sw/board/tests/test_stall_watch_real.py b/board/tests/test_stall_watch_real.py
+diff --git a/board/tests/test_stall_watch_real.py b/board/tests/test_stall_watch_real.py
 new file mode 100644
 index 0000000..fa5be4c
 --- /dev/null
@@ -1610,12 +1613,12 @@ index 0000000..fa5be4c
 - [ ] During the limit the run watch still kills an overdue run, but its teammate line and lead nudge wait; both go out on the first overview after the line is gone.
 - [ ] `limit_hold` is in `notify.KINDS` and maps to `critical`.
 
-**Verify:** `TC_STATE=$(mktemp -d) python3 -m unittest board.tests.test_watch_limit board.tests.test_paneclass board.tests.test_overview_stall board.tests.test_overview board.tests.test_overview_api board.tests.test_stall_wiring board.tests.test_watch_stall board.tests.test_watch board.tests.test_watch_runs` → `OK`
+**Verify:** `TC_STATE=$(mktemp -d) python3 -m unittest board.tests.test_watch_limit board.tests.test_paneclass board.tests.test_overview_stall board.tests.test_overview board.tests.test_overview_api board.tests.test_stall_wiring board.tests.test_watch_stall board.tests.test_watch board.tests.test_watch_runs board.tests.test_watch_runs_fixes` → `OK`
 
 **Steps:**
 
 - [ ] **Step 1: Add the failing tests.** Apply the six test-file sections of the diff below (`test_paneclass.py`, `test_overview.py`, `test_overview_api.py`, `test_overview_stall.py`, `test_stall_wiring.py`, `test_watch_limit.py`). Run the Verify line. Expected: `AttributeError: … 'usage_limit'`, `KeyError: 'limit'`, and the `test_watch_limit` nudge, Escape and kind assertions failing.
-- [ ] **Step 2: Implement.** Apply the `board/paneclass.py`, `board/overview.py`, `board/server.py`, `board/watch.py`, `board/notify.py` and `board/discord_feed.py` sections. How the hold works: `observe` calls `_limits` first. It opens a hold for a project whose `claude` agent has `limit` set, with `ends_at` = `reset_at(<when>, now)` or `now + HOLD_CAP_S` (3600) when that is None, and posts once per new line in queue mode. It marks the hold `ended_at` once `now >= ends_at`, and drops it when the line is gone. A capped hold is re-taken on the next overview while the same line is still the lowest; a hold that ended at a parsed reset time is not re-taken for the same line. `_may_nudge` is False only while a hold is open, so every held nudge goes in the same overview the hold ends. `_watch_stalls` skips a held project, so its stall entries are dropped and its standstill state is reset, and both restart from the end. The run watch's kill is not a nudge and still runs.
+- [ ] **Step 2: Implement.** Apply the `board/paneclass.py`, `board/overview.py`, `board/server.py`, `board/watch.py`, `board/notify.py` and `board/discord_feed.py` sections. How the hold works: `observe` calls `_limits` first. It opens a hold for a project whose `claude` agent has `limit` set, with `ends_at` = `reset_at(<when>, now)` or `now + HOLD_CAP_S` (3600) when that is None, and posts once per new line in queue mode. It marks the hold `ended_at` once `now >= ends_at`, and drops it when the line is gone. A capped hold is re-taken on the next overview while the same line is still the lowest; a hold that ended at a parsed reset time is not re-taken for the same line. `_may_nudge` is False only while a hold is open, so every held nudge goes in the same overview the hold ends. `_watch_stalls` skips a held project, so its stall entries are dropped and its standstill state is reset, and both restart from the end. The run watch's kill is not a nudge and still runs. In `_after_kill` the gate goes before the `told` branch only: the branch's own lookup of the run's pane (`st["pane"]`, or the agent's window for a `bg` run) stays as it is.
 - [ ] **Step 3: Mutation checks** (each must fail the named test; restore after each):
   - `_may_nudge` returns `h is None` (a hold never releases) → `test_the_reset_time_passes_with_the_line_still_on_screen`, `test_an_unparsed_reset_time_holds_at_most_60_min`.
   - in `_limits`, never end an open hold at `ends_at` (`if False:`) → `test_the_reset_time_passes_with_the_line_still_on_screen`, `test_an_unparsed_reset_time_holds_at_most_60_min`.
@@ -1630,6 +1633,54 @@ index 0000000..fa5be4c
 - [ ] **Step 5: Commit.** `git add board/paneclass.py board/overview.py board/server.py board/watch.py board/notify.py board/discord_feed.py board/tests/test_paneclass.py board/tests/test_overview.py board/tests/test_overview_api.py board/tests/test_overview_stall.py board/tests/test_stall_wiring.py board/tests/test_watch_limit.py`, commit `feat(board): hold the watch's nudges during a usage limit`, ending with the attribution trailer your harness specifies.
 
 ```diff
+diff --git a/board/discord_feed.py b/board/discord_feed.py
+index 177987d..5c1f151 100644
+--- a/board/discord_feed.py
++++ b/board/discord_feed.py
+@@ -675,7 +675,7 @@ def tick(project, record, root, now, lead_tasks=None, list_id="", live=None, lim
+ NOTIFY_TIERS = {"needs_you": "decision", "test_failed": "critical", "failing": "critical", "stuck": "critical",
+                 "plan_done": "progress", "lead_idle": "routine", "context": "routine", "usage": "routine",
+                 "teammate_gone": "critical", "teammate_silent": "critical", "awake_dropped": "critical", "weekly_pace": "critical",
+-                "watch": "critical", "run_overdue": "critical", "stall": "critical", "standstill": "critical"}
++                "watch": "critical", "run_overdue": "critical", "stall": "critical", "standstill": "critical", "limit_hold": "critical"}
+ 
+ 
+ def channel_of(project):
+diff --git a/board/notify.py b/board/notify.py
+index 94ce704..c460836 100644
+--- a/board/notify.py
++++ b/board/notify.py
+@@ -12,7 +12,7 @@ import time
+ from collections import deque
+ 
+ KINDS = ("needs_you", "plan_done", "test_failed", "lead_idle", "context", "usage", "failing", "stuck",
+-         "teammate_gone", "teammate_silent", "awake_dropped", "weekly_pace", "run_overdue", "stall", "standstill")
++         "teammate_gone", "teammate_silent", "awake_dropped", "weekly_pace", "run_overdue", "stall", "standstill", "limit_hold")
+ RATE_S = 300      # at most one event of a kind per project in this window
+ IDLE_S = 900      # a lead idle this long with open tasks is event 4
+ USAGE_KINDS = ("burn", "total", "day_total")
+diff --git a/board/overview.py b/board/overview.py
+index 09252f1..1cb866e 100755
+--- a/board/overview.py
++++ b/board/overview.py
+@@ -54,6 +54,7 @@ def _tool_text(rec):
+ def agents(s, mods, now, procs=None):
+     """One entry per claude pane in window order; state_s / turn_s / tool come from the pane's fresh agent-status record, else None.
+     spinner / tokens: the pane's spinner sample (server.build_state's pane "spinner", paneclass.spinner_sample), else False / None.
++    limit: the reset time of a usage-limit line the pane shows (pane "limit", paneclass.usage_limit), else None (spec D9).
+     tool_child (stall watch spec D1): with a live spinner, True when the pane's claude has a Bash tool shell child, False
+     when it has none, None when unknown (no process sample, no pane pid); None without a live spinner. procs() -> parse_ps
+     dict, called only for a live spinner."""
+@@ -71,7 +72,8 @@ def agents(s, mods, now, procs=None):
+             out.append({"window": w["name"], "pane": p["id"], "state": p.get("status"),
+                         "state_s": _secs(now, rec.get("since")) if rec else None,
+                         "turn_s": _secs(now, rec.get("turnStartedAt")) if rec else None, "tool": tool,
+-                        "spinner": bool(live), "tokens": tokens if live else None, "tool_child": child})
++                        "spinner": bool(live), "tokens": tokens if live else None, "tool_child": child,
++                        "limit": p.get("limit")})
+     return out
+ 
+ 
 diff --git a/board/paneclass.py b/board/paneclass.py
 index 4f0fe75..ab51244 100644
 --- a/board/paneclass.py
@@ -1658,30 +1709,8 @@ index 4f0fe75..ab51244 100644
  def _live_spinner_row(rows):
      """The lowest spinner line (joined when the pane width wrapped it) when it is in the live area above the input box's
      rule, else None.
-diff --git a/board/overview.py b/board/overview.py
-index dc4be7c..5b6acff 100755
---- a/board/overview.py
-+++ b/board/overview.py
-@@ -54,6 +54,7 @@ def _tool_text(rec):
- def agents(s, mods, now, procs=None):
-     """One entry per claude pane in window order; state_s / turn_s / tool come from the pane's fresh agent-status record, else None.
-     spinner / tokens: the pane's spinner sample (server.build_state's pane "spinner", paneclass.spinner_sample), else False / None.
-+    limit: the reset time of a usage-limit line the pane shows (pane "limit", paneclass.usage_limit), else None (spec D9).
-     tool_child (stall watch spec D1): with a live spinner, True when the pane's claude has a Bash tool shell child, False
-     when it has none, None when unknown (no process sample, no pane pid); None without a live spinner. procs() -> parse_ps
-     dict, called only for a live spinner."""
-@@ -71,7 +72,8 @@ def agents(s, mods, now, procs=None):
-             out.append({"window": w["name"], "pane": p["id"], "state": p.get("status"),
-                         "state_s": _secs(now, rec.get("since")) if rec else None,
-                         "turn_s": _secs(now, rec.get("turnStartedAt")) if rec else None, "tool": tool,
--                        "spinner": bool(live), "tokens": tokens if live else None, "tool_child": child})
-+                        "spinner": bool(live), "tokens": tokens if live else None, "tool_child": child,
-+                        "limit": p.get("limit")})
-     return out
- 
- 
 diff --git a/board/server.py b/board/server.py
-index bd2ce7d..42f784f 100644
+index 3cb3b8d..6a6d165 100644
 --- a/board/server.py
 +++ b/board/server.py
 @@ -30,7 +30,7 @@ TMUX_CTL = str(BIN / "tmux-ctl")
@@ -1701,274 +1730,6 @@ index bd2ce7d..42f784f 100644
          })
          if wname == "claude" and kind == "claude" and mate != "1" and f[16].isdigit():
              leads.append((pid, int(f[16])))
-diff --git a/board/watch.py b/board/watch.py
-index fbee2c6..3c0ae49 100644
---- a/board/watch.py
-+++ b/board/watch.py
-@@ -1,18 +1,22 @@
- """watch: the night watch. Acts on the notifier's events for projects in queue mode: one nudge to the lead per stall,
- the awake fix, one re-alert after REALERT_S, a heartbeat on every overview. Spec docs/superpowers/specs/2026-11-23-night-watch-design.md.
- The stall watch (spec 2026-11-26-stall-watch-design.md): a Claude pane whose live spinner's token count stays flat is
--alerted, then interrupted with one Escape; a queue where nothing moves for an hour is posted.
-+alerted, then interrupted with one Escape; a queue where nothing moves for an hour is posted. While the lead's pane shows a
-+usage-limit line (D9) the watch holds every nudge, typed line and Escape of that project.
- 
- Deterministic, no LLM, no thread of its own: server.py calls Watch.observe(ov, events) after Notifier.observe on each
- overview. Clock, tmux-ctl runner, nudge and alert sinks are injected. State: <state_dir>/watch.json (open stalls),
- <state_dir>/watch/heartbeat ({"at", "queue"}). Never raises from observe: a failing piece is logged to stderr.
- """
-+import datetime
- import json
- import os
-+import re
- import signal
- import sys
- import time
- from pathlib import Path
-+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
- 
- sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I does not add the script dir
- import notify, tc_env  # noqa: E402
-@@ -30,6 +34,7 @@ DEFAULT_CAPS = {"default_s": 900, "caps": [
-     {"match": "unittest discover -s board/tests", "cap_s": 1080},
-     {"match": "tools/tests/all.zsh", "cap_s": 1620}, {"match": "tools/tests/run-all.zsh", "cap_s": 1620}]}
- STALL_DEFAULTS = {"warn_s": 900, "interrupt_s": 1800, "esc_grace_s": 600, "standstill_s": 3600}   # run-caps.json "stall"
-+HOLD_CAP_S = 3600     # a usage-limit hold whose reset time does not parse lasts at most this, then is re-taken (D9)
- STALL_KEEP_S = 3600   # an interrupted pane's entry never outlives this after its Esc, unless it is still flat (no response)
- FLAT_KILL = 2
- FLAT_KILL_S = 120
-@@ -69,6 +74,43 @@ def load_stall(path=None):
-         return dict(STALL_DEFAULTS)
- 
- 
-+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
-+RESET_RE = re.compile(r"^(?:(?P<mon>[A-Za-z]{3})[a-z]*\.?\s+(?P<day>\d{1,2})\s+at\s+)?(?P<h>\d{1,2})(?::(?P<mi>\d{2}))?\s*(?P<ap>am|pm)"
-+                      r"\s*(?:\((?P<zone>[^)]+)\))?\s*$", re.I)
-+
-+
-+def reset_at(when, since):
-+    """The epoch of a usage-limit reset time as the line draws it (`Nov 28 at 1pm (America/New_York)`, `1pm (UTC)`,
-+    `Nov 28 at 1:30pm`; zone default the local zone) relative to `since`: a date with no year is this year, or next year
-+    when it lies more than a day before `since`; a time-only form is today, or tomorrow when it lies more than 12 h before
-+    `since`. A time already past (a stale line) is returned as is. None when it does not parse."""
-+    m = RESET_RE.match(str(when or "").strip())
-+    if not m:
-+        return None
-+    tz = None
-+    if m.group("zone"):
-+        try:
-+            tz = ZoneInfo(m.group("zone").strip())
-+        except (ZoneInfoNotFoundError, ValueError):
-+            return None
-+    base = datetime.datetime.fromtimestamp(since, tz) if tz else datetime.datetime.fromtimestamp(since).astimezone()
-+    hour = int(m.group("h")) % 12 + (12 if m.group("ap").lower() == "pm" else 0)
-+    try:
-+        dt = base.replace(hour=hour, minute=int(m.group("mi") or 0), second=0, microsecond=0)
-+        if m.group("mon"):
-+            mon = m.group("mon").lower()
-+            if mon not in _MONTHS:
-+                return None
-+            dt = dt.replace(month=_MONTHS.index(mon) + 1, day=int(m.group("day")))
-+            if dt < base - datetime.timedelta(days=1):
-+                dt = dt.replace(year=dt.year + 1)
-+        elif base - dt > datetime.timedelta(hours=12):
-+            dt += datetime.timedelta(days=1)   # `1am` seen at 11pm is tomorrow; `1pm` seen at 3pm is a stale line
-+    except ValueError:
-+        return None
-+    return dt.timestamp()
-+
-+
- def cap_for(cmd, caps):
-     """The first cap whose `match` is a substring of the command line, else default_s."""
-     return next((c["cap_s"] for c in caps["caps"] if c["match"] in cmd), caps["default_s"])
-@@ -132,6 +174,7 @@ class Watch:
-         self.caps_file = caps_file
-         self.keys = keys or (lambda pane, key: (_ for _ in ()).throw(RuntimeError("no key sender")))   # keys(pane, "Escape")
-         self.stall = None    # stall watch entries, "<project>\tstall\t<window>" -> {...}, from the same file
-+        self.hold = None     # usage-limit holds (D9), project -> {until, since, ends_at, parsed, ended_at}, from the same file
-         self.moved = {}      # queue standstill, project -> {sig, moved_at, posted_at}; memory only (a restart restarts the hour)
- 
-     @property
-@@ -160,7 +203,7 @@ class Watch:
- 
-     def _save(self):
-         try:
--            _write_json(self.file, {"stalls": self.stalls, "runs": self.runs or {}, "stall": self.stall or {}})
-+            _write_json(self.file, {"stalls": self.stalls, "runs": self.runs or {}, "stall": self.stall or {}, "hold": self.hold or {}})
-         except OSError as e:
-             print(f"watch: save failed: {e}", file=sys.stderr, flush=True)
- 
-@@ -182,15 +225,21 @@ class Watch:
-             self.runs = self._load("runs")
-         if self.stall is None:
-             self.stall = self._load("stall")
-+        if self.hold is None:
-+            self.hold = self._load("hold")
-         recs = {p["project"]: p for p in ov.get("projects") or [] if p.get("queue")}
-         try:
-             _write_json(self.heartbeat, {"at": iso(now), "queue": sorted(recs)})
-         except OSError as e:
-             print(f"watch: heartbeat failed: {e}", file=sys.stderr, flush=True)
-+        acts, changed = [], False
-+        try:
-+            changed = self._limits(ov, recs, now, acts)
-+        except Exception as e:   # noqa: BLE001 - observe never raises
-+            print(f"watch: limit hold failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-         cur = {_key(c["project"], c["kind"], c["key"]): c for c in notify.conditions(ov, self._queue)
-                if c["project"] in recs and c["kind"] in WATCH_KINDS}
-         self._queue = frozenset(recs)
--        acts, changed = [], False
-         # The watch latches on the record fields, not on the notifier's events (its RATE_S would swallow a second stall).
-         for k, c in cur.items():
-             if k in self.stalls or c["kind"] not in STALL_KINDS:
-@@ -218,7 +267,7 @@ class Watch:
-                 text = f"awake hold restarted: {st['fix']}"
-                 self._alert(project, text)
-                 acts.append(("fix", project, kind, key, text))
--            if kind in STALL_KINDS and st.get("nudged_at") is None and _lead_ready(rec):
-+            if kind in STALL_KINDS and st.get("nudged_at") is None and _lead_ready(rec) and self._may_nudge(project, kind, now):
-                 line = nudge_line(kind, key, rec, st)
-                 try:
-                     self.nudge(project, line)
-@@ -329,7 +378,9 @@ class Watch:
-         """The teammate line, the lead nudge and the KILL escalation of one killed run, each once; True when st changed."""
-         changed, project = False, rec["project"]
-         cmd80, n, window = notify.flat_cmd(st["cmd"], 80), st.get("min", 0), st.get("window") or k.rsplit(":", 1)[0]
--        if st.get("told") is None:
-+        if not self._may_nudge(project, "run_overdue", now):
-+            pass   # D9: the teammate line and the lead nudge wait for the usage limit to end
-+        elif st.get("told") is None:
-             mate = next((a for a in rec.get("agents") or [] if a.get("window") == window), None)
-             if mate is None:
-                 st["told"] = "no pane"   # the window has no claude pane any more: nobody to tell
-@@ -343,7 +394,7 @@ class Watch:
-                         acts.append(("tell", project, "run_overdue", k, line))
-                 except Exception as e:   # noqa: BLE001 - try again on the next overview
-                     print(f"watch: tell failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
--        if st.get("nudged_at") is None and _lead_ready(rec):
-+        if st.get("nudged_at") is None and _lead_ready(rec) and self._may_nudge(project, "run_overdue", now):
-             line = f"[Watch] killed {window.removeprefix('✦ ')}'s {cmd80} after {n} min, no progress: read its report."
-             try:
-                 self.nudge(project, line)
-@@ -382,6 +433,9 @@ class Watch:
-         th, changed, seen = load_stall(self.caps_file), False, set()
-         for p in ov.get("projects") or []:
-             project, queue = p["project"], p["project"] in recs
-+            if (self.hold.get(project) or {}).get("since") is not None and self.hold[project].get("ended_at") is None:
-+                self.moved.pop(project, None)   # D9: a flat stretch or a standstill overlapping the limit restarts when it ends
-+                continue   # its stall entries are not seen, so they are dropped below
-             for a in p.get("agents") or []:
-                 w = a.get("window") or ""
-                 if w != "claude" and not w.startswith("✦ "):
-@@ -506,3 +560,48 @@ class Watch:
-         self._alert(project, text, kind="standstill", key="queue")
-         acts.append(("alert", project, "standstill", "queue", text))
-         m["posted_at"] = now
-+
-+    # ---------------------------------------------------------------- usage-limit hold (stall watch spec D9)
-+
-+    def _limits(self, ov, recs, now, acts):
-+        """Open a hold when a project's lead pane shows a usage-limit line (one Discord post per new line, queue mode
-+        only). It ends at the first of: the line is gone, the reset time parsed from it (reset_at), or HOLD_CAP_S
-+        after it opened when the time does not parse; a capped hold is re-taken while the line is still the lowest.
-+        A hold ended at its reset time is not re-taken for the same line. True when self.hold changed."""
-+        changed, names = False, set()
-+        for p in ov.get("projects") or []:
-+            project = p["project"]
-+            names.add(project)
-+            lim = next((a.get("limit") for a in p.get("agents") or [] if a.get("window") == "claude" and a.get("limit")), None)
-+            h = self.hold.get(project)
-+            if not lim:
-+                if h is not None:
-+                    del self.hold[project]   # the line is gone: the hold (open or ended) is over
-+                    changed = True
-+                continue
-+            if h is not None and h.get("ended_at") is None:
-+                if now >= h["ends_at"]:
-+                    h["ended_at"] = now   # the reset time (or the cap) has passed with the line still on screen
-+                    changed = True
-+                continue
-+            if h is not None and h.get("until") == lim and h.get("parsed"):
-+                continue   # ended at its reset time: the line is stale until the lead writes again
-+            parsed = reset_at(lim, now)
-+            new = h is None or h.get("until") != lim
-+            self.hold[project] = {"until": lim, "since": now, "ended_at": None, "parsed": parsed is not None,
-+                                  "ends_at": parsed if parsed is not None else now + HOLD_CAP_S}
-+            changed = True
-+            if new and project in recs:
-+                text = f"usage limit until {lim}; the watch holds its nudges"
-+                self._alert(project, text, kind="limit_hold", key="lead")
-+                acts.append(("alert", project, "limit_hold", "lead", text))
-+        for project in [x for x in self.hold if x not in names]:
-+            del self.hold[project]
-+            changed = True
-+        return changed
-+
-+    def _may_nudge(self, project, kind, now):
-+        """False while the project's usage-limit hold is open. Once it ends every held nudge goes at once: the first
-+        one is what wakes a lead that was blocked by the limit."""
-+        h = (self.hold or {}).get(project)
-+        return h is None or h.get("ended_at") is not None
-diff --git a/board/notify.py b/board/notify.py
-index 94ce704..c460836 100644
---- a/board/notify.py
-+++ b/board/notify.py
-@@ -12,7 +12,7 @@ import time
- from collections import deque
- 
- KINDS = ("needs_you", "plan_done", "test_failed", "lead_idle", "context", "usage", "failing", "stuck",
--         "teammate_gone", "teammate_silent", "awake_dropped", "weekly_pace", "run_overdue", "stall", "standstill")
-+         "teammate_gone", "teammate_silent", "awake_dropped", "weekly_pace", "run_overdue", "stall", "standstill", "limit_hold")
- RATE_S = 300      # at most one event of a kind per project in this window
- IDLE_S = 900      # a lead idle this long with open tasks is event 4
- USAGE_KINDS = ("burn", "total", "day_total")
-diff --git a/board/discord_feed.py b/board/discord_feed.py
-index 373859f..7d5533e 100644
---- a/board/discord_feed.py
-+++ b/board/discord_feed.py
-@@ -674,7 +674,7 @@ def tick(project, record, root, now, lead_tasks=None, list_id="", live=None, lim
- NOTIFY_TIERS = {"needs_you": "decision", "test_failed": "critical", "failing": "critical", "stuck": "critical",
-                 "plan_done": "progress", "lead_idle": "routine", "context": "routine", "usage": "routine",
-                 "teammate_gone": "critical", "teammate_silent": "critical", "awake_dropped": "critical", "weekly_pace": "critical",
--                "watch": "critical", "run_overdue": "critical", "stall": "critical", "standstill": "critical"}
-+                "watch": "critical", "run_overdue": "critical", "stall": "critical", "standstill": "critical", "limit_hold": "critical"}
- 
- 
- def channel_of(project):
-diff --git a/board/tests/test_paneclass.py b/board/tests/test_paneclass.py
-index acaa18e..64033b8 100644
---- a/board/tests/test_paneclass.py
-+++ b/board/tests/test_paneclass.py
-@@ -578,5 +578,29 @@ class SpinnerSampleTest(unittest.TestCase):
-             self.assertEqual(paneclass.spinner_live(rows), paneclass.spinner_sample(rows)[0], rows)
- 
- 
-+class UsageLimitTest(unittest.TestCase):
-+    """paneclass.usage_limit (stall watch spec D9). Rows as a real teammate pane drew them on 2026-11-28."""
-+    REAL = ["  Searched for 2 patterns, listed 1 directory, ran 6 shell commands",
-+            "  ⎿  You've hit your weekly limit · resets Nov 28 at 1pm", "     (America/New_York)",
-+            "     /upgrade or /usage-credits to finish what you’re working on.", "", RULE, "❯ ", RULE]
-+
-+    def test_the_real_rows_give_the_reset_time(self):
-+        # mutation: drop the wrapped `(<zone>)` join -> "Nov 28 at 1pm", this fails
-+        self.assertEqual(paneclass.usage_limit(self.REAL), "Nov 28 at 1pm (America/New_York)")
-+
-+    def test_one_row_form_and_the_spec_form(self):
-+        self.assertEqual(paneclass.usage_limit(["⎿  You've hit your weekly limit · resets 1pm (America/New_York)", RULE]),
-+                         "1pm (America/New_York)")
-+        self.assertEqual(paneclass.usage_limit(["You've hit your weekly limit · resets Nov 28 at 1pm"]), "Nov 28 at 1pm")
-+
-+    def test_assistant_output_after_it_ends_the_limit(self):
-+        rows = self.REAL[:4] + ["", "› Message from @team-lead", "⏺ Picking up Task 10.", "", RULE, "❯ ", RULE]
-+        # mutation: drop the `⏺` check -> the hold never ends after the reset; this fails
-+        self.assertIsNone(paneclass.usage_limit(rows))
-+
-+    def test_no_limit_line(self):
-+        self.assertIsNone(paneclass.usage_limit(["⏺ done", "", RULE, "❯ ", RULE]))
-+
-+
- if __name__ == "__main__":
-     unittest.main()
 diff --git a/board/tests/test_overview.py b/board/tests/test_overview.py
 index 7549755..b2df107 100644
 --- a/board/tests/test_overview.py
@@ -2031,6 +1792,40 @@ index 5ba0aaf..8194662 100644
      def test_a_pane_without_a_sample_reads_not_live(self):
          s = session()
          del s["windows"][0]["panes"][0]["spinner"]
+diff --git a/board/tests/test_paneclass.py b/board/tests/test_paneclass.py
+index 7e80210..c7783ed 100644
+--- a/board/tests/test_paneclass.py
++++ b/board/tests/test_paneclass.py
+@@ -611,5 +611,29 @@ class SpinnerSampleTest(unittest.TestCase):
+             self.assertEqual(paneclass.spinner_live(rows), paneclass.spinner_sample(rows)[0], rows)
+ 
+ 
++class UsageLimitTest(unittest.TestCase):
++    """paneclass.usage_limit (stall watch spec D9). Rows as a real teammate pane drew them on 2026-11-28."""
++    REAL = ["  Searched for 2 patterns, listed 1 directory, ran 6 shell commands",
++            "  ⎿  You've hit your weekly limit · resets Nov 28 at 1pm", "     (America/New_York)",
++            "     /upgrade or /usage-credits to finish what you’re working on.", "", RULE, "❯ ", RULE]
++
++    def test_the_real_rows_give_the_reset_time(self):
++        # mutation: drop the wrapped `(<zone>)` join -> "Nov 28 at 1pm", this fails
++        self.assertEqual(paneclass.usage_limit(self.REAL), "Nov 28 at 1pm (America/New_York)")
++
++    def test_one_row_form_and_the_spec_form(self):
++        self.assertEqual(paneclass.usage_limit(["⎿  You've hit your weekly limit · resets 1pm (America/New_York)", RULE]),
++                         "1pm (America/New_York)")
++        self.assertEqual(paneclass.usage_limit(["You've hit your weekly limit · resets Nov 28 at 1pm"]), "Nov 28 at 1pm")
++
++    def test_assistant_output_after_it_ends_the_limit(self):
++        rows = self.REAL[:4] + ["", "› Message from @team-lead", "⏺ Picking up Task 10.", "", RULE, "❯ ", RULE]
++        # mutation: drop the `⏺` check -> the hold never ends after the reset; this fails
++        self.assertIsNone(paneclass.usage_limit(rows))
++
++    def test_no_limit_line(self):
++        self.assertIsNone(paneclass.usage_limit(["⏺ done", "", RULE, "❯ ", RULE]))
++
++
+ if __name__ == "__main__":
+     unittest.main()
 diff --git a/board/tests/test_stall_wiring.py b/board/tests/test_stall_wiring.py
 index 65f080a..b2556e5 100644
 --- a/board/tests/test_stall_wiring.py
@@ -2057,7 +1852,7 @@ index 65f080a..b2556e5 100644
      def test_a_pane_without_a_pid(self):
          self.layout = [row("proj", "✦ rev", "2.1.332", "%9", "")]
          self.assertIsNone(self.panes()["%9"]["pid"])
-diff --git a/private/tmp/claude-503/-Users-francisco-ruiz-agent-board/a446b302-8669-4f44-8ea0-1fa02f947fd2/scratchpad/sw3/board/tests/test_watch_limit.py b/board/tests/test_watch_limit.py
+diff --git a/board/tests/test_watch_limit.py b/board/tests/test_watch_limit.py
 new file mode 100644
 index 0000000..fd1bb54
 --- /dev/null
@@ -2254,10 +2049,218 @@ index 0000000..fd1bb54
 +
 +if __name__ == "__main__":
 +    unittest.main()
+diff --git a/board/watch.py b/board/watch.py
+index 4e349df..83ee8c4 100644
+--- a/board/watch.py
++++ b/board/watch.py
+@@ -1,18 +1,22 @@
+ """watch: the night watch. Acts on the notifier's events for projects in queue mode: one nudge to the lead per stall,
+ the awake fix, one re-alert after REALERT_S, a heartbeat on every overview. Spec docs/superpowers/specs/2026-11-23-night-watch-design.md.
+ The stall watch (spec 2026-11-26-stall-watch-design.md): a Claude pane whose live spinner's token count stays flat is
+-alerted, then interrupted with one Escape; a queue where nothing moves for an hour is posted.
++alerted, then interrupted with one Escape; a queue where nothing moves for an hour is posted. While the lead's pane shows a
++usage-limit line (D9) the watch holds every nudge, typed line and Escape of that project.
+ 
+ Deterministic, no LLM, no thread of its own: server.py calls Watch.observe(ov, events) after Notifier.observe on each
+ overview. Clock, tmux-ctl runner, nudge and alert sinks are injected. State: <state_dir>/watch.json (open stalls),
+ <state_dir>/watch/heartbeat ({"at", "queue"}). Never raises from observe: a failing piece is logged to stderr.
+ """
++import datetime
+ import json
+ import os
++import re
+ import signal
+ import sys
+ import time
+ from pathlib import Path
++from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+ 
+ sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I does not add the script dir
+ import notify, tc_env  # noqa: E402
+@@ -30,6 +34,7 @@ DEFAULT_CAPS = {"default_s": 900, "caps": [
+     {"match": "unittest discover -s board/tests", "cap_s": 1080},
+     {"match": "tools/tests/all.zsh", "cap_s": 1620}, {"match": "tools/tests/run-all.zsh", "cap_s": 1620}]}
+ STALL_DEFAULTS = {"warn_s": 900, "interrupt_s": 1800, "esc_grace_s": 600, "standstill_s": 3600}   # run-caps.json "stall"
++HOLD_CAP_S = 3600     # a usage-limit hold whose reset time does not parse lasts at most this, then is re-taken (D9)
+ STALL_KEEP_S = 3600   # an interrupted pane's entry never outlives this after its Esc, unless it is still flat (no response)
+ FLAT_KILL = 2
+ FLAT_KILL_S = 120
+@@ -69,6 +74,43 @@ def load_stall(path=None):
+         return dict(STALL_DEFAULTS)
+ 
+ 
++_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
++RESET_RE = re.compile(r"^(?:(?P<mon>[A-Za-z]{3})[a-z]*\.?\s+(?P<day>\d{1,2})\s+at\s+)?(?P<h>\d{1,2})(?::(?P<mi>\d{2}))?\s*(?P<ap>am|pm)"
++                      r"\s*(?:\((?P<zone>[^)]+)\))?\s*$", re.I)
++
++
++def reset_at(when, since):
++    """The epoch of a usage-limit reset time as the line draws it (`Nov 28 at 1pm (America/New_York)`, `1pm (UTC)`,
++    `Nov 28 at 1:30pm`; zone default the local zone) relative to `since`: a date with no year is this year, or next year
++    when it lies more than a day before `since`; a time-only form is today, or tomorrow when it lies more than 12 h before
++    `since`. A time already past (a stale line) is returned as is. None when it does not parse."""
++    m = RESET_RE.match(str(when or "").strip())
++    if not m:
++        return None
++    tz = None
++    if m.group("zone"):
++        try:
++            tz = ZoneInfo(m.group("zone").strip())
++        except (ZoneInfoNotFoundError, ValueError):
++            return None
++    base = datetime.datetime.fromtimestamp(since, tz) if tz else datetime.datetime.fromtimestamp(since).astimezone()
++    hour = int(m.group("h")) % 12 + (12 if m.group("ap").lower() == "pm" else 0)
++    try:
++        dt = base.replace(hour=hour, minute=int(m.group("mi") or 0), second=0, microsecond=0)
++        if m.group("mon"):
++            mon = m.group("mon").lower()
++            if mon not in _MONTHS:
++                return None
++            dt = dt.replace(month=_MONTHS.index(mon) + 1, day=int(m.group("day")))
++            if dt < base - datetime.timedelta(days=1):
++                dt = dt.replace(year=dt.year + 1)
++        elif base - dt > datetime.timedelta(hours=12):
++            dt += datetime.timedelta(days=1)   # `1am` seen at 11pm is tomorrow; `1pm` seen at 3pm is a stale line
++    except ValueError:
++        return None
++    return dt.timestamp()
++
++
+ def cap_for(cmd, caps):
+     """The cap of the first line that any cap's `match` is a substring of (within one line, the first such cap), else
+     default_s. `cmd` is one command line or a list, outermost first: the run's collapsed chain, the run, its subtree.
+@@ -135,6 +177,7 @@ class Watch:
+         self.caps_file = caps_file
+         self.keys = keys or (lambda pane, key: (_ for _ in ()).throw(RuntimeError("no key sender")))   # keys(pane, "Escape")
+         self.stall = None    # stall watch entries, "<project>\tstall\t<window>" -> {...}, from the same file
++        self.hold = None     # usage-limit holds (D9), project -> {until, since, ends_at, parsed, ended_at}, from the same file
+         self.moved = {}      # queue standstill, project -> {sig, moved_at, posted_at}; memory only (a restart restarts the hour)
+ 
+     @property
+@@ -163,7 +206,7 @@ class Watch:
+ 
+     def _save(self):
+         try:
+-            _write_json(self.file, {"stalls": self.stalls, "runs": self.runs or {}, "stall": self.stall or {}})
++            _write_json(self.file, {"stalls": self.stalls, "runs": self.runs or {}, "stall": self.stall or {}, "hold": self.hold or {}})
+         except OSError as e:
+             print(f"watch: save failed: {e}", file=sys.stderr, flush=True)
+ 
+@@ -185,15 +228,21 @@ class Watch:
+             self.runs = self._load("runs")
+         if self.stall is None:
+             self.stall = self._load("stall")
++        if self.hold is None:
++            self.hold = self._load("hold")
+         recs = {p["project"]: p for p in ov.get("projects") or [] if p.get("queue")}
+         try:
+             _write_json(self.heartbeat, {"at": iso(now), "queue": sorted(recs)})
+         except OSError as e:
+             print(f"watch: heartbeat failed: {e}", file=sys.stderr, flush=True)
++        acts, changed = [], False
++        try:
++            changed = self._limits(ov, recs, now, acts)
++        except Exception as e:   # noqa: BLE001 - observe never raises
++            print(f"watch: limit hold failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+         cur = {_key(c["project"], c["kind"], c["key"]): c for c in notify.conditions(ov, self._queue)
+                if c["project"] in recs and c["kind"] in WATCH_KINDS}
+         self._queue = frozenset(recs)
+-        acts, changed = [], False
+         # The watch latches on the record fields, not on the notifier's events (its RATE_S would swallow a second stall).
+         for k, c in cur.items():
+             if k in self.stalls or c["kind"] not in STALL_KINDS:
+@@ -221,7 +270,7 @@ class Watch:
+                 text = f"awake hold restarted: {st['fix']}"
+                 self._alert(project, text)
+                 acts.append(("fix", project, kind, key, text))
+-            if kind in STALL_KINDS and st.get("nudged_at") is None and _lead_ready(rec):
++            if kind in STALL_KINDS and st.get("nudged_at") is None and _lead_ready(rec) and self._may_nudge(project, kind, now):
+                 line = nudge_line(kind, key, rec, st)
+                 try:
+                     self.nudge(project, line)
+@@ -335,7 +384,9 @@ class Watch:
+         """The teammate line, the lead nudge and the KILL escalation of one killed run, each once; True when st changed."""
+         changed, project = False, rec["project"]
+         cmd80, n, window = notify.flat_cmd(st["cmd"], 80), st.get("min", 0), st.get("window") or k.rsplit(":", 1)[0]
+-        if st.get("told") is None:
++        if not self._may_nudge(project, "run_overdue", now):
++            pass   # D9: the teammate line and the lead nudge wait for the usage limit to end
++        elif st.get("told") is None:
+             # the run's own pane; a bg run's notice goes to its agent's pane (the window's claude pane)
+             pane = None if st.get("bg") else st.get("pane")
+             mate = next((a for a in rec.get("agents") or [] if (a.get("pane") == pane if pane else a.get("window") == window)), None)
+@@ -351,7 +402,7 @@ class Watch:
+                         acts.append(("tell", project, "run_overdue", k, line))
+                 except Exception as e:   # noqa: BLE001 - try again on the next overview
+                     print(f"watch: tell failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+-        if st.get("nudged_at") is None and _lead_ready(rec):
++        if st.get("nudged_at") is None and _lead_ready(rec) and self._may_nudge(project, "run_overdue", now):
+             line = f"[Watch] killed {window.removeprefix('✦ ')}'s {cmd80} after {n} min, no progress: read its report."
+             try:
+                 self.nudge(project, line)
+@@ -390,6 +441,9 @@ class Watch:
+         th, changed, seen = load_stall(self.caps_file), False, set()
+         for p in ov.get("projects") or []:
+             project, queue = p["project"], p["project"] in recs
++            if (self.hold.get(project) or {}).get("since") is not None and self.hold[project].get("ended_at") is None:
++                self.moved.pop(project, None)   # D9: a flat stretch or a standstill overlapping the limit restarts when it ends
++                continue   # its stall entries are not seen, so they are dropped below
+             for a in p.get("agents") or []:
+                 w = a.get("window") or ""
+                 if w != "claude" and not w.startswith("✦ "):
+@@ -514,3 +568,48 @@ class Watch:
+         self._alert(project, text, kind="standstill", key="queue")
+         acts.append(("alert", project, "standstill", "queue", text))
+         m["posted_at"] = now
++
++    # ---------------------------------------------------------------- usage-limit hold (stall watch spec D9)
++
++    def _limits(self, ov, recs, now, acts):
++        """Open a hold when a project's lead pane shows a usage-limit line (one Discord post per new line, queue mode
++        only). It ends at the first of: the line is gone, the reset time parsed from it (reset_at), or HOLD_CAP_S
++        after it opened when the time does not parse; a capped hold is re-taken while the line is still the lowest.
++        A hold ended at its reset time is not re-taken for the same line. True when self.hold changed."""
++        changed, names = False, set()
++        for p in ov.get("projects") or []:
++            project = p["project"]
++            names.add(project)
++            lim = next((a.get("limit") for a in p.get("agents") or [] if a.get("window") == "claude" and a.get("limit")), None)
++            h = self.hold.get(project)
++            if not lim:
++                if h is not None:
++                    del self.hold[project]   # the line is gone: the hold (open or ended) is over
++                    changed = True
++                continue
++            if h is not None and h.get("ended_at") is None:
++                if now >= h["ends_at"]:
++                    h["ended_at"] = now   # the reset time (or the cap) has passed with the line still on screen
++                    changed = True
++                continue
++            if h is not None and h.get("until") == lim and h.get("parsed"):
++                continue   # ended at its reset time: the line is stale until the lead writes again
++            parsed = reset_at(lim, now)
++            new = h is None or h.get("until") != lim
++            self.hold[project] = {"until": lim, "since": now, "ended_at": None, "parsed": parsed is not None,
++                                  "ends_at": parsed if parsed is not None else now + HOLD_CAP_S}
++            changed = True
++            if new and project in recs:
++                text = f"usage limit until {lim}; the watch holds its nudges"
++                self._alert(project, text, kind="limit_hold", key="lead")
++                acts.append(("alert", project, "limit_hold", "lead", text))
++        for project in [x for x in self.hold if x not in names]:
++            del self.hold[project]
++            changed = True
++        return changed
++
++    def _may_nudge(self, project, kind, now):
++        """False while the project's usage-limit hold is open. Once it ends every held nudge goes at once: the first
++        one is what wakes a lead that was blocked by the limit."""
++        h = (self.hold or {}).get(project)
++        return h is None or h.get("ended_at") is not None
 ```
 
 ```json:metadata
-{"files": ["board/paneclass.py", "board/overview.py", "board/server.py", "board/watch.py", "board/notify.py", "board/discord_feed.py", "board/tests/test_paneclass.py", "board/tests/test_overview.py", "board/tests/test_overview_api.py", "board/tests/test_overview_stall.py", "board/tests/test_stall_wiring.py", "board/tests/test_watch_limit.py"], "verifyCommand": "TC_STATE=$(mktemp -d) python3 -m unittest board.tests.test_watch_limit board.tests.test_paneclass board.tests.test_overview_stall board.tests.test_overview board.tests.test_overview_api board.tests.test_stall_wiring board.tests.test_watch_stall board.tests.test_watch board.tests.test_watch_runs", "acceptanceCriteria": ["usage_limit reads Nov 28 at 1pm (America/New_York) from the real wrapped rows, the one-row form, None after a ⏺ row or without a line", "build_state pane and overview agent carry limit", "limited lead + idle lead + flat rev for 40 min: no nudge, typed line, Escape or stall alert; one limit_hold post naming the reset; after the line goes at 41: lead_idle nudge at 41, D2 at 56, Escape at 71", "a restart during the limit posts no second time", "run watch kills during the limit but its teammate line and lead nudge wait until the line is gone", "limit_hold is a critical notify kind", "reset time passing with the line on screen: one lead_idle nudge, no re-take", "unparseable when: first nudge at 60 min, re-taken with no second post", "reset_at parses the date, minutes, local zone, time-only, new-year forms and rejects bad ones"], "modelTier": "standard"}
+{"files": ["board/paneclass.py", "board/overview.py", "board/server.py", "board/watch.py", "board/notify.py", "board/discord_feed.py", "board/tests/test_paneclass.py", "board/tests/test_overview.py", "board/tests/test_overview_api.py", "board/tests/test_overview_stall.py", "board/tests/test_stall_wiring.py", "board/tests/test_watch_limit.py"], "verifyCommand": "TC_STATE=$(mktemp -d) python3 -m unittest board.tests.test_watch_limit board.tests.test_paneclass board.tests.test_overview_stall board.tests.test_overview board.tests.test_overview_api board.tests.test_stall_wiring board.tests.test_watch_stall board.tests.test_watch board.tests.test_watch_runs board.tests.test_watch_runs_fixes", "acceptanceCriteria": ["usage_limit reads Nov 28 at 1pm (America/New_York) from the real wrapped rows, the one-row form, None after a ⏺ row or without a line", "build_state pane and overview agent carry limit", "limited lead + idle lead + flat rev for 40 min: no nudge, typed line, Escape or stall alert; one limit_hold post naming the reset; after the line goes at 41: lead_idle nudge at 41, D2 at 56, Escape at 71", "a restart during the limit posts no second time", "run watch kills during the limit but its teammate line and lead nudge wait until the line is gone", "limit_hold is a critical notify kind", "reset time passing with the line on screen: one lead_idle nudge, no re-take", "unparseable when: first nudge at 60 min, re-taken with no second post", "reset_at parses the date, minutes, local zone, time-only, new-year forms and rejects bad ones"], "modelTier": "standard"}
 ```
 
 ---
@@ -2271,7 +2274,7 @@ index 0000000..fd1bb54
 
 **Acceptance Criteria:**
 - [ ] `grep -c '^- \*\*Stalled agents\.\*\*' docs/ARCHITECTURE.md` prints `1`, and the bullet names `run-caps.json`'s `stall` key, the usage-limit hold (`limit_hold`) and the spec path.
-- [ ] The full board suite prints `rc=0` (`python3 -m unittest discover -s board/tests`); a `PaneStatusTest` failure alone is the known isolation gotcha: rerun `TC_STATE=$(mktemp -d) python3 -m unittest board.tests.test_paneclass` and report both results.
+- [ ] The full board suite prints `rc=0` (`python3 -m unittest discover -s board/tests`).
 - [ ] `zsh tools/tests/all.zsh` prints `rc=0`, or `rc=4` (all jobs passed, over the 300 s budget, accepted on this machine).
 
 **Verify:** `tmux-ctl run -t 900 tests "python3 -m unittest discover -s board/tests; echo rc=\$?"; tmux-ctl run -t 1800 tests "zsh tools/tests/all.zsh; echo rc=\$?"` → the two `rc=` lines read `rc=0` and `rc=0` (or `rc=4`)
@@ -2280,12 +2283,12 @@ index 0000000..fd1bb54
 
 - [ ] **Step 1: Apply the doc diff below.** Check: `grep -c '^- \*\*Stalled agents\.\*\*' docs/ARCHITECTURE.md` → `1`.
 - [ ] **Step 2: Board suite.** `tmux-ctl run -t 900 tests "python3 -m unittest discover -s board/tests; echo rc=\$?"`. Read the `rc=` line from the run's output, not `tmux-ctl run`'s own exit code. Do not edit any `board/*.py` file while it runs (the server tests re-exec and the suite aborts with rc=2).
-- [ ] **Step 3: All suites.** `tmux-ctl run -t 1800 tests "zsh tools/tests/all.zsh; echo rc=\$?"`. If a job fails, rerun that job alone (`zsh tools/tests/all.zsh --list` names it) to see its failing test names before fixing.
+- [ ] **Step 3: All suites.** `tmux-ctl run -t 1800 tests "zsh tools/tests/all.zsh; echo rc=\$?"`. If a job fails, rerun that job alone (`zsh tools/tests/all.zsh --job <name>`; `--list` shows the names) to see its failing test names before fixing.
 - [ ] **Step 4: Commit.** `git add docs/ARCHITECTURE.md`, commit `docs(architecture): stall watch`, ending with the attribution trailer your harness specifies.
 
 ```diff
 diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
-index 953f1bb..165cb9e 100644
+index 1de9848..78bbb1b 100644
 --- a/docs/ARCHITECTURE.md
 +++ b/docs/ARCHITECTURE.md
 @@ -251,6 +251,7 @@ While a queue runs (queue mode: the lead's live task list holds an open `Plan &
@@ -2299,7 +2302,7 @@ index 953f1bb..165cb9e 100644
 ```
 
 ```json:metadata
-{"files": ["docs/ARCHITECTURE.md"], "verifyCommand": "tmux-ctl run -t 900 tests \"python3 -m unittest discover -s board/tests; echo rc=\\$?\"; tmux-ctl run -t 1800 tests \"zsh tools/tests/all.zsh; echo rc=\\$?\"", "acceptanceCriteria": ["ARCHITECTURE.md has one Stalled agents bullet naming the stall key and the spec", "full board suite rc=0 (PaneStatusTest alone: rerun isolated and report)", "all.zsh rc=0 or rc=4"], "modelTier": "standard"}
+{"files": ["docs/ARCHITECTURE.md"], "verifyCommand": "tmux-ctl run -t 900 tests \"python3 -m unittest discover -s board/tests; echo rc=\\$?\"; tmux-ctl run -t 1800 tests \"zsh tools/tests/all.zsh; echo rc=\\$?\"", "acceptanceCriteria": ["ARCHITECTURE.md has one Stalled agents bullet naming the stall key and the spec", "full board suite rc=0", "all.zsh rc=0 or rc=4"], "modelTier": "standard"}
 ```
 
 ---
@@ -2307,5 +2310,5 @@ index 953f1bb..165cb9e 100644
 ## Self-review (planner)
 
 - Spec coverage: D1 → Tasks 1, 2, 4; D2, D3, D4, D7, D8 → Task 3 (and Task 5 for D2/D3 on a real pane); D5 → Tasks 2 (`progress`), 3, 4 (`branch_heads`); D6 → Task 3; D9 → Task 6; the Acceptance bullets for `test_watch_stall.py` → Task 3 tests one to one; the usage-limit bullet → Task 6 (`test_watch_limit.py`); `test_paneclass.py` bullet → Task 1; full suites → Task 7.
-- Every plan-authored test was run once by the planner on scratch copies of 119693d: test_paneclass OK with a temp TC_STATE; test_overview_stall OK; test_watch_stall 19 OK; test_stall_wiring and its wiring neighbours OK; test_stall_watch_real OK on four runs with no process left behind; and after Task 6, 402 tests across the touched modules OK. The mutations named in Tasks 1, 2, 3 and 6 were run, and each one fails its named test.
-- The seven diff blocks were applied in order to a fresh `git archive` of 119693d, and the result matches the scratch tree file for file.
+- Refresh onto b81c319: each task's Verify modules ran on a scratch tree holding that task and the ones before it (85, 130, 250, 23, 1 and 290 tests, all OK; the real run OK again after Task 6). Task 6's `_after_kill` mutation was re-run on the regenerated hunk and fails `test_a_killed_run_is_not_reported_while_held`; the other mutations named in Tasks 1, 2, 3 and 6 were run by the planner on 119693d and not re-run. Task 7 on the full scratch tree: board suite 3501 tests with 1 error, `all.zsh` 254 of 256 jobs green; the two red ones (`board/test_metrics_backfill`, `zsh/test_discord_ideas_cli.zsh`) need the repository's git history, which an export lacks, and pass with `all.zsh --job` in the real worktree (which holds none of the plan's code).
+- The seven diff blocks were applied in order to a fresh `git archive` of the rebased branch, and the result matches the scratch tree file for file.
