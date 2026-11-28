@@ -388,7 +388,10 @@ not the session's checkout); 4 an engine for the project already runs (its windo
 - **Lead lines.** The engine never types into the lead's window. Each tick it appends the lines the lead must hear to
   `<engine dir>/<project>.lead.jsonl` (`{seq, ts, text}`, one per qualifying event, the event's seq as cursor, so a
   line is never written twice): `[Engine] your turn: <spec>`, `awaiting you: <spec>: <question>`,
-  `paused: usage limit until <time>`, `stopped: <reason>` and `queue finished: <report path>`. The first `engine start`
+  `still awaiting you (<n> min): <spec>: <question>`, `paused: usage limit until <time>`, `stopped: <reason>` and
+  `queue finished: <report path>`. The `still awaiting you` line (a `stale_wait` event) comes while the engine runs, when
+  a question or a held answer is 30 minutes old and then every 60 minutes; `<engine dir>/<project>.stale.json` lists
+  those specs, and the tasks window shows their queue rows red with the age. The first `engine start`
   on a database with history sets a floor (`<project>.lead.start`) so old events are not replayed. The board's
   `board/engine_lines.py` is the only reader: it hands one line at a time to the lead's window through the board's
   queue and moves its cursor (`<project>.lead.cursor`) only after that line has left the queue, so a board restart

@@ -110,9 +110,10 @@ The user keeps ideas for future work in `${TC_IDEAS_DIR:-~/.local/state/agent-bo
 
      On the engine path the `metrics batch start` of (1) replaces step 1's seq-sdd `batch start` and the up-front planning's batch start, and the engine writes `metrics start` for engine-run specs (the planners do not).
 
-     The engine types five lines into your window. None asks you to judge a task:
+     The engine types six lines into your window. None asks you to judge a task:
      - `[Engine] your turn: <spec>`: run that spec as step 2 says, up to its finishing step, metrics record and ledger archive; then `tmux-ctl engine done <spec> --outcome "<the task's metadata.outcome>"` and end your turn. A second `your turn` line for a spec you are running or have finished is ignored.
      - `[Engine] awaiting you: <spec>: <question>`: the spec is parked and the queue goes on. When remote, relay the line to the user; never answer it, and run `tmux-ctl engine signal` only with the answer the user's own message gives.
+     - `[Engine] still awaiting you (<n> min): <spec>: <question>`: a reminder of a park already relayed; nothing to do unless remote, then relay the line to the user; never answer it.
      - `[Engine] paused: usage limit until <time>`: nothing to do; the engine dispatches again at that time.
      - `[Engine] stopped: <reason>`: run `tmux-ctl engine start` once. If it stops again, tell the user the reason in one line and wait; do not change engine state by hand.
      - `[Engine] queue finished: <report path>`: the engine wrote the morning report and, when it could, committed it. When the path is `(no report)`, write the report as step 5 says. When a `report_uncommitted` event says the report was left uncommitted, commit the report together with the rulings below. Under each lead-run spec of that report append its `Ruling:` lines with what each costs if wrong, update the Status table as step 5 says, and commit both path-scoped. Mark each `Plan & run:` task completed with the outcome the report lists; for each `ask` spec run the `tmux-ctl discord merge-request` flow of step 2. Then leave queue mode and run the ideas steps, then run `tmux-ctl awake off` (the engine skips it when the queue holds a lead-run or `keep` spec; it is safe to run twice).
