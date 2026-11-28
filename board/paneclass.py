@@ -31,8 +31,11 @@ SPINNER_GLYPHS = "·✢✳✶✻✽*"
 SPINNER_FIRST_RE = re.compile(r"^[·✢✳✶✻✽*]\s+\S.*…\s*$")   # first frame of a turn, before the "(elapsed" part appears
 TIP_RE = re.compile(r"^\s*⎿\s+Tip:")   # the tip row a turn starts with, under a first-frame spinner
 TASKLIST_RE = re.compile(r"^\s+(?:⎿\s*\xa0?\s*[◼◻✔☐☒]|[◼◻✔☐☒]|…\s+\+\d)")   # task-list rows under a task-label spinner: `  ⎿  ◼ …`, `     ◻ …`, `      … +13 pending`
-# the teammate status row, at column 0, above the input rule: `busy N`, `ready N` or `busy N · ready M`, then `[-]` or nothing
-TEAM_ROW_RE = re.compile(r"^(?:busy \d+(?: · ready \d+)?|ready \d+)(?: +\[-\])?\s*$")
+# The teammate status row, at column 0, above the input rule: a line of claude/plugin/mods/team-band.js bandLine, then
+# `[-]` or nothing. It is `Needs you: <window names>` and then `busy N`, `ready N`, `? N` (each only when N > 0, in that
+# order) joined by ` · `. A window name may hold any text, so all that follows `Needs you: ` is taken.
+_BAND_COUNTS = r"(?:busy N(?: · ready N)?(?: · \? N)?|ready N(?: · \? N)?|\? N)".replace("N", r"[1-9]\d*")
+TEAM_ROW_RE = re.compile(rf"^(?:Needs you: \S.*|{_BAND_COUNTS}(?: +\[-\])?\s*$)")
 SEP = "~|~"   # printable: tmux 3.4 on Linux prints control characters as octal escapes (\037) in list output
 
 

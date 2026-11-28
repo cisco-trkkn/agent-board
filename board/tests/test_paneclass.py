@@ -1,6 +1,8 @@
 import importlib.util
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -580,6 +582,28 @@ class ModStatesTest(unittest.TestCase):
 
 RULE = "─" * 40
 STALL_ROW = "✽ Nesting… (16h 21m · ↓ 21.0k tokens · thinking)"   # rev-t9's row, 2026-11-26 (stall watch spec)
+TEAM_BAND = HERE.parent / "claude" / "plugin" / "mods" / "team-band.js"
+# prints, as JSON, the lines the mod's own bandLine returns: a waiting name may be any window name, not only a `✦` one
+BAND_ROWS_JS = """
+import { pathToFileURL } from 'node:url'
+const { bandLine } = await import(pathToFileURL(process.argv[1]))
+const names = ['✦ n0', 'tests·impl', 'shell'], rows = []
+for (const need of [0, 1, 3]) for (const busy of [0, 1, 2]) for (const ready of [0, 1, 2]) for (const unknown of [0, 1, 2]) {
+  const panes = new Map([['%0', 'claude']]), files = []
+  const add = (name, state) => {
+    const pane = '%' + panes.size
+    panes.set(pane, name)
+    if (state) files.push({ pane, state, updatedAt: 100 })
+  }
+  for (let i = 0; i < need; i++) add(names[i], 'needs-you')
+  for (let i = 0; i < busy; i++) add('✦ b' + i, 'busy')
+  for (let i = 0; i < ready; i++) add('✦ r' + i, 'ready')
+  for (let i = 0; i < unknown; i++) add('✦ u' + i, null)
+  const line = bandLine(panes, files, '%0', 100)
+  if (line) rows.push(line)
+}
+console.log(JSON.stringify(rows))
+"""
 
 
 class SpinnerSampleTest(unittest.TestCase):
@@ -616,10 +640,32 @@ class SpinnerSampleTest(unittest.TestCase):
 
     def test_other_column0_rows_that_start_like_a_team_row_are_transcript(self):
         for row in ("ready 2 reviewers are waiting", "busy 2 [-] and more", "busy 1 · ready 1 reviews done",
-                    "ready 1 · busy 1", "ready", "ready 2[-]"):
+                    "ready 1 · busy 1", "ready", "ready 2[-]", "busy 0", "busy 1 · busy 1", "? 1 · ready 1", "ready 1 · ?",
+                    "busy 1 · ", "? 1 left to answer", "busy 1 · ready 1 · ? 1 · done 1", "Needs you:", "Needs your call: yes or no"):
             with self.subTest(row=row):
                 # mutation: drop the end anchor from TEAM_ROW_RE -> prose after the count is skipped, this fails
                 self.assertEqual(paneclass.spinner_sample([STALL_ROW, row, "", RULE, "❯ ", RULE]), (False, None))
+
+    def test_captured_team_band_rows_are_skipped(self):   # a real lead's band, tools/tests/e2e-team-band.md
+        pad = " " * 40 + "[-]"
+        for band in ("Needs you: ✦ qrev · ? 1", "busy 1 · ? 1", "busy 1 · ready 1 · ? 1", "busy 1 · ? 2"):
+            with self.subTest(band=band):
+                self.assertEqual(paneclass.spinner_sample([STALL_ROW, band + pad, "", RULE, "❯ ", RULE]), (True, "21.0k"))
+
+    @unittest.skipUnless(shutil.which("node"), "node not on PATH")
+    def test_every_row_the_team_band_mod_can_draw_is_skipped(self):
+        r = subprocess.run(["node", "--input-type=module", "-e", BAND_ROWS_JS, str(TEAM_BAND)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        bands = json.loads(r.stdout)
+        # every mix of 0-2 busy, ready and unknown and of 0, 1 or 3 waiting names, less the empty line: 3*3*3*3 - 1
+        self.assertEqual(len(set(bands)), 80)
+        for want in ("busy 1 · ready 1 · ? 1", "? 2", "Needs you: ✦ n0", "Needs you: ✦ n0, tests·impl, shell · busy 2 · ready 2 · ? 2"):
+            self.assertIn(want, bands)
+        for band in bands:
+            for row in (band, band + " " * 40 + "[-]"):
+                with self.subTest(row=row):
+                    # mutation: leave `? N` or the `Needs you:` prefix out of TEAM_ROW_RE -> a working lead reads idle, this fails
+                    self.assertEqual(paneclass.spinner_sample([STALL_ROW, row, "", RULE, "❯ ", RULE]), (True, "21.0k"))
 
     def test_spinner_live_agrees(self):
         for rows in ([STALL_ROW, "", RULE], [STALL_ROW, "⏺ x", RULE], ["✢ Thinking…", "", RULE], ["❯ "]):
