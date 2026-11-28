@@ -27,10 +27,10 @@ CREATE TABLE IF NOT EXISTS locks(name TEXT PRIMARY KEY, holder TEXT, taken_at RE
 `;
 // `locks` (locks.js) is runtime state: no event carries its rows, so `engine rebuild` does not replay it.
 
-// Columns part 2 added to tables part 1 already created (spec 8a, 8b).
+// Columns added to tables that older databases already have (part 2: spec 8a, 8b; `alerted_at`: queue-fixes D14).
 const ADDED = [["specs", "gate", "TEXT"], ["specs", "budget_attempts", "INT"], ["specs", "budget_tokens", "INT"],
   ["specs", "spent_attempts", "INT DEFAULT 0"], ["specs", "spent_tokens", "INT DEFAULT 0"], ["jobs", "tokens", "INT"],
-  ["waits", "kind", "TEXT"], ["waits", "recommendation", "TEXT"]];
+  ["waits", "kind", "TEXT"], ["waits", "recommendation", "TEXT"], ["waits", "alerted_at", "REAL"]];
 
 function migrate(db) {
   for (const [table, col, type] of ADDED) {

@@ -68,6 +68,8 @@ const STOP = Symbol("stop drain");
 const ENDED_AT_PROMPT = ["worker_busy", "job_ended"]; // how a needs-you wait closes without the user
 const RED_RUN_FIELDS = ["command", "rc", "log", "failed", "rerun"]; // of an integrate result whose tests are red
 const TEST_LOG_DAYS = 14; // how long a merge test run's log is kept (queue-fixes D2)
+const STALE_S = 1800; // a wait or a held answer this old is posted again (queue-fixes D14)
+const STALE_REPEAT_S = 3600; // and again this long after the last post, while it stays
 const NOT_LEAD = "COALESCE(runner, 'engine') != 'lead'"; // a lead-run spec never reaches the strategy, a job or the policy check (R7)
 
 const parse = (s) => {
@@ -208,6 +210,7 @@ function start(opts) {
   let halted = null;
   let stopped = false;
   let publishedSeq = (db.prepare("SELECT MAX(seq) AS s FROM events").get().s) || 0;
+  let staleWritten = null; // the stale.json text this engine wrote last; null: the first tick writes whatever is there
 
   // ---- rows and events ----
 
@@ -784,6 +787,54 @@ function start(opts) {
       await pumpAll();
       if (!more) return;
     }
+  }
+
+  // ---- stale waits (queue-fixes D14) ----
+
+  // The wait a parked spec is stuck on: its open one, or an answered one stored as `answer_held`. A spec leaves
+  // `awaiting_you` in the tick that applies a held answer, so a held answer found here is not applied yet.
+  function stuckWait(specId) {
+    const open = inbox.openWaitFor(db, specId);
+    if (open) return open;
+    const w = newestWait(specId);
+    if (!w) return null;
+    return db.prepare("SELECT 1 FROM events WHERE spec=? AND kind='answer_held' AND json_extract(detail, '$.wait')=? LIMIT 1").get(specId, w.id) ? w : null;
+  }
+
+  // <project>.stale.json, what the tasks window shows red. Best effort: a failed write is tried again next tick.
+  function writeStale(listed) {
+    const text = `${JSON.stringify(listed)}\n`;
+    if (text === staleWritten) return;
+    const file = path.join(paths.engineDir(), `${project}.stale.json`);
+    const tmp = `${file}.tmp`;
+    try {
+      fs.writeFileSync(tmp, text);
+      fs.renameSync(tmp, file);
+      staleWritten = text;
+    } catch (_) {
+      try { fs.rmSync(tmp, { force: true }); } catch (__) { /* nothing to clean */ }
+    }
+  }
+
+  // Posts every spec, engine-run or lead-run, that has waited for the user for STALE_S since the question or since the
+  // held answer, then every STALE_REPEAT_S. The wait row keeps the last post's time, so a restart posts nothing twice.
+  // An open wait whose spec a queue's end failed (failParked: only it gives a parked spec an outcome) is over: the
+  // morning report lists it. An answer to it that is held is posted like any other.
+  function staleWaits() {
+    const t = now();
+    const listed = {};
+    for (const spec of all("SELECT * FROM specs WHERE state='awaiting_you' ORDER BY position, created_at")) {
+      const wait = stuckWait(spec.id);
+      if (!wait || (wait.answered_at === null && spec.outcome !== null)) continue;
+      const since = wait.answered_at === null ? wait.asked_at : wait.answered_at;
+      if (t - since < STALE_S) continue;
+      const min = Math.floor((t - since) / 60);
+      listed[spec.id] = { since, min };
+      if (wait.alerted_at !== null && t - wait.alerted_at < STALE_REPEAT_S) continue;
+      const text = `[Engine] still awaiting you (${min} min): ${spec.id}: ${wait.question}`.replace(/\s+/g, " ").trim();
+      emit("stale_wait", { spec: spec.id, rows: [["waits", { ...wait, alerted_at: t }]], age_min: min, question: wait.question, text });
+    }
+    writeStale(listed);
   }
 
   // ---- commands ----
@@ -1539,6 +1590,7 @@ function start(opts) {
         pollBackend();
         await pumpAll(); // the commands of an input decided last tick come before the next row
         await drainAll();
+        staleWaits();
         endHeldWithReport();
         await advance();
         // scheduled runs are not jobs: their windows open and their ends are recorded here, and neither waits for the command
@@ -1561,6 +1613,7 @@ function start(opts) {
       try {
         if (!atEnd()) return false;
         failParked();
+        staleWaits(); // the specs just failed leave stale.json here: no tick follows
         if (queueOpen()) {
           const report = await queueReport();
           emit("queue_finished", { report, text: report || "no report" });

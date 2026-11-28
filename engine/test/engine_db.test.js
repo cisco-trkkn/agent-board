@@ -61,7 +61,7 @@ test("open creates the directory, the schema and WAL", () => {
     assert.deepEqual(cols(d, "events"), ["seq", "ts", "spec", "job", "kind", "detail"]);
     assert.deepEqual(cols(d, "steps"), ["key", "spec", "kind", "state", "result", "created_at", "updated_at"]);
     assert.deepEqual(cols(d, "timers"), ["id", "spec", "job", "kind", "due_at", "payload", "fired_at"]);
-    assert.deepEqual(cols(d, "waits"), ["id", "spec", "step", "question", "options", "asked_at", "answered_at", "answer", "note", "kind", "recommendation"]);
+    assert.deepEqual(cols(d, "waits"), ["id", "spec", "step", "question", "options", "asked_at", "answered_at", "answer", "note", "kind", "recommendation", "alerted_at"]);
     assert.deepEqual(cols(d, "retry_policies"), ["kind", "max_attempts", "backoff_s", "timeout_min", "no_retry_on", "on_exhausted"]);
     assert.deepEqual(cols(d, "inbox"), ["id", "source", "source_id", "spec", "job", "kind", "payload", "received_at", "state", "handled_at", "reason"]);
     d.close();
@@ -216,7 +216,7 @@ CREATE TABLE IF NOT EXISTS retry_policies(kind TEXT PRIMARY KEY, max_attempts IN
 CREATE TABLE IF NOT EXISTS inbox(id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, source_id TEXT, spec TEXT, job TEXT, kind TEXT,
   payload TEXT, received_at REAL, state TEXT DEFAULT 'new', handled_at REAL, reason TEXT, UNIQUE(source, source_id));
 `;
-const NEW_COLS = { specs: ["gate", "budget_attempts", "budget_tokens", "spent_attempts", "spent_tokens"], jobs: ["tokens"], waits: ["kind", "recommendation"] };
+const NEW_COLS = { specs: ["gate", "budget_attempts", "budget_tokens", "spent_attempts", "spent_tokens"], jobs: ["tokens"], waits: ["kind", "recommendation", "alerted_at"] };
 const REC = { option: "approve", why: "because", confidence: "low" };
 
 test("policy: version 2, ASK_DEFAULTS rows, recommendationFor", () => {
