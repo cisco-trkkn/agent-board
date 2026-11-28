@@ -253,7 +253,11 @@ def send_line(pane, text):
 
 
 def send_key(pane, key):
-    """One tmux key name (Escape) to a pane: the stall watch's interrupt (spec 2026-11-26-stall-watch-design.md D3, D4)."""
+    """One tmux key name (Escape) to a pane: the stall watch's interrupt (spec 2026-11-26-stall-watch-design.md D3, D4).
+    A pane left in a tmux mode (scrolled up in copy mode, a clock, a tree) would take the key itself, so the mode is left
+    first: `copy-mode -q` ends every mode, where `send-keys -X cancel` fails outside copy mode."""
+    if tmux("display-message", "-p", "-t", pane, "#{pane_in_mode}", check=True).strip() not in ("", "0"):
+        tmux("copy-mode", "-q", "-t", pane, check=True)
     tmux("send-keys", "-t", pane, key, check=True)
 
 

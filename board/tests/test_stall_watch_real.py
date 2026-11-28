@@ -1,9 +1,10 @@
 """One real run of the stall watch (spec docs/superpowers/specs/2026-11-26-stall-watch-design.md D2, D3): a scratch tmux
 server (-f /dev/null) with a fake claude pane (fixtures/stall/fake_claude.c, built as `claude`) showing a frozen spinner
-row. The real server.build_state, overview.build (real ps; branch_heads runs git in the temp dir, which is not a repo, so
-the heads fingerprint is None: test_stall_wiring covers real heads) and Watch run on a fake clock; the Escape goes
-through server.send_key and the typed line through server.tell_pane. The one stub is the lead's task list (planview.view,
-so the project is in queue mode). Nothing reaches a live pane: TMUX is empty and every tmux call names the scratch socket."""
+row. The real server.build_state, overview.build (real ps, real git heads of a one-commit temp repo) and Watch run on a
+fake clock; the Escape goes through server.send_key and the typed line through server.tell_pane. The one stub is the
+lead's task list (planview.view, so the project is in queue mode). Nothing reaches a live pane: TMUX is empty, every tmux
+call names the scratch socket, and setUp checks that before anything is typed."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -47,15 +48,27 @@ class StallWatchRealTest(unittest.TestCase):
         self.addCleanup(self._restore_env)
         self.real = [REAL_TMUX, "-L", sock, "-f", "/dev/null"]
         self.log = self.tmp / "log"
-        fake = str(self.tmp / "claude")
-        for argv in (["new-session", "-d", "-s", "proj", "-n", "claude", "-c", str(self.tmp), f"{fake} {self.tmp / 'lead.log'} ready"],
-                     ["new-window", "-t", "=proj:", "-n", "✦ rev", f"{fake} {self.log}"]):
+        self.repo = self.tmp / "proj"
+        self.repo.mkdir()
+        git_env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
+                   "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        for argv in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "x"]):
+            r = subprocess.run(["git", "-C", str(self.repo), *argv], env=git_env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.fake = str(self.tmp / "claude")
+        # registered before the first window: a later failure in setUp still stops the server
+        self.addCleanup(lambda: subprocess.run(self.real + ["kill-server"], capture_output=True, text=True))
+        for argv in (["new-session", "-d", "-s", "proj", "-n", "claude", "-c", str(self.repo), f"{self.fake} {self.tmp / 'lead.log'} ready"],
+                     ["new-window", "-t", "=proj:", "-n", "✦ rev", f"{self.fake} {self.log}"]):
             r = subprocess.run(self.real + argv, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
-        self.addCleanup(lambda: subprocess.run(self.real + ["kill-server"], capture_output=True, text=True))
         spec = importlib.util.spec_from_file_location("tmux_dash_server_stall_real", BOARD / "server.py")
         self.server = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.server)
+        # keys are typed and the clock jumps below: first prove that the server under test talks to the scratch tmux
+        self.assertEqual(self.server.TMUX[-4:], ["-L", sock, "-f", "/dev/null"])
+        where = self.server.tmux("display-message", "-p", "#{socket_path}", check=True).strip()
+        self.assertTrue(os.path.realpath(where).startswith(os.path.realpath(self.tmp) + os.sep), where)
         import overview, watch
         self.overview, self.watch = overview, watch
         caps = self.tmp / "caps.json"
@@ -73,13 +86,17 @@ class StallWatchRealTest(unittest.TestCase):
             else:
                 os.environ[k] = v
 
-    def wait_for(self, text, secs=10):
+    def until(self, true, secs=10):
         end = time.time() + secs
         while time.time() < end:
-            if self.log.exists() and text in self.log.read_text():
+            if true():
                 return True
             time.sleep(0.2)
         return False
+
+    def wait_for(self, text, log=None, secs=10):
+        log = log or self.log
+        return self.until(lambda: log.exists() and text in log.read_text(), secs)
 
     def observe(self, minutes):
         self.clock[0] = T0 + minutes * 60
@@ -93,7 +110,12 @@ class StallWatchRealTest(unittest.TestCase):
     def test_frozen_spinner_gets_the_escape_and_the_line(self):
         time.sleep(0.5)   # let both panes draw
         ov, _ = self.observe(0)
+        self.assertEqual([x["project"] for x in ov["projects"]], ["proj"])   # the scratch session only, before the clock jumps
         p = ov["projects"][0]
+        heads = self.server.branch_heads(p["path"])
+        self.assertRegex(heads, r"^[0-9a-f]{40} refs/heads/main\n$")
+        # mutation: build the overview without heads= (or outside the repo) -> the fingerprint is None, this fails
+        self.assertEqual(p["progress"]["heads"], hashlib.sha1(heads.encode()).hexdigest()[:12])
         rev = next(a for a in p["agents"] if a["window"] == "✦ rev")
         # the real chain: build_state's sample, a real ps showing no Bash child
         self.assertEqual((rev["state"], rev["spinner"], rev["tokens"], rev["tool_child"]), ("working", True, "21.0k", False))
@@ -112,6 +134,20 @@ class StallWatchRealTest(unittest.TestCase):
         self.assertTrue(self.wait_for(f"line:{line}"), self.log.read_text())
         self.assertEqual(mine()[-1], "[Watch] interrupted rev after 30 min with no progress: read its report or replace it.")
         self.assertEqual(self.log.read_text().count("key:"), 1)
+
+    def test_the_escape_reaches_a_pane_left_in_a_tmux_mode(self):
+        for mode in ("copy-mode", "clock-mode", "choose-tree"):
+            with self.subTest(mode=mode):
+                log = self.tmp / f"{mode}.log"
+                pane = self.server.tmux("new-window", "-t", "=proj:", "-P", "-F", "#{pane_id}", "-n", f"✦ {mode}",
+                                        f"{self.fake} {log}", check=True).strip()
+                # the spinner row is printed after the fake is in raw mode
+                self.assertTrue(self.until(lambda: "Nesting" in self.server.tmux("capture-pane", "-p", "-t", pane)))
+                self.server.tmux(mode, "-t", pane, check=True)
+                self.assertEqual(self.server.tmux("display-message", "-p", "-t", pane, "#{pane_in_mode}").strip(), "1")
+                self.server.send_key(pane, "Escape")
+                # mutation: send the key without leaving the mode -> the mode takes it and the fake logs nothing, this fails
+                self.assertTrue(self.wait_for("key:1b", log, secs=5), f"{mode}: no key reached the program")
 
 
 if __name__ == "__main__":

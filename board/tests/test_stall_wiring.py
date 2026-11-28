@@ -53,12 +53,25 @@ class PaneSampleTest(unittest.TestCase):
         self.assertIsNone(self.panes()["%9"]["pid"])
 
 
+ASK = mock.call("display-message", "-p", "-t", "%9", "#{pane_in_mode}", check=True)
+ESC = mock.call("send-keys", "-t", "%9", "Escape", check=True)
+
+
 class SendKeyTest(unittest.TestCase):
-    def test_the_watch_escape_goes_through_send_key(self):
-        with mock.patch.object(server, "tmux") as t:
+    def calls(self, in_mode):
+        with mock.patch.object(server, "tmux", side_effect=lambda *a, **k: in_mode + "\n" if a[0] == "display-message" else "") as t:
             server.WATCH.keys("%9", "Escape")
+        return t.call_args_list
+
+    def test_the_watch_escape_goes_through_send_key(self):
         # mutation: build WATCH without keys= -> the default sender raises "no key sender", this fails
-        t.assert_called_once_with("send-keys", "-t", "%9", "Escape", check=True)
+        self.assertEqual(self.calls("0"), [ASK, ESC])
+
+    def test_a_pane_in_a_tmux_mode_leaves_it_first(self):
+        for n in ("1", "2"):   # #{pane_in_mode} counts stacked modes
+            with self.subTest(in_mode=n):
+                # mutation: compare with "1" only -> two stacked modes keep the key, this fails
+                self.assertEqual(self.calls(n), [ASK, mock.call("copy-mode", "-q", "-t", "%9", check=True), ESC])
 
 
 class BranchHeadsTest(unittest.TestCase):
