@@ -692,6 +692,41 @@ class UsageLimitTest(unittest.TestCase):
         # mutation: drop the `⏺` check -> the hold never ends after the reset; this fails
         self.assertIsNone(paneclass.usage_limit(rows))
 
+    def drawn(self, *rows):
+        return paneclass.usage_limit([*rows, "", RULE, "❯ ", RULE])
+
+    def test_the_row_starts_the_real_shapes_use(self):
+        line = "You've hit your weekly limit · resets Nov 28 at 1pm (America/New_York)"
+        for start in ("", "⎿  ", "  ⎿  ", "  ⎿ \xa0"):
+            with self.subTest(start=start):
+                self.assertEqual(self.drawn(start + line), "Nov 28 at 1pm (America/New_York)")
+        for kind in ("5-hour", "session", "Opus"):
+            self.assertEqual(self.drawn(f"  ⎿  You’ve hit your {kind} limit · resets 5:30pm (UTC)"), "5:30pm (UTC)")
+        # the zone wrapped to its own row, under each start
+        for start in ("", "  ⎿  "):
+            with self.subTest(wrapped=start):
+                self.assertEqual(self.drawn(start + "You've hit your weekly limit · resets Nov 28 at 1pm", "     (America/New_York)"),
+                                 "Nov 28 at 1pm (America/New_York)")
+
+    QUOTE = "You've hit your weekly limit · resets Nov 28 at 1pm (UTC)"
+
+    def test_an_assistant_row_that_quotes_the_line(self):
+        # mutation: match the sentence anywhere in a row -> an idle lead that quoted it is held until then, this fails
+        self.assertIsNone(self.drawn("⏺ It showed: " + self.QUOTE))
+        self.assertIsNone(self.drawn("⏺ " + self.QUOTE))
+
+    def test_an_indented_continuation_row_that_quotes_the_line(self):
+        # mutation: allow any leading spaces without the `⎿` -> this fails
+        self.assertIsNone(self.drawn("⏺ The teammate pane showed", "  " + self.QUOTE))
+        self.assertIsNone(self.drawn("⏺ The teammate pane showed", "  the line " + self.QUOTE))
+
+    def test_a_source_line_a_tool_shows(self):
+        self.assertIsNone(self.drawn('  ⎿  +LIMITED = ["  ⎿  You\'ve hit your weekly limit · resets Nov 28 at 1pm",'))
+        self.assertIsNone(self.drawn("      678 +            \"  ⎿  " + self.QUOTE + "\","))
+
+    def test_the_spec_sentence_in_a_read_file(self):
+        self.assertIsNone(self.drawn("     line (`You've hit your … limit · resets <when>`), the watch sends no nudge"))
+
     def test_no_limit_line(self):
         self.assertIsNone(paneclass.usage_limit(["⏺ done", "", RULE, "❯ ", RULE]))
 
