@@ -25,6 +25,8 @@ The lead's own rule ("check runs past 15 min") is memory, not code, and it faile
 - D7. **Outside queue mode** only D2's Discord alert fires (no Esc, no lead nudge). Interrupting an agent while the user is at the terminal stays the user's call.
 - D8. **No LLM, deterministic,** in `board/watch.py` like the rest of the watch. Clock, tmux sender and sinks are injected. `observe` never raises.
 
+- D9. **Hold the watch's nudges while a usage limit blocks the lead.** On 2026-11-26/28 the account hit its weekly limit; the watch typed `[Watch] you have been idle 15 min with 5 open tasks` into the lead's window about 200 times over two days, and nothing could act on them. While the lead's pane shows a usage-limit line (`You've hit your … limit · resets <when>`), the watch sends no nudge to the lead or any teammate and no Esc (D3/D4). It posts once to Discord `<project>: usage limit until <when>; the watch holds its nudges` and, once the line is gone, resumes; a flat stretch or idle time that overlaps the limit restarts from the moment it ends.
+
 ## Acceptance
 
 - `board/tests/test_watch_stall.py` (fake clock, fake overviews, fake tmux):
@@ -38,6 +40,7 @@ The lead's own rule ("check runs past 15 min") is memory, not code, and it faile
   - standstill: no task, token, commit or run change for 60 min → one Discord post with the D5 text, a second at 120 min; any change at 70 min → no post at 120 min.
   - thresholds read from a run-caps file with a `stall` key; a missing key falls back to the defaults.
 - `board/tests/test_paneclass.py`: the token parser returns `21.0k` for the 16 h row quoted above, and `None` when the spinner is transcript (not live).
+- a lead pane showing `You've hit your weekly limit · resets Nov 28 at 1pm` with the lead idle 15 min and a teammate flat 30 min: no nudge, no Esc, one Discord post naming the reset time; after the line is gone, the 15/30 min counts start from that moment. Mutation: drop the limit check → nudges are sent, test fails.
 - The full board suite and `zsh tools/tests/all.zsh` pass.
 
 ## Out of scope
