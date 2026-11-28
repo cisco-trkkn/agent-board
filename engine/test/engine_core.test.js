@@ -1764,17 +1764,18 @@ test("an ask with evidence is one whole feed line: both log paths, the end of th
 // ---- queue-fixes final wave: a red post-merge merge is isolated until it is decided --------------------------------
 // The real core and the real integrate.js, two merge specs in their own worktrees. The project test is red in the
 // branch named by a file in `gate` (`red-main`: every post-merge run). Mutations run for these guards:
-//   the wait for a red merge removed                          fails the first two tests (two merges while A is undecided)
-//   integrateOnly without the `prev_state integrating` rule   fails "A parks and is answered while B holds the turn" (answer_held: B never ends)
+//   the wait for a red merge removed                          fails every test of A parked or being decided
+//   a parked red spec waited for like any other               fails "A parked red, then B approved" and "B holding the turn parks"
+//   integrateOnly without the `prev_state integrating` rule   fails "B holding the turn parks" (answer_held)
 //   the revert awaited inside the tick                        fails "a revert that waits for the main lock" (the tick never returns)
 //   a pending revert not counted by atEnd                     fails "a revert that waits for the main lock" (finish() ends the queue)
 //   pump marks a pending command applied                      fails "a revert that waits for the main lock" (A is never done)
-function redPair(t) {
+function redPair(t, o = {}) {
   const gate = fs.mkdtempSync(path.join(os.tmpdir(), "ecore-red-"));
   t.after(() => fs.rmSync(gate, { recursive: true, force: true }));
   const flag = (name, on = true) => (on ? fs.writeFileSync(path.join(gate, name), "") : fs.rmSync(path.join(gate, name), { force: true }));
   const stub = `[ ! -f "${gate}/red-$(git rev-parse --abbrev-ref HEAD)" ]`;
-  const script = { implement1: worker(DONE), review1: worker(PASS), final_review: worker(PASS), architect: worker(DECIDE("park")) };
+  const script = { implement1: worker(DONE), review1: worker(PASS), final_review: worker(PASS), architect: o.architect || worker(DECIDE("park")) };
   const r = realMerge(t, { tasks: [task("T1")], script, test: stub });
   fs.writeFileSync(path.join(r.wt, "a.txt"), "a\n");
   cp.execFileSync("git", ["-C", r.wt, "add", "a.txt"]);
@@ -1814,8 +1815,17 @@ function redPair(t) {
   return p;
 }
 const RED_WAIT = `waiting for the red merge (${SPEC}) to be decided`;
+const redQuestion = (p) => `main is red after ${SPEC}'s merge ${JSON.parse(p.of("integrated", SPEC)[0].detail).merge.slice(0, 12)}: decide ${SPEC} first`;
+// B's open wait is the park for A's red merge
+function assertRedPark(p) {
+  const w = inbox.openWaitFor(p.engine.db, SPEC_B);
+  assert.deepEqual([w.step, w.options, w.question], ["core:integrate", "approve|fail", redQuestion(p)]);
+  assert.deepEqual(p.merges(), ["spec-demo"], "B did not merge onto the red main");
+  assert.equal(p.waitingText(SPEC_B), null);
+}
+const end = async (p) => { for (let i = 0; i < 40; i++) { if (await p.engine.finish()) return; await p.ticks(1); } assert.fail("the queue did not reach its end"); };
 
-test("B approved while A's red merge is undecided does not merge until A is decided", async (t) => {
+test("A parked red, then B approved: B parks naming A's merge, again on each approve, and the queue reaches its end", async (t) => {
   const p = redPair(t);
   p.flag("red-spec-other"); // B's pre-merge run parks it, which makes it integrate-only
   p.addB();
@@ -1825,13 +1835,23 @@ test("B approved while A's red merge is undecided does not merge until A is deci
   assert.match(inbox.openWaitFor(p.engine.db, SPEC).step, /^architect:tests_red_after_merge:/);
   p.flag("red-spec-other", false);
   p.flag("red-main", false);
+  for (let n = 2; n <= 3; n++) {
+    p.signal(SPEC_B, "approve");
+    await p.until(() => p.of("awaiting_you", SPEC_B).length === n && p.spec(SPEC_B).state === "awaiting_you", `B parked ${n} times`);
+    assertRedPark(p);
+  }
+  await end(p);
+  assert.match(p.spec(SPEC_B).outcome, /^failed — awaiting you: main is red after /);
+  assert.equal(p.of("parked_failed", SPEC).length, 1, "A is closed by the queue's end without a decision");
+  // A ended as failed while it waits for the user is still undecided: B approved parks again
   p.signal(SPEC_B, "approve");
-  await p.until(() => p.waitingText(SPEC_B) === RED_WAIT, "B waits for A");
-  await p.ticks(10);
-  assert.deepEqual(p.merges(), ["spec-demo"]);
-  assert.equal(p.spec(SPEC_B).state, "integrating");
+  await p.until(() => p.of("awaiting_you", SPEC_B).length === 4 && p.spec(SPEC_B).state === "awaiting_you", "B parks behind the ended A");
+  assertRedPark(p);
+  // A decided, then B approved: the revert, then B's merge
   p.signal(SPEC, "deny");
-  await p.until(() => p.spec(SPEC).state === "done" && p.spec(SPEC_B).state === "done", "both end");
+  await p.until(() => p.spec(SPEC).state === "done", "A ends");
+  p.signal(SPEC_B, "approve");
+  await p.until(() => p.spec(SPEC_B).state === "done", "B ends");
   assert.match(p.spec(SPEC).outcome, /^denied: /);
   assert.equal(p.spec(SPEC_B).outcome, "merged");
   assert.deepEqual(p.merges(), ["spec-demo", "revert", "spec-other"]);
@@ -1839,28 +1859,59 @@ test("B approved while A's red merge is undecided does not merge until A is deci
 });
 
 for (const restart of [false, true]) {
-  test(`A parks and is answered while B holds the turn and waits to merge${restart ? ", across an engine restart" : ""}: no deadlock`, async (t) => {
+  test(`B holding the turn parks when it reaches its merge behind a parked A${restart ? ", and A's answer after a restart goes on" : ""}: the turn is free`, async (t) => {
     const p = redPair(t);
     p.flag("red-main");
     p.addA();
     p.addB();
     await p.until(() => p.spec(SPEC).state === "awaiting_you", "A parked");
     p.flag("red-main", false);
-    await p.until(() => p.waitingText(SPEC_B) === RED_WAIT, "B waits for A");
-    assert.equal(p.spec(SPEC_B).state, "integrating");
-    if (restart) {
-      await p.restart();
-      await p.ticks(10);
-      assert.equal(p.waitingText(SPEC_B), RED_WAIT);
-    }
-    await p.ticks(10);
-    assert.deepEqual(p.merges(), ["spec-demo"], "B did not merge onto the red main");
-    assert.equal(await p.engine.finish(), false, "the queue is not at its end");
+    await p.until(() => p.spec(SPEC_B).state === "awaiting_you", "B parks");
+    assertRedPark(p);
+    p.engine.addSpec({ id: SPEC_C, plan: PLAN, worktree: p.wt, branch: "spec-third", integration: "keep", push: 0, batch: null });
+    await p.ticks(1);
+    assert.equal(p.spec(SPEC_C).state, "running", "B holds no turn: the next spec starts");
+    if (restart) await p.restart();
     p.signal(SPEC, "deny");
     await p.ticks(1);
-    assert.equal(p.of("answer_held", SPEC).length, 0, "applied at once, though B holds the turn");
-    await p.until(() => p.spec(SPEC).state === "done" && p.spec(SPEC_B).state === "done", "both end");
-    assert.deepEqual(p.merges(), ["spec-demo", "revert", "spec-other"]);
+    assert.equal(p.of("answer_held", SPEC).length, 0, "A's answer is applied at once, though another spec holds the turn");
+    await p.until(() => p.spec(SPEC).state === "done", "A ends");
+    p.signal(SPEC_B, "fail");
+    await p.until(() => p.spec(SPEC_B).state === "done", "B ends");
+    assert.match(p.spec(SPEC_B).outcome, /^failed — /);
+    assert.deepEqual(p.merges(), ["spec-demo", "revert"]);
+    assert.equal(p.engine.halted, null);
+  });
+}
+
+// an architect that stays at work for 300 s of the fake clock, then decides
+const slowArchitect = (decision) => [{ status: "busy", at: 1 }, { status: "busy", at: 100 }, { status: "busy", at: 200 },
+  { report: DECIDE(decision), at: 300 }, { status: "ready", at: 301 }];
+for (const decision of ["fail_spec", "park"]) {
+  test(`B waits while A's architect is at work, and ${decision === "park" ? "parks when A parks" : "merges after A's revert"}`, async (t) => {
+    const p = redPair(t, { architect: slowArchitect(decision) });
+    p.flag("red-spec-other");
+    p.addB();
+    p.flag("red-main");
+    p.addA();
+    await p.until(() => p.spec(SPEC_B).state === "awaiting_you" && p.of("escalated", SPEC).length === 1, "B parked, A escalated");
+    p.flag("red-spec-other", false);
+    p.flag("red-main", false);
+    p.signal(SPEC_B, "approve");
+    await p.until(() => p.waitingText(SPEC_B) === RED_WAIT, "B waits for A");
+    await p.ticks(5);
+    assert.equal(p.spec(SPEC_B).state, "integrating");
+    assert.deepEqual(p.merges(), ["spec-demo"]);
+    assert.equal(await p.engine.finish(), false);
+    if (decision === "park") {
+      await p.until(() => p.of("awaiting_you", SPEC_B).length === 2, "B parks");
+      assertRedPark(p);
+      await end(p);
+    } else {
+      await p.until(() => p.spec(SPEC).state === "done" && p.spec(SPEC_B).state === "done", "both end");
+      assert.equal(p.spec(SPEC_B).outcome, "merged");
+      assert.deepEqual(p.merges(), ["spec-demo", "revert", "spec-other"]);
+    }
     assert.equal(p.engine.halted, null);
   });
 }

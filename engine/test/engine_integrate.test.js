@@ -1043,3 +1043,81 @@ test("a holder of the main lock that waits for the suite keeps its lock fresh, s
   ac.abort();
   await assert.rejects(p, /engine stopped/);
 });
+
+// ---- queue-fixes final wave, amended: a merge does not wait for a red spec that waits for the user ------------------
+// Mutations run for these guards are listed above each test.
+const RED_MAIN = { option: "approve", why: "decide that spec first; approve then tries the merge again", confidence: "medium" };
+const redPark = (spec, merge) => ({ outcome: "parked", options: "approve|fail", recommendation: RED_MAIN,
+  question: `main is red after ${spec}'s merge ${merge.slice(0, 12)}: decide ${spec} first` });
+// s1's wait row, as core's park() writes it; `answered` closes it
+const waitRow = (db, answered = null) => dbm.tx(db, () => dbm.put(db, "waits", { id: "s1@1#1", spec: "s1", step: "architect:tests_red_after_merge::j", question: "q",
+  options: "approve|deny|fail", asked_at: 1, answered_at: answered && 2, answer: answered, note: null, kind: "architect_park",
+  recommendation: JSON.stringify({ option: "fail", why: "w", confidence: "high" }) }));
+const signalled = (db) => dbm.tx(db, () => dbm.event(db, { spec: "s1", kind: "signal", ts: 3, wait: "s1@1#1", answer: "fail" }));
+const parkedSpec = (db, outcome = null) => dbm.tx(db, () => dbm.put(db, "specs", { id: "s1", state: "awaiting_you", outcome, integration: "merge", push: 0, position: 0,
+  runner: "engine", created_at: 1, updated_at: 1 }));
+// s1 merged and red on main, s2 ready to merge
+async function redS1() {
+  const s = redSetup();
+  const b = second(s);
+  assert.equal((await integrate.run({ ...s.ctx, ...tick }, s.spec)).outcome, "tests_red");
+  fs.rmSync(path.join(s.gate, "red"));
+  return { s, b, merge: s.g.git("rev-parse", "HEAD").trim() };
+}
+
+// Mutations: a parked red spec waited for like any other → the run never ends; the park without its options → the
+// result differs; the park taking the lock → a lock row.
+for (const [how, answered, outcome] of [["parked with an open wait", null, null], ["ended by a queue without a decision", null, "failed — awaiting you: q"],
+  // a needs-you wait its worker ended: the spec stays parked until the turn is free, so a merge holding the turn must not wait
+  ["parked on a wait its worker ended", "worker_busy", null]]) {
+  test(`a merge parks at once when the red spec is ${how}: the question names it and its merge, and nothing is merged`, async () => {
+    const { s, b, merge } = await redS1();
+    parkedSpec(s.db, outcome);
+    waitRow(s.db, answered);
+    const run = waiting(b.ctx, b.spec);
+    await until(() => run.settled, "s2's run ends");
+    assert.deepEqual(run.res, redPark("s1", merge));
+    assert.deepEqual(policy.SITE_RECS.red_main, RED_MAIN);
+    assert.equal(mergesOnMain(s.g), 1);
+    assert.deepEqual(lockRows(s.db), []);
+    assert.deepEqual(lockWaits(s.db, "s2"), []);
+    assert.deepEqual((await integrate.run({ ...b.ctx, ...tick }, b.spec)), redPark("s1", merge), "asked again: parked again");
+  });
+}
+
+// Mutation: only the oldest red spec looked at → s2 waits for s0 and the run never ends, though s1 waits for the user.
+test("of two red specs the parked one decides: the merge parks, though an older red one is still being decided", async () => {
+  const s = setup();
+  const b = second(s);
+  for (const [spec, merge] of [["s0", "0".repeat(40)], ["s1", "abc123def456".padEnd(40, "7")]]) {
+    dbm.tx(s.db, () => dbm.event(s.db, { spec, kind: "integrated", ts: 1, outcome: "tests_red", merge }));
+  }
+  parkedSpec(s.db);
+  waitRow(s.db);
+  const run = waiting(b.ctx, b.spec);
+  await until(() => run.settled, "s2's run ends");
+  assert.deepEqual(run.res, redPark("s1", "abc123def456"));
+  assert.equal(mergesOnMain(s.g), 0);
+});
+
+// Mutations: every awaiting_you red spec read as parked → s2 parks while s1's answer is being applied; no `lock_left`
+// and a parked red spec still named by waitingText → the status line says s2 waits after it parked.
+test("a merge waits while the red spec's answer is being applied, and parks when that spec parks again", async () => {
+  const { s, b, merge } = await redS1();
+  parkedSpec(s.db); // answered `fail`: the signal is written, its revert is still to run
+  waitRow(s.db, "fail");
+  signalled(s.db);
+  const run = waiting(b.ctx, b.spec);
+  await until(() => lockWaits(s.db, "s2").length === 1, "s2 waits");
+  await pause(150);
+  assert.equal(run.settled, false);
+  assert.equal(locks.waitingText(s.db, "s2"), "waiting for the red merge (s1) to be decided");
+  dbm.tx(s.db, () => dbm.put(s.db, "waits", { id: "s1@4#2", spec: "s1", step: "core:policy", question: "q2", options: "approve|deny|fail", asked_at: 4,
+    answered_at: null, answer: null, note: null, kind: "policy_change", recommendation: JSON.stringify({ option: "approve", why: "w", confidence: "low" }) }));
+  await until(() => run.settled, "s2's run ends");
+  assert.deepEqual(run.res, redPark("s1", merge));
+  assert.equal(locks.waitingText(s.db, "s2"), null);
+  assert.equal(s.db.prepare("SELECT COUNT(*) AS n FROM events WHERE spec='s2' AND kind='lock_left'").get().n, 1);
+  locks.take(s.db, locks.MAIN, "other", 1);
+  assert.equal(locks.waitingText(s.db, "s2"), null);
+});

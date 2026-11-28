@@ -31,6 +31,9 @@ const must = (r, what) => {
   return (r.stdout || "").trim();
 };
 const parked = (question, recommendation) => (recommendation ? { outcome: "parked", question, recommendation } : { outcome: "parked", question });
+// The park of a merge behind a red spec that waits for the user: asked, not waited out, so the turn is free for it.
+const redParked = ({ spec, merge }) => ({ ...parked(`main is red after ${spec}'s merge ${String(merge).slice(0, 12)}: decide ${spec} first`,
+  SITE_RECS.red_main), options: "approve|fail" });
 const stepOpts = (ctx) => ({ now: ctx.now });
 const run = (ctx, spec, kind, key, facts, act) =>
   steps.run(ctx.db, { key, spec: spec.id, kind, facts }, act, stepOpts(ctx));
@@ -44,32 +47,40 @@ const pause = (ctx) => (typeof ctx.sleep === "function" ? ctx.sleep() : new Prom
 const live = (ctx) => { if (ctx.signal && ctx.signal.aborted) throw new Error("engine stopped"); };
 const specEvent = (ctx, spec, kind, fields) => tx(ctx.db, () => event(ctx.db, { spec: spec.id, kind, ts: nowOf(ctx), ...fields }));
 
-// A `lock_wait` event says what the spec waits for (its text is the status line); a `lock_taken` ends the wait.
+// A `lock_wait` event says what the spec waits for (its text is the status line); a `lock_taken` or a `lock_left` ends
+// the wait.
 const saidWait = (ctx, spec, lock, holder) => specEvent(ctx, spec, "lock_wait", { lock, holder, text: locks.waitText(lock, holder) });
 const saidTaken = (ctx, spec, name) => specEvent(ctx, spec, "lock_taken", { lock: name, text: `${name} lock taken` });
+const saidLeft = (ctx, spec, name) => specEvent(ctx, spec, "lock_left", { lock: name, text: `stopped waiting for the ${name} lock` });
 
 // Takes the lock for the spec, waiting one tick at a time while another spec holds it, and, with `redOf`, while that
-// names a spec whose red merge is undecided (the lock is then left alone). One `lock_wait` per thing waited for. What
-// the spec holds already (the main lock, while it waits for the suite) stays fresh while it waits.
+// names a spec whose red merge is being decided (the lock is then left alone). One `lock_wait` per thing waited for. What
+// the spec holds already (the main lock, while it waits for the suite) stays fresh while it waits. -> null once taken;
+// the red spec, with nothing taken, as soon as it waits for the user.
 async function takeLock(ctx, spec, name, redOf = null) {
   let waitingFor = null;
   for (;;) {
     live(ctx);
     const red = redOf ? redOf() : null;
+    if (red && red.parked) {
+      if (waitingFor) saidLeft(ctx, spec, name);
+      return red;
+    }
     if (!red && locks.take(ctx.db, name, spec.id, nowOf(ctx))) break;
     const have = locks.holderOf(ctx.db, name);
-    const [lock, holder] = have && have.holder !== spec.id ? [name, have.holder] : [locks.RED, red];
+    const [lock, holder] = have && have.holder !== spec.id ? [name, have.holder] : [locks.RED, red.spec];
     if (waitingFor !== lock) saidWait(ctx, spec, lock, holder);
     waitingFor = lock;
     for (const held of [locks.SUITE, locks.MAIN]) locks.touch(ctx.db, held, spec.id, nowOf(ctx));
     await pause(ctx);
   }
   if (waitingFor) saidTaken(ctx, spec, name);
+  return null;
 }
 
 // One try at the lock, for a caller that cannot await (the revert, inside the core's tick) and tries again later.
 function tryLock(ctx, spec, name) {
-  const e = ctx.db.prepare("SELECT kind, detail FROM events WHERE spec=? AND kind IN ('lock_wait','lock_taken') ORDER BY seq DESC LIMIT 1").get(spec.id);
+  const e = locks.lastLockEvent(ctx.db, spec.id);
   const waiting = !!e && e.kind === "lock_wait" && JSON.parse(e.detail).lock === name;
   if (locks.take(ctx.db, name, spec.id, nowOf(ctx))) {
     if (waiting) saidTaken(ctx, spec, name);
@@ -79,9 +90,11 @@ function tryLock(ctx, spec, name) {
   return false;
 }
 
-// Runs `fn` holding the lock. The release never throws: a stopped engine's database is closed, and its start clears the table.
+// Runs `fn` holding the lock; with `redOf`, a red spec that waits for the user gives the park instead. The release never
+// throws: a stopped engine's database is closed, and its start clears the table.
 async function withLock(ctx, spec, name, fn, redOf = null) {
-  await takeLock(ctx, spec, name, redOf);
+  const red = await takeLock(ctx, spec, name, redOf);
+  if (red) return redParked(red);
   try { return await fn(); } finally {
     try { locks.release(ctx.db, name, spec.id); } catch (_) { /* the database is closed */ }
   }
@@ -615,8 +628,8 @@ async function runIntegrate(ctx, spec) {
   let outcome;
   if (merged) {
     // the main lock: one merge into the main checkout at a time, from the merge to the end of its post-merge run. A
-    // spec not on the target yet also waits out another spec's undecided red merge; one that is on it never does, so no
-    // two specs can wait for each other.
+    // spec not on the target yet also waits while another spec's red merge is being decided, and parks when that spec
+    // waits for the user; one that is on it does neither, so no two specs can wait for each other.
     const redOf = tested ? null : () => locks.redMerge(ctx.db, spec.id);
     const m = await withLock(ctx, spec, locks.MAIN, async () => {
       const done = doMerge(ctx, spec);

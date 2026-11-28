@@ -29,6 +29,8 @@ const SITE_RECS = {
   pr_pending: { option: "approve", why: "approve watches the checks for another <n> minutes", confidence: "medium" },
   pr_refused: { option: "approve", why: "approve tries the merge again once the PR is mergeable", confidence: "low" },
   pr_noanswer: { option: "approve", why: "fix gh (auth, network, PATH) first; approve watches again", confidence: "medium" },
+  // a merge behind another spec's red merge that waits for the user
+  red_main: { option: "approve", why: "decide that spec first; approve then tries the merge again", confidence: "medium" },
 };
 const DEFAULT_BUDGET = { attempts: 60, tokens: 5000000 };
 const PR_WATCH_TIMEOUT_MIN = 60; // how long a PR's checks may stay pending before the engine asks

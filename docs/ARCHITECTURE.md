@@ -378,9 +378,12 @@ not the session's checkout); 4 an engine for the project already runs (its windo
 - **Suite and main locks.** One project test run at a time (`suite`), and one merge into the main checkout at a time
   (`main`: from the merge to the end of its post-merge run, and for a pull or a revert). They are rows of the `locks`
   table, cleared at engine start and after 40 minutes without a refresh by their holder. A merge also waits, holding no
-  lock, while another spec's post-merge run is red and that spec is not done (`waiting for the red merge (<spec>) to be
-  decided`). The revert of a failed red merge takes the main lock, retrying each tick; it is not started over staged
-  changes or another revert in the main checkout, and a revert that fails is aborted and stops the engine.
+  lock, while another spec's red merge is being decided (its post-merge run is red, and it is neither done nor waiting
+  for the user): `waiting for the red merge (<spec>) to be decided`. When that spec is parked, or a queue ended it
+  while it was, the merge spec parks instead and frees the turn (`main is red after <spec>'s merge <sha>: decide <spec>
+  first`, `approve` tries the merge again, `fail`). The revert of a failed red merge takes the main lock, retrying each
+  tick; it is not started over staged changes or another revert in the main checkout, and a revert that fails is aborted
+  and stops the engine.
 - **The turn and parked specs.** One spec holds the turn at a time (concurrency 1). When it ends or parks, an answered
   parked spec resumes first (oldest answer first), then the next queued spec starts. A lead-run spec reaches its turn
   as a `lead_turn` event (its gate runs first; a failing gate fails the spec with `failed — gate <id>: <line>`); the
