@@ -560,6 +560,28 @@ test("a merge in progress in the main checkout is left alone", async () => {
   assert.ok(mergeHead(s));
 });
 
+// A merge the user starts while the pull fetches, after the MERGE_HEAD check: the pull then refuses to merge. The
+// upload-pack hook runs inside that fetch. Mutation: `merge --abort` after every failed pull → their merge is gone.
+test("a merge the user starts while the pull fetches is left alone", async () => {
+  const s = setup();
+  const origin = realOrigin(s);
+  s.g.git("branch", "side");
+  s.g.git("checkout", "-q", "side");
+  const side = localCommit(s, "side.txt", "s\n");
+  s.g.git("checkout", "-q", "main");
+  const hook = path.join(s.d, "upload-pack");
+  fs.writeFileSync(hook, `#!/bin/sh
+env -u GIT_DIR git -C "${s.g.dir}" merge -q --no-ff --no-commit -s ours side >&2 || exit 1
+exec git upload-pack "$@"
+`, { mode: 0o755 });
+  s.g.git("config", "remote.origin.uploadpack", hook);
+  const r = await s.run();
+  assert.ok(mergeHead(s), "their merge is still under way");
+  assert.equal(s.g.git("rev-parse", "MERGE_HEAD").trim(), side);
+  assert.equal(r.outcome, `merged ${origin()} (PR #7); local main not pulled: pull failed: `
+    + "fatal: You have not concluded your merge (MERGE_HEAD exists).");
+});
+
 // Mutation: pull without the main lock → the checkout moves while another spec holds it.
 test("the pull waits for the main lock", async () => {
   const s = setup();

@@ -382,8 +382,10 @@ not the session's checkout); 4 an engine for the project already runs (its windo
   for the user): `waiting for the red merge (<spec>) to be decided`. When that spec is parked, or a queue ended it
   while it was, the merge spec parks instead and frees the turn (`main is red after <spec>'s merge <sha>: decide <spec>
   first`, `approve` tries the merge again, `fail`). The revert of a failed red merge takes the main lock, retrying each
-  tick; it is not started over staged changes or another revert in the main checkout, and a revert that fails is aborted
-  and stops the engine.
+  tick. A revert in progress in the main checkout is the engine's own, and is finished, only when it is of that merge and
+  the engine's `revert:<sha>` step row was at `intent` before the attempt. Over any other revert, one by hand of the same
+  merge included, or over staged changes, nothing is started or aborted and the engine stops. A revert of the engine's
+  that fails is aborted and stops the engine too.
 - **The turn and parked specs.** One spec holds the turn at a time (concurrency 1). When it ends or parks, an answered
   parked spec resumes first (oldest answer first), then the next queued spec starts. A lead-run spec reaches its turn
   as a `lead_turn` event (its gate runs first; a failing gate fails the spec with `failed — gate <id>: <line>`); the

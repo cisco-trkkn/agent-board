@@ -9,6 +9,7 @@ const { tmpEnv, gitRepo } = require("./engine_helpers");
 const dbm = require("../lib/engine/db");
 const integrate = require("../lib/engine/integrate");
 const ledger = require("../lib/engine/ledger");
+const steps = require("../lib/engine/steps");
 
 const cleanups = [];
 test.after(() => { for (const c of cleanups.reverse()) { try { c(); } catch (_) { /* ignore */ } } });
@@ -1011,18 +1012,79 @@ test("another revert in progress in the main checkout is left alone", async () =
   assert.equal(status(s), before);
 });
 
-// The engine was killed between `git revert --no-commit` and the commit. Mutation: the in-progress or staged check
-// applied to its own revert → it throws instead of finishing.
+// The engine was killed between `git revert --no-commit` and the commit: its step row is at intent. Mutations: an
+// intent row not counted (`own` always false), or the in-progress or staged check applied to its own revert → it throws
+// instead of finishing.
 test("the engine's own half-done revert (killed before the commit) is finished", async () => {
   const s = redSetup();
   assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "tests_red");
   const merge = s.g.git("rev-parse", "HEAD").trim();
+  steps.begin(s.db, { key: `revert:${merge}`, spec: "s1", kind: "revert", facts: { merge } }, { now: 1 });
   s.g.git("revert", "-m", "1", "--no-commit", merge);
   const r = integrate.revert(s.ctx, s.spec);
   assert.equal(r.outcome, "reverted");
   assert.equal(s.g.git("rev-parse", "HEAD~1").trim(), merge);
   assert.equal(status(s), "");
   assert.deepEqual(inProgress(s), []);
+});
+
+// What the user's own revert (or cherry-pick) holds in the main checkout, byte for byte.
+function userState(s) {
+  const bytes = (f) => (fs.existsSync(path.join(s.g.dir, f)) ? fs.readFileSync(path.join(s.g.dir, f), "latin1") : null);
+  return { head: s.g.git("rev-parse", "HEAD"), status: s.g.git("status", "--porcelain"), index: s.g.git("ls-files", "-s"),
+    ...Object.fromEntries(["feature.txt", "other.txt", ".git/REVERT_HEAD", ".git/CHERRY_PICK_HEAD", ".git/MERGE_MSG"].map((f) => [f, bytes(f)])) };
+}
+
+// The user reverts the red merge by hand: it leaves the REVERT_HEAD the engine's own revert would. Mutations: a
+// REVERT_HEAD of this merge taken as the engine's own whatever the step row says, or the row read after `run` has begun
+// it → their resolution is reset; any step row taken as the engine's own (not only one at intent) → the second try,
+// after the first one's `failed` row, resets it.
+for (const [how, resolve] of [
+  ["conflicted and half resolved", () => {}],
+  ["resolved and not committed", (s) => s.g.git("add", "feature.txt")],
+]) {
+  test(`the user's own revert of the red merge, ${how}, survives byte for byte and the engine throws`, async () => {
+    const s = await conflicting();
+    assert.throws(() => s.g.git("revert", "-m", "1", s.merge), /Command failed/);
+    fs.writeFileSync(path.join(s.g.dir, "feature.txt"), "the user's resolution\n");
+    resolve(s);
+    const before = userState(s);
+    assert.equal(before[".git/REVERT_HEAD"].trim(), s.merge);
+    for (let i = 0; i < 2; i++) {
+      let said = null;
+      assert.throws(() => integrate.revert(s.ctx, s.spec), (e) => { said = e.message; return true; });
+      assert.deepEqual(userState(s), before); // their work first: what the engine said matters less
+      assert.match(said, /^git revert failed: another revert is in progress/);
+    }
+    assert.equal(s.db.prepare("SELECT state FROM steps WHERE key=?").get(`revert:${s.merge}`).state, "failed");
+    assert.deepEqual(lockRows(s.db), []);
+  });
+}
+
+// A cherry-pick resolved to ours leaves a clean index, and `git revert` refuses over the unstaged edit without starting:
+// `git revert --abort` would still end the cherry-pick (git 2.54). Mutation: the abort run after every failure.
+test("a revert git refuses to start aborts nothing: the user's cherry-pick stays under way", async () => {
+  const s = redSetup();
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "tests_red");
+  const commit = (text, message) => {
+    fs.writeFileSync(path.join(s.g.dir, "other.txt"), text);
+    s.g.git("add", "other.txt");
+    s.g.git("commit", "-q", "-m", message);
+  };
+  commit("base\n", "base");
+  s.g.git("checkout", "-q", "-b", "side");
+  commit("side\n", "side");
+  s.g.git("checkout", "-q", "main");
+  commit("main\n", "main");
+  assert.throws(() => s.g.git("cherry-pick", "side"), /Command failed/);
+  s.g.git("checkout", "-q", "--ours", "other.txt");
+  s.g.git("add", "other.txt");
+  fs.writeFileSync(path.join(s.g.dir, "feature.txt"), "the user's edit\n");
+  const before = userState(s);
+  assert.equal(before.status, " M feature.txt\n");
+  assert.ok(before[".git/CHERRY_PICK_HEAD"]);
+  assert.throws(() => integrate.revert(s.ctx, s.spec), /^Error: git revert failed: /);
+  assert.deepEqual(userState(s), before);
 });
 
 // Mutation: no touch of its own locks while a run waits → the main lock keeps its first time and expires.

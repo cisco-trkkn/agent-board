@@ -415,9 +415,11 @@ function pullTarget(ctx) {
   if (cur !== target(ctx)) return `on ${cur}`;
   // a merge the user has not committed: the pull would fail, and the abort below would throw that merge away
   if (git(ctx, ctx.repo, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]).status === 0) return "a merge is in progress";
-  const r = git(ctx, ctx.repo, ["pull", "--no-rebase", "origin", target(ctx)]);
+  // LC_ALL=C: the abort is decided on git's own words
+  const r = spawn(ctx, "git", ["-C", ctx.repo, "pull", "--no-rebase", "origin", target(ctx)], { env: { ...envOf(ctx), LC_ALL: "C" } });
   if (!r.error && r.status === 0) return null;
-  git(ctx, ctx.repo, ["merge", "--abort"]);
+  // aborted only when this pull says it left a merge: one the user started while it fetched makes it fail too
+  if (/^(Automatic merge failed|Not committing merge)/m.test(`${r.stdout}\n${r.stderr}`)) git(ctx, ctx.repo, ["merge", "--abort"]);
   return `pull failed: ${pullReason(r)}`;
 }
 
@@ -656,13 +658,20 @@ async function runIntegrate(ctx, spec) {
   return { outcome };
 }
 
-// `git revert` of the merge and its commit. A failure leaves no revert in progress: it is aborted. `--abort` also drops
-// every staged change, so no revert is started over the user's staged changes or their own revert; a half-done revert of
-// this merge (the engine was killed before its commit) is finished.
-function revertMerge(ctx, sha, key) {
-  const head = git(ctx, ctx.repo, ["rev-parse", "-q", "--verify", "REVERT_HEAD"]);
-  const underWay = head.status === 0 ? head.stdout.trim() : null;
-  if (underWay && underWay !== sha) throw new Error("git revert failed: another revert is in progress in the main checkout");
+// The commit a revert in progress in the main checkout is of, or null.
+function revertHead(ctx) {
+  const r = git(ctx, ctx.repo, ["rev-parse", "-q", "--verify", "REVERT_HEAD"]);
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+// `git revert` of the merge and its commit. A revert in progress is the engine's own only when it is of this merge and
+// `own`: the step row was at intent before this attempt (the engine was killed before its commit), and it is finished.
+// A user's revert looks the same to git, so any other one halts, as staged changes do: nothing is started or aborted. A
+// failure aborts the revert of this merge it leaves, and nothing else: `--abort` also drops staged changes, and after a
+// revert git refused to start it would end the user's cherry-pick.
+function revertMerge(ctx, sha, key, own) {
+  const underWay = revertHead(ctx);
+  if (underWay && !(own && underWay === sha)) throw new Error("git revert failed: another revert is in progress in the main checkout");
   if (!underWay && git(ctx, ctx.repo, ["diff", "--cached", "--quiet"]).status !== 0) {
     throw new Error("git revert failed: the main checkout has staged changes");
   }
@@ -670,7 +679,7 @@ function revertMerge(ctx, sha, key) {
     must(git(ctx, ctx.repo, ["revert", "-m", "1", "--no-commit", sha]), "git revert");
     must(git(ctx, ctx.repo, ["commit", "-q", "-m", `Revert merge ${sha.slice(0, 12)}\n\nEngine-Step: ${key}`]), "git commit");
   } catch (e) {
-    git(ctx, ctx.repo, ["revert", "--abort"]);
+    if (revertHead(ctx) === sha) git(ctx, ctx.repo, ["revert", "--abort"]);
     throw e;
   }
   return { merge: sha, revert: must(git(ctx, ctx.repo, ["rev-parse", "HEAD"]), "rev-parse") };
@@ -683,10 +692,11 @@ function revert(ctx, spec) {
   if (!row) return parked("no merge to revert");
   const sha = steps.getRow(ctx.db, row.key).result.merge;
   const key = `revert:${sha}`;
-  const finished = (steps.getRow(ctx.db, key) || {}).state === "done"; // a finished revert is only reported
+  const was = (steps.getRow(ctx.db, key) || {}).state; // read before `run`, which writes the row at intent
+  const finished = was === "done"; // a finished revert is only reported
   if (!finished && !tryLock(ctx, spec, locks.MAIN)) return { outcome: "waiting", merge: sha };
   try {
-    const r = run(ctx, spec, "revert", key, { merge: sha }, () => revertMerge(ctx, sha, key));
+    const r = run(ctx, spec, "revert", key, { merge: sha }, () => revertMerge(ctx, sha, key, was === "intent"));
     return { outcome: "reverted", merge: sha, revert: r.result.revert };
   } finally {
     locks.release(ctx.db, locks.MAIN, spec.id);
