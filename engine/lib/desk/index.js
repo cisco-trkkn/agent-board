@@ -167,10 +167,11 @@ const pendingRows = (db) => db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE st
 function leadForSpec(dctx, spec) { return require("./lead").request(dctx, `[Engine] your turn: ${spec.id}`, spec.id, "lead_turn"); }
 
 // The core's handles: {db, now, emit, atomic, get, all, project, repo, tmuxCtl, env, effects, session, tmuxArgs, routing}
-// plus the seams a test passes (model, lead). Task 6 adds readPending (read.js), Task 7 leadStep (lifecycle.js).
+// plus the seams a test passes (model, lead). read.js adds readPending, lifecycle.js leadStep.
 function context(o) {
   const dctx = { ...o };
   require("./read").wire(dctx);
+  require("./lifecycle").wire(dctx);
   return dctx;
 }
 

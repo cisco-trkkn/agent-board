@@ -22,7 +22,8 @@ function mk(replies) {
   const calls = [];
   const model = { call(input) { calls.push(input); const r = replies.shift(); return typeof r === "string" ? { text: r, tokens: { input: 900, output: 40 } } : r; } };
   const eng = core.start({ project: "demo", repo, backend: fake.createBackend({ now: () => clock.t }), now: () => clock.t, tmuxCtl: "/bin/true",
-    tickMs: 0, sleep: async () => {}, notify: () => {}, desk: true, deskModel: model, deskLead: { occupied: () => ({ busy: true }) } });
+    tickMs: 0, sleep: async () => {}, notify: () => {}, desk: true, deskModel: model,
+    deskLead: { occupied: () => ({ busy: true }), alive: () => true, status: () => null } }); // a seeded running ask has a silent, live window
   const db = eng.db;
   dbm.tx(db, () => { const row = { key: "paused", value: "1", updated_at: 0 }; dbm.put(db, "desk_state", row); dbm.event(db, { kind: "test_seed", rows: [{ table: "desk_state", row }] }); });
   const spec = { id: A, position: 0, runner: "lead", state: "queued", integration: "keep", push: 0, created_at: 1, updated_at: 1 };
