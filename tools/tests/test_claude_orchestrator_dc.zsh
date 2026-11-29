@@ -41,6 +41,14 @@ check "token: no stderr"               test ! -s $S/err
 run TELEGRAM_STATE_DIR=/bogus "$L"
 check "inherited TELEGRAM_STATE_DIR cleared" test "$(<$S/tsd)" = UNSET
 
+# --- the engine desk (TC_DESK on, the default outside the suites): the bridge owns the home channel, no lead takes the plugin
+run TC_DESK=1 "$L" --continue
+check "desk on: token, still no --channels"   test "$(nch)" = 0
+check "desk on: DISCORD_STATE_DIR unset"      test "$(<$S/dsd)" = UNSET
+check "desk on: caller args kept"             grep -qx -- '--continue' $S/argv
+run env -u TC_DESK "$L"
+check "TC_DESK unset is on: no --channels"    test "$(nch)" = 0
+
 # --- idea 132: one --channels list before AB_ARGS; the trailing prompt stays last
 run "$L" --channels plugin:x "do it"
 check "caller list + prompt: one --channels" test "$(nch)" = 1

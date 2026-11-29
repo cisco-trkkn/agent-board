@@ -32,7 +32,8 @@ set -- "${REST[@]}"
 # env: teammates must not inherit it.
 DC_ADDED=0
 unset DISCORD_STATE_DIR TELEGRAM_STATE_DIR
-if [[ "${TC_DISCORD-1}" != 0 ]]; then
+# The engine desk (TC_DESK, on unless 0) owns the home channel through the always-on bridge: no lead takes the plugin then.
+if [[ "${TC_DISCORD-1}" != 0 && "${TC_DESK-1}" == 0 ]]; then
   if [[ -z "$TMUX" || -z "$TMUX_PANE" ]]; then
     print -u2 "agent-board lead: not in tmux, so no Discord channel"
   else
