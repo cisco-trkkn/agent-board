@@ -506,7 +506,7 @@ class Repair(unittest.TestCase):
 
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
-        self.env = {"TC_STATE": str(self.d)}
+        self.env = {"TC_STATE": str(self.d), "TC_DESK": "0"}   # the repair is today's path only: the desk is off
         self.tbl = table((100, 1, 9, "-zsh"), (101, 100, 600, "claude --model opus"))   # a lead started without the channel
         self.restarts, self.posts, self.notes = [], [], []
         self.holder_of, self.idle, self.res = "", True, (True, "restarted")
@@ -537,6 +537,19 @@ class Repair(unittest.TestCase):
                       restart=lambda proj: (True, "x"), post=lambda proj, t: None, notify=lambda a, b: None)
         self.assertEqual(recon, ["%1"])
         self.assertTrue(any("repair skipped: UnicodeDecodeError" in l for l in self.log()))
+
+    def test_desk_on_never_restarts_posts_or_notifies_for_a_lead_without_the_channel(self):
+        # with the desk on (TC_DESK unset or not 0) every lead is channel-less by design: mutation: drop the gate -> restart
+        for extra in ({}, {"TC_DESK": "1"}):
+            for res in ((True, "restarted"), (False, "no pane")):
+                with self.subTest(env=extra, restart=res):
+                    self.d = Path(tempfile.mkdtemp())
+                    self.env, self.res = {"TC_STATE": str(self.d), **extra}, res
+                    self.restarts, self.posts, self.notes = [], [], []
+                    for n in range(4):
+                        self.go(5000 + 60 * n)
+                    self.go(5000 + 1000)                              # past the 15 min cap as well
+                    self.assertEqual((self.restarts, self.posts, self.notes, self.log()), ([], [], [], []))
 
     def test_restart_on_the_second_idle_run_not_the_first(self):
         self.go(5000)

@@ -312,7 +312,7 @@ Reach a dev lead from your phone through a Discord bot. One bot per project; onl
    ```
 
    It is stored as `~/.local/state/agent-board/discord/<project>/.env` (mode 600), and `access.json` in the same folder gets `ackReaction: "👀"` when the key is missing or null (an empty value means you turned it off). It prints `discord: token saved for <project> (restart its lead: agent-board lead --continue, or Restart orchestrator on the board)`. A project name must match `^[A-Za-z0-9][A-Za-z0-9._-]*$`: a tmux session whose name starts with `_` or holds a space, `:` or non-ASCII characters never opts in (`tmux-ctl discord` refuses it).
-4. Restart the lead (`agent-board lead --continue`, or Restart orchestrator on the board). A lead with a token starts with `--channels plugin:discord@claude-plugins-official` and `DISCORD_STATE_DIR` set to that folder; the board shows `dc` on it.
+4. Restart the lead (`agent-board lead --continue`, or Restart orchestrator on the board). With the engine desk on (the default: `TC_DESK` unset, or anything but `0`) no lead gets the Discord plugin, because the always-on bridge owns the home channel; `claude-orchestrator` also drops a `--channels plugin:discord@claude-plugins-official` that it is given (a board restore adds one for a lead that had it). With `TC_DESK=0` a lead with a token starts with `--channels plugin:discord@claude-plugins-official` and `DISCORD_STATE_DIR` set to that folder; the board shows `dc` on it.
 5. DM the bot; it answers with a pairing code. In a terminal run `tmux-ctl discord pair <code>` (it prints `discord: paired <sender id>`), then `tmux-ctl discord policy allowlist`. `tmux-ctl discord deny <code>` drops a code; `allow <id>` and `remove <id>` edit the allowlist by hand. Access changes are yours, typed in a terminal: the lead never runs them. One exception: your own `/new-project` on the ops bot (below) allowlists your id, and only yours, in the new project's `access.json`, during that setup only. No Discord message text can trigger it, and the lead still never runs access commands.
 6. `tmux-ctl discord status` shows these lines, in this order:
 
@@ -362,6 +362,17 @@ Reach a dev lead from your phone through a Discord bot. One bot per project; onl
 Kill switches: `TC_DISCORD_BRIDGE=0` starts no bridge (`bridge start` prints `bridge: disabled (TC_DISCORD_BRIDGE=0)`); `TC_DISCORD_ALERTS=0` keeps notifier events out of the Discord feed; `TC_NOTIFY=0` still means macOS banners only. `TC_DISCORD_DIGEST_AT=HH:MM` (local time, default `08:00`) sets when the daily ops digest is posted; `TC_DISCORD_DIGEST_AT=off` disables it.
 
 `tmux-ctl discord forget` removes the project's token (the pairing in `access.json` stays). `TC_DISCORD=0` in the environment of `claude-orchestrator` turns the channel off.
+
+**Engine desk kill switch.** The desk is on unless `TC_DESK=0`, and with it on no lead has the Discord plugin. `TC_DESK=0` keeps the earlier setup: a resident lead with the plugin, and a bridge that does not read the home channel. Every part reads the variable for itself, so set it for all of them:
+
+- The lead (`claude-orchestrator`), the engine and the bridge run in tmux windows: run `tmux -L agent-board set-environment -g TC_DESK 0` for the running server and add `export TC_DESK=0` to `~/.zshenv` for the next one, then restart the lead and the bridge (`tmux-ctl discord bridge stop`, then `tmux-ctl discord bridge start`). A running engine takes it at its next start.
+- The Discord watch job runs under launchd and sees neither of those. Add the key to its plist and reload it:
+
+      plutil -replace EnvironmentVariables.TC_DESK -string 0 ~/Library/LaunchAgents/com.user.agent-board-discord-watch.plist
+      launchctl bootout gui/$UID/com.user.agent-board-discord-watch
+      launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.user.agent-board-discord-watch.plist
+
+  `tmux-ctl discord watch install` writes the plist anew, so repeat this after a reinstall. Only with this key does the watchdog restart (`tmux-ctl lead-restart <project> --resume`) an idle lead that runs without the channel while its project has a token and nobody holds the bot; with the desk on that is every lead, so it leaves them alone. Reconnecting a lead that has the channel works either way.
 
 **Rules.**
 

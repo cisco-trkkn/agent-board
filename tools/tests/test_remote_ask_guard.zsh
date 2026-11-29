@@ -113,6 +113,18 @@ setmark; run "{\"transcript_path\":\"$tmp/typed2.jsonl\"}"
 check "I1 control: a different typed prompt clears the marker"   silent
 check "  ... marker removed"                               test ! -e "$M"
 unset DISCORD_STATE_DIR
+# --- the engine desk (TC_DESK on unless 0): the lead has no Discord reply tool, so the text names the desk's ask
+DESK='the user is remote: ask with tmux-ctl engine ask --lead "<question>" --option <a> --option <b>'
+setmark; TC_DESK=1 run '{}'
+check "desk on (TC_DESK=1), lead + marker: engine ask text"    denies "$DESK"
+unset TC_DESK; setmark; run '{}'
+check "desk on (TC_DESK unset), lead + marker: engine ask text" denies "$DESK"
+clr; mkum "$TC_STATE/discord/tt" 1; TC_DESK=1; export TC_DESK; run "{\"transcript_path\":\"$tmp/t_old.jsonl\"}"
+check "desk on, 2b (no marker, recent Discord message): engine ask text" denies "$DESK"
+TC_DESK=0; setmark; run '{}'
+check "TC_DESK=0, lead + marker: today's reply tool text"      denies "$LEAD"
+clr; run "{\"transcript_path\":\"$tmp/t_old.jsonl\"}"
+check "TC_DESK=0, 2b: today's reply tool text"                 denies "$LEAD"
 unset AGENT_BOARD_LEAD
 setmark; touch -t "$(date -v-1H +%Y%m%d%H%M 2>/dev/null || date -d '-1 hour' +%Y%m%d%H%M)" "$M"; run '{}'
 check "peer, marker 1 h old: peer text"                   denies "$PEER"

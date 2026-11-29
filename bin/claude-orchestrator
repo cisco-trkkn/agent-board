@@ -81,6 +81,8 @@ if [[ "${TC_DISCORD-1}" != 0 && "${TC_DESK-1}" == 0 ]]; then
     fi
   fi
 fi
+# desk on: a caller-named Discord entry goes too (board/restore.py re-adds it for a lead that had it); other channels stay
+[[ "${TC_DESK-1}" != 0 ]] && CH=("${(@)CH:#plugin:discord@claude-plugins-official}")
 CH=("${(@u)CH}")
 CH_ARGS=(); (( ${#CH} )) && CH_ARGS=(--channels "${CH[@]}")
 # A failed discord start is cached by Claude Code for 15 min, machine-wide: a lead that starts inside the window skips the

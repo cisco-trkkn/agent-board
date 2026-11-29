@@ -4,7 +4,9 @@
 #   1. payload agent_id, TC_ROLE=worker, or a teammate (the Claude process argv holds --agent-id, or the pane's @tc_teammate is 1)
 #        -> deny, "ask the lead with SendMessage; the user is not at your window"
 #   2. AGENT_BOARD_LEAD=1 with its own marker <state>/remote/<session id>
-#        -> deny, "the user is remote: ask in Discord as a numbered list with the reply tool"
+#        -> deny. With the engine desk on (TC_DESK unset or not 0: the lead has no Discord reply tool):
+#           'the user is remote: ask with tmux-ctl engine ask --lead "<question>" --option <a> --option <b>'
+#           With TC_DESK=0: "the user is remote: ask in Discord as a numbered list with the reply tool"
 #   2b. AGENT_BOARD_LEAD=1 with no marker of its own, when the project's discord dir (DISCORD_STATE_DIR, else the tmux session of
 #        TMUX_PANE under <TC_STATE or ~/.local/state/agent-board>/discord/) holds last-user-message.json within 43200 s and no typed
 #        prompt (origin.kind "human") in the lead's transcript is newer than its ts -> deny, same text as 2. Never writes the marker.
@@ -37,9 +39,12 @@ HOOK_PAYLOAD="$input" exec python3 -I - <<'PY'
 import json, os, re, subprocess, sys, time
 from datetime import datetime
 TM = "ask the lead with SendMessage; the user is not at your window"
-LEAD = "the user is remote: ask in Discord as a numbered list with the reply tool"
 PEER = "the user is remote: write the question as plain text and end your turn; it reaches Discord as a Needs you item"
 env = os.environ
+if env.get("TC_DESK") == "0":
+    LEAD = "the user is remote: ask in Discord as a numbered list with the reply tool"
+else:   # the engine desk owns the channel and the lead has no reply tool: its question goes through the engine
+    LEAD = 'the user is remote: ask with tmux-ctl engine ask --lead "<question>" --option <a> --option <b>'
 
 def deny(text):
     sys.stderr.write(text + "\n")

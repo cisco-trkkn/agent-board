@@ -48,6 +48,13 @@ check "desk on: DISCORD_STATE_DIR unset"      test "$(<$S/dsd)" = UNSET
 check "desk on: caller args kept"             grep -qx -- '--continue' $S/argv
 run env -u TC_DESK "$L"
 check "TC_DESK unset is on: no --channels"    test "$(nch)" = 0
+# a caller-given Discord entry (board/restore.py re-adds it for a lead that had it) is dropped too; other channels stay
+run TC_DESK=1 "$L" --channels $DCH plugin:x "do it"
+check "desk on: --channels X: discord dropped, other channel and prompt kept" test "$(nch)" = 1 -a "$(grep -c -x -- "$DCH" $S/argv)" = 0 -a "$(grep -A1 -x -- '--channels' $S/argv | tail -1)" = plugin:x -a "$(tail -1 $S/argv)" = "do it"
+run TC_DESK=1 "$L" --channels=$DCH --continue
+check "desk on: --channels=X: discord dropped, no --channels left, --continue kept" test "$(nch)" = 0 -a "$(grep -c -- "$DCH" $S/argv)" = 0 -a -n "$(grep -x -- '--continue' $S/argv)"
+run env -u TC_DESK "$L" --channels=$DCH --channels server:y
+check "TC_DESK unset is on: caller discord dropped, server:y kept" test "$(nch)" = 1 -a "$(grep -c -- "$DCH" $S/argv)" = 0 -a "$(grep -c -x -- 'server:y' $S/argv)" = 1
 
 # --- idea 132: one --channels list before AB_ARGS; the trailing prompt stays last
 run "$L" --channels plugin:x "do it"
@@ -71,6 +78,11 @@ check "untagged value is not eaten as a channel" test -n "$(grep -x 'untagged' $
 rm -rf "$DC"
 run "$L" --channels plugin:x "do it"
 check "no token + caller channel: just theirs" test "$(nch)" = 1 -a "$(grep -c -x -- "$DCH" $S/argv)" = 0 -a "$(tail -1 $S/argv)" = "do it"
+# desk off and no token: the launcher adds nothing itself, so these show the caller's Discord entry is kept, in both forms
+run TC_DESK=0 "$L" --channels $DCH "do it"
+check "TC_DESK=0: --channels X: caller discord entry kept" test "$(nch)" = 1 -a "$(grep -A1 -x -- '--channels' $S/argv | tail -1)" = $DCH -a "$(tail -1 $S/argv)" = "do it"
+run TC_DESK=0 "$L" --channels=$DCH --continue
+check "TC_DESK=0: --channels=X: caller discord entry kept" test "$(nch)" = 1 -a "$(grep -A1 -x -- '--channels' $S/argv | tail -1)" = $DCH -a -n "$(grep -x -- '--continue' $S/argv)"
 
 # --- the opt-out cases
 mkdir -p "$DC"; print -r -- "DISCORD_BOT_TOKEN=1.x.y" > "$DC/.env"
