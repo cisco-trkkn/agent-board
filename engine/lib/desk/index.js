@@ -53,7 +53,13 @@ function onMessage(dctx, row, p) {
     const w = inbox.openWaitFor(db, replyCard.spec);
     if (!w || w.id !== replyCard.wait) { reply(dctx, "answer", "state changed; ask again", { row: row.id }); return undefined; }
   }
-  const m = match(text, { specs: specIds(db), replyCard });
+  // a ⏭️ reaction (the bridge marks its row `reaction`) skips the spec that is running; 🛑 and ▶️ are plain commands
+  let running = null;
+  if (p.reaction && text === "skip") {
+    running = db.prepare("SELECT id FROM specs WHERE state IN ('running','integrating') ORDER BY position, created_at LIMIT 1").get();
+    if (!running) { reply(dctx, "action", "no spec is running", { row: row.id }); return undefined; }
+  }
+  const m = running ? { action: "skip", args: { spec: running.id } } : match(text, { specs: specIds(db), replyCard });
   if (m && m.error) { reply(dctx, "action", m.error, { row: row.id }); return undefined; }
   if (m) { respond(dctx, m, row.id); return undefined; }
   // a reply to an open on-demand lead question that is not one of its options goes to the lead as text

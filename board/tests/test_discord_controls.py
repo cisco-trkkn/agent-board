@@ -75,6 +75,20 @@ class Base(unittest.TestCase):
         return json.loads((self.d / "controls-state.json").read_text())
 
 
+class NoLeadTest(Base):
+    """add_line refuses (dc.NoLead) when the desk is on and no lead runs: the event is audited and dropped, and the
+    events after it are still consumed."""
+
+    def test_a_refused_line_is_audited_and_does_not_stop_the_next_event(self):
+        def refuse(s, t):
+            raise dc.NoLead()
+        for n, emoji in enumerate(("✅", "❌")):
+            self.event(f"{n}.json", {"type": "react", "emoji": emoji, "message_id": "1", "excerpt": "go?", "user": "U1", "ts": 100})
+        dc.step("p", self.rec(), 100.0, Runner(), refuse)
+        self.assertEqual([(a["action"], a["result"]) for a in self.audit()], [("react", "no lead running")] * 2)
+        self.assertEqual(list((self.d / "events").glob("*.json")), [])
+
+
 class LeftoverPermTest(Base):
     """The old 🔐 prompt buttons are gone: a perm event left in the events dir presses nothing and is audited `unknown`."""
 

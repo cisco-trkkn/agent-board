@@ -20,6 +20,7 @@ from pathlib import Path
 
 import analytics_post
 import discord_dialogs
+import discord_controls
 import discord_feed
 import discord_ideas
 import gauth
@@ -710,15 +711,15 @@ def handle_event(project, d, ev, add_line, allow, run=None, spawn=None, st=None)
         target = "gauth"
     elif kind == "slash":
         line = {"pause": PAUSE_LINE, "resume": RESUME_LINE}.get(ev.get("command"))
+        result = "ignored"
         if line:
-            if st is not None:   # remember who paused: the lead line leaves the task list reading running
+            result = "queued" if _passed(add_line, project, line) else "no lead running"
+            if result == "queued" and st is not None:   # remember who paused: the lead line leaves the task list reading running
                 pb = st.setdefault("paused_by_ops", {})
                 if ev.get("command") == "pause":
                     pb[project] = time.time()
                 else:
                     pb.pop(project, None)
-            add_line(project, line)
-        result = "queued" if line else "ignored"
     elif kind == "modal":
         f = ev.get("fields") if isinstance(ev.get("fields"), dict) else {}
         if ev.get("form") == "idea":
@@ -730,9 +731,9 @@ def handle_event(project, d, ev, add_line, allow, run=None, spawn=None, st=None)
                 result = "invalid"
         elif ev.get("form") == "new-spec":
             what, why = _collapse(f.get("what")), _collapse(f.get("why"))
+            result = "invalid"
             if what:
-                add_line(project, f"[Discord] new spec request: {what} — {why}")
-            result = "queued" if what else "invalid"
+                result = "queued" if _passed(add_line, project, f"[Discord] new spec request: {what} — {why}") else "no lead running"
         else:
             result = "ignored"
     else:
@@ -772,11 +773,18 @@ def _edit_both(project, ops_key, src_key, text):
     discord_feed.outbox_write(tc_env.discord_dir(project), {"op": "edit", "key": src_key, "text": text[:2000]})
 
 
+def _passed(add_line, project, line):
+    """Whether <project>'s lead got the line: with no lead running it is refused (discord_controls.NoLead)."""
+    try:
+        add_line(project, line)
+    except discord_controls.NoLead:
+        return False
+    return True
+
+
 def _line_all(st, prefix, line, add_line):
     names = [p for p, q in sorted(st["queues"].items()) if str(q).startswith(prefix)]
-    for p in names:
-        add_line(p, line)
-    return names
+    return [p for p in names if _passed(add_line, p, line)]
 
 
 def _pause_all(st, add_line, now):
@@ -790,10 +798,10 @@ def _pause_all(st, add_line, now):
 def _resume_all(st, add_line):
     """Resume every project whose queue reads paused or that this bot paused; clear the paused_by_ops entries."""
     names = {p for p, q in st["queues"].items() if str(q).startswith("queue: paused")} | set(st["paused_by_ops"])
-    for p in sorted(names):
-        add_line(p, RESUME_LINE)
+    sent = [p for p in sorted(names) if _passed(add_line, p, RESUME_LINE)]
+    for p in sent:
         st["paused_by_ops"].pop(p, None)
-    return len(names)
+    return len(sent)
 
 
 def _click(d, user, cid, st, add_line, now, on_merge):

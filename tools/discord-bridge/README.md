@@ -42,7 +42,8 @@ What it does:
   `{type:"click", custom_id, user, message_id, channel_id, ts}`. Other components are ignored.
 - Reactions (`messageReactionAdd`, partials enabled) from an allowlisted non-bot user on a bot message in the home
   channel or one of its threads, with `✅ ❌ 🛑 ▶️ ⏭️`, write `{type:"react", emoji, message_id, excerpt, user, ts}`
-  (excerpt = first 80 characters) and the bot adds 👀 once. Messages are ignored except replies to an armed dialog, the
+  (excerpt = first 80 characters) and the bot adds 👀 once. With the engine desk, `🛑 ▶️ ⏭️` write no event: each is one
+  engine inbox row (`pause`, `resume`, `skip`, marked `reaction`), answered by a Confirm card. Messages are ignored except replies to an armed dialog, the
   scout's `source:` messages and, with the engine desk, home-channel messages (below).
 - The engine desk (on unless `TC_DESK=0` in the bridge's environment; project mode only, and only for a project whose
   `bridge.json` names a home channel, which is also the engine's and the lead launcher's rule): a home-channel message from an

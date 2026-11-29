@@ -703,6 +703,41 @@ class Events(Base):
         self.assertEqual(self.lines, [("a", PAUSE)])
         self.assertEqual(self.audit()[-1]["result"], "queued 1")
 
+    def no_lead_in(self, project):
+        def add(p, line):
+            if p == project:
+                raise ops.discord_controls.NoLead()
+            self.lines.append((p, line))
+        self.add = add
+
+    def test_pause_all_passes_on_to_the_projects_with_a_lead_and_remembers_only_them(self):
+        # mutation: let NoLead out of _line_all -> project b is never paused
+        self.no_lead_in("a")
+        self.seed_queues(a="queue: running x (1/2)", b="queue: running y (1/1)")
+        self.event("1.json", ok(f"ab:ops:pause-all-confirm:{int(NOW * 1000)}"))
+        self.consume()
+        self.assertEqual(self.lines, [("b", PAUSE)])
+        self.assertEqual(self.audit()[-1]["result"], "queued 1")
+        self.assertEqual(list(self.state()["paused_by_ops"]), ["b"])
+
+    def test_resume_all_keeps_the_pause_of_a_project_with_no_lead(self):
+        self.no_lead_in("a")
+        self.seed_queues(a="queue: paused", b="queue: paused")
+        st = json.loads((self.ops / "ops-state.json").read_text())
+        st["paused_by_ops"] = {"a": NOW, "b": NOW}
+        (self.ops / "ops-state.json").write_text(json.dumps(st))
+        self.event("1.json", ok("ab:ops:resume-all"))
+        self.consume()
+        self.assertEqual((self.lines, self.audit()[-1]["result"]), ([("b", RESUME)], "queued 1"))
+        self.assertEqual(list(self.state()["paused_by_ops"]), ["a"])
+
+    def test_a_slash_pause_with_no_lead_pauses_nothing_and_remembers_nothing(self):
+        self.no_lead_in("a")
+        self.event("1.json", {"type": "slash", "command": "pause", "project": "a", "user": "U1", "ts": NOW})
+        self.consume()
+        self.assertEqual(self.audit()[-1]["result"], "no lead running")
+        self.assertEqual(self.state()["paused_by_ops"], {})
+
     def test_pause_all_confirm_expired(self):
         # mutation: drop the 60 s check -> the pause line is sent and the test fails
         self.seed_queues(a="queue: running x (1/2)")

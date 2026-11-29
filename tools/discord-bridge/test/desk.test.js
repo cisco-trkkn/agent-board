@@ -8,7 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createBridge } = require('../bridge');
 const deskLib = require('../lib/desk');
-const { FakeClient, fakeInteraction, fakeMessage } = require('./fake-client');
+const { FakeClient, fakeInteraction, fakeMessage, fakeReaction } = require('./fake-client');
 
 // <base>/discord/p with its feed file at <base>/feed/p.jsonl, as on disk; a fake desk records the rows.
 function setup({ running = true, desk = true } = {}) {
@@ -543,4 +543,32 @@ test('a desk tap from a DM or another channel writes no row and is refused like 
     assert.deepStrictEqual([i.replies, i.deferred], [[{ content: 'Not authorized.', flags: 64 }], 0]);
   }
   assert.deepStrictEqual([s.rows, fs.existsSync(path.join(s.dir, 'events'))], [[], false]);
+});
+
+// ---- final review I3: with the desk on, the queue reactions are desk rows, each with its Confirm card from the engine
+const homeReaction = async (s, emoji, { user = 'U1', message = fakeMessage({ id: '3000001', authorId: 'BOT', channelId: 'C1' }) } = {}) => {
+  await s.bridge.onReaction(fakeReaction({ emoji, message }), { id: user, bot: false });
+  return message;
+};
+const eventFiles = (s) => { try { return fs.readdirSync(path.join(s.dir, 'events')).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(fs.readFileSync(path.join(s.dir, 'events', f), 'utf8'))); } catch { return []; } };
+
+test('with the desk on, 🛑 ▶️ ⏭️ are one desk row each, never a lead line', async () => {
+  const s = setup();
+  const message = fakeMessage({ id: '3000001', authorId: 'BOT', channelId: 'C1' });
+  for (const emoji of ['🛑', '▶️', '⏭️']) { s.clock.t += 1; await homeReaction(s, emoji, { message }); }
+  await homeReaction(s, '🛑', { user: 'U9' }); // not allowlisted
+  assert.deepStrictEqual(s.rows.map((r) => [r.source, r.payload]), ['pause', 'resume', 'skip'].map((text) => ['user', { text, reaction: true, message_id: '3000001', author_id: 'U1' }]));
+  assert.ok(s.rows.every((r) => /^[0-9]{5,25}$/.test(r.source_id)));
+  assert.strictEqual(new Set(s.rows.map((r) => r.source_id)).size, 3);
+  assert.deepStrictEqual(eventFiles(s), []);
+  assert.deepStrictEqual(message.reacted, ['👀']);
+});
+
+test('✅ stays an event for the board, and with no desk so does 🛑', async () => {
+  const on = setup();
+  await homeReaction(on, '✅');
+  const off = setup({ desk: false });
+  await homeReaction(off, '🛑');
+  assert.deepStrictEqual([on.rows, off.rows], [[], []]);
+  assert.deepStrictEqual([eventFiles(on).map((e) => e.emoji), eventFiles(off).map((e) => e.emoji)], [['✅'], ['🛑']]);
 });

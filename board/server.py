@@ -289,10 +289,32 @@ def ps_text():
     return subprocess.run(list(overview.PS_ARGV), capture_output=True, text=True, timeout=10).stdout
 
 
+def lead_running(project):
+    """A Claude runs in pane 0 of <project>'s window claude, where lines for the lead are typed."""
+    try:
+        cmd = tmux("list-panes", "-t", f"={project}:=claude", "-F", "#{pane_current_command}", check=True).split("\n")[0].strip()
+    except Exception:  # noqa: BLE001 -- no window, no session or no answer: no lead
+        return False
+    return bool(cmd) and is_claude_cmd(cmd)
+
+
+def discord_line(project, text):
+    """COMMENTS.add_line for a line a Discord click or reaction makes for the lead. With the engine desk on there is
+    normally none: then the line is refused with a reply (discord_controls.NoLead), never held for a later lead."""
+    if tc_env.desk_on(project) and not lead_running(project):
+        discord_controls.refuse(project, text)
+        raise discord_controls.NoLead()
+    COMMENTS.add_line(project, text, discord=True)
+
+
 def deliver_comments(sessions):
     for s in sessions:
         if not COMMENTS.pending(s["name"]):
             continue
+        lead = next((w["panes"][0] for w in s["windows"] if w["name"] == "claude" and w["panes"]), None)
+        if (lead is None or lead["kind"] != "claude") and tc_env.desk_on(s["name"]):   # the lead it was queued for is gone
+            for line in COMMENTS.drop_discord(s["name"]):
+                discord_controls.refuse(s["name"], line)
         for w in s["windows"]:
             if w["name"] == "claude" and w["panes"]:
                 p = w["panes"][0]
@@ -670,7 +692,7 @@ def feed_tick(records, now, live=None, limits=None):
             print(f"tmux-dash: discord feed failed ({p}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         try:
             discord_controls.step(p, r, now, run=lambda argv, p=p: run_script(argv, extra_env={"TC_SESSION": p}, timeout=20),
-                                  add_line=COMMENTS.add_line, lead_run=lambda argv: run_script(argv, timeout=120))
+                                  add_line=discord_line, lead_run=lambda argv: run_script(argv, timeout=120))
         except Exception as e:   # noqa: BLE001 -- a tick error does not skip the controls step, and vice versa
             print(f"tmux-dash: discord controls failed ({p}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         try:
@@ -696,7 +718,7 @@ def ops_tick(records, tasks_by_project, now, limits=None, live=None, lead_sids=N
     except Exception as e:   # noqa: BLE001
         print(f"tmux-dash: discord ops failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
     try:
-        discord_ops.consume(COMMENTS.add_line, lambda argv: run_script(argv, timeout=20), now, on_merge=discord_merge.on_merge,
+        discord_ops.consume(discord_line, lambda argv: run_script(argv, timeout=20), now, on_merge=discord_merge.on_merge,
                              lead_run=lambda argv: run_script(argv, timeout=120))
     except Exception as e:   # noqa: BLE001
         print(f"tmux-dash: discord ops failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)

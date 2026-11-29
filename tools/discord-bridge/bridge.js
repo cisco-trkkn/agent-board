@@ -32,6 +32,7 @@ const LIVE_MS = 10000;
 const OWN_KEEP = 200;
 const BOT_AFTER_KEEP = 50;
 const REACT_EMOJI = new Set(['✅', '❌', '🛑', '▶', '⏭']);
+const DESK_REACT = { '🛑': 'pause', '▶': 'resume', '⏭': 'skip' }; // with the desk on these go to the engine, not to a lead
 // Scout source requests (the agent-board project bot): `source: <url> [name]` typed outside the home channel becomes a
 // source event; the board decides whether that channel is #scout and answers. <dir>/scout-prompts.json is the board's list
 // of pending source prompts ({message id: channel id}): a ✅ on one of them is forwarded from any channel.
@@ -956,6 +957,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     say(`ask ${snip(msg.id)}`);
   }
 
+  let reactSeq = 0; // a reaction has no id of its own: its row is keyed by the time it came in (shorter than any snowflake)
   async function onReaction(reaction, user) {
     if (reaction?.partial) reaction = await reaction.fetch();
     if (user?.partial) user = await user.fetch();
@@ -978,9 +980,18 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (!msg || msg.author?.id !== client.user?.id) return;
     const home = cfg().channel;
     if (!home || (msg.channel?.id !== home && msg.channel?.parentId !== home)) return;
-    const excerpt = String(msg.content ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
-    writeEvent({ type: 'react', emoji: emoji === '▶' || emoji === '⏭' ? `${emoji}\uFE0F` : emoji, message_id: msg.id, excerpt, user: String(user.id), ts: now() });
-    say(`react ${emoji}`);
+    const command = desk && !ops ? DESK_REACT[emoji] : undefined;
+    if (command) { // a desk row, answered by the engine's Confirm card
+      let taken = true;
+      await deskAdd({ source: 'user', source_id: String(now() * 100 + (reactSeq++ % 100)), payload: { text: command, reaction: true, message_id: String(msg.id), author_id: String(user.id) } },
+        () => { taken = false; });
+      say(`react ${emoji} desk`);
+      if (!taken) return;
+    } else {
+      const excerpt = String(msg.content ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+      writeEvent({ type: 'react', emoji: emoji === '▶' || emoji === '⏭' ? `${emoji}\uFE0F` : emoji, message_id: msg.id, excerpt, user: String(user.id), ts: now() });
+      say(`react ${emoji}`);
+    }
     if (!msg.reactions?.cache?.get('👀')?.me) {
       try { await msg.react('👀'); } catch (e) { say(`react failed: ${snip(e?.message)}`); }
     }

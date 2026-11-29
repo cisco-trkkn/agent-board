@@ -686,3 +686,32 @@ test("a skip after GitLab auto-merge is set is refused: the run finishes", async
     assert.equal(outcomeOf(h, A).state, "integrating");
   } finally { h.done(); }
 });
+
+// final review I3: the phone's 🛑 / ▶️ / ⏭️ reactions arrive as rows marked `reaction`
+test("a reaction row is pause, resume or skip of the running spec, each behind its Confirm card", async () => {
+  const h = mk({ paused: false });
+  try {
+    h.spec(A, { state: "running" });
+    h.spec(B, { position: 1 });
+    for (const word of ["pause", "resume", "skip"]) {
+      h.say(word, { reaction: true });
+      await h.eng.tick();
+      assert.equal(h.last().type, "confirm", word);
+    }
+    assert.deepEqual(h.cardsOut().map((c) => c.text),
+      ["Confirm: pause: no new job starts; a running job finishes", "Confirm: resume dispatch", "Confirm: skip alpha: it ends failed — skipped by the user; its branch is kept"]);
+    assert.equal(h.db.prepare("SELECT value FROM desk_state WHERE key='paused'").get(), undefined); // nothing changes before the tap
+    assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM desk_reads").get().n, 0); // never the model
+  } finally { h.done(); }
+});
+
+test("a ⏭️ reaction with no spec running is answered, not guessed", async () => {
+  const h = mk();
+  try {
+    h.spec(A); // queued only
+    h.say("skip", { reaction: true });
+    await h.eng.tick();
+    assert.deepEqual({ type: h.last().type, text: h.last().text }, { type: "reply", text: "no spec is running" });
+    assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM desk_reads").get().n, 0);
+  } finally { h.done(); }
+});
