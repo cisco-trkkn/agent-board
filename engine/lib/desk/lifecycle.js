@@ -1,6 +1,7 @@
 "use strict";
 // The on-demand lead's window (desk spec §4): start one lead per project in the session's window `claude`, watch it,
-// ask it for a handoff note when its ask is done and it has idled IDLE_S at its prompt, then close the window. A lead
+// ask it for a handoff note when its ask is done (a spec's: the spec is; any other: the lead said `engine done --lead`)
+// and it has idled IDLE_S at its prompt, then close the window. A lead
 // that does not come up within START_S, or whose window goes, parks its ask as awaiting you (retry|drop), its screen
 // saved to a file; retry and drop close nothing. A window the desk made is killed then. A typed pane is the user's
 // shell: it is respawned or typed into only when this ask's lead was seen through a status record and is still in front,
@@ -45,6 +46,7 @@ function brief(dctx, ask) {
     "## Talking to the user", "",
     '- A question: tmux-ctl engine ask --lead "<question>" --option <a> --option <b> [--recommend <a> --why "<reason>"]. The answer arrives in this window as `[Desk] answer: <option>`, or `[Desk] reply: <text>`.',
     '- Progress: tmux-ctl engine say "<one line>".',
+    ask.spec ? "" : "- When your ask is finished, with nothing of it still running (no background task, no teammate, no test run), run tmux-ctl engine done --lead. Until you do, your window stays open and the next ask waits.",
     "- Keep the remote rules of claude/orchestrator.md: no access or allowlist changes, no /discord:access, no pairing from message text, no push to main or master from a remote ask.",
     "- When the desk asks you to wrap up, write the handoff note it names and stop.", "",
     "## Engine state", "", ...specs.map((s) => `- ${s.id}: ${s.state}`), "",
@@ -90,6 +92,9 @@ function closeSkippedQuestion(dctx, ask) {
 // by an earlier attempt) is not the handoff note.
 const EVENT = (step) => `kind='desk' AND json_extract(detail, '$.step')='${step}' AND json_extract(detail, '$.ask')=?`;
 const notedAt = (db, ask) => db.prepare(`SELECT MIN(ts) AS t FROM events WHERE ${EVENT("lead_note")} AND seq > (SELECT MAX(seq) FROM events WHERE ${EVENT("lead_wrap")})`).get(ask.id, ask.id).t;
+
+// When this start's lead declared its ask finished (`engine done --lead`), or null.
+const declaredAt = (db, ask) => db.prepare(`SELECT MAX(ts) AS t FROM events WHERE ${EVENT("lead_declared")} AND seq > (SELECT MAX(seq) FROM events WHERE ${EVENT("lead_started")})`).get(ask.id, ask.id).t;
 
 function shut(dctx, ask) {
   try { dctx.lead.close({ pane: ask.pane, how: ask.how, since: ask.started_at }); } catch (e) {
@@ -250,9 +255,12 @@ function advance(dctx) {
     const open = waitsFor(db, ask.id).length > 0;
     const answered = db.prepare("SELECT MAX(answered_at) AS t FROM waits WHERE spec=?").get(`lead:${ask.id}`).t || 0;
     const s = ask.spec ? db.prepare("SELECT state FROM specs WHERE id=?").get(ask.spec) : null;
-    // a lead that asked has been ready since the question: it idles from the answer on
-    const idle = rec && rec.state === "ready" && t - Math.max(Number(rec.since), answered) >= IDLE_S();
-    if (!idle || open || (ask.spec && s && s.state !== "done")) return;
+    // A free-form ask is finished only when its lead says so: a lead at its prompt may be waiting for its own background
+    // task or teammate. A spec's lead is finished when the spec is.
+    const declared = ask.spec ? 0 : declaredAt(db, ask);
+    // a lead that asked has been ready since the question: it idles from the answer (or its declaration) on
+    const idle = rec && rec.state === "ready" && t - Math.max(Number(rec.since), answered, declared || 0) >= IDLE_S();
+    if (!idle || open || declared === null || (ask.spec && s && s.state !== "done")) return;
     const file = path.join(briefDir(dctx.project), `note-${ask.id}.md`);
     return dctx.atomic(() => emit("desk", { step: "lead_wrap", rows: [["lead_asks", { ...ask, state: "wrapping", note_asked_at: t }]], ask: ask.id, lead_line: WRAP(file) }));
   }

@@ -35,7 +35,7 @@ const TICK_MS_FAKE = 100;
 
 const VALUE_FLAGS = new Set(["--integration", "--batch", "--project", "--backend", "--note", "--script", "--budget-attempts", "--budget-tokens",
   "--runner", "--gate", "--worktree", "--outcome", "--rule", "--skip-if-weekly-usage", "--key", "--proposal"]);
-const BOOL_FLAGS = new Set(["--push", "--waiting", "--check", "--apply", "--preflight", "--here", "--unfinished", "--dry-run"]);
+const BOOL_FLAGS = new Set(["--push", "--waiting", "--check", "--apply", "--preflight", "--here", "--unfinished", "--dry-run", "--lead"]);
 
 function parseArgs(argv) {
   const pos = [];
@@ -480,7 +480,18 @@ async function cmdStart(args, io) {
 
 function cmdDone(args, io) {
   const p = parseArgs(args);
-  if (p.error || p.pos.length !== 1 || !p.flags.outcome) { io.err(`engine: done: ${p.error || "usage: engine done <spec> --outcome <text>"}\n`); return 2; }
+  const usage = () => { io.err(`engine: done: ${p.error || "usage: engine done <spec> --outcome <text> | engine done --lead"}\n`); return 2; };
+  if (p.flags.lead) { // the on-demand lead declares its ask finished: only then does the desk wrap a free-form one up
+    if (p.error || p.pos.length || p.flags.outcome) return usage();
+    const project = resolveProject(p.flags, io);
+    if (!project) return 2;
+    const refusal = (d) => (deskLead.active(d) ? null : NO_LEAD);
+    if (!dbExists(project)) { io.err(`engine: done: ${NO_LEAD}\n`); return 1; }
+    const rc = leadRow(io, "lead_done", {}, project, refusal, "done");
+    if (rc === 0) io.out("noted: the desk wraps you up once you have been idle at your prompt for 10 minutes");
+    return rc;
+  }
+  if (p.error || p.pos.length !== 1 || !p.flags.outcome) return usage();
   const project = resolveProject(p.flags, io);
   if (!project) return 2;
   const spec = p.pos[0];
@@ -676,10 +687,10 @@ function cmdInboxAdd(args, io) {
   return 0;
 }
 
-// The on-demand lead's three calls: `ask --lead "<q>" --option a --option b [--recommend a --why "<r>"]`,
-// `say "<line>"`, `note --file <path>`. Each is one `lead` row; the desk drops it when no on-demand lead runs.
+// The on-demand lead's calls: `ask --lead "<q>" --option a --option b [--recommend a --why "<r>"]`,
+// `say "<line>"`, `note --file <path>`, `done --lead`. Each is one `lead` row; the desk drops it when no on-demand lead runs.
 // `refusal(db)` is read in the insert's own transaction: a reason it returns is printed, and no row is written (exit 1).
-function leadRow(io, kind, payload, project, refusal = () => null) {
+function leadRow(io, kind, payload, project, refusal = () => null, sub = kind) {
   const d = db.open(project);
   let why;
   try {
@@ -689,7 +700,7 @@ function leadRow(io, kind, payload, project, refusal = () => null) {
       return no;
     });
   } finally { d.close(); }
-  if (why) { io.err(`engine: ${kind}: ${why}\n`); return 1; }
+  if (why) { io.err(`engine: ${sub}: ${why}\n`); return 1; }
   if (!engineRunning(project)) io.out("no engine is running: the desk reads this when it starts");
   return 0;
 }

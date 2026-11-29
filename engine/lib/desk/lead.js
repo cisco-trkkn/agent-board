@@ -1,6 +1,6 @@
 "use strict";
 // The on-demand lead's rows (desk spec §4): the `lead_asks` queue, the lead's own inbox rows (`engine ask --lead`,
-// `engine say`, `engine note`) and the answers the desk sends it as lead lines. The window's lifecycle is lifecycle.js.
+// `engine say`, `engine note`, `engine done --lead`) and the answers the desk sends it as lead lines. The window's lifecycle is lifecycle.js.
 // Runs inside the caller's transaction, as actions.js does.
 const NOTE_MAX = 12000; // about 3K tokens
 
@@ -64,6 +64,10 @@ function onRow(dctx, row, p) {
     const text = String(p.text || "").slice(0, NOTE_MAX);
     if (!text.trim()) return { drop: "empty note" };
     emit("desk", { step: "lead_note", rows: [["lead_asks", { ...ask, note: text }]], ask: ask.id, file: p.file || null });
+    return undefined;
+  }
+  if (row.kind === "lead_done") { // the lead says its ask is finished: lifecycle.js wraps a free-form one up only after this
+    emit("desk", { step: "lead_declared", ask: ask.id });
     return undefined;
   }
   return { drop: `unknown lead row ${row.kind}` };

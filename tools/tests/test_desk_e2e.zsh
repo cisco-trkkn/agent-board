@@ -19,8 +19,8 @@ mkdir -p "$TC_STATE/discord/tt" && print -r -- '{"channel":"100000000000000001"}
 # a lead that exited. Its note answers the wrap-up line: the desk counts no note written before that line.
 cat > "$TT_DIR/fake-lead" <<FAKE
 #!/usr/bin/env python3
-# a stand-in on-demand lead: a status record, one question, its answer line, the wrap-up line, the note that line asks for,
-# then idle at "the prompt" until /exit
+# a stand-in on-demand lead: a status record, one question, its answer line, its done --lead, the wrap-up line, the
+# note that line asks for, then idle at "the prompt" until /exit
 import json, os, re, subprocess, sys, time
 ctl, here = "$CTL", "$TT_DIR"
 lead = os.environ["TC_DESK_LEAD"]
@@ -55,6 +55,7 @@ with open(os.path.join(here, "fake-lead.argv"), "w") as f:
     print(sys.argv[1], file=f)
 engine("ask", "--lead", "one spec or two?", "--option", "one", "--option", "two", "--recommend", "two")
 heard(r"^\[Desk\] answer: two")
+engine("done", "--lead")
 rec("ready")
 note = heard(r"^\[Desk\] wrap up: .* to (.+?), run tmux-ctl engine note --file").group(1)
 rec("busy")

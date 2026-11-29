@@ -56,6 +56,9 @@ function mk(other) {
   return { env, eng, db, clock, seam, row, ask, cards, leadLines, request, done() { eng.stop(); env.restore(); fs.rmSync(repo, { recursive: true, force: true }); } };
 }
 
+// the lead's `engine done --lead`: without it a free-form lead is never wrapped up
+const declare = async (h) => { h.row("lead", "lead_done", {}); await h.eng.tick(); };
+
 test("lead <ask>: one lead starts with a brief; its question is a card; the tap reaches it as [Desk] answer; idle, it is asked for a note and closed", async () => {
   const h = mk();
   try {
@@ -77,6 +80,7 @@ test("lead <ask>: one lead starts with a brief; its question is a card; the tap 
     h.row("button", "tap", { custom_id: q.buttons[1].custom_id, message_id: "m", author_id: "1" });
     await h.eng.tick();
     assert.ok(h.leadLines().includes("[Desk] answer: two"));
+    await declare(h);
     h.clock.t += 599;
     await h.eng.tick();
     assert.equal(h.ask().state, "running"); // idle 599 s: not yet
@@ -106,6 +110,8 @@ test("a second ask waits behind the first; the next brief carries the last hando
     assert.equal(h.seam.calls.filter((c) => c[0] === "start").length, 1);
     h.seam.rec = { state: "ready", since: 0 };
     await h.eng.tick(); // running
+    await declare(h);
+    h.clock.t += 600;
     await h.eng.tick(); // idle: wrapping
     h.row("lead", "note", { text: "NOTE-OF-FIRST" });
     await h.eng.tick(); await h.eng.tick(); await h.eng.tick();
@@ -207,6 +213,8 @@ test("a queued ask whose spec was skipped is closed, not started", async () => {
     await skip(h);
     h.seam.rec = { state: "ready", since: 0 };
     await h.eng.tick(); // running
+    await declare(h);
+    h.clock.t += 600;
     await h.eng.tick(); // idle: wrapping
     h.row("lead", "note", { text: "n" });
     await h.eng.tick(); await h.eng.tick(); await h.eng.tick();
@@ -315,11 +323,12 @@ async function tap(h, card, i) {
   h.row("button", "tap", { custom_id: card.buttons[i].custom_id, message_id: "m", author_id: "1" });
   await h.eng.tick();
 }
-async function running(h, text) {
+async function running(h, text, { declares = true } = {}) {
   await h.request(text);
   h.seam.rec = { state: "busy", since: h.clock.t };
   await h.eng.tick();
   assert.equal(h.ask().state, "running");
+  if (declares) await declare(h);
 }
 
 // mutation: count idle from rec.since alone -> the answer's own tick wraps the lead up
@@ -809,6 +818,7 @@ test("a retried lead's earlier note does not close it in its new wrap-up; with n
     await tap(h, questions(h).at(-1), 0);
     h.seam.rec = { state: "busy", since: h.clock.t };
     await h.eng.tick();
+    await declare(h);
     h.seam.rec = { state: "ready", since: h.clock.t };
     h.clock.t += 601;
     await h.eng.tick();
@@ -1270,6 +1280,7 @@ async function realLead(s, h, how) {
   assert.equal(h.ask().how, how, JSON.stringify({ ask: h.ask(), window: s.seam.occupied(), cards: h.cards().map((c) => c.text) }));
   await waitFor(() => read(`${s.out}.cwd`), "the stand-in");
   await waitFor(() => s.seam.occupied().busy, "the lead in the foreground");
+  await declare(h);
 }
 
 // the reviewer's four probes: a failed ask's card is tapped when another session sits where its lead was
@@ -1512,6 +1523,7 @@ test("real tmux: while tmux fails, a queued ask starts nothing and a closed pane
     const held = h.ask().pane;
     s.record("ready", h.clock.t, bare(held));
     await h.eng.tick();
+    await declare(h);
     h.clock.t += 601;
     await h.eng.tick();
     h.row("lead", "note", { text: "n" });
@@ -1726,4 +1738,54 @@ test("real tmux: a status record of another server, or naming no server, is not 
     await waitFor(() => panePid(s, bare(h.pane)) !== before, "a respawned pane");
     assert.equal(read(`${s.out}.in`), ""); // nothing was typed into the dialog
   } finally { s.done(); }
+});
+
+// ---- final review I5: a free-form lead is wrapped up only after it declared its ask finished ----
+
+// mutation: wrap up on idle alone -> a lead waiting for its own background work is wrapped up and closed
+test("a lead that has not declared done is never wrapped up, however long it sits at its prompt", async () => {
+  const h = mk();
+  try {
+    await running(h, "lead run the long suite", { declares: false });
+    assert.match(fs.readFileSync(starts(h)[0][2], "utf8"), /run tmux-ctl engine done --lead/);
+    h.seam.rec = { state: "ready", since: h.clock.t }; // it ended its turn, its suite still running
+    h.clock.t += 7200;
+    await ticks(h);
+    assert.equal(h.ask().state, "running");
+    h.row("lead", "lead_done", {});
+    await h.eng.tick();
+    assert.equal(h.ask().state, "running"); // the idle wait starts at the declaration
+    h.clock.t += 599;
+    await h.eng.tick();
+    assert.equal(h.ask().state, "running");
+    h.clock.t += 2;
+    await h.eng.tick();
+    assert.equal(h.ask().state, "wrapping");
+    assert.equal(rebuild.check("demo").rc, 0);
+  } finally { h.done(); }
+});
+
+test("a retried lead declares done again: the failed attempt's declaration does not count", async () => {
+  const h = mk();
+  try {
+    await running(h, "lead x"); // declares done
+    h.seam.panes.clear(); // its window goes before the wrap-up
+    await h.eng.tick();
+    await tap(h, questions(h).at(-1), 0); // retry
+    await ticks(h);
+    h.seam.rec = { state: "ready", since: h.clock.t };
+    await h.eng.tick();
+    h.clock.t += 700;
+    await ticks(h);
+    assert.equal(h.ask().state, "running");
+  } finally { h.done(); }
+});
+
+test("a lead-run spec's lead needs no done --lead, and its brief does not ask for one", async () => {
+  const h = mk();
+  try {
+    leadSpec(h);
+    await h.eng.tick();
+    assert.doesNotMatch(fs.readFileSync(starts(h)[0][2], "utf8"), /engine done --lead/);
+  } finally { h.done(); }
 });

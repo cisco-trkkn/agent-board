@@ -269,3 +269,18 @@ test("without a home channel the desk is off: preflight counts no desk work, awa
     assert.equal(tier(), "routine");
   } finally { e.restore(); }
 });
+
+// final review I5
+test("done --lead writes the on-demand lead's declaration; with no such lead it is refused", async () => {
+  const e = tmpEnv();
+  try {
+    const none = await run(["done", "--lead", "--project", "p"]);
+    assert.deepEqual([none.rc, none.err], [1, "engine: done: no on-demand lead is running\n"]);
+    seedAsk("L1", "running");
+    for (const argv of [["done", "--lead", "x"], ["done", "--lead", "--outcome", "merged"]]) assert.equal((await run([...argv, "--project", "p"])).rc, 2, argv.join(" "));
+    const ok = await run(["done", "--lead", "--project", "p"]);
+    assert.equal(ok.rc, 0, ok.err);
+    assert.match(ok.out.at(-1), /^noted: the desk wraps you up once you have been idle/);
+    assert.deepEqual(rows().map((r) => [r.source, r.kind]), [["lead", "lead_done"]]);
+  } finally { e.restore(); }
+});
