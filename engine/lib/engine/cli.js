@@ -449,7 +449,7 @@ function preflight(project, io) {
   let todo = false;
   if (dbExists(project)) {
     const d = db.open(project);
-    try { todo = queue.pendingEnqueue(d) > 0 || queue.unfinished(d).length > 0 || (process.env.TC_DESK !== "0" && (desk.pendingRows(d) > 0 || desk.busy(d, Date.now() / 1000))); } finally { d.close(); }
+    try { todo = queue.pendingEnqueue(d) > 0 || queue.unfinished(d).length > 0 || (paths.deskOn(project) && (desk.pendingRows(d) > 0 || desk.busy(d, Date.now() / 1000))); } finally { d.close(); }
   }
   if (!todo) { io.err("engine: start: nothing queued and no unfinished spec\n"); return 1; }
   return 0;

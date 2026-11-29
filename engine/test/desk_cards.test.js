@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const { tmpEnv } = require("./engine_helpers");
+const { tmpEnv, homeChannel } = require("./engine_helpers");
 const dbm = require("../lib/engine/db");
 const cards = require("../lib/desk/cards");
 const feed = require("../lib/engine/feed");
@@ -52,14 +52,17 @@ test("a desk event with a card is a routine card line; with the desk on an await
   const l = feed.line("p", { ts: 5, kind: "desk", spec: null, job: null, detail: JSON.stringify({ step: "action", card }) });
   assert.deepEqual(l, { ts: 5, src: "desk", project: "p", spec: "", kind: "card", tier: "routine", text: "queue: 2 specs", refs: {}, card });
   const old = process.env.TC_DESK;
+  const e = tmpEnv();
   try {
     process.env.TC_DESK = "1";
+    assert.equal(feed.line("p", { ts: 1, kind: "awaiting_you", spec: "s", detail: "{}" }).tier, "decision"); // no home channel
+    homeChannel("p");
     assert.equal(feed.line("p", { ts: 1, kind: "awaiting_you", spec: "s", detail: "{}" }).tier, "routine");
     delete process.env.TC_DESK; // unset is on
     assert.equal(feed.line("p", { ts: 1, kind: "awaiting_you", spec: "s", detail: "{}" }).tier, "routine");
     process.env.TC_DESK = "0";
     assert.equal(feed.line("p", { ts: 1, kind: "awaiting_you", spec: "s", detail: "{}" }).tier, "decision");
-  } finally { if (old === undefined) delete process.env.TC_DESK; else process.env.TC_DESK = old; }
+  } finally { e.restore(); if (old === undefined) delete process.env.TC_DESK; else process.env.TC_DESK = old; }
 });
 
 // mutation: drop the json_extract filter in lead.publish -> this test fails (two lines instead of one)

@@ -3,6 +3,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -72,6 +73,54 @@ class TcEnvTest(unittest.TestCase):
 
 def zsh_order(s):
     return ["zsh", "bash", "sh", "fish", "-zsh", "-bash"].index(s)
+
+
+class DeskOnTest(unittest.TestCase):
+    """The one rule for "desk on": TC_DESK is not 0 and the project's Discord bridge.json names a home channel."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+
+    def bridge(self, project, text):
+        d = self.base / "discord" / project
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "bridge.json").write_text(text)
+
+    def test_needs_a_home_channel_and_tc_desk_not_zero(self):
+        env = {"TC_STATE": str(self.base)}
+        self.assertFalse(tc_env.desk_on("p", env))                       # no bridge.json
+        for text in ('{"user": "1"}', '{"channel": ""}', "not json", "[1]"):
+            self.bridge("p", text)
+            self.assertFalse(tc_env.desk_on("p", env), text)
+        self.bridge("p", '{"channel": "100"}')
+        self.assertTrue(tc_env.desk_on("p", env))
+        self.assertTrue(tc_env.desk_on("p", {**env, "TC_DESK": "1"}))
+        self.assertFalse(tc_env.desk_on("p", {**env, "TC_DESK": "0"}))
+        self.assertFalse(tc_env.desk_on("q", env))
+        self.assertFalse(tc_env.desk_on("", env))
+
+    def test_base_is_given_or_tc_state_or_the_home_state_dir(self):
+        self.bridge("p", '{"channel": "100"}')
+        self.assertTrue(tc_env.desk_on("p", {}, base=self.base))
+        home = self.base / "home"
+        (home / ".local/state/agent-board/discord/p").mkdir(parents=True)
+        self.assertFalse(tc_env.desk_on("p", {"HOME": str(home)}))
+        (home / ".local/state/agent-board/discord/p/bridge.json").write_text('{"channel": "1"}')
+        self.assertTrue(tc_env.desk_on("p", {"HOME": str(home)}))
+
+    def test_the_command_line_says_it_by_exit_code(self):
+        self.bridge("p", '{"channel": "100"}')
+        def rc(*args, **env):
+            e = {**os.environ, "TC_STATE": str(self.base), **env}
+            if "TC_DESK" not in env:
+                e.pop("TC_DESK", None)
+            return subprocess.run([sys.executable, "-I", str(HERE / "tc_env.py"), *args], env=e, capture_output=True, text=True).returncode
+        self.assertEqual(rc("desk-on", "p"), 0)
+        self.assertEqual(rc("desk-on", "q"), 1)
+        self.assertEqual(rc("desk-on", "p", TC_DESK="0"), 1)
+        self.assertEqual(rc("nonsense"), 2)
 
 
 if __name__ == "__main__":

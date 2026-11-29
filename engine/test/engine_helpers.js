@@ -26,6 +26,15 @@ function tmpEnv() {
   };
 }
 
+// The desk is on for a project only when its Discord bridge.json names a home channel: a scratch one, in the scratch
+// state dir (TC_STATE). Never the real one.
+function homeChannel(project, state = process.env.TC_STATE) {
+  if (!state) throw new Error("homeChannel needs a scratch TC_STATE");
+  const dir = path.join(state, "discord", project);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "bridge.json"), JSON.stringify({ channel: "100000000000000001" }));
+}
+
 function scratchTmux() {
   const dir = fs.mkdtempSync("/tmp/et-");
   const socket = "eng" + process.pid + Math.random().toString(36).slice(2, 7);
@@ -57,4 +66,4 @@ function gitRepo() {
   return { dir, git, cleanup() { fs.rmSync(dir, { recursive: true, force: true }); } };
 }
 
-module.exports = { tmpEnv, scratchTmux, gitRepo };
+module.exports = { tmpEnv, homeChannel, scratchTmux, gitRepo };

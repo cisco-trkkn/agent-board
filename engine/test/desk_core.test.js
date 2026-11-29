@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { tmpEnv } = require("./engine_helpers");
+const { tmpEnv, homeChannel } = require("./engine_helpers");
 const core = require("../lib/engine/core");
 const dbm = require("../lib/engine/db");
 const fake = require("../lib/engine/backend/fake");
@@ -25,6 +25,7 @@ const TASKS = { tasks: [{ subject: "T1", description: "Do T1.\n\n```json:metadat
 // first so that no queued spec takes its turn unless a test resumes it.
 function mk(o = {}) {
   const env = tmpEnv();
+  homeChannel("demo");
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "edesk-"));
   fs.mkdirSync(path.join(repo, "docs/superpowers/plans"), { recursive: true });
   fs.writeFileSync(path.join(repo, `${PLAN}.tasks.json`), JSON.stringify(TASKS)); // an engine-run spec's plan (one task)
@@ -212,13 +213,15 @@ test("unmatched text becomes a reading for the model, never a command", async ()
 
 // mutation: route desk rows to desk.handle whatever deskOn is -> this test fails
 test("with the desk off (TC_DESK=0) a message is dropped and posts nothing", async () => {
+  const old = process.env.TC_DESK;
+  process.env.TC_DESK = "0";
   const h = mk({ desk: false, paused: false });
   try {
     h.say("status");
     await h.eng.tick();
     assert.deepEqual({ ...h.db.prepare("SELECT state, reason FROM inbox").get() }, { state: "dropped", reason: "desk off (TC_DESK=0)" });
     assert.equal(h.cardsOut().length, 0);
-  } finally { h.done(); }
+  } finally { h.done(); if (old === undefined) delete process.env.TC_DESK; else process.env.TC_DESK = old; }
 });
 
 test("every desk table matches its replay (engine rebuild --check)", async () => {

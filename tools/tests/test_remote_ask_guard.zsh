@@ -116,6 +116,13 @@ unset DISCORD_STATE_DIR
 # --- the engine desk (TC_DESK on unless 0): the lead has no Discord reply tool. Only the engine's on-demand lead (TC_DESK_LEAD
 # set) asks through the engine; a resident lead writes its question as plain text (the peer text).
 DESK='the user is remote: ask with tmux-ctl engine ask --lead "<question>" --option <a> --option <b>'
+# the desk is on only for a project whose bridge.json names a home channel: without one, today's text
+setmark; unset TC_DESK; run '{}'
+check "desk unset, no home channel, lead + marker: today's reply tool text" denies "$LEAD"
+# the on-demand lead is denied whatever else says (desk spec §4: never), marker or no marker
+clr; TC_DESK=1 TC_DESK_LEAD=L1 run "{\"transcript_path\":\"$tmp/typed2.jsonl\"}"
+check "on-demand lead, no marker, no recent message: denied all the same"    denies "$DESK"
+mkdir -p "$TC_STATE/discord/tt"; print -r -- '{"channel":"100000000000000001"}' > "$TC_STATE/discord/tt/bridge.json"
 export TC_DESK_LEAD=L1
 setmark; TC_DESK=1 run '{}'
 check "desk on (TC_DESK=1), on-demand lead + marker: engine ask text"     denies "$DESK"

@@ -3,20 +3,21 @@
 # (spec docs/superpowers/specs/2026-11-19-remote-discord-only-design.md §3; plan Task 8). Checked in this order:
 #   1. payload agent_id, TC_ROLE=worker, or a teammate (the Claude process argv holds --agent-id, or the pane's @tc_teammate is 1)
 #        -> deny, "ask the lead with SendMessage; the user is not at your window"
-#   2. AGENT_BOARD_LEAD=1 with its own marker <state>/remote/<session id>
-#        -> deny. With the engine desk on (TC_DESK unset or not 0: no lead has the Discord reply tool), by TC_DESK_LEAD:
-#           non-empty (the engine's on-demand lead):
+#   1b. TC_DESK_LEAD non-empty (the engine's on-demand lead: nobody is ever at its window) -> deny, with or without a marker,
 #             'the user is remote: ask with tmux-ctl engine ask --lead "<question>" --option <a> --option <b>'
-#           unset or empty (a resident lead):
+#           (with TC_DESK=0: the reply-tool text of 2). No marker is written.
+#   2. AGENT_BOARD_LEAD=1 with its own marker <state>/remote/<session id>
+#        -> deny. With the engine desk on for this project (TC_DESK not 0 and the discord dir's bridge.json names a home
+#           channel, board/tc_env.py desk_on: no lead has the Discord reply tool then), a resident lead:
 #             "the user is remote: write the question as plain text and end your turn; it reaches Discord as a Needs you item"
 #             and, before this deny (here and in 2b), write or touch its own marker <state>/remote/<session id>: without the
 #             plugin nothing else writes it, and board/discord_dialogs.py posts a plain-text turn end only while a marker is fresh.
 #             No valid session id: no marker. A marker that cannot be written does not stop the deny.
-#           With TC_DESK=0: "the user is remote: ask in Discord as a numbered list with the reply tool"
+#           With the desk off: "the user is remote: ask in Discord as a numbered list with the reply tool"
 #   2b. AGENT_BOARD_LEAD=1 with no marker of its own, when the project's discord dir (DISCORD_STATE_DIR, else the tmux session of
 #        TMUX_PANE under <TC_STATE or ~/.local/state/agent-board>/discord/) holds last-user-message.json within 43200 s and no typed
 #        prompt (origin.kind "human") in the lead's transcript is newer than its ts -> deny, same text as 2. Writes the marker only
-#        for a resident lead with the desk on (see 2); never with TC_DESK=0 or for the on-demand lead.
+#        for a resident lead with the desk on (see 2); never with the desk off.
 #   3. no role and any marker under <state>/remote/ with mtime within 43200 s (12 h)
 #        -> deny, "the user is remote: write the question as plain text and end your turn; it reaches Discord as a Needs you item"
 # Otherwise exit 0, no output. Deny = exit 2 with the text on stderr. Any error fails open.
@@ -42,23 +43,35 @@
 # agent_id and the Claude argv `--agent-id` (seen with `ps` from a teammate's Bash tool: …/2.1.328 --agent-id c-t8@session-78659598 …) and @tc_teammate.
 [[ "$REMOTE_ASK_GUARD" == 0 ]] && { cat >/dev/null; exit 0; }
 input=$(cat) || exit 0
-HOOK_PAYLOAD="$input" exec python3 -I - <<'PY'
-import json, os, re, subprocess, sys, time
+tc_env="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../../board/tc_env.py"
+HOOK_PAYLOAD="$input" GUARD_TC_ENV="$tc_env" exec python3 -I - <<'PY'
+import importlib.util, json, os, re, subprocess, sys, time
 from datetime import datetime
 TM = "ask the lead with SendMessage; the user is not at your window"
 PEER = "the user is remote: write the question as plain text and end your turn; it reaches Discord as a Needs you item"
+REPLY = "the user is remote: ask in Discord as a numbered list with the reply tool"
+ENGINE = 'the user is remote: ask with tmux-ctl engine ask --lead "<question>" --option <a> --option <b>'
 env = os.environ
 RESIDENT = False   # a resident lead with the desk on: the guard writes its remote marker itself
-if env.get("TC_DESK") == "0":
-    LEAD = "the user is remote: ask in Discord as a numbered list with the reply tool"
-elif env.get("TC_DESK_LEAD"):   # the engine's on-demand lead has no reply tool: its question goes through the engine
-    LEAD = 'the user is remote: ask with tmux-ctl engine ask --lead "<question>" --option <a> --option <b>'
-else:   # a resident lead with the desk on: no reply tool, and `ask --lead` is the on-demand lead's only
-    LEAD, RESIDENT = PEER, True
+LEAD = REPLY
 
 def deny(text):
     sys.stderr.write(text + "\n")
     sys.exit(2)
+
+def desk_on():
+    """board/tc_env.py desk_on for this session's project (its discord dir is <base>/discord/<project>)."""
+    try:
+        ddir = discord_dir()
+        if not ddir:
+            return False
+        spec = importlib.util.spec_from_file_location("tc_env", env["GUARD_TC_ENV"])
+        tc_env = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tc_env)
+        ddir = ddir.rstrip("/")
+        return tc_env.desk_on(os.path.basename(ddir), env, base=os.path.dirname(os.path.dirname(ddir)))
+    except Exception:
+        return False
 
 def deny_lead(marker):
     """Deny a remote lead. For a resident desk-on lead, first write or touch its marker so the board posts its plain text."""
@@ -196,6 +209,8 @@ try:
     role = False
     if d.get("agent_id") or env.get("TC_ROLE") == "worker" or is_teammate():
         deny(TM)
+    if env.get("TC_DESK_LEAD"):   # the engine's on-demand lead: never a dialog; its question goes through the engine
+        deny(REPLY if env.get("TC_DESK") == "0" else ENGINE)
     if env.get("AGENT_BOARD_LEAD") == "1":
         role = True
         tp = d.get("transcript_path")
@@ -216,6 +231,8 @@ try:
                         os.remove(marker)
                     except FileNotFoundError:
                         pass
+        if desk_on():   # a resident desk-on lead: no reply tool, and `ask --lead` is the on-demand lead's only
+            LEAD, RESIDENT = PEER, True
         if marker and os.path.exists(marker):
             deny_lead(marker)
         if recent_remote(tp, discord_dir(), time.time()):

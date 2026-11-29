@@ -91,7 +91,7 @@ function publish(project, db) {
   const marks = KINDS.map(() => "?").join(",");
   // a desk event is a lead line only when it carries one
   const found = db.prepare(`SELECT * FROM events WHERE seq>? AND kind IN (${marks}) AND (kind!='desk' OR json_extract(detail, '$.lead_line') IS NOT NULL) ORDER BY seq`).all(cursor, ...KINDS);
-  const desk = process.env.TC_DESK !== "0";
+  const desk = paths.deskOn(project);
   const skipped = desk ? found.filter((e) => e.kind === "lead_turn") : [];
   const rows = found.filter((e) => !skipped.includes(e));
   if (rows.length) {

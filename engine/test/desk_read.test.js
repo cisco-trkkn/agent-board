@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { tmpEnv } = require("./engine_helpers");
+const { tmpEnv, homeChannel } = require("./engine_helpers");
 const core = require("../lib/engine/core");
 const dbm = require("../lib/engine/db");
 const fake = require("../lib/engine/backend/fake");
@@ -17,6 +17,7 @@ const A = "docs/superpowers/specs/2026-01-01-alpha-design.md";
 // replies: the texts the fake model returns, in order ({error} for a failed call). calls: the prompts it got.
 function mk(replies) {
   const env = tmpEnv();
+  homeChannel("demo");
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "edread-"));
   const clock = { t: 1000 };
   const calls = [];

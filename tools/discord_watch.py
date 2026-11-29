@@ -6,8 +6,9 @@ among its descendants. When one is missing (Claude Code skipped the connection a
 died) the watchdog reconnects it through /mcp if the lead's pane is idle at its prompt, and sends a macOS banner (at
 most once per lead per 15 minutes) when it could not. It does not use the board: tmux, ps and the pane's own text only.
 
-With TC_DESK=0 it also restarts an idle lead that has no channel while its project has a token and nobody holds the
-bot. With the engine desk on (TC_DESK unset or not 0) it never does: no lead takes the channel then.
+For a project with the engine desk off (TC_DESK=0, or no home channel in its bridge.json) it also restarts an idle lead
+that has no channel while the project has a token and nobody holds the bot. With the desk on it never does: no lead
+takes the channel then.
 
 State and log: ${TC_STATE:-~/.local/state/agent-board}/discord-watch.{json,log}.
 Off: TC_DISCORD_WATCH=0, or a file discord-watch.off in that directory."""
@@ -26,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "board"))
 import paneclass  # noqa: E402
+import tc_env  # noqa: E402
 
 CHANNEL = "plugin:discord@claude-plugins-official"
 NOTIFY_EVERY = 900      # seconds between two banners for one lead
@@ -433,11 +435,9 @@ def watch_once(env=None, now=None, table=None, panes=None, pane_idle=None, do_re
         except OSError:
             pass
 
-    # With the engine desk on (TC_DESK unset or not 0) no lead takes the plugin, so a channel-less lead is healthy:
-    # the bot-less repair runs only on today's path.
-    plist = []
-    if env.get("TC_DESK") == "0":
-        plist = projects_with_token(sd) if projects is None else projects()
+    # With the engine desk on for a project (tc_env.desk_on) its lead takes no plugin, so a channel-less lead is healthy:
+    # the bot-less repair runs only for the others.
+    plist = [p for p in (projects_with_token(sd) if projects is None else projects()) if not tc_env.desk_on(p, env, base=sd)]
     if plist:
         try:
             repair_botless(st, now, table, log, plist, holder or _holder, lead_of or _lead_of, pane_idle or _pane_idle,

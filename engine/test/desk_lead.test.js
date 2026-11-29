@@ -7,7 +7,7 @@ const cp = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { tmpEnv } = require("./engine_helpers");
+const { tmpEnv, homeChannel } = require("./engine_helpers");
 const core = require("../lib/engine/core");
 const dbm = require("../lib/engine/db");
 const fake = require("../lib/engine/backend/fake");
@@ -33,6 +33,7 @@ function fakeLead() {
 
 function mk(other) {
   const env = tmpEnv();
+  homeChannel("demo"); // the desk is on for a project with a home channel only
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "edlead-"));
   const clock = { t: 1000 };
   const seam = other || fakeLead();
@@ -961,6 +962,7 @@ const withDesk = (v, fn) => { const old = process.env.TC_DESK; if (v === undefin
 // events as the core writes them, published as the queue loop does; texts() is what the board would type
 function lines() {
   const e = tmpEnv();
+  homeChannel("p");
   const db = dbm.open("p");
   lead.begin("p", db);
   const turn = (id) => dbm.event(db, { spec: id, kind: "lead_turn" });

@@ -45,7 +45,7 @@ function line(project, event) {
   const text = asWritten || event.kind === "awaiting_you" ? flat : flat.slice(0, 300);
   return {
     ts: event.ts, src: "engine", project, spec: specName(event.spec), kind: event.kind,
-    tier: event.kind === "awaiting_you" && process.env.TC_DESK !== "0" ? "routine" : tier(event), text,
+    tier: event.kind === "awaiting_you" && paths.deskOn(project) ? "routine" : tier(event), text,
     refs: event.job ? { run: event.job } : {},
   };
 }

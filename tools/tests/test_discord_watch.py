@@ -545,11 +545,23 @@ class Repair(unittest.TestCase):
                 with self.subTest(env=extra, restart=res):
                     self.d = Path(tempfile.mkdtemp())
                     self.env, self.res = {"TC_STATE": str(self.d), **extra}, res
+                    (self.d / "discord" / "p").mkdir(parents=True)
+                    (self.d / "discord" / "p" / "bridge.json").write_text('{"channel": "100"}')
                     self.restarts, self.posts, self.notes = [], [], []
                     for n in range(4):
                         self.go(5000 + 60 * n)
                     self.go(5000 + 1000)                              # past the 15 min cap as well
                     self.assertEqual((self.restarts, self.posts, self.notes, self.log()), ([], [], [], []))
+
+    def test_a_project_with_a_home_channel_has_the_desk_on_and_one_without_has_not(self):
+        # mutation: gate on TC_DESK alone -> the DM-only project (no channel) is never repaired
+        d = self.d / "discord" / "p"
+        d.mkdir(parents=True)
+        self.env = {"TC_STATE": str(self.d)}
+        (d / "bridge.json").write_text('{"user": "1"}')
+        self.go(5000)
+        self.go(5060)
+        self.assertEqual(self.restarts, ["p"])
 
     def test_restart_on_the_second_idle_run_not_the_first(self):
         self.go(5000)

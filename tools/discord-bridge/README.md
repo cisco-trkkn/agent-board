@@ -44,7 +44,8 @@ What it does:
   channel or one of its threads, with `✅ ❌ 🛑 ▶️ ⏭️`, write `{type:"react", emoji, message_id, excerpt, user, ts}`
   (excerpt = first 80 characters) and the bot adds 👀 once. Messages are ignored except replies to an armed dialog, the
   scout's `source:` messages and, with the engine desk, home-channel messages (below).
-- The engine desk (on unless `TC_DESK=0` in the bridge's environment; project mode only): a home-channel message from an
+- The engine desk (on unless `TC_DESK=0` in the bridge's environment; project mode only, and only for a project whose
+  `bridge.json` names a home channel, which is also the engine's and the lead launcher's rule): a home-channel message from an
   allowlisted user becomes one engine inbox row (`tmux-ctl engine inbox-add --source user`, keyed by the message id) and
   an `ab:desk:` button tap one `--source button` row (keyed by the interaction id). Only default messages and replies
   count (a system message such as "thread created" writes nothing), and a tap from any other channel is answered

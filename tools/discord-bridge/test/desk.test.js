@@ -235,6 +235,9 @@ function scratchEnv() {
   const swap = (next) => { for (const k of Object.keys(process.env)) delete process.env[k]; Object.assign(process.env, next); };
   const base = path.join(root, 'state');
   fs.mkdirSync(path.join(root, 'home'), { recursive: true });
+  // the engine's desk is on for a project only when its bridge.json names a home channel: a scratch one
+  fs.mkdirSync(path.join(base, 'discord', 'deskrt'), { recursive: true });
+  fs.writeFileSync(path.join(base, 'discord', 'deskrt', 'bridge.json'), JSON.stringify({ channel: '100000000000000001' }));
   const kept = Object.fromEntries(Object.entries(old).filter(([k]) => !/^(TC_|TMUX|AGENT_BOARD|CLAUDE)/.test(k)));
   swap({ ...kept, HOME: path.join(root, 'home'), TC_STATE: base, TC_ENGINE_DIR: path.join(root, 'engine'), TC_DESK: '1', TC_IMPROVE_TICK: '0' });
   return { root, base, dir: path.join(base, 'discord', 'deskrt'), restore() { swap(old); fs.rmSync(root, { recursive: true, force: true }); } };

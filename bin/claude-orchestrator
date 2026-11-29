@@ -32,14 +32,20 @@ set -- "${REST[@]}"
 # env: teammates must not inherit it.
 DC_ADDED=0
 unset DISCORD_STATE_DIR TELEGRAM_STATE_DIR
-# The engine desk (TC_DESK, on unless 0) owns the home channel through the always-on bridge: no lead takes the plugin then.
-if [[ "${TC_DISCORD-1}" != 0 && "${TC_DESK-1}" == 0 ]]; then
+DC_PROJECT=
+if [[ -n "$TMUX" && -n "$TMUX_PANE" ]]; then
+  DC_PROJECT="$(tc_tmux display -p -t "$TMUX_PANE" '#{?session_group,#{session_group},#{session_name}}' 2>/dev/null)"
+  # a -bg session belongs to its project (same rule as tmux-ctl's FEEDKEY)
+  [[ -n "$(tc_tmux display -p -t "$TMUX_PANE" '#{@tc_bg}' 2>/dev/null)" ]] && DC_PROJECT="${DC_PROJECT%-bg}"
+fi
+# The engine desk (on for a project only when TC_DESK is not 0 and its bridge.json names a home channel: board/tc_env.py
+# desk_on) owns that channel through the always-on bridge: no lead takes the plugin then.
+DESK=0
+[[ -n "$DC_PROJECT" ]] && python3 -I "$AB_REPO/board/tc_env.py" desk-on "$DC_PROJECT" 2>/dev/null && DESK=1
+if [[ "${TC_DISCORD-1}" != 0 ]] && (( ! DESK )); then
   if [[ -z "$TMUX" || -z "$TMUX_PANE" ]]; then
     print -u2 "agent-board lead: not in tmux, so no Discord channel"
   else
-    DC_PROJECT="$(tc_tmux display -p -t "$TMUX_PANE" '#{?session_group,#{session_group},#{session_name}}' 2>/dev/null)"
-    # a -bg session belongs to its project (same rule as tmux-ctl's FEEDKEY)
-    [[ -n "$(tc_tmux display -p -t "$TMUX_PANE" '#{@tc_bg}' 2>/dev/null)" ]] && DC_PROJECT="${DC_PROJECT%-bg}"
     DC_DIR="${TC_STATE:-$HOME/.local/state/agent-board}/discord/$DC_PROJECT"
     # the same test the plugin launcher applies (a .env without a token value runs its stub, which has no channel to offer)
     if [[ -n "$DC_PROJECT" ]] && "$AB_REPO/claude/plugin/scripts/discord-mcp-launch" --has-token "$DC_DIR"; then
@@ -82,7 +88,7 @@ if [[ "${TC_DISCORD-1}" != 0 && "${TC_DESK-1}" == 0 ]]; then
   fi
 fi
 # desk on: a caller-named Discord entry goes too (board/restore.py re-adds it for a lead that had it); other channels stay
-[[ "${TC_DESK-1}" != 0 ]] && CH=("${(@)CH:#plugin:discord@claude-plugins-official}")
+(( DESK )) && CH=("${(@)CH:#plugin:discord@claude-plugins-official}")
 CH=("${(@u)CH}")
 CH_ARGS=(); (( ${#CH} )) && CH_ARGS=(--channels "${CH[@]}")
 # A failed discord start is cached by Claude Code for 15 min, machine-wide: a lead that starts inside the window skips the

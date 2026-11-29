@@ -12,6 +12,8 @@ export TC_DESK=1 TC_ENGINE_DIR="$TT_DIR/engine" TC_DESK_IDLE_S=2 TC_DESK_NOTE_S=
 export TC_DESK_CLAUDE=/usr/bin/false   # no real model call: a message the command matcher missed would be read by `claude -p`
 for v in TC_DESK TC_ENGINE_DIR TC_DESK_IDLE_S TC_DESK_NOTE_S TC_DESK_LINGER_S TC_DESK_LEAD_CMD TC_DESK_CLAUDE; do tt set-environment -g $v "${(P)v}"; done   # the server is already up: new windows read these
 FEED="$TC_STATE/feed/tt.jsonl"; LEADF="$TC_ENGINE_DIR/tt.lead.jsonl"
+# the desk is on for a project only when its bridge.json names a home channel: a scratch one
+mkdir -p "$TC_STATE/discord/tt" && print -r -- '{"channel":"100000000000000001"}' > "$TC_STATE/discord/tt/bridge.json"
 
 # The stand-in is a python process, not a shell script: the desk takes a typed pane whose current command is a shell for
 # a lead that exited. Its note answers the wrap-up line: the desk counts no note written before that line.

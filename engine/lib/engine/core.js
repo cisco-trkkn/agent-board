@@ -217,8 +217,9 @@ function start(opts) {
   let stopped = false;
   let publishedSeq = (db.prepare("SELECT MAX(seq) AS s FROM events").get().s) || 0;
   let staleWritten = null; // the stale.json text this engine wrote last; null: the first tick writes whatever is there
-  // The desk (desk spec): on unless TC_DESK=0 (opts.desk overrides, for tests). Off, its rows are dropped and nothing changes.
-  const deskOn = opts.desk !== undefined ? !!opts.desk : process.env.TC_DESK !== "0";
+  // The desk (desk spec): on for a project with a home channel unless TC_DESK=0 (paths.deskOn; opts.desk overrides, for
+  // tests). Off, its rows are dropped and nothing changes.
+  const deskOn = opts.desk !== undefined ? !!opts.desk : paths.deskOn(project);
 
   // ---- rows and events ----
 
@@ -784,7 +785,7 @@ function start(opts) {
     if (row.source === "worker") return onWorker(row);
     if (row.source === "timer") return onTimer(row);
     if (row.source === "button" || row.source === "lead" || (row.source === "user" && row.kind === "message")) {
-      return deskOn ? desk.handle(dctx, row) : { drop: "desk off (TC_DESK=0)" };
+      return deskOn ? desk.handle(dctx, row) : { drop: process.env.TC_DESK === "0" ? "desk off (TC_DESK=0)" : "desk off (no home channel)" };
     }
     if (row.source === "user") {
       if (row.kind === "signal") return onSignal(row);

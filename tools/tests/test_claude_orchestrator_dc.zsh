@@ -42,6 +42,13 @@ run TELEGRAM_STATE_DIR=/bogus "$L"
 check "inherited TELEGRAM_STATE_DIR cleared" test "$(<$S/tsd)" = UNSET
 
 # --- the engine desk (TC_DESK on, the default outside the suites): the bridge owns the home channel, no lead takes the plugin
+# The desk is on only for a project whose bridge.json names a home channel: without one, a lead keeps the plugin.
+run env -u TC_DESK "$L"
+check "desk unset, no bridge.json: the plugin stays"        test "$(grep -c -x -- "$DCH" $S/argv)" = 1
+print -r -- '{"user":"1"}' > "$DC/bridge.json"
+run TC_DESK=1 "$L" --channels $DCH "do it"
+check "desk on, no home channel: the plugin stays"          test "$(grep -c -x -- "$DCH" $S/argv)" = 1
+print -r -- '{"channel":"100000000000000001"}' > "$DC/bridge.json"
 run TC_DESK=1 "$L" --continue
 check "desk on: token, still no --channels"   test "$(nch)" = 0
 check "desk on: DISCORD_STATE_DIR unset"      test "$(<$S/dsd)" = UNSET
