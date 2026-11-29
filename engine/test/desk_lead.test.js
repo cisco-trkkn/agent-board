@@ -25,15 +25,16 @@ function fakeLead() {
   f.alive = (p) => f.panes.has(p) || p === f.holder;
   f.atShell = (p) => f.shells.has(p);
   f.status = () => f.rec;
+  f.screen = (p) => (f.alive(p) ? `SCREEN of ${p}\n` : null);
   f.close = (h) => { f.calls.push(["close", h.pane, h.how]); if (f.slow) return; if (h.how === "created") f.panes.delete(h.pane); else f.shells.add(h.pane); };
   return f;
 }
 
-function mk() {
+function mk(other) {
   const env = tmpEnv();
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "edlead-"));
   const clock = { t: 1000 };
-  const seam = fakeLead();
+  const seam = other || fakeLead();
   const eng = core.start({ project: "demo", repo, backend: fake.createBackend({ now: () => clock.t }), now: () => clock.t, tmuxCtl: "/bin/true",
     tickMs: 0, sleep: async () => {}, notify: () => {}, desk: true, deskModel: { call: () => ({ error: "none" }) }, deskLead: seam });
   const db = eng.db;
@@ -122,7 +123,7 @@ test("a lead that never comes up parks its ask as awaiting you; retry starts it 
     const q = h.cards().find((c) => c.type === "question");
     assert.match(q.text, /failed: no session within 2 min/);
     assert.deepEqual(q.buttons.map((b) => b.label), ["retry", "drop"]);
-    assert.deepEqual(closes(h), []); // the window is kept for a look until the tap
+    assert.deepEqual(closes(h), [["close", "%9", "created"]]); // closed at once, its screen kept in a file
     h.row("button", "tap", { custom_id: q.buttons[0].custom_id, message_id: "m", author_id: "1" });
     await h.eng.tick();
     assert.deepEqual(closes(h), [["close", "%9", "created"]]);
@@ -415,20 +416,6 @@ test("while an on-demand lead of the desk runs, a spec's turn queues behind it: 
   } finally { h.done(); }
 });
 
-test("the window of a failed ask is the desk's: a spec's turn queues behind it and is not handed over", async () => {
-  const h = mk();
-  try {
-    await h.request("lead flaky");
-    h.clock.t += 121;
-    await h.eng.tick();
-    leadSpec(h);
-    await ticks(h);
-    assert.equal(askRow(h, "L2").state, "queued");
-    assert.deepEqual(turns(h), []);
-    assert.equal(waiting(h).length, 0);
-  } finally { h.done(); }
-});
-
 // mutation: keep the pane on an ended ask for good -> the resident lead there reads as the desk's and the spec stalls
 test("a pane a typed lead has left is not the desk's any more: a resident lead started there gets the turn", async () => {
   const h = mk();
@@ -450,81 +437,203 @@ test("a pane a typed lead has left is not the desk's any more: a resident lead s
   } finally { h.done(); }
 });
 
-test("drop closes the failed ask's own window", async () => {
-  const h = mk();
-  try {
-    await h.request("lead flaky");
-    h.clock.t += 121;
-    await h.eng.tick();
-    await tap(h, questions(h).at(-1), 1);
-    assert.equal(h.ask().state, "dropped");
-    assert.deepEqual(closes(h), [["close", "%9", "created"]]);
-    await ticks(h);
-    assert.equal(closes(h).length, 1);
-    assert.equal(starts(h).length, 1);
-    assert.equal(rebuild.check("demo").rc, 0);
-  } finally { h.done(); }
-});
+// ---- review round 2 (N1, N2): a failed ask's pane goes at the failing tick; a noted typed lead is closed when ready ----
 
-test("a close that takes a while is sent once; the retried ask starts when the pane is back at its shell, with no waiting card", async () => {
-  const h = mk();
-  try {
-    h.seam.how = "typed";
-    await h.request("lead flaky");
-    h.clock.t += 121;
-    await h.eng.tick();
-    h.seam.slow = true;
-    await tap(h, questions(h).at(-1), 0);
-    await ticks(h);
-    assert.deepEqual(closes(h), [["close", "%9", "typed"]]);
-    assert.equal(h.ask().state, "queued");
-    assert.equal(waiting(h).length, 0);
-    h.seam.shells.add("%9");
-    await h.eng.tick();
-    assert.equal(h.ask().state, "starting");
-    assert.equal(starts(h).length, 2);
-    assert.equal(closes(h).length, 1);
-    assert.equal(rebuild.check("demo").rc, 0);
-  } finally { h.done(); }
-});
+const screenFile = (h) => path.join(paths.engineDir(), "desk", "demo", "L1.screen.txt");
 
-// mutation: keep the earlier claim when a lead is started on its pane -> drop closes the second ask's lead
-for (const [when, exit] of [["was seen at its shell", (h) => h.seam.shells.add("%9")],
-  ["ended between the two looks", (h) => { h.seam.occupied = () => ({ busy: false }); }]]) {
-  test(`drop never closes a pane a later ask's lead was started in (the stuck session ${when})`, async () => {
-    const h = mk();
-    try {
-      h.seam.how = "typed";
-      await h.request("lead flaky");
-      h.clock.t += 121;
-      await h.eng.tick();
-      const q = questions(h).at(-1);
-      await h.request("lead second");
-      assert.equal(askRow(h, "L2").state, "queued");
-      exit(h); // the second ask is typed into the same pane
-      await h.eng.tick();
-      assert.equal(askRow(h, "L2").state, "starting");
-      await tap(h, q, 1);
-      await ticks(h, 2);
-      assert.equal(askRow(h, "L1").state, "dropped");
-      assert.deepEqual(closes(h), []);
-      assert.equal(rebuild.check("demo").rc, 0);
-    } finally { h.done(); }
-  });
+// mutation: leave the failed ask its pane -> no close at the failing tick, and a later tap has something to close
+for (const how of ["created", "typed"]) {
+  for (const [button, i] of [["retry", 0], ["drop", 1]]) {
+    test(`a ${how} lead that never comes up: its screen is saved and it is closed at once; ${button} closes nothing`, async () => {
+      const h = mk();
+      try {
+        h.seam.how = how;
+        await h.request("lead flaky");
+        h.clock.t += 121;
+        await h.eng.tick();
+        assert.equal(read(screenFile(h)), "SCREEN of %9\n");
+        assert.deepEqual(closes(h), [["close", "%9", how]]);
+        assert.equal(h.ask().pane, null);
+        assert.ok(questions(h).at(-1).text.includes(screenFile(h)), questions(h).at(-1).text);
+        h.seam.holder = "%9"; // whatever runs there by the time of the tap
+        await tap(h, questions(h).at(-1), i);
+        await ticks(h);
+        assert.equal(closes(h).length, 1);
+        assert.equal(starts(h).length, 1);
+        assert.equal(h.ask().state, button === "retry" ? "queued" : "dropped");
+        assert.equal(rebuild.check("demo").rc, 0);
+      } finally { h.done(); }
+    });
+  }
 }
 
-// mutation: end a created pane's claim when a shell is in front -> retry types into the hung launcher's window
-test("a created window whose launcher hangs (a shell in front) is still the failed ask's: retry closes it", async () => {
+test("a created window whose launcher hangs (a shell in front) is closed at the failing tick too", async () => {
   const h = mk();
   try {
     await h.request("lead hung");
     h.seam.shells.add("%9");
     h.clock.t += 121;
     await h.eng.tick();
-    await h.eng.tick();
-    await tap(h, questions(h).at(-1), 0);
     assert.deepEqual(closes(h), [["close", "%9", "created"]]);
-    assert.equal(starts(h).length, 2);
+  } finally { h.done(); }
+});
+
+test("a window that is gone, or a start that throws, saves no screen, closes nothing and names no file", async () => {
+  for (const fail of ["gone", "throws"]) {
+    const h = mk();
+    try {
+      if (fail === "throws") h.seam.failStart = "new-window: no server";
+      await h.request("lead x");
+      if (fail === "gone") h.seam.panes.clear();
+      await h.eng.tick();
+      assert.equal(h.ask().state, "failed", fail);
+      assert.equal(h.ask().pane, null);
+      assert.equal(fs.existsSync(screenFile(h)), false);
+      assert.deepEqual(closes(h), []);
+      assert.doesNotMatch(questions(h).at(-1).text, /screen/);
+    } finally { h.done(); }
+  }
+});
+
+test("an ask whose screen cannot be read still fails and is closed", async () => {
+  const h = mk();
+  try {
+    h.seam.screen = () => { throw new Error("capture-pane"); };
+    await h.request("lead x");
+    h.clock.t += 121;
+    await h.eng.tick();
+    assert.equal(h.ask().state, "failed");
+    assert.deepEqual(closes(h), [["close", "%9", "created"]]);
+    assert.doesNotMatch(questions(h).at(-1).text, /screen/);
+  } finally { h.done(); }
+});
+
+test("a spec's turn after a failed lead starts a fresh one: the failed ask holds no pane", async () => {
+  const h = mk();
+  try {
+    await h.request("lead flaky");
+    h.clock.t += 121;
+    await h.eng.tick();
+    leadSpec(h);
+    await ticks(h);
+    assert.equal(askRow(h, "L2").state, "starting");
+    assert.deepEqual(turns(h), []);
+    assert.equal(waiting(h).length, 0);
+  } finally { h.done(); }
+});
+
+// mutation: drop the claim when the close is sent -> the closing lead reads as a resident one
+test("while a done lead's /exit takes effect the next ask waits with no waiting card, and starts at the shell", async () => {
+  const h = mk();
+  try {
+    h.seam.how = "typed";
+    await running(h, "lead first");
+    await h.request("lead second");
+    h.seam.slow = true;
+    h.seam.rec = { state: "ready", since: h.clock.t };
+    h.clock.t += 601;
+    await h.eng.tick();
+    h.row("lead", "note", { text: "n" });
+    await ticks(h);
+    assert.deepEqual(closes(h), [["close", "%9", "typed"]]);
+    assert.equal(askRow(h, "L1").state, "done");
+    assert.equal(askRow(h, "L2").state, "queued");
+    assert.equal(waiting(h).length, 0);
+    h.seam.shells.add("%9");
+    await h.eng.tick();
+    assert.equal(askRow(h, "L2").state, "starting");
+    assert.equal(askRow(h, "L1").pane, null);
+    assert.equal(rebuild.check("demo").rc, 0);
+  } finally { h.done(); }
+});
+
+// a typed lead that is wrapping up and has just run `engine note`, still in that turn
+async function noted(h, how = "typed") {
+  h.seam.how = how;
+  await running(h, "lead x");
+  h.seam.rec = { state: "ready", since: h.clock.t };
+  h.clock.t += 601;
+  await h.eng.tick();
+  h.seam.rec = { state: "busy", since: h.clock.t };
+  h.row("lead", "note", { text: "n" });
+  await h.eng.tick();
+}
+const doneCards = (h) => h.cards().filter((c) => c.text.startsWith("on-demand lead done:"));
+
+// mutation: close a typed lead as soon as its note is in -> it is respawned mid-turn
+test("a typed lead is closed as soon as it is ready after its note, not while it is still busy", async () => {
+  const h = mk();
+  try {
+    await noted(h);
+    h.clock.t += 30;
+    await ticks(h);
+    assert.deepEqual(closes(h), []);
+    assert.equal(h.ask().state, "wrapping");
+    h.seam.rec = { state: "ready", since: h.clock.t };
+    await h.eng.tick();
+    assert.deepEqual(closes(h), [["close", "%9", "typed"]]);
+    assert.equal(h.ask().state, "done");
+    assert.deepEqual(doneCards(h).map((c) => c.text), ["on-demand lead done: x"]);
+  } finally { h.done(); }
+});
+
+// mutation: count the 60 s from the wrap-up line, or restart it with each note -> wrong tick
+test("a typed lead still not ready 60 s after its first note is closed then", async () => {
+  const h = mk();
+  try {
+    await noted(h);
+    h.clock.t += 30;
+    h.row("lead", "note", { text: "n again" });
+    await h.eng.tick();
+    h.clock.t += 29;
+    await h.eng.tick();
+    assert.deepEqual(closes(h), []);
+    h.clock.t += 2;
+    await h.eng.tick();
+    assert.deepEqual(closes(h), [["close", "%9", "typed"]]);
+    assert.equal(h.ask().state, "done");
+  } finally { h.done(); }
+});
+
+test("a note that arrives near the 10 minute limit still gets its 60 s", async () => {
+  const h = mk();
+  try {
+    h.seam.how = "typed";
+    await running(h, "lead x");
+    h.seam.rec = { state: "ready", since: h.clock.t };
+    h.clock.t += 601;
+    await h.eng.tick();
+    h.seam.rec = { state: "busy", since: h.clock.t };
+    h.clock.t += 590;
+    h.row("lead", "note", { text: "n" });
+    await h.eng.tick();
+    h.clock.t += 20; // past the note limit, 20 s after the note
+    await h.eng.tick();
+    assert.deepEqual(closes(h), []);
+    h.clock.t += 41;
+    await h.eng.tick();
+    assert.equal(closes(h).length, 1);
+  } finally { h.done(); }
+});
+
+test("a created window is closed in the tick of its note, busy or not", async () => {
+  const h = mk();
+  try {
+    await noted(h, "created");
+    assert.deepEqual(closes(h), [["close", "%9", "created"]]);
+    assert.equal(h.ask().state, "done");
+  } finally { h.done(); }
+});
+
+test("a typed lead that exits by itself after its note still gets its done card", async () => {
+  const h = mk();
+  try {
+    await noted(h);
+    h.seam.shells.add("%9");
+    await h.eng.tick();
+    assert.equal(h.ask().state, "done");
+    assert.deepEqual(closes(h), []);
+    assert.deepEqual(doneCards(h).map((c) => c.text), ["on-demand lead done: x"]);
   } finally { h.done(); }
 });
 
@@ -608,6 +717,7 @@ for (const [what, rec] of [["no record", () => null], ["a frozen busy record", (
       await h.eng.tick();
       assert.equal(h.ask().state, "failed");
       assert.deepEqual(questions(h).at(-1).buttons.map((b) => b.label), ["retry", "drop"]);
+      assert.equal(read(screenFile(h)), "SCREEN of %9\n"); // what it left on screen
       await tap(h, questions(h).at(-1), 0);
       assert.equal(starts(h).length, 2);
       assert.deepEqual(closes(h), []); // nothing runs in the shell: nothing to close
@@ -717,6 +827,7 @@ test("the desk's on-demand lead for a lead-run spec gets no your-turn line besid
 
 const waitFor = async (fn, what) => { for (let i = 0; i < 100; i++) { const v = fn(); if (v) return v; await new Promise((r) => setTimeout(r, 100)); } throw new Error(`timed out: ${what}`); };
 const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch (_) { return ""; } };
+const bare = (pane) => pane.split("@")[0]; // a seam pane value is <pane id>@<server pid>; tmux and TMUX_PANE know the id
 
 function scratch() {
   const leadTmux = require("../lib/desk/lead_tmux"); // first: nothing is started when the module does not load
@@ -739,23 +850,31 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
 `, { mode: 0o755 });
   const old = process.env.TC_DESK_LEAD_CMD;
   process.env.TC_DESK_LEAD_CMD = standIn;
-  const first = tmux("new-session", "-d", "-s", "demo", "-n", "main", "sleep 600");
-  assert.equal(first.status, 0, first.stderr);
-  assert.equal(tmux("set-option", "-g", "default-shell", "/bin/sh").status, 0); // what a respawned pane runs: no user rc files
+  const serve = () => {
+    const first = tmux("new-session", "-d", "-s", "demo", "-n", "main", "sleep 600");
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(tmux("set-option", "-g", "default-shell", "/bin/sh").status, 0); // what a respawned pane runs: no user rc files
+  };
+  serve();
+  // a server restart: pane ids start again, so an id stored before names another pane
+  const restart = () => { const old = serverPid(); tmux("kill-server"); serve(); assert.notEqual(serverPid(), old); };
   const repo = path.join(dir, "my 'repo"); // a project path with a space and a quote
   fs.mkdirSync(repo);
   const seam = leadTmux.create({ session: "demo", tmuxArgs, repo, project: "demo" });
   const windows = () => tmux("list-windows", "-t", "=demo:", "-F", "#{window_name}").stdout.trim().split("\n");
-  const record = (state, updatedAt, pane) => {
-    fs.mkdirSync(path.join(e.state, "agent-status"), { recursive: true });
-    fs.writeFileSync(path.join(e.state, "agent-status", "lead.json"), JSON.stringify({ pane, state, since: updatedAt, updatedAt }));
+  const record = (state, updatedAt, pane) => { // as the status mod writes it, in the state dir in force now
+    const d = path.join(process.env.TC_STATE, "agent-status");
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, "lead.json"), JSON.stringify({ pane: bare(pane), state, since: updatedAt, updatedAt }));
   };
+  const serverPid = () => tmux("display-message", "-p", "#{pid}").stdout.trim();
   // window claude at a shell prompt, in a folder that is not the project's repo
   const shellWindow = async () => {
     assert.equal(tmux("new-window", "-d", "-t", "=demo:", "-n", "claude", "-c", dir, "env ZDOTDIR=/var/empty zsh -f").status, 0);
-    await waitFor(() => !seam.occupied().busy, "the shell prompt");
+    // zsh itself: /bin/sh is in front first, a shell too, and `env` between the two is not one
+    await waitFor(() => seam.occupied().what === "zsh", "the shell prompt");
   };
-  return { dir, repo, e, tmux, seam, out, windows, record, shellWindow, done() {
+  return { dir, repo, e, tmux, seam, out, windows, record, shellWindow, restart, serverPid, done() {
     tmux("kill-server");
     if (old === undefined) delete process.env.TC_DESK_LEAD_CMD; else process.env.TC_DESK_LEAD_CMD = old;
     e.restore();
@@ -769,14 +888,15 @@ test("real tmux: a missing window claude is created with the lead's env and clos
     assert.deepEqual(s.seam.occupied(), { busy: false, what: null });
     const h = s.seam.start({ id: "L1", brief: "/tmp/b r'ief.md" });
     assert.equal(h.how, "created");
-    assert.match(h.pane, /^%\d+$/);
+    assert.equal(h.pane, `${bare(h.pane)}@${s.serverPid()}`);
+    assert.match(bare(h.pane), /^%\d+$/);
     await waitFor(() => read(s.out).endsWith("\n"), "the stand-in's line");
-    assert.equal(read(s.out), `0|L1|demo|${s.e.engineDir}|${s.e.state}|${h.pane}|Read /tmp/b r'ief.md and follow it.\n`);
+    assert.equal(read(s.out), `0|L1|demo|${s.e.engineDir}|${s.e.state}|${bare(h.pane)}|Read /tmp/b r'ief.md and follow it.\n`);
     assert.equal(s.seam.alive(h.pane), true);
     assert.equal(s.seam.occupied().busy, true);
     assert.equal(s.seam.status(h.pane), null);
     fs.mkdirSync(path.join(s.e.state, "agent-status"), { recursive: true });
-    const rec = (n, state, updatedAt) => fs.writeFileSync(path.join(s.e.state, "agent-status", `${n}.json`), JSON.stringify({ pane: h.pane, state, since: 1, updatedAt }));
+    const rec = (n, state, updatedAt) => fs.writeFileSync(path.join(s.e.state, "agent-status", `${n}.json`), JSON.stringify({ pane: bare(h.pane), state, since: 1, updatedAt }));
     rec("old", "ready", 5); rec("new", "busy", 9);
     assert.equal(s.seam.status(h.pane).state, "busy");
     s.seam.close(h);
@@ -792,7 +912,7 @@ test("real tmux: a window claude at its shell gets the launch line typed in, in 
     const h = s.seam.start({ id: "L2", brief: "/tmp/b r'ief.md" });
     assert.equal(h.how, "typed");
     await waitFor(() => read(s.out).endsWith("\n"), "the stand-in's line");
-    assert.equal(read(s.out), `0|L2|demo|${s.e.engineDir}|${s.e.state}|${h.pane}|Read /tmp/b r'ief.md and follow it.\n`);
+    assert.equal(read(s.out), `0|L2|demo|${s.e.engineDir}|${s.e.state}|${bare(h.pane)}|Read /tmp/b r'ief.md and follow it.\n`);
     await waitFor(() => read(`${s.out}.cwd`), "the stand-in's folder");
     assert.equal(read(`${s.out}.cwd`), fs.realpathSync(s.repo));
     await waitFor(() => s.seam.occupied().busy, "the lead in the foreground");
@@ -816,7 +936,7 @@ for (const [what, rec] of [["needs-you", ["needs-you", 20]], ["busy", ["busy", 2
       await waitFor(() => read(`${s.out}.cwd`), "the stand-in");
       await waitFor(() => s.seam.occupied().busy, "the lead in the foreground");
       if (rec) s.record(rec[0], rec[1], h.pane);
-      const pid = () => s.tmux("display-message", "-p", "-t", h.pane, "#{pane_pid}").stdout.trim();
+      const pid = () => s.tmux("display-message", "-p", "-t", bare(h.pane), "#{pane_pid}").stdout.trim();
       const before = pid();
       s.seam.close({ ...h, since: 10.5 });
       await waitFor(() => !s.seam.occupied().busy, "a fresh shell in the pane");
@@ -824,7 +944,7 @@ for (const [what, rec] of [["needs-you", ["needs-you", 20]], ["busy", ["busy", 2
       assert.equal(read(`${s.out}.in`), ""); // not one line reached it
       assert.deepEqual(s.windows(), ["main", "claude"]);
       assert.equal(s.seam.alive(h.pane), true);
-      assert.equal(s.tmux("display-message", "-p", "-t", h.pane, "#{pane_current_path}").stdout.trim(), fs.realpathSync(s.repo));
+      assert.equal(s.tmux("display-message", "-p", "-t", bare(h.pane), "#{pane_current_path}").stdout.trim(), fs.realpathSync(s.repo));
     } finally { s.done(); }
   });
 }
@@ -834,7 +954,7 @@ test("real tmux: only window claude counts: claude-next is not it, and a pane el
   try {
     const other = s.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "=demo:", "-n", "claude-next", "sleep 600").stdout.trim();
     assert.deepEqual(s.seam.occupied(), { busy: false, what: null });
-    assert.equal(s.seam.alive(other), false); // pane ids repeat after a server restart: a stored one may name any window
+    assert.equal(s.seam.alive(`${other}@${s.serverPid()}`), false); // a pane of another window is not the lead's
     const h = s.seam.start({ id: "L3", brief: "/tmp/b.md" });
     assert.equal(h.how, "created");
     assert.deepEqual(s.windows(), ["main", "claude-next", "claude"]);
@@ -864,14 +984,14 @@ test("the launched command is the engine checkout's claude-orchestrator, run in 
 });
 
 // a tmux that only records its calls: nothing is started
-function recording(fn) {
+function recording(fn, answer = "") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edlrec-"));
   const e = tmpEnv();
   const old = process.env.TC_TMUX_BIN;
   const log = path.join(dir, "log");
   try {
     const stub = path.join(dir, "tmux");
-    fs.writeFileSync(stub, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\n`, { mode: 0o755 });
+    fs.writeFileSync(stub, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\ncase "$*" in list-panes*) printf '${answer}';; esac\n`, { mode: 0o755 });
     process.env.TC_TMUX_BIN = stub;
     fn({ e, calls: () => read(log).split("\n").filter(Boolean) });
   } finally {
@@ -886,12 +1006,12 @@ test("a typed close of a ready lead types /exit, waits 0.2 s and presses Enter",
     const seam = require("../lib/desk/lead_tmux").create({ session: "demo", repo: "/r", project: "demo" });
     fs.mkdirSync(path.join(e.state, "agent-status"), { recursive: true });
     fs.writeFileSync(path.join(e.state, "agent-status", "s.json"), JSON.stringify({ pane: "%7", state: "ready", since: 1, updatedAt: 20 }));
-    for (let i = 0; i < 3; i++) seam.close({ pane: "%1", how: "created" }); // a new script's first runs are slow on macOS
+    for (let i = 0; i < 3; i++) seam.close({ pane: "%7@1", how: "created" }); // a new script's first runs are slow on macOS
     const t = process.hrtime.bigint();
-    seam.close({ pane: "%7", how: "typed", since: 10 });
+    seam.close({ pane: "%7@1", how: "typed", since: 10 });
     assert.ok(Number(process.hrtime.bigint() - t) / 1e6 >= 200, "no pause before Enter");
-    assert.deepEqual(calls().slice(3), ["send-keys -t %7 -l /exit", "send-keys -t %7 Enter"]);
-  });
+    assert.deepEqual(calls().filter((c) => c.startsWith("send-keys")), ["send-keys -t %7 -l /exit", "send-keys -t %7 Enter"]);
+  }, "%%7@1\\tnode\\n");
 });
 
 test("with no project session the seam makes no tmux call", () => {
@@ -900,9 +1020,137 @@ test("with no project session the seam makes no tmux call", () => {
     assert.deepEqual(seam.occupied(), { busy: false, what: null });
     assert.equal(seam.alive("%1"), false);
     assert.equal(seam.atShell("%1"), false);
+    assert.equal(seam.screen("%1"), null);
     seam.close({ pane: "%1", how: "typed", since: 0 });
     seam.close({ pane: "%1", how: "created", since: 0 });
     assert.throws(() => seam.start({ id: "L1", brief: "/b.md" }), /no project session/);
     assert.deepEqual(calls(), []);
   });
 });
+
+// ---- pane identity: the real core, desk and seam on a scratch server (N1) ----
+
+// A session the desk did not start, typed into window claude: it records every line it gets.
+async function residentIn(s, pane, state, t) {
+  const bin = path.join(s.dir, "resident");
+  const log = path.join(s.dir, "resident.log");
+  fs.writeFileSync(bin, `#!${process.execPath}
+const fs = require("fs"); fs.writeFileSync(${JSON.stringify(log)}, "up\\n");
+require("readline").createInterface({ input: process.stdin }).on("line", (l) => { fs.appendFileSync(${JSON.stringify(log)}, "got " + JSON.stringify(l) + "\\n"); });
+`, { mode: 0o755 });
+  assert.equal(s.tmux("send-keys", "-t", pane, "-l", bin).status, 0);
+  s.tmux("send-keys", "-t", pane, "Enter");
+  await waitFor(() => read(log) === "up\n", "the resident session");
+  await waitFor(() => s.seam.occupied().busy, "the resident in the foreground");
+  if (state) s.record(state, t, pane);
+  const pid = () => s.tmux("display-message", "-p", "-t", pane, "#{pane_pid} #{pane_current_command}").stdout.trim();
+  const before = pid();
+  return { untouched() { assert.equal(read(log), "up\n"); assert.equal(pid(), before); } };
+}
+const claude = (s) => s.tmux("display-message", "-p", "-t", "=demo:=claude", "#{pane_id}").stdout.trim();
+
+// an on-demand lead started by the real seam, with the engine on the fake clock
+async function realLead(s, h, how) {
+  if (how === "typed") await s.shellWindow();
+  await h.request("lead flaky");
+  assert.equal(h.ask().how, how, JSON.stringify({ ask: h.ask(), window: s.seam.occupied(), cards: h.cards().map((c) => c.text) }));
+  await waitFor(() => read(`${s.out}.cwd`), "the stand-in");
+  await waitFor(() => s.seam.occupied().busy, "the lead in the foreground");
+}
+
+// the reviewer's four probes: a failed ask's card is tapped when another session sits where its lead was
+for (const [name, how, restart, state, button] of [
+  ["A1: typed, server restart, a ready session, drop", "typed", true, "ready", 1],
+  ["A2: typed, server restart, a busy session, retry", "typed", true, "busy", 0],
+  ["A3: created, server restart, drop", "created", true, "busy", 1],
+  ["B: typed, no restart, the user started another session there, drop", "typed", false, "ready", 1],
+]) {
+  test(`real tmux ${name}: the session gets the spec's turn before the tap and is not touched after it`, async () => {
+    const s = scratch();
+    const h = mk(s.seam);
+    try {
+      await realLead(s, h, how);
+      const pane = bare(h.ask().pane);
+      h.clock.t += 121;
+      await h.eng.tick();
+      assert.equal(h.ask().state, "failed");
+      const q = h.cards().filter((c) => c.type === "question").at(-1);
+      if (restart) {
+        s.restart();
+        await s.shellWindow();
+      } else {
+        if (s.seam.occupied().busy) { s.tmux("send-keys", "-t", pane, "-l", "/exit"); s.tmux("send-keys", "-t", pane, "Enter"); } // the user ends the stuck one
+        await waitFor(() => !s.seam.occupied().busy, "the pane back at a shell");
+      }
+      assert.equal(claude(s), pane); // the same pane id as the failed lead's
+      const r = await residentIn(s, pane, state, h.clock.t);
+      leadSpec(h);
+      await ticks(h);
+      assert.deepEqual(turns(h), [`[Engine] your turn: ${A}`]);
+      await tap(h, q, button);
+      await ticks(h);
+      r.untouched();
+      assert.deepEqual(s.windows(), ["main", "claude"]);
+      assert.equal(rebuild.check("demo").rc, 0);
+    } finally { h.done(); s.done(); }
+  });
+}
+
+// mutation: compare pane ids without the server pid -> the new session is wrapped up and closed as the desk's lead
+for (const how of ["typed", "created"]) {
+  for (const stage of ["running", "wrapping"]) {
+    test(`real tmux: a ${how} lead ${stage} when the server restarts is gone; the session on its pane id is not touched`, async () => {
+      const s = scratch();
+      const h = mk(s.seam);
+      try {
+        await realLead(s, h, how);
+        const value = h.ask().pane;
+        const pane = bare(value);
+        s.record("ready", h.clock.t, pane);
+        await h.eng.tick();
+        assert.equal(h.ask().state, "running");
+        if (stage === "wrapping") {
+          h.clock.t += 601;
+          await h.eng.tick();
+          assert.equal(h.ask().state, "wrapping");
+          h.row("lead", "note", { text: "n" });
+        }
+        s.restart();
+        await s.shellWindow();
+        assert.equal(claude(s), pane);
+        const r = await residentIn(s, pane, "ready", h.clock.t);
+        assert.equal(s.seam.alive(value), false);
+        assert.equal(s.seam.status(value), null);
+        assert.equal(s.seam.screen(value), null);
+        s.seam.close({ pane: value, how, since: 0 });
+        r.untouched();
+        h.clock.t += 700;
+        await ticks(h);
+        assert.equal(h.ask().state, stage === "running" ? "failed" : "done");
+        assert.equal(h.ask().pane, null);
+        r.untouched();
+        assert.deepEqual(s.windows(), ["main", "claude"]);
+      } finally { h.done(); s.done(); }
+    });
+  }
+}
+
+for (const how of ["typed", "created"]) {
+  test(`real tmux: a ${how} lead that never comes up leaves its screen in a file and is closed at once`, async () => {
+    const s = scratch();
+    const h = mk(s.seam);
+    try {
+      await realLead(s, h, how);
+      const pane = bare(h.ask().pane);
+      assert.equal(s.tmux("send-keys", "-t", pane, "-l", "ON-SCREEN-MARK").status, 0); // echoed by the terminal; no Enter
+      await waitFor(() => s.tmux("capture-pane", "-p", "-t", pane).stdout.includes("ON-SCREEN-MARK"), "the mark on screen");
+      h.clock.t += 121;
+      await h.eng.tick();
+      assert.equal(h.ask().state, "failed");
+      assert.match(read(path.join(paths.engineDir(), "desk", "demo", "L1.screen.txt")), /ON-SCREEN-MARK/);
+      await waitFor(() => !s.seam.occupied().busy, "nothing of the lead left");
+      assert.equal(read(`${s.out}.in`), ""); // no key was pressed
+      assert.deepEqual(s.windows(), how === "typed" ? ["main", "claude"] : ["main"]);
+    } finally { h.done(); s.done(); }
+  });
+}

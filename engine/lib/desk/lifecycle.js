@@ -1,13 +1,14 @@
 "use strict";
 // The on-demand lead's window (desk spec §4): start one lead per project in the session's window `claude`, watch it,
 // ask it for a handoff note when its ask is done and it has idled IDLE_S at its prompt, then close the window. A lead
-// that does not come up within START_S, or whose window goes, parks its ask as awaiting you (retry|drop). While a
-// session the desk did not start holds the window, a lead-run spec's turn is that session's.
-// A lead_asks row's pane is the desk's claim on it: set at the start, kept until the pane is seen gone (a typed one:
-// back at its shell), then dropped, so whatever runs there later is not the desk's.
+// that does not come up within START_S, or whose window goes, parks its ask as awaiting you (retry|drop); what is
+// left of it goes at once, its screen saved to a file, so no later tap closes anything. While a session the desk did not
+// start holds the window, a lead-run spec's turn is that session's.
+// A lead_asks row's pane is the desk's claim on it: set at the start and kept while its lead is at work; after the close
+// until the pane is seen gone (a typed one: back at its shell), so whatever runs there later is not the desk's.
 // The window itself is the seam dctx.lead (lead_tmux.js; a fake in tests): occupied() -> {busy, pane}, start({id,
-// brief}) -> {window, pane, how}, status(pane) -> {state, since} | null, alive(pane), atShell(pane),
-// close({pane, how, since}).
+// brief}) -> {window, pane, how}, status(pane) -> {state, since} | null, alive(pane), atShell(pane), screen(pane) ->
+// text | null, close({pane, how, since}). A pane value names its tmux server too: after a restart it is gone.
 const fs = require("node:fs");
 const path = require("node:path");
 const paths = require("../engine/paths");
@@ -18,6 +19,7 @@ const { SKIPPED } = require("./actions");
 const START_S = 120;
 const IDLE_S = () => Number(process.env.TC_DESK_IDLE_S) || 600;
 const NOTE_S = () => Number(process.env.TC_DESK_NOTE_S) || 600;
+const EXIT_S = 60; // after its note, how long a typed lead has to get back to its prompt before it is closed anyway
 const HANDED = "handed to the resident lead";
 const TAKEN = "window claude is taken";
 const WRAP = (file) => `[Desk] wrap up: your ask is done. Write a handoff note for the next on-demand lead (at most 3K tokens) to ${file}, run tmux-ctl engine note --file ${file}, then stop.`;
@@ -55,11 +57,11 @@ function finishAsk(dctx, ask, reason) {
   dctx.emit("desk", { step: "lead_done", rows: ended(dctx, row), ask: ask.id });
 }
 
-function failAsk(dctx, ask, reason) {
+function failAsk(dctx, ask, reason, screen) {
   const { now, emit } = dctx;
   const t = now();
   const spec = `lead:${ask.id}`;
-  const wait = { id: `${spec}@${t}#f`, spec, step: "desk:lead_failed", question: `on-demand lead for "${ask.ask.slice(0, 200)}" failed: ${reason} (window ${ask.window || "claude"})`,
+  const wait = { id: `${spec}@${t}#f`, spec, step: "desk:lead_failed", question: `on-demand lead for "${ask.ask.slice(0, 200)}" failed: ${reason} (window ${ask.window || "claude"}${screen ? `; its screen: ${screen}` : ""})`,
     options: "retry|drop", asked_at: t, answered_at: null, answer: null, note: null, kind: "cannot_tell",
     recommendation: JSON.stringify({ option: "retry", why: "a retry starts a fresh lead", confidence: "low" }) };
   emit("desk", { step: "lead_failed", rows: [...ended(dctx, { ...ask, state: "failed", reason }), ["waits", wait]], ask: ask.id, reason });
@@ -79,22 +81,42 @@ function closeSkippedQuestion(dctx, ask) {
   dctx.atomic(() => emit("desk", { step: "lead_question_closed", rows: [["waits", { ...w, answered_at: now(), answer: "closed", note: "skipped by the user" }]], ask: ask.id }));
 }
 
+// When the ask's first note came in (its row holds only the text).
+const notedAt = (db, ask) => db.prepare("SELECT MIN(ts) AS t FROM events WHERE kind='desk' AND json_extract(detail, '$.step')='lead_note' AND json_extract(detail, '$.ask')=?").get(ask.id).t || ask.note_asked_at;
+
 function shut(dctx, ask) {
   try { dctx.lead.close({ pane: ask.pane, how: ask.how, since: ask.started_at }); } catch (_) { /* a window that cannot close is left; the ask goes on */ }
 }
 
-// The panes of asks with no lead at work: a claim ends once its pane is seen gone or back at its shell. A retried or
-// dropped ask's pane that still runs something is closed first, once (how: closing); a failed one is kept for a look
-// until the tap, and a done one is on its way out.
+// The pane's visible text, kept for a look before it goes. -> the file, or null when it cannot be had.
+function saveScreen(dctx, ask) {
+  try {
+    const text = dctx.lead.screen(ask.pane);
+    if (text === null) return null;
+    const file = path.join(briefDir(dctx.project), `${ask.id}.screen.txt`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+    return file;
+  } catch (_) { return null; } // the ask still fails
+}
+
+// A lead failed. A window or pane still there is dealt with now: its screen saved, what runs in it closed (nothing does
+// when the lead exited to its shell), the claim dropped. retry and drop then never close anything.
+function fail(dctx, ask, reason, exited = false) {
+  let screen = null;
+  if (ask.pane && dctx.lead.alive(ask.pane)) {
+    screen = saveScreen(dctx, ask);
+    if (!exited) shut(dctx, ask);
+  }
+  dctx.atomic(() => failAsk(dctx, { ...ask, pane: null, how: null }, reason, screen));
+}
+
+// A done ask's close takes a while: its claim ends once the pane is seen gone or, for a typed one, back at its shell.
 function releasePanes(dctx) {
   const { db, emit, lead } = dctx;
-  for (const a of db.prepare("SELECT * FROM lead_asks WHERE state IN ('queued','failed','dropped','done') AND pane IS NOT NULL ORDER BY created_at").all()) {
-    if (!lead.alive(a.pane) || (a.how !== "created" && lead.atShell(a.pane))) {
-      dctx.atomic(() => emit("desk", { step: "lead_released", rows: [["lead_asks", { ...a, pane: null, how: null }]], ask: a.id }));
-    } else if ((a.state === "queued" || a.state === "dropped") && a.how !== "closing") {
-      shut(dctx, a);
-      dctx.atomic(() => emit("desk", { step: "lead_closing", rows: [["lead_asks", { ...a, how: "closing" }]], ask: a.id }));
-    }
+  for (const a of db.prepare("SELECT * FROM lead_asks WHERE state='done' AND pane IS NOT NULL ORDER BY created_at").all()) {
+    if (lead.alive(a.pane) && !(a.how === "typed" && lead.atShell(a.pane))) continue;
+    dctx.atomic(() => emit("desk", { step: "lead_released", rows: [["lead_asks", { ...a, pane: null, how: null }]], ask: a.id }));
   }
 }
 
@@ -146,13 +168,10 @@ async function step(dctx) {
     fs.writeFileSync(file, brief(dctx, next));
     let h;
     try { h = lead.start({ id: next.id, brief: file }); } catch (e) {
-      dctx.atomic(() => failAsk(dctx, { ...next, brief: file }, `start failed: ${String((e && e.message) || e).split("\n")[0].slice(0, 200)}`));
-      return;
+      return fail(dctx, { ...next, brief: file }, `start failed: ${String((e && e.message) || e).split("\n")[0].slice(0, 200)}`);
     }
     dctx.atomic(() => {
-      // an earlier ask's claim on this pane is over: its lead is gone, and this one must never be closed for it
-      const earlier = db.prepare("SELECT * FROM lead_asks WHERE pane=? AND id!=?").all(h.pane, next.id).map((a) => ["lead_asks", { ...a, pane: null, how: null }]);
-      emit("desk", { step: "lead_started", rows: [...earlier, ["lead_asks", { ...next, state: "starting", reason: null, window: h.window, pane: h.pane, how: h.how, brief: file, started_at: t }]], ask: next.id, window: h.window });
+      emit("desk", { step: "lead_started", rows: [["lead_asks", { ...next, state: "starting", reason: null, window: h.window, pane: h.pane, how: h.how, brief: file, started_at: t }]], ask: next.id, window: h.window });
       leadCard(dctx, next, "started");
     });
     return;
@@ -163,17 +182,19 @@ async function step(dctx) {
   // a record last written before this start is an earlier session's, left on a pane that was typed into again
   const rec = seen && seen.updatedAt < Math.floor(ask.started_at) ? null : seen;
   if (ask.state === "starting") {
-    if (!alive) return dctx.atomic(() => failAsk(dctx, { ...ask, pane: null }, "the window is gone"));
+    if (!alive) return fail(dctx, ask, "the window is gone");
     if (rec) return dctx.atomic(() => emit("desk", { step: "lead_running", rows: [["lead_asks", { ...ask, state: "running" }]], ask: ask.id }));
-    if (t - ask.started_at > START_S) return dctx.atomic(() => failAsk(dctx, ask, "no session within 2 min (a trust dialog or an expired login?)"));
+    if (t - ask.started_at > START_S) return fail(dctx, ask, "no session within 2 min (a trust dialog or an expired login?)");
     return;
   }
   // a typed lead's pane outlives it: once it was seen running, a shell in front again means it is gone
   const exited = alive && ask.how === "typed" && lead.atShell(ask.pane);
   if (!alive || exited) {
-    const left = { ...ask, pane: null }; // nothing of the desk's runs there any more
-    if (ask.state === "wrapping") return dctx.atomic(() => finishAsk(dctx, left));
-    return dctx.atomic(() => failAsk(dctx, left, exited ? "the lead exited" : "the window is gone"));
+    if (ask.state !== "wrapping") return fail(dctx, ask, exited ? "the lead exited" : "the window is gone", exited);
+    return dctx.atomic(() => {
+      finishAsk(dctx, { ...ask, pane: null }); // nothing of the desk's runs there any more
+      if (ask.note) leadCard(dctx, ask, "done"); // it left by itself after its note
+    });
   }
   if (ask.state === "running") {
     const open = waitsFor(db, ask.id).length > 0;
@@ -185,7 +206,12 @@ async function step(dctx) {
     const file = path.join(briefDir(dctx.project), `note-${ask.id}.md`);
     return dctx.atomic(() => emit("desk", { step: "lead_wrap", rows: [["lead_asks", { ...ask, state: "wrapping", note_asked_at: t }]], ask: ask.id, lead_line: WRAP(file) }));
   }
-  if (ask.state === "wrapping" && (ask.note || t - ask.note_asked_at >= NOTE_S())) {
+  if (ask.state === "wrapping") {
+    // a typed lead is closed once its turn after the note is over, so that /exit ends it cleanly; a created window at once
+    const due = ask.note
+      ? ask.how !== "typed" || (rec && rec.state === "ready") || t - notedAt(db, ask) >= EXIT_S
+      : t - ask.note_asked_at >= NOTE_S();
+    if (!due) return;
     shut(dctx, ask);
     dctx.atomic(() => {
       finishAsk(dctx, ask);
@@ -199,4 +225,4 @@ function wire(dctx) {
   dctx.leadStep = step;
 }
 
-module.exports = { step, brief, wire, START_S, IDLE_S, NOTE_S, WRAP };
+module.exports = { step, brief, wire, START_S, IDLE_S, NOTE_S, EXIT_S, WRAP };
