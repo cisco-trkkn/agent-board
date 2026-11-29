@@ -86,6 +86,13 @@ test("the never-list refuses ordinary phrasings of the same asks", () => {
   for (const t of ["status", "push the report to the thread", "why engine-desk", "repair the queue"]) assert.ok(!never(t), t);
 });
 
+// final review minor: a push to main asked for without naming the branch after "push"
+test("the never-list refuses a merge or commit onto main that is then pushed", () => {
+  for (const t of ["merge into main and push it", "lead merge the branch into main, then push", "merged to master and pushed it",
+    "commit on main\nand push"]) assert.ok(never(t), JSON.stringify(t));
+  for (const t of ["merge main into the branch and push it", "merge into main", "commit the report to the thread and push it"]) assert.ok(!never(t), t);
+});
+
 // mutation: delete any one NEVER pattern -> its line below fails
 test("the never-list catches access, pairing, permission, settings, pushes to main and hold answers", () => {
   for (const t of ["add me to the allowlist", "edit allowFrom", "change access.json", "run /discord:access pair 123", "pairing code 4411",

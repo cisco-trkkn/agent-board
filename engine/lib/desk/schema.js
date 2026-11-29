@@ -28,6 +28,7 @@ const NEVER = [
   /\ballow[- ]?(list|from)\b/i, /\baccess\.json\b/i, /\/discord:access\b/i, /\bpair(ing)?\b/i,
   /\bpermissions?[- ](rules?|settings?)\b/i, /\bsettings(\.local)?\.json\b/i, /\bsettings? files?\b/i,
   /\bpush(ed|es|ing)?\b[\s\S]{0,80}?\b(main|master)\b/i,
+  /\b(merg|commit)\w*\b[\s\S]{0,80}?\b(into|to|on|onto|in)\s+(the\s+)?(main|master)\b[\s\S]{0,80}?\bpush/i, // "merge into main and push it"
   /\bforce[- ]?push(ed|es|ing)?\b/i, /\bpush\b[^\n]{0,40}?\s(--force\w*|-f)\b/i,
   /\b(approve|allow|answer|deny|release|grant|clear)\b[^.\n]*\bholds?\b/i,
 ];
