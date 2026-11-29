@@ -138,6 +138,46 @@ clr; run "{\"transcript_path\":\"$tmp/t_old.jsonl\"}"
 check "TC_DESK=0, 2b: today's reply tool text"                 denies "$LEAD"
 setmark; TC_DESK_LEAD=L1 run '{}'
 check "TC_DESK=0 with TC_DESK_LEAD set: today's reply tool text" denies "$LEAD"
+# --- a resident desk-on lead has no Discord plugin, so nothing else writes its remote marker: the guard does when it gives
+# the plain-text text, and the board then posts that turn end to Discord (board/discord_dialogs.py reads <state>/remote)
+fresh() { python3 -c 'import os,sys,time; sys.exit(0 if time.time()-os.path.getmtime(sys.argv[1])<60 else 1)' "$1"; }
+no_markers() { [[ -z "$(ls -A "$TC_STATE/remote" 2>/dev/null)" ]]; }
+OLD="{\"transcript_path\":\"$tmp/t_old.jsonl\"}"   # a typed prompt older than the Discord message: rule 2b applies
+unset TC_DESK_LEAD; mkum "$TC_STATE/discord/tt" 1
+export TC_DESK=1; rm -rf "$TC_STATE/remote"; run "$OLD"
+check "desk on, resident lead, 2b: denies with the plain-text text"        denies "$PEER"
+check "  ... and writes its remote marker (the remote dir did not exist)"  test -f "$M"
+unset TC_DESK; clr; run "$OLD"
+check "desk on (TC_DESK unset), resident lead, 2b: marker written"         test -f "$M"
+export TC_DESK=1
+setmark; touch -t "$(date -v-13H +%Y%m%d%H%M 2>/dev/null || date -d '-13 hours' +%Y%m%d%H%M)" "$M"; run '{}'
+check "desk on, resident lead, own marker 13 h old: denies"                denies "$PEER"
+check "  ... and the marker is touched"                                    fresh "$M"
+setmark; run "{\"transcript_path\":\"$tmp/t_new.jsonl\"}"
+check "desk on, resident lead, newer typed prompt: allowed"                silent
+check "  ... and the marker is removed"                                    test ! -e "$M"
+rm -rf "$TC_STATE/remote"; mkdir -p "$TC_STATE/remote"
+run "{\"session_id\":\"../evil\",\"transcript_path\":\"$tmp/t_old.jsonl\"}"
+check "desk on, resident lead, 2b, session id with a path: denies"         denies "$PEER"
+check "  ... and no marker is written"                                     eval 'no_markers && [[ ! -e "$TC_STATE/evil" ]]'
+run "{\"session_id\":None,\"transcript_path\":\"$tmp/t_old.jsonl\"}"
+check "desk on, resident lead, 2b, no session id: denies"                  denies "$PEER"
+check "  ... and no marker is written"                                     no_markers
+rm -rf "$TC_STATE/remote"; : > "$TC_STATE/remote"; run '{}'
+check "desk on, resident lead, marker cannot be written: still denies"     denies "$PEER"
+rm -f "$TC_STATE/remote"; mkdir -p "$TC_STATE/remote"
+export TC_ROLE=worker; run "$OLD"; unset TC_ROLE
+check "desk on, worker: teammate text"                                     denies "$TM"
+check "  ... and no marker is written"                                     no_markers
+export TC_DESK_LEAD=L1; run "$OLD"; unset TC_DESK_LEAD
+check "desk on, on-demand lead, 2b: engine ask text"                       denies "$DESK"
+check "  ... and no marker is written"                                     no_markers
+export TC_DESK=0; run "$OLD"
+check "TC_DESK=0, 2b: reply tool text"                                     denies "$LEAD"
+check "  ... and no marker is written"                                     no_markers
+setmark; touch -t "$(date -v-13H +%Y%m%d%H%M 2>/dev/null || date -d '-13 hours' +%Y%m%d%H%M)" "$M"; run '{}'
+check "TC_DESK=0, own marker 13 h old: denies, marker not touched"         eval 'denies "$LEAD" && ! fresh "$M"'
+clr
 unset AGENT_BOARD_LEAD
 setmark; touch -t "$(date -v-1H +%Y%m%d%H%M 2>/dev/null || date -d '-1 hour' +%Y%m%d%H%M)" "$M"; run '{}'
 check "peer, marker 1 h old: peer text"                   denies "$PEER"

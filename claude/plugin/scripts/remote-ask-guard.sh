@@ -9,16 +9,20 @@
 #             'the user is remote: ask with tmux-ctl engine ask --lead "<question>" --option <a> --option <b>'
 #           unset or empty (a resident lead):
 #             "the user is remote: write the question as plain text and end your turn; it reaches Discord as a Needs you item"
+#             and, before this deny (here and in 2b), write or touch its own marker <state>/remote/<session id>: without the
+#             plugin nothing else writes it, and board/discord_dialogs.py posts a plain-text turn end only while a marker is fresh.
+#             No valid session id: no marker. A marker that cannot be written does not stop the deny.
 #           With TC_DESK=0: "the user is remote: ask in Discord as a numbered list with the reply tool"
 #   2b. AGENT_BOARD_LEAD=1 with no marker of its own, when the project's discord dir (DISCORD_STATE_DIR, else the tmux session of
 #        TMUX_PANE under <TC_STATE or ~/.local/state/agent-board>/discord/) holds last-user-message.json within 43200 s and no typed
-#        prompt (origin.kind "human") in the lead's transcript is newer than its ts -> deny, same text as 2. Never writes the marker.
+#        prompt (origin.kind "human") in the lead's transcript is newer than its ts -> deny, same text as 2. Writes the marker only
+#        for a resident lead with the desk on (see 2); never with TC_DESK=0 or for the on-demand lead.
 #   3. no role and any marker under <state>/remote/ with mtime within 43200 s (12 h)
 #        -> deny, "the user is remote: write the question as plain text and end your turn; it reaches Discord as a Needs you item"
 # Otherwise exit 0, no output. Deny = exit 2 with the text on stderr. Any error fails open.
 #
-# Transcript branch (lead decision; the active writer of the marker until remote-marker.sh is registered, lead ruling F13): for a lead the
-# guard reads payload.transcript_path and takes the last non-sidechain, non-meta-without-origin "user" row that is not a tool result.
+# Transcript branch (lead decision; with the resident desk-on write in 2, the writer of the marker until remote-marker.sh is
+# registered, lead ruling F13): for a lead the guard reads payload.transcript_path and takes the last non-sidechain, non-meta-without-origin "user" row that is not a tool result.
 # origin {kind: channel, server: plugin:discord:discord} -> the lead is remote: write/touch the marker. origin.kind "human" (a prompt
 # typed at the terminal; real rows: {"origin": {"kind": "human"}, "promptSource": "typed", "turnOrigin": "human"}) -> remove the marker.
 # The relay's startup prompt (origin human, text "Read <doc> and continue from where the previous session left off.") is not typed: it leaves the marker
@@ -44,16 +48,29 @@ from datetime import datetime
 TM = "ask the lead with SendMessage; the user is not at your window"
 PEER = "the user is remote: write the question as plain text and end your turn; it reaches Discord as a Needs you item"
 env = os.environ
+RESIDENT = False   # a resident lead with the desk on: the guard writes its remote marker itself
 if env.get("TC_DESK") == "0":
     LEAD = "the user is remote: ask in Discord as a numbered list with the reply tool"
 elif env.get("TC_DESK_LEAD"):   # the engine's on-demand lead has no reply tool: its question goes through the engine
     LEAD = 'the user is remote: ask with tmux-ctl engine ask --lead "<question>" --option <a> --option <b>'
 else:   # a resident lead with the desk on: no reply tool, and `ask --lead` is the on-demand lead's only
-    LEAD = PEER
+    LEAD, RESIDENT = PEER, True
 
 def deny(text):
     sys.stderr.write(text + "\n")
     sys.exit(2)
+
+def deny_lead(marker):
+    """Deny a remote lead. For a resident desk-on lead, first write or touch its marker so the board posts its plain text."""
+    if RESIDENT and marker:
+        try:
+            os.makedirs(os.path.dirname(marker), exist_ok=True)
+            with open(marker, "a"):
+                pass
+            os.utime(marker, None)
+        except OSError:
+            pass   # the deny stands without it
+    deny(LEAD)
 
 def is_teammate():
     if "REMOTE_GUARD_ARGS" in env:
@@ -200,9 +217,9 @@ try:
                     except FileNotFoundError:
                         pass
         if marker and os.path.exists(marker):
-            deny(LEAD)
+            deny_lead(marker)
         if recent_remote(tp, discord_dir(), time.time()):
-            deny(LEAD)
+            deny_lead(marker)
         sys.exit(0)
     now = time.time()
     try:
