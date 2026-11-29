@@ -8,7 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createBridge } = require('../bridge');
 const deskLib = require('../lib/desk');
-const { FakeClient, fakeInteraction } = require('./fake-client');
+const { FakeClient, fakeInteraction, fakeMessage } = require('./fake-client');
 
 // <base>/discord/p with its feed file at <base>/feed/p.jsonl, as on disk; a fake desk records the rows.
 function setup({ running = true, desk = true } = {}) {
@@ -254,36 +254,163 @@ test('real run: tmux-ctl engine inbox-add writes the row, says no engine runs, a
   } finally { e.restore(); }
 });
 
-test('real run: start opens one engine on a scratch tmux server, a second start is success (exit 4), and its card reaches the feed', { skip: !(found('zsh') && found('tmux') && found('git') && sqlite) }, async () => {
-  const e = scratchEnv();
+// A scratch tmux server with session `deskrt` on a scratch git checkout, TMUX set as in the bridge's own window.
+// serverEnv: extra environment of the server's process. -> {lock, pid(), alive, until, stop()}
+function scratchServer(e, serverEnv = {}) {
   const sock = `dbd${process.pid}`;
   const repo = path.join(e.root, 'repo');
   Object.assign(process.env, { TMUX_TMPDIR: e.root, SHELL: '/bin/sh', TC_DESK_LINGER_S: '60', TMUX_DASH_TMUX_ARGS: `-L ${sock} -f /dev/null` });
-  const tmux = (...a) => cp.spawnSync('tmux', ['-L', sock, '-f', '/dev/null', ...a], { encoding: 'utf8' });
+  const tmux = (env, ...a) => cp.spawnSync('tmux', ['-L', sock, '-f', '/dev/null', ...a], { encoding: 'utf8', env });
   const lock = path.join(e.root, 'engine', 'deskrt.lock');
   const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
   const until = async (f) => { for (let i = 0; i < 100; i++) { const v = f(); if (v) return v; await new Promise((r) => setTimeout(r, 100)); } return null; };
-  let pid = 0;
+  const pid = () => { try { return parseInt(fs.readFileSync(lock, 'utf8'), 10); } catch { return 0; } };
+  let seen = 0;
+  return {
+    alive, until,
+    async engine() { seen = await until(pid); return seen; },
+    open() {
+      assert.strictEqual(cp.spawnSync('git', ['init', '-q', repo]).status, 0);
+      assert.strictEqual(tmux({ ...process.env, ...serverEnv }, 'new-session', '-d', '-s', 'deskrt', '-c', repo).status, 0);
+      process.env.TMUX = `${tmux(process.env, 'display', '-p', '-t', '=deskrt:', '#{socket_path}').stdout.trim()},${process.pid},0`;
+    },
+    async stop() {
+      seen ||= pid();
+      tmux(process.env, 'kill-server');
+      if (seen && !(await until(() => !alive(seen)))) process.kill(seen, 'SIGKILL');
+    },
+  };
+}
+const needsServer = { skip: !(found('zsh') && found('tmux') && found('git') && sqlite) };
+const statusRow = (id, text = 'status') => ({ source: 'user', source_id: id, payload: { text, message_id: id, author_id: '1', reply_card: null } });
+
+test('real run: start opens one engine on a scratch tmux server, a second start is success (exit 4), and its card reaches the feed', needsServer, async () => {
+  const e = scratchEnv();
+  const srv = scratchServer(e);
   try {
-    assert.strictEqual(cp.spawnSync('git', ['init', '-q', repo]).status, 0);
     const exits = [];
     const spawnSync = (cmd, args, o) => { const r = cp.spawnSync(cmd, args, o); if (cmd === REAL_CTL) exits.push(r.status); return r; };
     const d = deskLib.real({ dir: e.dir, tmuxCtl: REAL_CTL, spawnSync });
     await assert.rejects(d.start(), { message: 'no session deskrt' });
-    assert.strictEqual(tmux('new-session', '-d', '-s', 'deskrt', '-c', repo).status, 0);
-    process.env.TMUX = `${tmux('display', '-p', '-t', '=deskrt:', '#{socket_path}').stdout.trim()},${process.pid},0`; // the bridge runs in a window of this server
-    await d.add({ source: 'user', source_id: '2000001', payload: { text: 'status', message_id: '2000001', author_id: '1', reply_card: null } });
+    srv.open();
+    await d.add(statusRow('2000001'));
     await d.start();
-    pid = await until(() => { try { return parseInt(fs.readFileSync(lock, 'utf8'), 10); } catch { return 0; } });
-    assert.ok(pid && alive(pid), 'the engine holds its lock');
+    const pid = await srv.engine();
+    assert.ok(pid && srv.alive(pid), 'the engine holds its lock');
     await d.start();
     assert.deepStrictEqual(exits, [0, 4]);
-    const card = await until(() => deskLib.readCards(deskLib.feedFile(e.dir), 0).cards[0]);
+    const card = await srv.until(() => deskLib.readCards(deskLib.feedFile(e.dir), 0).cards[0]);
     assert.strictEqual(card?.card.type, 'reply');
-    assert.deepStrictEqual(await d.add({ source: 'user', source_id: '2000002', payload: { text: 'queue', message_id: '2000002', author_id: '1', reply_card: null } }), { running: true });
-  } finally {
-    tmux('kill-server');
-    if (pid) { if (!(await until(() => !alive(pid)))) process.kill(pid, 'SIGKILL'); }
-    e.restore();
+    assert.deepStrictEqual(await d.add(statusRow('2000002', 'queue')), { running: true });
+  } finally { await srv.stop(); e.restore(); }
+});
+
+// mutation: drop TC_DESK from the engine window's env in bin/tmux-ctl -> the row is dropped 'desk off (TC_DESK=0)'
+test('real run: with TC_DESK=0 in the tmux server and unset in the bridge, the started engine takes the row', needsServer, async () => {
+  const e = scratchEnv();
+  const srv = scratchServer(e, { TC_DESK: '0' });
+  try {
+    delete process.env.TC_DESK; // the bridge: desk on
+    srv.open();
+    const d = deskLib.real({ dir: e.dir, tmuxCtl: REAL_CTL });
+    await d.add(statusRow('2000001'));
+    await d.start().catch(() => {}); // an engine that drops the row ends at once; the row and the card below tell
+    const card = await srv.until(() => deskLib.readCards(deskLib.feedFile(e.dir), 0).cards[0]);
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(path.join(e.root, 'engine', 'deskrt.sqlite'));
+    const row = { ...db.prepare('SELECT state, reason FROM inbox').get() };
+    db.close();
+    assert.notStrictEqual(row.state, 'dropped', row.reason);
+    assert.strictEqual(card?.card.type, 'reply');
+  } finally { await srv.stop(); e.restore(); }
+});
+
+// ---- the feed file read: only a file that was read and is shorter starts over.
+const reply = (id, text) => ({ id, type: 'reply', text, buttons: [] });
+
+// mutation: reset card_offset when the read fails -> the first cards are posted again
+test('a failed read of the feed file reposts nothing and keeps the offset', async () => {
+  const s = setup();
+  await s.bridge.tick();
+  s.feed(reply('c1', 'one')); s.feed(reply('c2', 'two'));
+  await s.bridge.tick();
+  const offset = s.st().card_offset;
+  const file = deskLib.feedFile(s.dir);
+  for (const breakIt of [() => {}, () => fs.mkdirSync(file)]) { // gone (ENOENT), then a directory in its place (EISDIR)
+    fs.renameSync(file, `${file}.away`);
+    breakIt();
+    await s.bridge.tick();
+    assert.strictEqual(s.st().card_offset, offset);
+    fs.rmSync(file, { recursive: true, force: true });
+    fs.renameSync(`${file}.away`, file);
+    await s.bridge.tick();
+    await s.bridge.tick();
+    assert.deepStrictEqual(s.sends().map((c) => c.payload.content), ['one', 'two']);
   }
+  s.feed(reply('c3', 'three'));
+  await s.bridge.tick();
+  assert.deepStrictEqual(s.sends().map((c) => c.payload.content), ['one', 'two', 'three']);
+});
+
+test('a feed file that was read and is shorter is posted from its top', async () => {
+  const s = setup();
+  await s.bridge.tick();
+  s.feed(reply('c1', 'one')); s.feed(reply('c2', 'two'));
+  await s.bridge.tick();
+  fs.writeFileSync(deskLib.feedFile(s.dir), '');
+  s.feed(reply('c3', 'new'));
+  await s.bridge.tick();
+  await s.bridge.tick();
+  assert.deepStrictEqual(s.sends().map((c) => c.payload.content), ['one', 'two', 'new']);
+});
+
+// mutation: start at offset 0 when the first size check fails -> the history is posted
+test('a first run whose feed file cannot be looked at starts at the end once it can', async () => {
+  const s = setup();
+  const feedDir = path.join(s.base, 'feed');
+  fs.rmdirSync(feedDir);
+  fs.writeFileSync(feedDir, ''); // ENOTDIR, not "no feed yet"
+  await s.bridge.tick();
+  fs.rmSync(feedDir);
+  fs.mkdirSync(feedDir);
+  s.feed(reply('c1', 'history'));
+  await s.bridge.tick();
+  s.feed(reply('c2', 'fresh'));
+  await s.bridge.tick();
+  assert.deepStrictEqual(s.sends().map((c) => c.payload.content), ['fresh']);
+});
+
+// ---- lead liveness on a message the desk takes: no resident lead holds the bot with the desk on, and that is no fault.
+// lead-state.json as board/lead_state.py compute() writes it when no lead holds the bot.
+const NO_HOLDER = { at: '2026-11-24T21:00:00Z', state: 'down', since: '2026-11-24T21:00:00Z', tool: null, queued: 0, last_read_text: null, last_read_message_id: null, holder: false, reason: 'bot not held', window: 'claude' };
+// One home-channel message, then two liveness evaluations (the first tick enqueues the reaction, the next one runs it).
+// -> the reactions the bot added to it
+async function reactions(s, { text = 'status', state = NO_HOLDER, armed = false } = {}) {
+  s.clock.t = Date.parse(NO_HOLDER.at);
+  fs.writeFileSync(path.join(s.dir, 'lead-state.json'), JSON.stringify(state));
+  if (armed) fs.writeFileSync(path.join(s.dir, 'bridge-state.json'), JSON.stringify({ reply_armed: { m77: 'p1-0123456789abcdef' } }));
+  const b = armed ? createBridge({ dir: s.dir, client: s.client, log: () => {}, now: () => s.clock.t, sleep: async () => {}, desk: { feedFile: deskLib.feedFile(s.dir), add: async () => ({ running: true }), start: async () => {} } }) : s.bridge;
+  const m = fakeMessage({ id: '2000001', authorId: 'U1', content: text, channelId: 'C1', createdTimestamp: s.clock.t });
+  if (armed) m.reference = { messageId: 'm77' };
+  s.client.messages.set(m.id, m);
+  await b.onMessage(m);
+  for (let i = 0; i < 2; i++) { await b.tick(); await b.tick(); s.clock.t += 10000; }
+  return m.reacted;
+}
+
+// mutation: drop the desk check in liveTick -> ⚠️ on every message the desk answers
+test('a message the desk takes gets no lead-down warning, whether no lead holds the bot or the state is stale', async () => {
+  assert.deepStrictEqual(await reactions(setup()), []);
+  assert.deepStrictEqual(await reactions(setup(), { state: { ...NO_HOLDER, at: '2026-11-24T20:00:00Z' } }), []);
+});
+
+test('with the desk on a lead that holds the bot still shows its state on a desk message', async () => {
+  assert.deepStrictEqual(await reactions(setup(), { state: { ...NO_HOLDER, state: 'busy', holder: true, reason: null } }), ['⏳']);
+});
+
+// mutations: suppress for every message with the desk on -> the first two fail; suppress with no desk -> the last fails
+test('a message the desk does not take, and every message with TC_DESK=0, keeps the lead-down warning', async () => {
+  assert.deepStrictEqual(await reactions(setup(), { text: '' }), ['⚠️']); // no text: the desk writes no row
+  assert.deepStrictEqual(await reactions(setup(), { armed: true }), ['⚠️']); // a reply to an armed dialog goes to its lead
+  assert.deepStrictEqual(await reactions(setup({ desk: false })), ['⚠️']);
 });

@@ -13,9 +13,10 @@ const TEXT_MAX = 1900;
 const feedFile = (dir) => path.join(path.dirname(path.dirname(dir)), 'feed', `${path.basename(dir)}.jsonl`);
 
 // The card lines after byte `offset`, whole lines only: [{card, end}] (end: the byte offset after that line).
+// size is the file's length, null when it could not be read.
 function readCards(file, offset) {
   let buf;
-  try { buf = fs.readFileSync(file); } catch { return { cards: [], size: 0 }; }
+  try { buf = fs.readFileSync(file); } catch { return { cards: [], size: null }; }
   const out = [];
   let at = Math.min(offset, buf.length);
   for (;;) {

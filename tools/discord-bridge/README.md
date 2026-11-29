@@ -52,6 +52,11 @@ What it does:
   (`bridge-state.json` `card_offset`, `desk_msgs` maps a posted message to its card for replies). A `question` card (a
   parked question, or a failed on-demand lead) pings `bridge.json` `user` and nobody else; no other card pings. The desk
   does no pairing: an unknown user and a direct message get no answer (add a user with `tmux-ctl discord allow <id>`).
+  A message the desk takes never gets the ⚠️ lead-down reaction; a lead that holds the bot still shows its state.
+  Switching the desk off means `TC_DESK=0` for the bridge, then a restart of the bridge and of the engine. The bridge's
+  window takes the tmux server's environment (`tmux set-environment -g TC_DESK 0` on its server, then
+  `tmux-ctl discord bridge stop` and `start`). `tmux-ctl engine start` gives the engine its caller's `TC_DESK` (1 when
+  unset), so start the engine again, and the lead, from a shell that has `TC_DESK=0`.
 - Token comes only from `<dir>/.env` (`DISCORD_BOT_TOKEN=`). The log (`<dir>/bridge.log`) never holds it
   nor more than 80 characters of a message body. `<dir>/bridge.pid` exists while it runs; SIGTERM exits.
 

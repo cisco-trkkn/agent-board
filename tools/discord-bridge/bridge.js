@@ -499,6 +499,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const answered = L.bot_after.some((id) => !st.own_sent.includes(id));
     const want = liveness.pick(liveness.readState(path.join(dir, 'lead-state.json')), { ...L.target, answered }, now());
     if (!want || want === L.shown) return;
+    if (desk && L.target.desk && want === liveness.E.down) return; // the desk answers it: no lead holding the bot is no fault
     enqueue({ op: 'liveness', message_id: L.target.id, add: want, remove: L.added, unreact: null });
   }
 
@@ -600,8 +601,13 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   // logged and skipped; one that fails retryably stops the pass and is posted on a later tick.
   async function deskCards() {
     const file = desk.feedFile;
-    if (st.card_offset === undefined) { let size = 0; try { size = fs.statSync(file).size; } catch { /* no feed yet */ } st.card_offset = size; save(); return; }
+    if (st.card_offset === undefined) {
+      let size = 0;
+      try { size = fs.statSync(file).size; } catch (e) { if (e.code !== 'ENOENT') return; /* else: no feed yet */ }
+      st.card_offset = size; save(); return;
+    }
     const { cards, size } = deskLib.readCards(file, st.card_offset);
+    if (size === null) return; // not read: the offset stays, a later tick reads on from it
     if (size < st.card_offset) { st.card_offset = 0; save(); return; } // the file was replaced: start over from its top
     for (const { card, end } of cards) {
       if (closed) return;
@@ -859,6 +865,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (!allowFrom().has(uid)) return;
     const text = String(msg.content ?? '').trim().slice(0, 4000);
     if (!text) return;
+    if (L.target?.id === String(msg.id)) { L.target.desk = true; save(); } // before any await: liveTick sees whose it is
     const ref = msg.reference?.messageId;
     await deskAdd({ source: 'user', source_id: String(msg.id), payload: { text, message_id: String(msg.id), author_id: uid, reply_card: ref && st.desk_msgs[ref] ? st.desk_msgs[ref] : null } });
     say(`desk message ${snip(msg.id)}`);
