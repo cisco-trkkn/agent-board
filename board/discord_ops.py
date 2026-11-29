@@ -340,6 +340,10 @@ def _mirror_events(d, st, project, link, now):
     for ev in events:
         try:
             tier, kind = ev.get("tier"), ev.get("kind")
+            # with the engine desk on, feed.js writes an engine awaiting_you line routine (its question card replaces the
+            # home-channel post); command-center approvals still take it as a decision
+            if tier == "routine" and kind == "awaiting_you" and ev.get("src") == "engine":
+                tier = "decision"
             if tier not in ("decision", "critical") or (tier == "decision" and kind in _COVERED):
                 continue
             src = _event_key(project, ev)
