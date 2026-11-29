@@ -90,6 +90,15 @@ check "start again: exit 0, no second session" test "$rc $out" = "0 project: np1
 run $C project start np2
 tt_wait 5 sh -c "$TT_BIN -L $TT_SOCK_NAME capture-pane -p -t '=np2:claude' | grep -q 'LEAD-STUB'"
 check "start without a channel: plain lead, no prompt" sh -c "$TT_BIN -L $TT_SOCK_NAME capture-pane -p -J -t '=np2:claude' | grep 'LEAD-STUB' | grep -qv 'hello from'"
+# the engine desk on (TC_DESK not 0 and a home channel): the lead has no Discord plugin, so no reply tool
+mkdir -p $H/np8; git -C $H/np8 init -q -b main; mkdir -p "$TC_STATE/discord/np8"; print -r -- '{"channel": "4343", "user": "U1"}' > "$TC_STATE/discord/np8/bridge.json"
+run env -u TMUX -u TMUX_PANE TC_DESK=1 $C project start np8
+check "start, desk on: exit 0"           test $rc = 0
+tt_wait 5 sh -c "$TT_BIN -L $TT_SOCK_NAME capture-pane -p -t '=np8:claude' | grep -q 'LEAD-STUB New project np8'"
+np8="$(tt capture-pane -p -J -t '=np8:claude' | grep 'LEAD-STUB')"
+check "start, desk on: the hello goes through the bridge" test -n "$(print -r -- "$np8" | grep -F 'LEAD-STUB New project np8, set up from Discord. Run tmux-ctl discord send -m "hello from np8", then wait for the user.')"
+check "start, desk on: no reply tool"    test -z "$(print -r -- "$np8" | grep -F 'reply tool')"
+
 run $C project start np4 --dir $H/np4
 check "start --dir: exit 0"              test $rc = 0
 run $C project start ghost
