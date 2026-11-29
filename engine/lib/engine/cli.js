@@ -20,8 +20,11 @@ const lead = lazy("./lead");
 const queue = lazy("./queue");
 const schedule = lazy("./schedule");
 const locks = lazy("./locks");
+const desk = lazy("../desk");
+const deskLead = lazy("../desk/lead");
 
-const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "schedule", "wake", "merge-branch"];
+const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "schedule", "wake", "merge-branch",
+  "inbox-add", "ask", "say", "note"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
 const ANSWERS = ["approve", "deny", "fail"];
 const OK_OUTCOME = /^(merged|mr|kept)/;
@@ -446,7 +449,7 @@ function preflight(project, io) {
   let todo = false;
   if (dbExists(project)) {
     const d = db.open(project);
-    try { todo = queue.pendingEnqueue(d) > 0 || queue.unfinished(d).length > 0; } finally { d.close(); }
+    try { todo = queue.pendingEnqueue(d) > 0 || queue.unfinished(d).length > 0 || (process.env.TC_DESK !== "0" && (desk.pendingRows(d) > 0 || desk.busy(d, Date.now() / 1000))); } finally { d.close(); }
   }
   if (!todo) { io.err("engine: start: nothing queued and no unfinished spec\n"); return 1; }
   return 0;
@@ -637,6 +640,105 @@ function cmdMergeBranch(args, io) {
   } finally { d.close(); }
 }
 
+// ---- the desk's writers (desk spec §2, §4): one inbox row each, nothing else -------------------------------------
+
+const SNOWFLAKE = /^[0-9]{5,25}$/;
+const readStdin = (io) => (typeof io.stdin === "function" ? io.stdin() : fs.readFileSync(0, "utf8"));
+
+// The bridge's path in: `engine inbox-add --source user|button --source-id <discord id>`, the row's payload as JSON on
+// stdin. A repeated delivery (the same source id) is one row. Prints `added` or `duplicate`, then `engine not running`
+// when no engine runs (the bridge starts one).
+function cmdInboxAdd(args, io) {
+  const at = (f) => { const i = args.indexOf(f); return i >= 0 && i + 1 < args.length ? args[i + 1] : null; };
+  const source = at("--source");
+  const sid = at("--source-id");
+  const usage = (why) => { io.err(`engine: inbox-add: ${why || "usage: engine inbox-add --source user|button --source-id <id> [--project P] < payload.json"}\n`); return 2; };
+  const rest = args.filter((a, i) => !["--source", "--source-id"].includes(a) && !["--source", "--source-id"].includes(args[i - 1]));
+  const q = parseArgs(rest);
+  if (q.error || q.pos.length || !["user", "button"].includes(source) || !SNOWFLAKE.test(String(sid))) return usage(q.error);
+  const project = resolveProject(q.flags, io);
+  if (!project) return 2;
+  let payload;
+  try { payload = JSON.parse(readStdin(io)); } catch (_) { return usage("the payload on stdin is not JSON"); }
+  const str = (v, max) => typeof v === "string" && v.length <= max;
+  const ok = payload && typeof payload === "object" && str(String(payload.message_id ?? ""), 30) && str(String(payload.author_id ?? ""), 30)
+    && (source === "user" ? str(payload.text, 4000) && (payload.reply_card === undefined || payload.reply_card === null || /^c[0-9]{1,9}$/.test(payload.reply_card))
+      : str(payload.custom_id, 100) && payload.custom_id.startsWith("ab:desk:"));
+  if (!ok) return usage(`a ${source} payload is {${source === "user" ? "text, message_id, author_id, reply_card?" : "custom_id (ab:desk:…), message_id, author_id"}}`);
+  const d = db.open(project);
+  let dup;
+  try {
+    dup = !!d.prepare("SELECT 1 FROM inbox WHERE source=? AND source_id=?").get(source, String(sid));
+    inbox.insert(d, { source, source_id: String(sid), kind: source === "user" ? "message" : "tap", payload }, Date.now() / 1000);
+  } finally { d.close(); }
+  io.out(dup ? "duplicate" : "added");
+  if (!engineRunning(project)) io.out("engine not running");
+  return 0;
+}
+
+// The on-demand lead's three calls: `ask --lead "<q>" --option a --option b [--recommend a --why "<r>"]`,
+// `say "<line>"`, `note --file <path>`. Each is one `lead` row; the desk drops it when no on-demand lead runs.
+function leadRow(io, kind, payload, project) {
+  const d = db.open(project);
+  try { inbox.insert(d, { source: "lead", source_id: require("node:crypto").randomUUID(), kind, payload }, Date.now() / 1000); } finally { d.close(); }
+  if (!engineRunning(project)) io.out("no engine is running: the desk reads this when it starts");
+  return 0;
+}
+
+function leadAtWork(project) {
+  if (!dbExists(project)) return false;
+  const d = db.open(project);
+  try { return !!deskLead.active(d); } finally { d.close(); }
+}
+
+function cmdAsk(args, io) {
+  const usage = () => { io.err('engine: ask: usage: engine ask --lead "<question>" --option <a> --option <b> [--recommend <a>] [--why "<reason>"] [--project P]\n'); return 2; };
+  const options = [];
+  let question = null; let recommend = null; let why = null; let lead = false; let project = null;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const v = () => (i + 1 < args.length ? args[++i] : null);
+    if (a === "--lead") lead = true;
+    else if (a === "--option") options.push(v());
+    else if (a === "--recommend") recommend = v();
+    else if (a === "--why") why = v();
+    else if (a === "--project") project = v();
+    else if (a.startsWith("--") || question !== null) return usage();
+    else question = a;
+  }
+  if (!lead || !question || options.length < 2 || options.some((o) => !/^[A-Za-z0-9._-]{1,40}$/.test(String(o)))) return usage();
+  const p = resolveProject({ project }, io);
+  if (!p) return 2;
+  // the desk drops a question when no on-demand lead is at work: it must not read as sent
+  if (!leadAtWork(p)) { io.err("engine: ask: no on-demand lead is running\n"); return 1; }
+  leadRow(io, "ask", { question, options, recommend, why }, p);
+  io.out("asked: the answer comes to this window as [Desk] answer: <option>");
+  return 0;
+}
+
+function cmdSay(args, io) {
+  const p = parseArgs(args);
+  if (p.error || p.pos.length !== 1 || !p.pos[0].trim()) { io.err('engine: say: usage: engine say "<line>" [--project P]\n'); return 2; }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  return leadRow(io, "say", { line: p.pos[0].slice(0, 1500) }, project);
+}
+
+function cmdNote(args, io) {
+  const i = args.indexOf("--file");
+  const file = i >= 0 ? args[i + 1] : null;
+  const p = parseArgs(args.filter((a, k) => k !== i && k !== i + 1));
+  if (!file || p.error || p.pos.length) { io.err("engine: note: usage: engine note --file <path> [--project P]\n"); return 2; }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  let text;
+  try { text = fs.readFileSync(path.resolve(io.cwd, file), "utf8"); } catch (e) { io.err(`engine: note: cannot read ${file}: ${e.code || e.message}\n`); return 1; }
+  if (!text.trim()) { io.err("engine: note: the note is empty\n"); return 1; }
+  leadRow(io, "note", { text: text.slice(0, 12000), file: path.resolve(io.cwd, file) }, project);
+  io.out(`noted ${text.length > 12000 ? "(cut to 12000 characters) " : ""}${file}`);
+  return 0;
+}
+
 // ---- entry -----------------------------------------------------------------------------------------------------
 
 async function main(argv, io0) {
@@ -662,6 +764,10 @@ async function main(argv, io0) {
       case "schedule": return await cmdSchedule(rest, io);
       case "wake": return await cmdWake(rest, io);
       case "merge-branch": return cmdMergeBranch(rest, io);
+      case "inbox-add": return cmdInboxAdd(rest, io);
+      case "ask": return cmdAsk(rest, io);
+      case "say": return cmdSay(rest, io);
+      case "note": return cmdNote(rest, io);
       default: return cmdRebuild(rest, io);
     }
   } catch (e) {
