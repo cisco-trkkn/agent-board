@@ -196,7 +196,7 @@ class FeedStepWiringTest(Base):
         self.assertEqual(args[0], "p")
         self.assertEqual(args[1], rec("p"))
         self.assertEqual(args[2], 1000.0)
-        self.assertEqual(kw["add_line"], server.COMMENTS.add_line)   # bound methods compare by (self, func)
+        self.assertIs(kw["add_line"], server.discord_line)   # the line is refused when the desk is on and no lead runs
         self.assertTrue(callable(kw["run"]))
 
     def test_dialog_scan_runs_once_per_tick_before_the_projects_with_the_last_sessions(self):
@@ -440,7 +440,7 @@ class OpsTickWiringTest(OpsBase):
         self.configure_ops()
         self.run_tick([rec("a")], now=55.0)
         args, kw = self.mc.call_args
-        self.assertEqual(args[0], server.COMMENTS.add_line)
+        self.assertIs(args[0], server.discord_line)
         self.assertTrue(callable(args[1]))
         self.assertEqual(args[2], 55.0)
         self.assertIs(kw["on_merge"], discord_merge.on_merge)
