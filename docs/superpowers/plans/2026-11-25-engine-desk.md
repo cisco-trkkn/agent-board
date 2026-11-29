@@ -10,19 +10,28 @@
 
 **Spec:** docs/superpowers/specs/2026-11-25-engine-desk-design.md
 
-**Base:** main at a4778f8 (the spec's line numbers were re-checked there). Plan code was run by its author: every new file and every diff below was written in a scratch copy of main (`git archive main`), the diffs were regenerated with `git diff --no-index` and pass `patch --dry-run` against main; all `desk_*.test.js` (42 tests), the bridge suite (284, with the 7 new ones), `test_claude_orchestrator_dc.zsh` and `test_desk_e2e.zsh` pass there, and each named mutation makes its test fail.
+**Base:** branch `stall-watch` at 755cc7f, which contains queue-fixes; neither is merged into main yet. The plan was written against main at a4778f8 and refreshed onto this base: every block below was applied in order to a `git archive` copy of the branch, the diffs were regenerated with `git diff`, and there the engine suite (848 tests, of them 49 in `desk_*.test.js`), the bridge suite (284, with the 7 new ones), `test_claude_orchestrator_dc.zsh` and `test_desk_e2e.zsh` pass and each new mutation named below makes its test fail.
 
-**Queue-fixes first.** `docs/superpowers/specs/2026-11-25-engine-queue-fixes-design.md` runs and merges before this plan. The desk relies on its **D13** (a park's question carries its evidence: failing jobs, rerun result, log paths, recommendation, under 1500 characters — the question card shows that text as is), **D10** (an answer to an integrate-only spec is applied at once: the desk's answers go through `inbox.signal` → `onSignal`, so they inherit it) and **D14** (`stale_wait` re-posts a stale question; the desk adds no second alarm — a follow-up may re-post the card on `stale_wait`). Queue-fixes changes `engine/lib/engine/core.js` (`onSignal`, `holder`, locks) and `engine/lib/engine/db.js` (lock table, alert column); after it merges, a stale check regenerates this plan's diffs for those two files.
+**Merge order.** Queue-fixes and stall-watch merge before this plan. What the desk relies on, and where it had to follow them:
+- **D13** (a park's question carries its evidence and ends with the recommendation): the question card shows that text as is and does not add a second `I recommend` line (Task 3).
+- **D10** (an answer to an integrate-only spec is applied at once): the desk's answers go through `inbox.signal` → `onSignal`, so they inherit it. Integrate now also runs across ticks, so a `skip` can arrive while it runs, and a park can be raised after the desk's turn in a tick (Task 4).
+- **D14** (`stale_wait` re-posts a stale question, and the board posts it): the desk adds no second alarm; a follow-up may re-post the card on `stale_wait`.
+- **Stall watch:** an on-demand lead runs in window `claude`, so the watch treats it as the project's lead (idle nudges, the 30-minute Escape in queue mode, the usage-limit hold). Nothing in the desk changes for it.
 
 ```json:manifest
 {
  "spec": "docs/superpowers/specs/2026-11-25-engine-desk-design.md",
- "base": "a4778f875be6d338fe0f9115653e1a42a52bd0a0",
+ "base": "755cc7fda946de743b028e3e5eee243b7ba4cd57",
  "depends_on": [
   {
    "spec": "docs/superpowers/specs/2026-11-25-engine-queue-fixes-design.md",
    "kind": "hard",
-   "interface": "merges first. Desk relies on D13 (the park question text carries its evidence: the question card shows it as is), D10 (onSignal applies an integrate-only answer at once: a desk answer goes through inbox.signal and inherits it), D14 (stale_wait re-posts; the desk adds no second alarm). It edits core.js onSignal/holder/turnFreeFor and db.js; desk edits core.js handler/startQueued/dispatch/leadTurn/tick/atEnd/PK and db.js SCHEMA: a stale check refreshes the diffs after it merges"
+   "interface": "merges first (in the base branch, not yet on main). D13: the park question carries its evidence and ends with the recommendation, and the question card shows it as is. D10: onSignal applies an integrate-only answer at once (a desk answer inherits it), and integrate runs across ticks: a desk skip aborts the run in flight, is refused once the merge is on the target, and the queue waits for a new wait's card. D14: stale_wait re-posts; the desk adds no second alarm"
+  },
+  {
+   "spec": "docs/superpowers/specs/2026-11-26-stall-watch-design.md",
+   "kind": "hard",
+   "interface": "merges first (the base branch). The watch treats the on-demand lead in window claude as the lead; no desk code reads the watch"
   }
  ],
  "writes": [
@@ -115,6 +124,10 @@
    "mode": "modify"
   },
   {
+   "path": "engine/test/engine_resume.test.js",
+   "mode": "modify"
+  },
+  {
    "path": "engine/lib/desk/read.js",
    "mode": "create"
   },
@@ -178,10 +191,14 @@
  "reads": [
   "docs/superpowers/specs/2026-11-25-engine-desk-design.md",
   "docs/superpowers/specs/2026-11-25-engine-queue-fixes-design.md",
+  "docs/superpowers/specs/2026-11-26-stall-watch-design.md",
   "engine/lib/engine/inbox.js",
   "engine/lib/engine/queue.js",
   "engine/lib/engine/paths.js",
   "engine/lib/engine/rebuild.js",
+  "engine/lib/engine/evidence.js",
+  "engine/lib/engine/integrate.js",
+  "engine/lib/engine/locks.js",
   "engine/lib/engine/backend/claude_tmux.js",
   "engine/lib/engine/backend/fake.js",
   "engine/test/engine_helpers.js",
@@ -220,6 +237,7 @@
   "engine/test/desk_core.test.js",
   "engine/test/engine_queue.test.js",
   "engine/test/engine_queue_parking.test.js",
+  "engine/test/engine_resume.test.js",
   "engine/test/desk_read.test.js",
   "engine/test/desk_lead.test.js",
   "engine/test/desk_cli.test.js",
@@ -227,7 +245,19 @@
   "tools/discord-bridge/test/desk.test.js",
   "tools/tests/test_claude_orchestrator_dc.zsh",
   "tools/tests/test_desk_e2e.zsh"
- ]
+ ],
+ "refreshed_from": {
+  "base": "a4778f875be6d338fe0f9115653e1a42a52bd0a0",
+  "stale_paths": [
+   "engine/lib/engine/cli.js",
+   "engine/lib/engine/core.js",
+   "engine/lib/engine/db.js",
+   "engine/lib/engine/feed.js",
+   "engine/lib/engine/lead.js",
+   "engine/test/engine_core.test.js",
+   "engine/test/improve_holds.test.js"
+  ]
+ }
 }
 ```
 
@@ -236,11 +266,11 @@
 - **Kill switch.** `TC_DESK=0` (in the environment of the engine, the bridge and the lead launcher) keeps today's path whole: the engine drops desk rows (`desk off (TC_DESK=0)`) and writes no card, `awaiting_you` feed lines stay `decision`, the bridge does not read the home channel, and `claude-orchestrator` adds the Discord plugin as today. Unset means on. `tools/tests/lib.zsh` exports `TC_DESK=0`, so existing zsh suites keep today's path; engine tests that pin today's feed tiers set it at their top.
 - **Event discipline.** Every desk write is `emit(kind, {rows: [[table, row]], …})` (rows plus one event): message, reading, action, confirm, answer, cards and lead steps are `desk` events (`detail.step`), skips of queued or lead-run specs are `fail_spec`. Desk code inside the drain never calls `tx()`, `inbox.openWait` or `inbox.answerWait`.
 - **Safety (spec §5).** The model only names an action from `schema.ACTIONS`; code runs it. Message text never reaches a command line as a flag: spec arguments resolve to known spec ids (or a `docs/superpowers/specs/<name>.md` path for `enqueue`), positions are integers. Every change needs a Confirm tap: a pass bound to sha256 of the canonical `{action, args}`, its first 12 hex in the button id, good 600 s, used once (`expired; ask again`); a tap whose state key changed replies `state changed; ask again`. The never-list (allowlist/access/pairing, permission rules, settings files, a push to main or master, force-push, hold answers) and every approval hold reply `not from Discord; use the terminal`. The bridge drops non-allowlisted users before any row.
-- **Exact strings** (tests pin them): `expired; ask again`, `state changed; ask again`, `not from Discord; use the terminal`, `couldn't read that; try a command or \`lead <ask>\``, `failed — skipped by the user`, `queued behind: <ask>`, `engine not running; starting it`, `[Desk] answer: <option>`, `[Desk] reply: <text>`, `[Desk] wrap up: …`.
+- **Exact strings** (tests pin them): `expired; ask again`, `state changed; ask again`, `not from Discord; use the terminal`, `<spec> has merged already; it finishes on its own`, `couldn't read that; try a command or \`lead <ask>\``, `failed — skipped by the user`, `queued behind: <ask>`, `engine not running; starting it`, `[Desk] answer: <option>`, `[Desk] reply: <text>`, `[Desk] wrap up: …`.
 - **Limits.** Reading prompt ≤ 16000 characters (~4K tokens), output ≤ 1000 tokens, one retry; card text ≤ 1900 characters; on-demand lead: one per project, start within 120 s, idle 600 s before the wrap-up, note ≤ 12000 characters (~3K tokens), close after the note or 600 s; the engine lingers 120 s after its last desk event and while a Confirm card can be tapped (`TC_DESK_LINGER_S`, `TC_DESK_IDLE_S`, `TC_DESK_NOTE_S` shorten them for tests).
 - **Repo rules.** Conventional commits with scope; stage only your own paths (`git add <paths>`, `git commit -- <paths>`); commits end with the attribution trailer your harness specifies. Long suites through `tmux-ctl run -t 900 tests "<cmd>; echo rc=\$?"`, each verdict from its own summary line.
 
-**User decisions (already made):** spec Decisions 1-7 (2026-11-25); desk question cards and buttons are in desk scope (user, Discord 22:17Z); queue-fixes runs and merges first.
+**User decisions (already made):** spec Decisions 1-7 (2026-11-25); desk question cards and buttons are in desk scope (user, Discord 22:17Z); queue-fixes runs and merges first; the base is stall-watch 755cc7f (the lead, 2026-11-28).
 
 **Rulings (the lead, 2026-11-25, on this plan's spec gaps):**
 - Ruling: inbox-add starts the engine when none runs; atEnd waits for an open on-demand lead or a queued lead_ask. Concretely: `start --preflight` counts new desk rows and desk work; `inbox-add` prints `engine not running`, and the bridge then posts the spec's `engine not running` with `; starting it` appended and runs `tmux-ctl engine start --session <project>` (once a minute at most). The start is idempotent through engine start's existing single-instance guard (the `engine` window check, then the core's lock file: a second start exits 4, which the bridge treats as success); no second guard is added. `atEnd` also waits while a reading or a skip is pending, a Confirm card can still be tapped, or a desk event is under 120 s old (the e2e showed the engine otherwise exits before the user's tap). *Cost if wrong:* an engine that never exits (a desk-busy condition that stays true, e.g. an ask queued behind a resident lead that never ends), or one started on every Discord message (the guard or the once-a-minute limit failing). Tests: `desk_lead.test.js` checks `finish()` is true once the lead is closed and nothing is queued; `test_desk_e2e.zsh` checks the engine window goes.
@@ -250,8 +280,11 @@
 **Other readings this plan makes (no ruling needed; reversible inside the desk):**
 1. `enqueue` from Discord queues the spec as lead-run, so the engine never runs workers out of the main checkout; the on-demand lead picks the worktree.
 2. An on-demand lead's question is a wait whose spec is `lead:<ask id>` (no `specs` row), kind `needs_you`; a lead that fails to start parks a `lead:<id>` wait with options `retry|drop`.
+3. (Refresh) `skip` of a spec whose integrate is in flight aborts that run first (its suite is killed, nothing merges after the skip): spec §3 ends a running spec skipped with its branch kept.
+4. (Refresh; the spec is silent) Once the spec's merge is on the target (or its PR is merged) and the run goes on, `skip` is refused with `<spec> has merged already; it finishes on its own`: nothing is reverted unasked and no untested merge is called skipped. A red result afterwards parks or goes to the architect as usual, and a skip then reverts the merge.
+5. (Refresh) The queue does not end while an open wait has no question card: an integrate park is raised after the desk's turn in the tick.
 
-**Default path in the suites.** `tools/tests/lib.zsh` and four engine test files run today's path (`TC_DESK=0`); every suite that covers the new default sets `TC_DESK=1` explicitly (`test_desk_e2e.zsh`, `desk_cli.test.js`, `desk_cards.test.js`, the orchestrator's `desk on` checks) or passes `desk: true` to the core (`desk_core`, `desk_read`, `desk_lead`).
+**Default path in the suites.** `tools/tests/lib.zsh` and seven engine test files run today's path (`TC_DESK=0`); every suite that covers the new default sets `TC_DESK=1` explicitly (`test_desk_e2e.zsh`, `desk_cli.test.js`, `desk_cards.test.js`, the orchestrator's `desk on` checks) or passes `desk: true` to the core (`desk_core`, `desk_read`, `desk_lead`).
 
 **Deploy:** with the desk on, an `awaiting_you` feed line is routine (the question card replaces the board's post), so the bridge must run the new code. The restart is a runbook step for the lead after the merge (Task 12, Step 1), not an implementer's step.
 
@@ -350,7 +383,7 @@ Expected: FAIL, `Cannot find module '../lib/desk/pass'`.
 
 ```diff
 diff --git a/engine/lib/engine/db.js b/engine/lib/engine/db.js
-index f218cb3..b30418e 100644
+index 80e26b6..352bd01 100644
 --- a/engine/lib/engine/db.js
 +++ b/engine/lib/engine/db.js
 @@ -22,6 +22,13 @@ CREATE TABLE IF NOT EXISTS retry_policies(kind TEXT PRIMARY KEY, max_attempts IN
@@ -365,8 +398,8 @@ index f218cb3..b30418e 100644
 +CREATE TABLE IF NOT EXISTS lead_asks(id TEXT PRIMARY KEY, ask TEXT, spec TEXT, reading TEXT, state TEXT, window TEXT, pane TEXT, how TEXT,
 +  brief TEXT, note TEXT, reason TEXT, created_at REAL, started_at REAL, note_asked_at REAL, ended_at REAL);
  CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY, source TEXT, kind TEXT, target TEXT, patch TEXT, evidence TEXT, class TEXT, state TEXT, outcome TEXT, created_at REAL, updated_at REAL, trial_started_at REAL, trial_len INTEGER DEFAULT 5, commit_sha TEXT, dedupe_key TEXT UNIQUE, title TEXT, shrinks_reads INTEGER DEFAULT 0, reason TEXT);
+ CREATE TABLE IF NOT EXISTS locks(name TEXT PRIMARY KEY, holder TEXT, taken_at REAL);
  `;
- 
 ```
 
 - [ ] **Step 4: Create `engine/lib/desk/pass.js`:**
@@ -745,6 +778,7 @@ End the message with the attribution trailer your harness specifies.
 - [ ] `feed.line` of a `desk` event with a card returns `{src: "desk", kind: "card", tier: "routine", card}`; `awaiting_you` is `routine` with TC_DESK unset and `decision` with TC_DESK=0
 - [ ] `lead.publish` appends a `desk` event only when it carries `lead_line` (removing the `json_extract` filter makes the test fail)
 - [ ] the four engine test files that pin today's feed tiers set `process.env.TC_DESK = "0"` at their top and still pass
+- [ ] a question that already ends with its recommendation (queue-fixes D13 evidence) is shown as it is, with no second `I recommend` line (mutation: drop the includes check → the test fails)
 
 **Verify:** `cd engine && node --test test/desk_cards.test.js test/engine_steps.test.js test/engine_holds_core.test.js`
 
@@ -765,6 +799,7 @@ const cards = require("../lib/desk/cards");
 const feed = require("../lib/engine/feed");
 const lead = require("../lib/engine/lead");
 const paths = require("../lib/engine/paths");
+const evidence = require("../lib/engine/evidence");
 
 const REC = JSON.stringify({ option: "approve", why: "approve runs the tests again", confidence: "low" });
 
@@ -774,6 +809,14 @@ test("a question card has one button per option, the recommended one green, and 
   assert.match(c.text, /^docs\/s\.md: tests red before the merge\nI recommend: approve \(low\): approve runs the tests again$/);
   assert.deepEqual(c.buttons.map((b) => [b.label, b.style, b.custom_id]),
     [["approve", 3, "ab:desk:c7:opt:0"], ["deny", 2, "ab:desk:c7:opt:1"], ["fail", 2, "ab:desk:c7:opt:2"]]);
+});
+
+// mutation: drop the includes check in question -> this test fails (the recommendation is there twice)
+test("a question that already ends with its recommendation (the D13 evidence) is shown as it is", () => {
+  const q = evidence.question("project tests are red before the merge", { failed: { jobs: ["zsh/test_x.zsh"] } }, JSON.parse(REC));
+  const c = cards.question("c5", { spec: "docs/s.md", question: q, options: "approve|deny|fail", recommendation: REC, step: "integrate" });
+  assert.equal(c.text, `docs/s.md: ${q}`);
+  assert.equal(c.buttons[0].style, 3);
 });
 
 // mutation: drop the hold check -> this test fails
@@ -859,7 +902,8 @@ function question(id, wait) {
   const hold = String(wait.step || "").startsWith("core:hold:");
   const who = String(wait.spec).startsWith("lead:") ? "on-demand lead" : wait.spec;
   const lines = [`${who}: ${wait.question}`];
-  if (rec.option) lines.push(`I recommend: ${rec.option} (${rec.confidence}): ${rec.why}`);
+  // a question that carries its evidence (queue-fixes D13) already ends with the recommendation: it is shown as it is
+  if (rec.option && !String(wait.question).includes(`I recommend ${rec.option} (${rec.confidence}): `)) lines.push(`I recommend: ${rec.option} (${rec.confidence}): ${rec.why}`);
   if (hold) lines.push("approval hold: not from Discord; answer it in the terminal with tmux-ctl engine signal");
   const buttons = hold ? [] : options.slice(0, 25).map((o, i) => ({ label: o.slice(0, 80), style: o === rec.option ? STYLE.success : STYLE.secondary,
     custom_id: `ab:desk:${id}:opt:${i}` }));
@@ -878,10 +922,10 @@ module.exports = { reply, confirm, question, lead, TEXT_MAX, STYLE };
 
 ```diff
 diff --git a/engine/lib/engine/feed.js b/engine/lib/engine/feed.js
-index 6fb0d8d..fb37d10 100644
+index 3291ee1..ac65966 100644
 --- a/engine/lib/engine/feed.js
 +++ b/engine/lib/engine/feed.js
-@@ -27,14 +27,21 @@ function summary(detail) {
+@@ -27,10 +27,16 @@ function summary(detail) {
    return "";
  }
  
@@ -896,7 +940,11 @@ index 6fb0d8d..fb37d10 100644
 +      text: String(detail.card.text || "").replace(/\s+/g, " ").trim().slice(0, 300), refs: {}, card: detail.card };
 +  }
    const s = summary(detail);
-   const text = `${event.kind}${s ? ": " + s : ""}`.replace(/\s+/g, " ").trim().slice(0, 300);
+   // Two lines are posted whole (the bridge cuts a post at Discord's limit): a stale_wait, as written (queue-fixes D14),
+   // and an awaiting_you, whose evidence and answer command are the ask (D13).
+@@ -38,7 +44,8 @@ function line(project, event) {
+   const flat = (asWritten ? s : `${event.kind}${s ? ": " + s : ""}`).replace(/\s+/g, " ").trim();
+   const text = asWritten || event.kind === "awaiting_you" ? flat : flat.slice(0, 300);
    return {
 -    ts: event.ts, src: "engine", project, spec: specName(event.spec), kind: event.kind, tier: tier(event), text,
 +    ts: event.ts, src: "engine", project, spec: specName(event.spec), kind: event.kind,
@@ -910,10 +958,10 @@ index 6fb0d8d..fb37d10 100644
 
 ```diff
 diff --git a/engine/lib/engine/lead.js b/engine/lib/engine/lead.js
-index da074c9..6318151 100644
+index bc976b2..4e889bf 100644
 --- a/engine/lib/engine/lead.js
 +++ b/engine/lib/engine/lead.js
-@@ -14,6 +14,7 @@ const TEXT = {
+@@ -15,6 +15,7 @@ const TEXT = {
    usage_limit: (e, d) => `[Engine] paused: usage limit until ${iso(d.until)}`,
    engine_error: (e, d) => `[Engine] stopped: ${d.error}`,
    queue_finished: (e, d) => `[Engine] queue finished: ${typeof d.report === "string" && d.report ? d.report : "(no report)"}`, // R15
@@ -921,7 +969,7 @@ index da074c9..6318151 100644
  };
  const KINDS = Object.keys(TEXT);
  
-@@ -77,7 +78,8 @@ function publish(project, db) {
+@@ -78,7 +79,8 @@ function publish(project, db) {
    }
    cursor = Math.max(cursor, floorOf(project, max) || 0);
    const marks = KINDS.map(() => "?").join(",");
@@ -956,7 +1004,7 @@ Apply the same hunk to `engine/test/engine_core.test.js`, `engine/test/engine_ho
 - [ ] **Step 8: Commit** the six paths above plus the two new files (`git add <paths>` then `git commit -m "feat(engine): desk cards as feed card lines and desk lead lines" -- <paths>`), with the attribution trailer your harness specifies.
 
 ```json:metadata
-{"files": ["engine/lib/desk/cards.js", "engine/test/desk_cards.test.js", "engine/lib/engine/feed.js", "engine/lib/engine/lead.js", "engine/test/engine_core.test.js", "engine/test/engine_holds_core.test.js", "engine/test/improve_holds.test.js", "engine/test/engine_steps.test.js"], "verifyCommand": "cd engine && node --test test/desk_cards.test.js test/engine_steps.test.js test/engine_holds_core.test.js", "acceptanceCriteria": ["a question card has one button per option (`ab:desk:<card>:opt:<n>`), the recommended one style 3, and the text `<spec>: <question>\\nI recommend: <option> (<confidence>): <why>`", "an approval hold's question card (step `core:hold:\u2026`) has no buttons and says `approval hold: not from Discord`", "`feed.line` of a `desk` event with a card returns `{src: \"desk\", kind: \"card\", tier: \"routine\", card}`; `awaiting_you` is `routine` with TC_DESK unset and `decision` with TC_DESK=0", "`lead.publish` appends a `desk` event only when it carries `lead_line` (removing the `json_extract` filter makes the test fail)", "the four engine test files that pin today's feed tiers set `process.env.TC_DESK = \"0\"` at their top and still pass"], "modelTier": "standard"}
+{"files": ["engine/lib/desk/cards.js", "engine/test/desk_cards.test.js", "engine/lib/engine/feed.js", "engine/lib/engine/lead.js", "engine/test/engine_core.test.js", "engine/test/engine_holds_core.test.js", "engine/test/improve_holds.test.js", "engine/test/engine_steps.test.js"], "verifyCommand": "cd engine && node --test test/desk_cards.test.js test/engine_steps.test.js test/engine_holds_core.test.js", "acceptanceCriteria": ["a question card has one button per option (`ab:desk:<card>:opt:<n>`), the recommended one style 3, and the text `<spec>: <question>\\nI recommend: <option> (<confidence>): <why>`", "an approval hold's question card (step `core:hold:\u2026`) has no buttons and says `approval hold: not from Discord`", "`feed.line` of a `desk` event with a card returns `{src: \"desk\", kind: \"card\", tier: \"routine\", card}`; `awaiting_you` is `routine` with TC_DESK unset and `decision` with TC_DESK=0", "`lead.publish` appends a `desk` event only when it carries `lead_line` (removing the `json_extract` filter makes the test fail)", "the four engine test files that pin today's feed tiers set `process.env.TC_DESK = \"0\"` at their top and still pass", "a question that already ends with its recommendation (queue-fixes D13 evidence) is shown as it is, with no second `I recommend` line (mutation: drop the includes check \u2192 the test fails)"], "modelTier": "standard"}
 ```
 
 ### Task 4: The desk loop in the engine
@@ -971,6 +1019,7 @@ Apply the same hunk to `engine/test/engine_core.test.js`, `engine/test/engine_ho
 - Test: `engine/test/desk_core.test.js` (create)
 - Test: `engine/test/engine_queue.test.js` (modify)
 - Test: `engine/test/engine_queue_parking.test.js` (modify)
+- Test: `engine/test/engine_resume.test.js` (modify)
 
 **Acceptance Criteria:**
 - [ ] `status` posts a reply card with the specs, the running job and the next spec; the event steps are `message`, `action`
@@ -983,13 +1032,19 @@ Apply the same hunk to `engine/test/engine_core.test.js`, `engine/test/engine_ho
 - [ ] `lead <ask>` after its tap queues a `lead_asks` row, replies `starting an on-demand lead: <ask>`, a second one `queued behind: <first ask>`, and `finish()` returns false
 - [ ] with the desk off (`desk: false`, i.e. TC_DESK=0) a message row is dropped with reason `desk off (TC_DESK=0)` and no card is written (mutation: route to desk.handle regardless → the test fails)
 - [ ] `rebuild.check` reports no differences after a desk session
-- [ ] `engine_queue.test.js` and `engine_queue_parking.test.js` set `process.env.TC_DESK = "0"` at their top and pass (34 tests): with the desk on, their lead turns would queue on-demand lead asks and keep the queue loop alive
+- [ ] `engine_queue.test.js`, `engine_queue_parking.test.js` and `engine_resume.test.js` set `process.env.TC_DESK = "0"` at their top and pass (60 tests): with the desk on, their lead turns would queue on-demand lead asks and keep the queue loop alive, and the linger after a question card makes a resume test time out
+- [ ] a skip of a spec whose integrate runs aborts the run first: the real project suite is killed, no lock stays, no `integrated` event follows, the `integrate` row ends `failed` (mutations: drop `run.ctl.abort()`, or pass the run no skip signal → a test fails)
+- [ ] once the merge is on the target a skip replies `<spec> has merged already; it finishes on its own`, at the tap and again in `skips()` (mutations: drop either check → its test fails)
+- [ ] a skip whose revert waits for the main lock keeps its mark until a later tick ends the spec (mutation: drop the `=== false` continue → the test fails)
+- [ ] `finish()` is false while an open wait has no question card (mutation: drop that term from `desk.busy` → the test fails)
 
-**Verify:** `cd engine && node --test test/desk_core.test.js test/desk_cards.test.js test/desk_match.test.js test/desk_pass.test.js test/engine_queue.test.js test/engine_queue_parking.test.js`
+**Verify:** `cd engine && node --test test/desk_core.test.js test/desk_cards.test.js test/desk_match.test.js test/desk_pass.test.js test/engine_queue.test.js test/engine_queue_parking.test.js test/engine_resume.test.js`
 
 **Steps:**
 
 Rules for every file here: desk code runs inside the caller's transaction (the drain's, or `dctx.atomic` after it). It writes through `dctx.emit` (rows plus their event, so `engine rebuild --check` replays them) and `inbox.insert`/`inbox.signal`/`queue.enqueue` only; it never calls `tx()`, `inbox.openWait` or `inbox.answerWait` (each opens its own transaction and would fail inside the drain's).
+
+Integrate across ticks (queue-fixes D10): core keeps one `AbortController` per run in its `integrating` map, and `skipSpec` aborts it, wakes the tick waiters and awaits the run before the spec ends through `apply`. `apply` returns false while a red merge's revert waits for the main lock; the skip mark then stays. `mergedAlready` (actions.js) refuses a skip once a `merge` or `pr_merge` step is done and no `integrated` event exists yet.
 
 Decisions this task fixes (from the spec's gaps, see the plan header): `enqueue` queues the spec as **lead-run** (`runner: lead`, reason `enqueued from Discord: the on-demand lead runs it`), so the engine never runs a spec out of the main checkout; the desk answers the on-demand lead with lead lines (`desk` events with `lead_line`), because `tmux-ctl tell` refuses a non-agent window; an on-demand lead's question is a wait whose spec is `lead:<ask id>` (no `specs` row), kind `needs_you`.
 
@@ -1009,6 +1064,7 @@ const fake = require("../lib/engine/backend/fake");
 const inbox = require("../lib/engine/inbox");
 const paths = require("../lib/engine/paths");
 const rebuild = require("../lib/engine/rebuild");
+const desk = require("../lib/desk");
 
 const A = "docs/superpowers/specs/2026-01-01-alpha-design.md";
 const B = "docs/superpowers/specs/2026-01-02-beta-design.md";
@@ -1030,7 +1086,7 @@ function mk(o = {}) {
     tickMs: 0, sleep: async () => {}, notify: () => {}, desk: o.desk === undefined ? true : o.desk,
     deskModel: { call: () => ({ error: "no model in this test" }) }, // never the real claude
     deskLead: { occupied: () => ({ busy: true }) }, // window claude taken: an on-demand lead ask stays queued, no tmux
-    integrate: async () => ({ outcome: "kept" }), finalize: async () => {}, revert: async () => {} });
+    integrate: o.real ? undefined : o.integrate || (async () => ({ outcome: "kept" })), finalize: async () => {}, revert: async () => {} });
   const db = eng.db;
   // seeded rows go in with an event of their own, as every engine write does, so `rebuild --check` can replay them
   const seed = (table, row) => dbm.tx(db, () => { dbm.put(db, table, row); dbm.event(db, { kind: "test_seed", rows: [{ table, row }] }); });
@@ -1044,7 +1100,12 @@ function mk(o = {}) {
   const last = () => cardsOut().at(-1);
   const spec = (id, s = {}) => seed("specs", { id, position: s.position || 0, runner: s.runner || "lead", state: s.state || "queued", integration: "keep", push: 0,
     plan: PLAN, worktree: repo, created_at: 1, updated_at: 1, outcome: null, ...s });
-  return { env, eng, db, clock, say, tap, cardsOut, last, spec, ctl,
+  // an engine-run spec in its integrate: the row the tick runs, as `request_integrate` writes it
+  const integrating = (id) => {
+    spec(id, { runner: "engine", state: "integrating" });
+    seed("steps", { key: `integrate:${id}:1`, spec: id, kind: "integrate", state: "intent", result: "{}", created_at: 1, updated_at: 1 });
+  };
+  return { env, eng, db, clock, say, tap, cardsOut, last, spec, ctl, repo, seed, integrating,
     done() { eng.stop(); env.restore(); fs.rmSync(repo, { recursive: true, force: true }); } };
 }
 
@@ -1225,6 +1286,108 @@ test("every desk table matches its replay (engine rebuild --check)", async () =>
     assert.equal(r.rc, 0);
   } finally { h.env.restore(); }
 });
+
+// an integrate that runs until its signal ends it, as the engine's own does
+const pending = (seen) => (spec, signal) => new Promise((_, rej) => signal.addEventListener("abort", () => { seen.aborted = true; rej(new Error("engine stopped")); }));
+const skipAlpha = async (h) => {
+  h.say("skip alpha");
+  await h.eng.tick();
+  h.tap(h.last().buttons[0].custom_id);
+  await h.eng.tick();
+};
+
+// mutation: drop run.ctl.abort() in core skipSpec -> the run goes on and this test fails
+test("a skip of a spec whose integrate runs ends that run first, then the spec", async () => {
+  const seen = { aborted: false };
+  const h = mk({ paused: false, integrate: pending(seen) });
+  try {
+    h.integrating(A);
+    await h.eng.tick(); // the run starts
+    await skipAlpha(h);
+    assert.equal(seen.aborted, true);
+    assert.deepEqual({ ...h.db.prepare("SELECT state, outcome FROM specs WHERE id=?").get(A) }, { state: "done", outcome: "failed — skipped by the user" });
+    assert.equal(h.db.prepare("SELECT state FROM steps WHERE kind='integrate'").get().state, "failed");
+    assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='integrated'").get().n, 0);
+    assert.equal(h.eng.halted, null);
+  } finally { h.done(); }
+});
+
+// mutation: pass the integrate no skip signal in core (ictx(spec) alone) -> the suite runs to its end and this test fails
+test("a skip kills the project suite the real integrate is running: nothing of it survives, no lock is left", async () => {
+  const h = mk({ paused: false, real: true });
+  try {
+    fs.writeFileSync(path.join(h.repo, "docs/superpowers/engine.json"), JSON.stringify({ test: "echo $$ > suite.pid; sleep 8; touch survived" }));
+    h.integrating(A);
+    const file = path.join(h.repo, "suite.pid");
+    for (let i = 0; i < 200 && !(fs.existsSync(file) && fs.readFileSync(file, "utf8").trim()); i++) { await h.eng.tick(); await new Promise((r) => setTimeout(r, 50)); }
+    const pid = Number(fs.readFileSync(file, "utf8"));
+    await skipAlpha(h);
+    assert.equal(h.db.prepare("SELECT outcome FROM specs WHERE id=?").get(A).outcome, "failed — skipped by the user");
+    assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM locks").get().n, 0);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.throws(() => process.kill(pid, 0), "the suite shell is gone");
+    assert.equal(fs.existsSync(path.join(h.repo, "survived")), false);
+  } finally { h.done(); }
+});
+
+// mutation: drop the mergedAlready line in actions.run -> a `skipping alpha` reply appears and this test fails
+test("a skip after the merge is on the target is refused: the run finishes", async () => {
+  const seen = { aborted: false };
+  const h = mk({ paused: false, integrate: pending(seen) });
+  try {
+    h.integrating(A);
+    h.seed("steps", { key: "merge:alpha", spec: A, kind: "merge", state: "done", result: "{}", created_at: 1, updated_at: 1 });
+    await h.eng.tick();
+    await skipAlpha(h);
+    assert.equal(h.last().text, "alpha has merged already; it finishes on its own");
+    assert.ok(!h.cardsOut().some((c) => c.text === "skipping alpha"));
+    assert.equal(seen.aborted, false);
+    assert.equal(h.db.prepare("SELECT state FROM specs WHERE id=?").get(A).state, "integrating");
+  } finally { h.done(); }
+});
+
+// mutation: drop the mergedAlready check in index.js skips() -> the spec is skipped and this test fails
+test("a merge that lands between the Confirm tap and the skip itself refuses it too", async () => {
+  const h = mk({ paused: false, integrate: pending({}) });
+  try {
+    h.integrating(A);
+    h.seed("steps", { key: "merge:alpha", spec: A, kind: "merge", state: "done", result: "{}", created_at: 1, updated_at: 1 });
+    h.seed("desk_state", { key: `skip:${A}`, value: "failed — skipped by the user", updated_at: 1 });
+    await h.eng.tick();
+    assert.equal(h.last().text, "alpha has merged already; it finishes on its own");
+    assert.equal(h.db.prepare("SELECT state FROM specs WHERE id=?").get(A).state, "integrating");
+    assert.equal(h.db.prepare("SELECT value FROM desk_state WHERE key=?").get(`skip:${A}`).value, null);
+  } finally { h.done(); }
+});
+
+// mutation: drop the `=== false` continue in index.js skips() -> the mark is cleared and this test fails
+test("a skip that cannot end yet (its revert waits for the main lock) keeps its mark for the next tick", async () => {
+  const env = tmpEnv();
+  try {
+    const db = dbm.open("demo");
+    dbm.put(db, "specs", { id: A, position: 0, runner: "engine", state: "integrating", integration: "merge", push: 0, created_at: 1, updated_at: 1 });
+    dbm.put(db, "desk_state", { key: `skip:${A}`, value: "failed — skipped by the user", updated_at: 1 });
+    const dctx = { db, now: () => 2, atomic: (fn) => fn(), emit: (kind, { rows = [] }) => { for (const [t, r] of rows) dbm.put(db, t, r); } };
+    const mark = () => db.prepare("SELECT value FROM desk_state WHERE key=?").get(`skip:${A}`).value;
+    await desk.afterDrain(dctx, { skip: async () => false });
+    assert.equal(mark(), "failed — skipped by the user");
+    await desk.afterDrain(dctx, { skip: async () => undefined });
+    assert.equal(mark(), null);
+    db.close();
+  } finally { env.restore(); }
+});
+
+// mutation: drop the uncarded-wait term from desk.busy -> finish() is true before any card and this test fails
+test("the queue does not end before a new wait has its question card", async () => {
+  const h = mk({ paused: false });
+  try {
+    h.spec(A, { runner: "engine", state: "awaiting_you" });
+    inbox.openWait(h.db, { spec: A, step: "integrate", question: "tests red before the merge", kind: "stop_class", recommendation: REC }, h.clock.t);
+    assert.equal(await h.eng.finish(), false);
+    await h.eng.tick();
+    assert.equal(h.cardsOut().filter((c) => c.type === "question").length, 1);
+  } finally { h.done(); }
+});
 ```
 
 - [ ] **Step 2: Run it** → FAIL (`Cannot find module '../desk'` from core, or the desk rows dropped as `no handler for source user`).
@@ -1250,6 +1413,14 @@ const parse = (s) => { if (s && typeof s === "object") return s; try { return JS
 
 const paused = (db) => { const r = db.prepare("SELECT value FROM desk_state WHERE key='paused'").get(); return !!r && r.value === "1"; };
 const activeAsk = (db) => db.prepare("SELECT * FROM lead_asks WHERE state IN ('starting','running','wrapping') ORDER BY created_at LIMIT 1").get() || null;
+
+// Whether a skip comes too late: the spec's merge is on the target (or its PR is merged) and its integrate run goes on to
+// the post-merge tests or the pull (queue-fixes D10). Skipped then, an untested merge would be called skipped, so the run
+// finishes; a red result afterwards (`integrated`) can be skipped, and that reverts the merge.
+const mergedAlready = (db, s) => s.state === "integrating"
+  && !!db.prepare("SELECT 1 FROM steps WHERE spec=? AND kind IN ('merge','pr_merge') AND state='done' LIMIT 1").get(s.id)
+  && !db.prepare("SELECT 1 FROM events WHERE spec=? AND kind='integrated' LIMIT 1").get(s.id);
+const tooLate = (id) => `${slug(id)} has merged already; it finishes on its own`;
 
 function statusText(db) {
   const specs = db.prepare("SELECT * FROM specs ORDER BY position, created_at").all();
@@ -1342,6 +1513,7 @@ function run(dctx, action, args, src) {
   if (action === "skip") {
     const s = db.prepare("SELECT * FROM specs WHERE id=?").get(args.spec);
     if (!s || s.state === "done") return { text: `${slug(args.spec)} is already done` };
+    if (mergedAlready(db, s)) return { text: tooLate(s.id) };
     if (s.state === "queued" || s.runner === "lead") { // nothing of the engine's runs for it: it ends here
       const rows = [["specs", { ...s, state: "done", outcome: SKIPPED, updated_at: t }]];
       const w = inbox.openWaitFor(db, s.id);
@@ -1384,7 +1556,7 @@ function run(dctx, action, args, src) {
   throw new Error(`not a change action: ${action}`);
 }
 
-module.exports = { SKIPPED, paused, activeAsk, readText, statusText, stateKey, summary, run, enqueueCheck };
+module.exports = { SKIPPED, mergedAlready, tooLate, paused, activeAsk, readText, statusText, stateKey, summary, run, enqueueCheck };
 ```
 
 - [ ] **Step 4: Create `engine/lib/desk/lead.js`** (the asks queue and the lead's own rows; the window lifecycle is Task 6):
@@ -1596,7 +1768,12 @@ async function skips(dctx, hooks) {
   for (const m of db.prepare("SELECT * FROM desk_state WHERE key LIKE 'skip:%' AND value IS NOT NULL ORDER BY updated_at").all()) {
     const id = m.key.slice("skip:".length);
     const s = db.prepare("SELECT * FROM specs WHERE id=?").get(id);
-    if (s && s.state !== "done") await hooks.skip(s, m.value);
+    if (s && s.state !== "done") {
+      // the merge can land between the tap and here: the same refusal as at the tap
+      if (actions.mergedAlready(db, s)) dctx.atomic(() => reply(dctx, "action", actions.tooLate(id), { action: "skip" }));
+      // false: the revert of its red merge waits for the main lock (queue-fixes D10): the mark stays for the next tick
+      else if ((await hooks.skip(s, m.value)) === false) continue;
+    }
     emit("desk", { step: "skipped", spec: id, rows: [["desk_state", { key: m.key, value: null, updated_at: now() }]] });
   }
 }
@@ -1611,12 +1788,14 @@ async function afterDrain(dctx, hooks) {
 const paused = (db) => actions.paused(db);
 // Work the desk still has: the engine's queue loop does not end while this is true (core atEnd). Besides open work, the
 // engine lingers LINGER_S after the last desk event and while a Confirm card can still be tapped, so the user's next
-// message or tap does not need a new engine start.
+// message or tap does not need a new engine start. A wait with no question card yet is work too: an integrate run parks
+// its spec after the desk's turn in the tick (queue-fixes D10), and the queue must not end before the card is posted.
 const LINGER_S = () => { const v = process.env.TC_DESK_LINGER_S; return v !== undefined && v !== "" && Number.isFinite(Number(v)) ? Number(v) : 120; };
 const busy = (db, t) => !!(db.prepare("SELECT 1 FROM lead_asks WHERE state IN ('queued','starting','running','wrapping') LIMIT 1").get()
   || db.prepare("SELECT 1 FROM desk_reads WHERE state='pending' LIMIT 1").get()
   || db.prepare("SELECT 1 FROM desk_state WHERE key LIKE 'skip:%' AND value IS NOT NULL LIMIT 1").get()
   || db.prepare("SELECT 1 FROM desk_cards WHERE type='confirm' AND used_at IS NULL AND expires_at >= ? LIMIT 1").get(t)
+  || db.prepare("SELECT 1 FROM waits w WHERE w.answered_at IS NULL AND NOT EXISTS (SELECT 1 FROM desk_cards c WHERE c.type='question' AND c.wait=w.id) LIMIT 1").get()
   || db.prepare("SELECT 1 FROM events WHERE kind='desk' AND ts >= ? LIMIT 1").get(t - LINGER_S()));
 // New desk inbox rows (start --preflight counts them as work).
 const pendingRows = (db) => db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE state='new' AND (source IN ('button','lead') OR (source='user' AND kind='message'))").get().n;
@@ -1637,10 +1816,10 @@ module.exports = { LINGER_S, handle, afterDrain, paused, busy, pendingRows, lead
 
 ```diff
 diff --git a/engine/lib/engine/core.js b/engine/lib/engine/core.js
-index 0b0d848..734627a 100644
+index f33cd34..84c5ffa 100644
 --- a/engine/lib/engine/core.js
 +++ b/engine/lib/engine/core.js
-@@ -31,6 +31,7 @@ const hold = require("./hold");
+@@ -38,6 +38,7 @@ const hold = require("./hold");
  const schedule = require("./schedule");
  const specDriven = require("./strategy/spec_driven");
  const improve = require("../improve");
@@ -1648,8 +1827,8 @@ index 0b0d848..734627a 100644
  
  const TICK_S = 5;
  const HEARTBEAT_S = 120; // no status for this long fails the attempt
-@@ -44,7 +45,8 @@ const USAGE_FALLBACK_S = 3600;
- const CHECK_TIMEOUT_MS = 30 * 60 * 1000;
+@@ -53,7 +54,8 @@ const INTEGRATE_GRACE_MS = 50; // how long a later tick waits for an integrate r
+ const LOCK_MAX_AGE_S = realIntegrate.TEST_TIMEOUT / 1000 + 600; // a lock older than the test timeout plus 10 minutes is cleared
  
  const INPUTS = ["spec_started", "stale_result", "job_done", "job_failed", "check_result", "architect_decision", "integrated", "signal"];
 -const PK = { specs: "id", jobs: "id", steps: "key", timers: "id", waits: "id", retry_policies: "kind", inbox: "id", holds: "hold_id" };
@@ -1658,16 +1837,37 @@ index 0b0d848..734627a 100644
  const PASS_S = 3600; // an approval's pass is good for one hour from the answer (spec 13)
  const MY_STEPS = ["check", "stale_check", "integrate"];
  const NEVER_PARK = ["metrics_start", "metrics_record", "metrics_ask", "artifact", "awake_off", "registry_report", "commit_report", "metrics_record_parked", "queue_report", "schedule_run", "plist_remove"]; // measurement and notices
-@@ -177,6 +179,8 @@ function start(opts) {
-   let halted = null;
+@@ -193,8 +195,9 @@ function start(opts) {
+   let tickWaiters = [];
+   const nextTick = () => new Promise((r) => { if (stopped) r(); else tickWaiters.push(r); });
+   const wakeWaiters = () => { for (const r of tickWaiters.splice(0)) r(); };
+-  const ictx = (spec) => ({ db, repo, worktree: wtOf(spec), tmuxCtl, tasks: plan(spec).tasks, env: opts.env, now, sleep: nextTick, signal: stopping.signal });
+-  const integrateFn = opts.integrate || ((spec) => realIntegrate.run(ictx(spec), spec));
++  const ictx = (spec, signal = stopping.signal) => ({ db, repo, worktree: wtOf(spec), tmuxCtl, tasks: plan(spec).tasks, env: opts.env, now, sleep: nextTick, signal });
++  // `skip` is one run's own signal (a desk skip); the engine's stop ends every run
++  const integrateFn = opts.integrate || ((spec, skip) => realIntegrate.run(ictx(spec, AbortSignal.any([stopping.signal, skip])), spec));
+   const revertFn = opts.revert || ((spec) => realIntegrate.revert(ictx(spec), spec));
+   const finalizeFn = opts.finalize || ((spec, outcome) => realIntegrate.finalize(ictx(spec), spec, outcome));
+ 
+@@ -203,7 +206,7 @@ function start(opts) {
+   const pumped = new Map(); // spec id -> seq of the last input whose commands are all applied
+   const plans = new Map();
+   const closed = new Set();
+-  const integrating = new Map(); // `integrate` step key -> its run in flight {tick, promise, settled, res, err} (memory only)
++  const integrating = new Map(); // `integrate` step key -> its run in flight {spec, ctl, tick, promise, settled, res, err} (memory only)
+   const reverting = new Set(); // specs whose revert waits for the main lock (memory only: the next pump says it again)
+   let ticks = 0;
+   const graceMs = opts.integrateGraceMs === undefined ? INTEGRATE_GRACE_MS : opts.integrateGraceMs;
+@@ -214,6 +217,8 @@ function start(opts) {
    let stopped = false;
    let publishedSeq = (db.prepare("SELECT MAX(seq) AS s FROM events").get().s) || 0;
+   let staleWritten = null; // the stale.json text this engine wrote last; null: the first tick writes whatever is there
 +  // The desk (desk spec): on unless TC_DESK=0 (opts.desk overrides, for tests). Off, its rows are dropped and nothing changes.
 +  const deskOn = opts.desk !== undefined ? !!opts.desk : process.env.TC_DESK !== "0";
  
    // ---- rows and events ----
  
-@@ -204,6 +208,11 @@ function start(opts) {
+@@ -241,6 +246,11 @@ function start(opts) {
      return e ? { ...e, detail: parse(e.detail) || {} } : null;
    };
  
@@ -1679,7 +1879,7 @@ index 0b0d848..734627a 100644
    function flush() {
      for (const e of all("SELECT * FROM events WHERE seq>? ORDER BY seq", publishedSeq)) {
        publishedSeq = e.seq;
-@@ -710,6 +719,9 @@ function start(opts) {
+@@ -773,6 +783,9 @@ function start(opts) {
      if (row.source === "schedule") return schedule.handleRow(db, row, { project, tmuxArgs: opts.tmuxArgs, now: now() });
      if (row.source === "worker") return onWorker(row);
      if (row.source === "timer") return onTimer(row);
@@ -1689,7 +1889,40 @@ index 0b0d848..734627a 100644
      if (row.source === "user") {
        if (row.kind === "signal") return onSignal(row);
        if (row.kind === "enqueue") return onEnqueue(row);
-@@ -1126,6 +1138,7 @@ function start(opts) {
+@@ -1115,8 +1128,8 @@ function start(opts) {
+     } else if (st.kind === "integrate") {
+       let run = integrating.get(st.key);
+       if (!run) {
+-        run = { settled: false, tick: ticks };
+-        run.promise = (async () => integrateFn(spec))().then((res) => { run.res = res || {}; }, (err) => { run.err = err; }).then(() => { run.settled = true; });
++        run = { spec: spec.id, ctl: new AbortController(), settled: false, tick: ticks };
++        run.promise = (async () => integrateFn(spec, run.ctl.signal))().then((res) => { run.res = res || {}; }, (err) => { run.err = err; }).then(() => { run.settled = true; });
+         integrating.set(st.key, run);
+       }
+       // The result is emitted by a later tick than the one that started the run, however fast the run was: the tick that
+@@ -1142,6 +1155,21 @@ function start(opts) {
+     return true;
+   }
+ 
++  // A desk `skip` of a spec the engine runs (desk spec §3). An integrate in flight (queue-fixes D10) is ended first: its
++  // signal aborts, so its suite is killed and nothing merges after the skip, and its row ends as failed. Then the spec
++  // ends through apply's own path, which says false while a revert waits for the main lock: the desk asks again.
++  async function skipSpec(spec, outcome) {
++    for (const [key, run] of [...integrating]) {
++      if (run.spec !== spec.id) continue;
++      integrating.delete(key);
++      run.ctl.abort();
++      wakeWaiters(); // a run waiting for a lock re-checks now, and ends
++      await run.promise;
++      emit("integrate_aborted", { spec: spec.id, rows: [["steps", { ...get("steps", key), state: "failed", updated_at: now() }]], text: outcome });
++    }
++    return apply(get("specs", spec.id), done(outcome), { by: "desk" });
++  }
++
+   async function advance() {
+     for (let moved = true; moved;) {
+       moved = await pumpAll();
+@@ -1273,6 +1301,7 @@ function start(opts) {
    async function dispatch() {
      // concurrency 1 for the spec that holds the turn; a parked spec's worker still at its prompt does not block the next spec (A3)
      if (db.prepare("SELECT 1 FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='running' AND s.state!='awaiting_you' LIMIT 1").get()) return;
@@ -1697,7 +1930,7 @@ index 0b0d848..734627a 100644
      const job = db.prepare(`SELECT j.* FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='pending' AND s.state NOT IN ('queued','done','awaiting_you') AND ${NOT_LEAD.replace("runner", "s.runner")} ORDER BY j.rowid LIMIT 1`).get();
      if (!job) return;
      if (!usagePaused()) { // the status-line tap reads 100%: pause before spending a start
-@@ -1289,12 +1302,14 @@ function start(opts) {
+@@ -1436,12 +1465,14 @@ function start(opts) {
        }
      }
      emit("lead_turn", { spec: spec.id, rows: [["specs", { ...spec, state: "running", updated_at: now() }]], text: spec.id });
@@ -1712,29 +1945,29 @@ index 0b0d848..734627a 100644
      const held = heldSpecs()[0];
      if (held) {
        if (ENDED_AT_PROMPT.includes(held.wait.answer)) {
-@@ -1329,7 +1344,7 @@ function start(opts) {
-   // Nothing is runnable: no spec holds the turn (an open lead turn does), none is queued, no parked spec has an answer
-   // waiting and the inbox is empty.
-   const atEnd = () => !holder() && !db.prepare("SELECT 1 FROM specs WHERE state='queued' LIMIT 1").get() && !heldSpecs().length
+@@ -1476,7 +1507,7 @@ function start(opts) {
+   // Nothing is runnable: no spec is at work (an open lead turn is; so is a spec that integrates without the turn), none
+   // is queued, no parked spec has an answer waiting, no revert waits for its lock and the inbox is empty.
+   const atEnd = () => !reverting.size && !active().length && !db.prepare("SELECT 1 FROM specs WHERE state='queued' LIMIT 1").get() && !heldSpecs().length
 -    && !db.prepare("SELECT 1 FROM inbox WHERE state='new' LIMIT 1").get();
 +    && !db.prepare("SELECT 1 FROM inbox WHERE state='new' LIMIT 1").get() && !(deskOn && desk.busy(db, now()));
    const queueOpen = () => {
      const fin = db.prepare("SELECT MAX(seq) AS s FROM events WHERE kind='queue_finished'").get().s || 0;
      return !!db.prepare("SELECT 1 FROM events WHERE kind='spec_added' AND seq>? AND json_extract(detail, '$.queued')=1 LIMIT 1").get(fin);
-@@ -1449,6 +1464,10 @@ function start(opts) {
+@@ -1601,6 +1632,10 @@ function start(opts) {
          pollBackend();
          await pumpAll(); // the commands of an input decided last tick come before the next row
          await drainAll();
 +        if (deskOn) {
-+          await desk.afterDrain(dctx, { skip: (s, outcome) => apply(s, done(outcome), { by: "desk" }) });
++          await desk.afterDrain(dctx, { skip: skipSpec });
 +          for (const f of effects.splice(0)) await f();
 +        }
+         staleWaits();
          endHeldWithReport();
          await advance();
-         // scheduled runs are not jobs: their windows open and their ends are recorded here, and neither waits for the command
 ```
 
-- [ ] **Step 7: Pin the two queue test files to today's path.** Their lead-run specs are the resident lead's (the plan author's full run without this step: 5 failures in them, e.g. `a gate stub that exits 0 leads to lead_turn …`, and the kill-point run in `engine_queue_parking` hung):
+- [ ] **Step 7: Pin the three queue test files to today's path.** Their lead-run specs are the resident lead's (the plan author's full run without this step: 5 failures in them, e.g. `a gate stub that exits 0 leads to lead_turn …`, and the kill-point run in `engine_queue_parking` hung):
 
 ```diff
 diff --git a/engine/test/engine_queue.test.js b/engine/test/engine_queue.test.js
@@ -1750,14 +1983,14 @@ index 0735b21..1a0566d 100644
  // in-process ones drive core + queue.step with an injected clock. Nothing here opens ~/.local/state/agent-board.
 ```
 
-Apply the same hunk to `engine/test/engine_queue_parking.test.js`.
+Apply the same hunk to `engine/test/engine_queue_parking.test.js`, and add its two added lines after `"use strict";` in `engine/test/engine_resume.test.js` (with the desk on, `a signal written before the kill and one written after the resume are each applied once` fails after 120 s of linger).
 
-- [ ] **Step 8: Run** the Verify command → all pass. Run the three mutations named in the acceptance criteria once each and restore.
+- [ ] **Step 8: Run** the Verify command → all pass. Run the mutations named in the acceptance criteria once each and restore.
 
-- [ ] **Step 9: Commit** the seven paths (`feat(engine): the desk drains messages and taps, confirms changes, posts question cards`), with the attribution trailer your harness specifies.
+- [ ] **Step 9: Commit** the eight paths (`feat(engine): the desk drains messages and taps, confirms changes, posts question cards`), with the attribution trailer your harness specifies.
 
 ```json:metadata
-{"files": ["engine/lib/desk/actions.js", "engine/lib/desk/lead.js", "engine/lib/desk/index.js", "engine/test/desk_core.test.js", "engine/lib/engine/core.js", "engine/test/engine_queue.test.js", "engine/test/engine_queue_parking.test.js"], "verifyCommand": "cd engine && node --test test/desk_core.test.js test/desk_cards.test.js test/desk_match.test.js test/desk_pass.test.js test/engine_queue.test.js test/engine_queue_parking.test.js", "acceptanceCriteria": ["`status` posts a reply card with the specs, the running job and the next spec; the event steps are `message`, `action`", "`skip <spec>` posts `Confirm: skip <slug>: it ends failed \u2014 skipped by the user; its branch is kept`; nothing changes before the tap; the tap ends the spec with that outcome; a second tap replies `expired; ask again`", "a confirm whose spec moved since it was posted replies `state changed; ask again` and runs nothing (mutation: drop the stateKey comparison \u2192 the test fails)", "a confirm tapped after 600 s replies `expired; ask again`", "with `paused` set no queued spec starts (mutation: drop the startQueued check \u2192 the test fails); `resume` after its tap lets a lead-run spec take its turn, and that turn queues an on-demand lead ask", "an open wait gets exactly one question card; a tap on an option inserts a `signal` row with note `from Discord`; a second tap on the card replies `state changed; ask again`", "an approval hold's card has no buttons; `answer <spec> approve` on it replies `not from Discord; use the terminal` and writes no signal; an allowlist message gets the same reply", "`lead <ask>` after its tap queues a `lead_asks` row, replies `starting an on-demand lead: <ask>`, a second one `queued behind: <first ask>`, and `finish()` returns false", "with the desk off (`desk: false`, i.e. TC_DESK=0) a message row is dropped with reason `desk off (TC_DESK=0)` and no card is written (mutation: route to desk.handle regardless \u2192 the test fails)", "`rebuild.check` reports no differences after a desk session", "`engine_queue.test.js` and `engine_queue_parking.test.js` set `process.env.TC_DESK = \"0\"` at their top and pass (34 tests): with the desk on, their lead turns would queue on-demand lead asks and keep the queue loop alive"], "modelTier": "standard"}
+{"files": ["engine/lib/desk/actions.js", "engine/lib/desk/lead.js", "engine/lib/desk/index.js", "engine/test/desk_core.test.js", "engine/lib/engine/core.js", "engine/test/engine_queue.test.js", "engine/test/engine_queue_parking.test.js", "engine/test/engine_resume.test.js"], "verifyCommand": "cd engine && node --test test/desk_core.test.js test/desk_cards.test.js test/desk_match.test.js test/desk_pass.test.js test/engine_queue.test.js test/engine_queue_parking.test.js test/engine_resume.test.js", "acceptanceCriteria": ["`status` posts a reply card with the specs, the running job and the next spec; the event steps are `message`, `action`", "`skip <spec>` posts `Confirm: skip <slug>: it ends failed \u2014 skipped by the user; its branch is kept`; nothing changes before the tap; the tap ends the spec with that outcome; a second tap replies `expired; ask again`", "a confirm whose spec moved since it was posted replies `state changed; ask again` and runs nothing (mutation: drop the stateKey comparison \u2192 the test fails)", "a confirm tapped after 600 s replies `expired; ask again`", "with `paused` set no queued spec starts (mutation: drop the startQueued check \u2192 the test fails); `resume` after its tap lets a lead-run spec take its turn, and that turn queues an on-demand lead ask", "an open wait gets exactly one question card; a tap on an option inserts a `signal` row with note `from Discord`; a second tap on the card replies `state changed; ask again`", "an approval hold's card has no buttons; `answer <spec> approve` on it replies `not from Discord; use the terminal` and writes no signal; an allowlist message gets the same reply", "`lead <ask>` after its tap queues a `lead_asks` row, replies `starting an on-demand lead: <ask>`, a second one `queued behind: <first ask>`, and `finish()` returns false", "with the desk off (`desk: false`, i.e. TC_DESK=0) a message row is dropped with reason `desk off (TC_DESK=0)` and no card is written (mutation: route to desk.handle regardless \u2192 the test fails)", "`rebuild.check` reports no differences after a desk session", "`engine_queue.test.js`, `engine_queue_parking.test.js` and `engine_resume.test.js` set `process.env.TC_DESK = \"0\"` at their top and pass (60 tests): with the desk on, their lead turns would queue on-demand lead asks and keep the queue loop alive, and the linger after a question card makes a resume test time out", "a skip of a spec whose integrate runs aborts the run first: the real project suite is killed, no lock stays, no `integrated` event follows, the `integrate` row ends `failed` (mutations: drop `run.ctl.abort()`, or pass the run no skip signal \u2192 a test fails)", "once the merge is on the target a skip replies `<spec> has merged already; it finishes on its own`, at the tap and again in `skips()` (mutations: drop either check \u2192 its test fails)", "a skip whose revert waits for the main lock keeps its mark until a later tick ends the spec (mutation: drop the `=== false` continue \u2192 the test fails)", "`finish()` is false while an open wait has no question card (mutation: drop that term from `desk.busy` \u2192 the test fails)"], "modelTier": "standard"}
 ```
 
 ### Task 5: The model's reading
@@ -2517,13 +2750,13 @@ test("start --preflight counts a new desk row as work", async () => {
 
 ```diff
 diff --git a/engine/lib/engine/cli.js b/engine/lib/engine/cli.js
-index 2775f7f..f8f7d49 100644
+index 03fbd75..3fea7c2 100644
 --- a/engine/lib/engine/cli.js
 +++ b/engine/lib/engine/cli.js
-@@ -19,8 +19,10 @@ const rebuild = lazy("./rebuild");
- const lead = lazy("./lead");
+@@ -20,8 +20,10 @@ const lead = lazy("./lead");
  const queue = lazy("./queue");
  const schedule = lazy("./schedule");
+ const locks = lazy("./locks");
 +const desk = lazy("../desk");
  
 -const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "schedule", "wake", "merge-branch"];
@@ -2532,7 +2765,7 @@ index 2775f7f..f8f7d49 100644
  const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
  const ANSWERS = ["approve", "deny", "fail"];
  const OK_OUTCOME = /^(merged|mr|kept)/;
-@@ -438,7 +440,7 @@ function preflight(project, io) {
+@@ -446,7 +448,7 @@ function preflight(project, io) {
    let todo = false;
    if (dbExists(project)) {
      const d = db.open(project);
@@ -2541,7 +2774,7 @@ index 2775f7f..f8f7d49 100644
    }
    if (!todo) { io.err("engine: start: nothing queued and no unfinished spec\n"); return 1; }
    return 0;
-@@ -629,6 +631,97 @@ function cmdMergeBranch(args, io) {
+@@ -637,6 +639,97 @@ function cmdMergeBranch(args, io) {
    } finally { d.close(); }
  }
  
@@ -2639,7 +2872,7 @@ index 2775f7f..f8f7d49 100644
  // ---- entry -----------------------------------------------------------------------------------------------------
  
  async function main(argv, io0) {
-@@ -654,6 +747,10 @@ async function main(argv, io0) {
+@@ -662,6 +755,10 @@ async function main(argv, io0) {
        case "schedule": return await cmdSchedule(rest, io);
        case "wake": return await cmdWake(rest, io);
        case "merge-branch": return cmdMergeBranch(rest, io);
@@ -3249,7 +3482,7 @@ tt_done
 - [ ] **Step 2:** `tmux-ctl run -t 900 tests "cd engine && npm test 2>&1 | grep -E '^# (pass|fail)'; echo rc=\$?"` → `# fail 0`.
 - [ ] **Step 3:** `tmux-ctl run -t 600 tests "cd tools/discord-bridge && npm ci && npm test 2>&1 | grep -E '^# (pass|fail)'"` → `# fail 0`.
 - [ ] **Step 4:** `tmux-ctl run -t 900 tests "python3 -m unittest discover -s board/tests 2>&1 | tail -3; echo rc=\$?"` → `OK`, `rc=0`.
-- [ ] **Step 5:** A failure: re-run that job alone (`zsh tools/tests/all.zsh --job <name>` once queue-fixes D11 is on main, else the file itself) and fix only a real red. Commit any fix path-scoped with the attribution trailer your harness specifies.
+- [ ] **Step 5:** A failure: re-run that job alone (`zsh tools/tests/all.zsh --job <name>`, names as `--list` prints them) and fix only a real red. Commit any fix path-scoped with the attribution trailer your harness specifies.
 
 ```json:metadata
 {"files": [], "verifyCommand": "zsh tools/tests/all.zsh; echo rc=$?", "acceptanceCriteria": ["`zsh tools/tests/all.zsh` ends with its verdict line and exits 0 or 4 (4: all pass, over the 300 s budget)", "`npm test` in `engine/` reports `# fail 0`", "`npm test` in `tools/discord-bridge/` reports `# fail 0`", "`python3 -m unittest discover -s board/tests` reports `OK`", "a red job is re-run alone before it is called red (`engine_resume.test.js` and `PaneStatusTest` are known load and live-state flakes)"], "modelTier": "mechanical"}
