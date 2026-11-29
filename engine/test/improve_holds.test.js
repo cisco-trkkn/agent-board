@@ -1,4 +1,6 @@
 "use strict";
+// Today's path (TC_DESK=0): these tests pin the engine's own feed tiers; the desk's own tests are desk_*.test.js.
+process.env.TC_DESK = "0";
 // The improvement loop inside the engine (improve plan Task 11): the protected-path holds of an engine worker, the weekly
 // `improve` schedule, the schedule inbox row after a committed morning report, and the report's `## Improve` section.
 // Isolation: every test has a temp TC_ENGINE_DIR and TC_STATE, the fake backend and a scratch git repo. The one path that

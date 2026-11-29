@@ -15,6 +15,7 @@ const TEXT = {
   usage_limit: (e, d) => `[Engine] paused: usage limit until ${iso(d.until)}`,
   engine_error: (e, d) => `[Engine] stopped: ${d.error}`,
   queue_finished: (e, d) => `[Engine] queue finished: ${typeof d.report === "string" && d.report ? d.report : "(no report)"}`, // R15
+  desk: (e, d) => d.lead_line, // the desk's lines to the on-demand lead ([Desk] answer: …, [Desk] reply: …, [Desk] wrap up: …)
 };
 const KINDS = Object.keys(TEXT);
 
@@ -78,7 +79,8 @@ function publish(project, db) {
   }
   cursor = Math.max(cursor, floorOf(project, max) || 0);
   const marks = KINDS.map(() => "?").join(",");
-  const rows = db.prepare(`SELECT * FROM events WHERE seq>? AND kind IN (${marks}) ORDER BY seq`).all(cursor, ...KINDS);
+  // a desk event is a lead line only when it carries one
+  const rows = db.prepare(`SELECT * FROM events WHERE seq>? AND kind IN (${marks}) AND (kind!='desk' OR json_extract(detail, '$.lead_line') IS NOT NULL) ORDER BY seq`).all(cursor, ...KINDS);
   if (!rows.length) return 0;
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.appendFileSync(file, (torn ? "\n" : "") + rows.map((e) => JSON.stringify(line(e)) + "\n").join(""));
