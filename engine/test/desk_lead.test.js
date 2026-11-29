@@ -1384,11 +1384,11 @@ for (const [what, command, shellInFront] of [["at the user's shell with a backgr
       await realLead(s, h, "typed");
       const pane = bare(h.ask().pane);
       s.tmux("send-keys", "-t", pane, "-l", "/exit"); s.tmux("send-keys", "-t", pane, "Enter");
-      await waitFor(() => !s.seam.occupied().busy, "the lead gone");
+      await waitFor(() => s.seam.atShell(`${pane}@${s.serverPid()}`), "the lead gone");
       s.tmux("send-keys", "-t", pane, "-l", command); s.tmux("send-keys", "-t", pane, "Enter");
       const job = path.join(s.repo, "job"); // the launch line left the shell in the project's repo
       await waitFor(() => read(job).endsWith("\n"), "the user's job");
-      await waitFor(() => s.seam.occupied().busy === !shellInFront, "what is in front");
+      await waitFor(() => s.seam.atShell(`${pane}@${s.serverPid()}`) === shellInFront, "what is in front");
       const before = panePid(s, pane);
       h.clock.t += 121;
       await h.eng.tick();
@@ -1581,3 +1581,109 @@ for (const [what, body] of [["fails with another error", "echo 'lost server' >&2
     }
   });
 }
+
+// ---- final review C1: the desk types only into the pane's own interactive shell, at its prompt ----
+
+const typeIn = (s, pane, text, enter = true) => { assert.equal(s.tmux("send-keys", "-t", pane, "-l", text).status, 0); if (enter) s.tmux("send-keys", "-t", pane, "Enter"); };
+const shows = (s, pane, text) => waitFor(() => s.tmux("capture-pane", "-p", "-J", "-t", pane).stdout.includes(text), `"${text}" on screen`);
+const screenOf = (s, pane) => s.tmux("capture-pane", "-p", "-J", "-t", pane, "-S", "-200").stdout;
+const unknown = (e) => e.unknown === true;
+
+// what holds window claude: the seam calls it occupied, and a start types nothing
+async function occupiedAndUntouched(s, pane) {
+  assert.equal(s.seam.occupied().busy, true);
+  const before = panePid(s, pane);
+  assert.throws(() => s.seam.start({ id: "L1", brief: "/tmp/b.md" }), unknown);
+  await sleep(300);
+  assert.equal(panePid(s, pane), before);
+  assert.doesNotMatch(screenOf(s, pane), /TC_DESK_LEAD/);
+  assert.equal(read(s.out), ""); // no lead
+}
+
+// mutation: drop the C-c before the launch line -> the user's half line runs, with the launch line as its arguments
+test("real tmux: a half-typed command is discarded before the launch line, never run or extended", async () => {
+  const s = scratch();
+  try {
+    await s.shellWindow();
+    const pane = claude(s);
+    const ran = path.join(s.dir, "ran");
+    typeIn(s, pane, `echo x > ${q(ran)}; `, false);
+    await shows(s, pane, "echo x");
+    s.seam.start({ id: "L1", brief: "/tmp/b.md" });
+    await waitFor(() => read(`${s.out}.cwd`), "the stand-in");
+    assert.equal(fs.existsSync(ran), false, "the half-typed line ran");
+    assert.equal(read(`${s.out}.cwd`), fs.realpathSync(s.repo));
+  } finally { s.done(); }
+});
+
+test("real tmux: a running script waiting at a prompt holds window claude, and gets no answer", async () => {
+  const s = scratch();
+  try {
+    await s.shellWindow();
+    const pane = claude(s);
+    const script = path.join(s.dir, "clean.zsh");
+    const answer = path.join(s.dir, "answer");
+    fs.writeFileSync(script, `read 'a?delete old builds? [y/N] '\nprint -r -- "$a" > ${q(answer)}\n`);
+    typeIn(s, pane, `zsh ${q(script)}`);
+    await shows(s, pane, "[y/N] ");
+    await occupiedAndUntouched(s, pane);
+    assert.equal(fs.existsSync(answer), false, "the script was answered");
+  } finally { s.done(); }
+});
+
+test("real tmux: a shell with a background job holds window claude", async () => {
+  const s = scratch();
+  try {
+    await s.shellWindow();
+    const pane = claude(s);
+    const job = path.join(s.dir, "job");
+    typeIn(s, pane, `sleep 300 & echo $! > ${q(job)}`);
+    await waitFor(() => read(job).endsWith("\n"), "the job");
+    try {
+      await occupiedAndUntouched(s, pane);
+      assert.equal(alivePid(Number(read(job))), true);
+    } finally { process.kill(Number(read(job))); }
+  } finally { s.done(); }
+});
+
+test("real tmux: a shell that runs a script as the pane's own process holds window claude", async () => {
+  const s = scratch();
+  try {
+    const script = path.join(s.dir, "own.zsh");
+    fs.writeFileSync(script, "read 'a?go on? '\nsleep 600\n");
+    assert.equal(s.tmux("new-window", "-d", "-t", "=demo:", "-n", "claude", `exec zsh -f ${q(script)}`).status, 0);
+    const pane = claude(s);
+    await shows(s, pane, "go on?");
+    await occupiedAndUntouched(s, pane);
+  } finally { s.done(); }
+});
+
+for (const [what, set] of [["in copy mode", (s, pane) => s.tmux("copy-mode", "-t", pane)], ["with synchronized panes", (s, pane) => s.tmux("set-option", "-p", "-t", pane, "synchronize-panes", "on")]]) {
+  test(`real tmux: a window claude ${what} is occupied`, async () => {
+    const s = scratch();
+    try {
+      await s.shellWindow();
+      const pane = claude(s);
+      assert.equal(set(s, pane).status, 0);
+      await occupiedAndUntouched(s, pane);
+    } finally { s.done(); }
+  });
+}
+
+test("real tmux: when the process list cannot be read, window claude is unknown, never free", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edlps-"));
+  const old = process.env.TC_PS_BIN;
+  const stub = path.join(dir, "ps");
+  fs.writeFileSync(stub, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  process.env.TC_PS_BIN = stub;
+  const s = scratch();
+  if (old === undefined) delete process.env.TC_PS_BIN; else process.env.TC_PS_BIN = old;
+  try {
+    assert.equal(s.tmux("new-window", "-d", "-t", "=demo:", "-n", "claude", "env ZDOTDIR=/var/empty zsh -f").status, 0);
+    const pane = claude(s);
+    await waitFor(() => s.tmux("display-message", "-p", "-t", pane, "#{pane_current_command}").stdout.trim() === "zsh", "the shell");
+    assert.throws(() => s.seam.occupied(), unknown);
+    assert.throws(() => s.seam.start({ id: "L1", brief: "/tmp/b.md" }), unknown);
+    assert.doesNotMatch(screenOf(s, pane), /TC_DESK_LEAD/);
+  } finally { s.done(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
