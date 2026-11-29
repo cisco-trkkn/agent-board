@@ -46,13 +46,19 @@ What it does:
   scout's `source:` messages and, with the engine desk, home-channel messages (below).
 - The engine desk (on unless `TC_DESK=0` in the bridge's environment; project mode only): a home-channel message from an
   allowlisted user becomes one engine inbox row (`tmux-ctl engine inbox-add --source user`, keyed by the message id) and
-  an `ab:desk:` button tap one `--source button` row (keyed by the interaction id). With no engine running it posts
+  an `ab:desk:` button tap one `--source button` row (keyed by the interaction id). Only default messages and replies
+  count (a system message such as "thread created" writes nothing), and a tap from any other channel is answered
+  `Not authorized.` and writes nothing. A row that cannot be written is not kept for later: the home channel gets
+  `couldn't take that; try again` (message and tap alike). With no engine running it posts
   `engine not running; starting it` and runs `tmux-ctl engine start --session <project>` from the session's checkout (once a
   minute at most). The engine's `card` lines in `<base>/feed/<project>.jsonl` are posted oldest first, each once
-  (`bridge-state.json` `card_offset`, `desk_msgs` maps a posted message to its card for replies). A `question` card (a
+  (`bridge-state.json` `card_offset`, `desk_msgs` maps a posted message to its card for replies). While the home channel
+  cannot be resolved (the client is not ready yet, or `bridge.json` names no channel) the cards wait, and the log says
+  `desk cards wait: no home channel yet` once. A card that Discord refuses for good is logged and skipped. A `question` card (a
   parked question, or a failed on-demand lead) pings `bridge.json` `user` and nobody else; no other card pings. The desk
   does no pairing: an unknown user and a direct message get no answer (add a user with `tmux-ctl discord allow <id>`).
-  A message the desk takes never gets the ⚠️ lead-down reaction; a lead that holds the bot still shows its state.
+  A message the desk takes never gets the ⚠️ lead-down reaction (one whose row could not be written is not taken, so it
+  can); a lead that holds the bot still shows its state.
   Switching the desk off means `TC_DESK=0` for the bridge, then a restart of the bridge and of the engine. The bridge's
   window takes the tmux server's environment (`tmux set-environment -g TC_DESK 0` on its server, then
   `tmux-ctl discord bridge stop` and `start`). `tmux-ctl engine start` gives the engine its caller's `TC_DESK` when the

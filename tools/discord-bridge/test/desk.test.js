@@ -418,3 +418,126 @@ test('a message the desk does not take, and every message with TC_DESK=0, keeps 
   assert.deepStrictEqual(await reactions(setup(), { armed: true }), ['⚠️']); // a reply to an armed dialog goes to its lead
   assert.deepStrictEqual(await reactions(setup({ desk: false })), ['⚠️']);
 });
+
+// ---- no home channel yet: a card waits, it is never dropped or skipped.
+// A bridge on s.dir with its own client and log lines.
+function rebridge(s, { client = s.client, desk = {}, log = [] } = {}) {
+  const fake = { feedFile: deskLib.feedFile(s.dir), add: async () => ({ running: true }), start: async () => {}, ...desk };
+  return createBridge({ dir: s.dir, client, log: (l) => log.push(l), now: () => s.clock.t, sleep: async () => {}, desk: fake });
+}
+const waiting = [reply('c1', 'one'), { id: 'c2', type: 'reply', text: 'filed', buttons: [], react: '💡', react_to: 'm900' }];
+
+// mutations: resolve the channel inside the per-card try -> both cards dropped; log on every tick -> three lines
+test('while the home channel resolves to null the cards wait: nothing dropped, offset unchanged, posted on a later tick', async () => {
+  const s = setup();
+  await s.bridge.tick();
+  const offset = s.st().card_offset;
+  for (const c of waiting) s.feed(c);
+  const log = [];
+  const b = rebridge(s, { log });
+  const fetch = s.client.channels.fetch;
+  s.client.channels.fetch = async () => null; // discord.js while the guild is not cached
+  for (let i = 0; i < 3; i++) await b.tick();
+  assert.strictEqual(s.st().card_offset, offset);
+  assert.deepStrictEqual(log.filter((l) => /desk card/.test(l)), ['desk cards wait: no home channel yet']);
+  s.client.channels.fetch = fetch;
+  const idea = s.client._makeMessage('C1', { content: 'idea x' });
+  idea.id = 'm900'; s.client.messages.set('m900', idea);
+  await b.tick();
+  assert.deepStrictEqual(s.sends().map((c) => c.payload.content), ['one']);
+  assert.deepStrictEqual(s.client.callsOf('react').map((c) => [c.target, c.payload]), [['m900', '💡']]);
+  assert.strictEqual(s.st().card_offset, fs.statSync(deskLib.feedFile(s.dir)).size);
+});
+
+test('with no channel in bridge.json the cards wait and post once it has one', async () => {
+  const s = setup();
+  await s.bridge.tick();
+  const offset = s.st().card_offset;
+  s.feed(reply('c1', 'one'));
+  const conf = path.join(s.dir, 'bridge.json');
+  fs.writeFileSync(conf, JSON.stringify({ user: 'U1' }));
+  await s.bridge.tick();
+  assert.strictEqual(s.st().card_offset, offset);
+  assert.strictEqual(s.client.callsOf('send').length, 0);
+  fs.writeFileSync(conf, JSON.stringify({ channel: 'C1', user: 'U1' }));
+  await s.bridge.tick();
+  assert.deepStrictEqual(s.sends().map((c) => c.payload.content), ['one']);
+});
+
+// The platform call the wait rests on, unpatched: discord.js's own Client, only its network read (rest.get) replaced.
+const djs = (() => { try { return require('discord.js'); } catch { return null; } })();
+test('real run: a discord.js client that has not cached the guild keeps the cards', { skip: !djs }, async () => {
+  const s = setup();
+  await s.bridge.tick();
+  const offset = s.st().card_offset;
+  s.feed(reply('c1', 'one')); s.feed(reply('c2', 'two'));
+  const client = new djs.Client({ intents: [djs.GatewayIntentBits.Guilds] }); // never logged in
+  const routes = [];
+  client.rest.get = async (route) => { routes.push(route); return { id: '1000', type: 0, guild_id: '2000', name: 'home' }; };
+  client.rest.post = async () => { throw new Error('no network in tests'); };
+  fs.writeFileSync(path.join(s.dir, 'bridge.json'), JSON.stringify({ channel: '1000', user: 'U1' }));
+  try {
+    assert.strictEqual(await client.channels.fetch('1000'), null);
+    await rebridge(s, { client }).tick();
+    assert.deepStrictEqual([s.st().card_offset, routes], [offset, ['/channels/1000', '/channels/1000']]);
+  } finally { await client.destroy(); }
+});
+
+// ---- a failed inbox-add is told to the user.
+const REFUSED = "couldn't take that; try again";
+const failingAdd = async () => { throw new Error('inbox-add exit 2: engine: boom'); };
+const refusals = (s) => s.sends().filter((c) => c.payload.content === REFUSED);
+
+// mutation: only log the failure -> no post
+test('a message whose inbox-add fails gets one line in the home channel and keeps the lead-down warning', async () => {
+  const s = setup();
+  s.bridge = rebridge(s, { desk: { add: failingAdd } });
+  assert.deepStrictEqual(await reactions(s), ['⚠️']);
+  assert.deepStrictEqual(s.sends().map((c) => [c.payload.content, c.payload.allowedMentions]), [[REFUSED, { parse: [] }]]);
+  assert.strictEqual(s.st().liveness.target.desk, undefined);
+});
+
+test('a tap whose inbox-add fails is deferred and gets the same line', async () => {
+  const s = setup();
+  const b = rebridge(s, { desk: { add: failingAdd } });
+  const i = fakeInteraction({ customId: 'ab:desk:c2:opt:1', user: 'U1', channelId: 'C1', id: '3000001' });
+  await b.onInteraction(i);
+  assert.strictEqual(i.deferred, 1);
+  assert.strictEqual(refusals(s).length, 1);
+  assert.strictEqual(s.sends().length, 1);
+});
+
+// mutation: clear the desk mark of whatever message is the target -> c2's mark is lost and it gets ⚠️
+test('a failed add unmarks its own message only, not a newer one the desk took meanwhile', async () => {
+  const s = setup();
+  let fail;
+  const b = rebridge(s, { desk: { add: (row) => (row.source_id === '2000001' ? new Promise((_, no) => { fail = no; }) : Promise.resolve({ running: true })) } });
+  const first = b.onMessage(msg({ id: '2000001', text: 'status' }));
+  await b.onMessage(msg({ id: '2000002', text: 'queue' }));
+  fail(new Error('boom'));
+  await first;
+  assert.deepStrictEqual([s.st().liveness.target.id, s.st().liveness.target.desk], ['2000002', true]);
+});
+
+// ---- only a person's message is a row: types 0 (default) and 19 (reply). 18 is "thread created", its content the name.
+test('a system message writes no row; a default message and a reply do', async () => {
+  const s = setup();
+  await s.bridge.onMessage({ ...msg({ id: '2000001', text: 'pause' }), type: 18, system: false });
+  await s.bridge.onMessage({ ...msg({ id: '2000002', text: 'pause' }), type: 6, system: true });
+  await s.bridge.onMessage({ ...msg({ id: '2000003', text: 'pause' }), system: true });
+  assert.deepStrictEqual([s.rows, s.sends()], [[], []]);
+  await s.bridge.onMessage({ ...msg({ id: '2000004', text: 'status' }), type: 0, system: false });
+  await s.bridge.onMessage({ ...msg({ id: '2000005', text: 'queue' }), type: 19, system: false });
+  assert.deepStrictEqual(s.rows.map((r) => r.source_id), ['2000004', '2000005']);
+});
+
+// ---- a desk tap counts from the home channel only.
+test('a desk tap from a DM or another channel writes no row and is refused like any other', async () => {
+  const s = setup();
+  for (const [id, channelId] of [['3000001', 'DM1'], ['3000002', 'C7']]) {
+    const i = fakeInteraction({ customId: 'ab:desk:c2:opt:1', user: 'U1', channelId, id });
+    await s.bridge.onInteraction(i);
+    assert.deepStrictEqual([i.replies, i.deferred], [[{ content: 'Not authorized.', flags: 64 }], 0]);
+  }
+  assert.deepStrictEqual([s.rows, fs.existsSync(path.join(s.dir, 'events'))], [[], false]);
+});

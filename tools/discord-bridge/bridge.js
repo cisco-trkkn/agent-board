@@ -41,6 +41,9 @@ const SCOUT_PROMPTS = 'scout-prompts.json';
 
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
 
+// Something someone wrote: only Default (0) and Reply (19). Pin notices, thread-created notices and the like are not.
+const isPlain = (msg) => !msg.system && (msg.type === undefined || msg.type === 0 || msg.type === 19);
+
 function readToken(dir) {
   let txt;
   try { txt = fs.readFileSync(path.join(dir, '.env'), 'utf8'); } catch { return null; }
@@ -475,8 +478,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const t = L.target;
     if (msg.author?.id === client.user?.id) {
       if (!t || !newer(msg.id, t.id) || msg.interactionMetadata || msg.interaction) return;
-      // pin notices, thread-created notices and the like are not the lead's answer: only Default (0) and Reply (19) count
-      if (msg.system || (msg.type !== undefined && msg.type !== 0 && msg.type !== 19)) return;
+      if (!isPlain(msg)) return; // not the lead's answer
       if (!L.bot_after.includes(String(msg.id))) { L.bot_after.push(String(msg.id)); L.bot_after.splice(0, Math.max(0, L.bot_after.length - BOT_AFTER_KEEP)); save(); }
       return;
     }
@@ -598,7 +600,10 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
 
   // The engine's card lines, oldest first, each posted at most once: st.card_offset is the feed byte offset after the
   // last card handled. A first run starts at the file's end (no history replay). A card that fails to post for good is
-  // logged and skipped; one that fails retryably stops the pass and is posted on a later tick.
+  // logged and skipped; one that fails retryably stops the pass and is posted on a later tick. With no home channel (none
+  // in bridge.json, a failed fetch, or the null discord.js returns while the guild is not cached, as before the client is
+  // ready) every card waits: the offset stays, one log line says so, and a later tick tries again.
+  let noHomeSaid = false;
   async function deskCards() {
     const file = desk.feedFile;
     if (st.card_offset === undefined) {
@@ -609,14 +614,22 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const { cards, size } = deskLib.readCards(file, st.card_offset);
     if (size === null) return; // not read: the offset stays, a later tick reads on from it
     if (size < st.card_offset) { st.card_offset = 0; save(); return; } // the file was replaced: start over from its top
+    if (!cards.length) return;
+    let ch = null; let why = '';
+    try { ch = await home(); } catch (e) { why = `: ${snip(e?.message)}`; }
+    if (!ch) {
+      if (!noHomeSaid) { noHomeSaid = true; say(`desk cards wait: no home channel yet${why}`); }
+      return;
+    }
+    noHomeSaid = false;
     for (const { card, end } of cards) {
       if (closed) return;
       try {
         if (card.react && card.react_to) {
-          const msg = await (await home()).messages.fetch(String(card.react_to));
+          const msg = await ch.messages.fetch(String(card.react_to));
           await msg.react(String(card.react));
         } else {
-          const msg = await withRetry(async () => sendOwn(await home(), deskLib.render(card, cfg().user)));
+          const msg = await withRetry(() => sendOwn(ch, deskLib.render(card, cfg().user)));
           st.desk_msgs[String(msg.id)] = card.id; trim(st.desk_msgs, DIALOGS_KEEP);
         }
         say(`desk card ${card.id} ${card.type}`);
@@ -855,19 +868,27 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     try { await sendOwn(await home(), { content: 'engine not running; starting it', allowedMentions: { parse: [] } }); } catch (e) { say(`desk notice failed: ${snip(e?.message)}`); }
     try { await desk.start(); say('desk: engine start asked'); } catch (e) { say(`desk: engine start failed: ${snip(e?.message)}`); }
   }
-  async function deskAdd(row) {
+  // A row that could not be written is gone, so the sender is told in the home channel; failed() runs first.
+  async function deskAdd(row, failed = () => {}) {
     let r;
-    try { r = await desk.add(row); } catch (e) { say(`desk: inbox-add failed: ${snip(e?.message)}`); return; }
+    try { r = await desk.add(row); } catch (e) {
+      say(`desk: inbox-add failed: ${snip(e?.message)}`);
+      failed();
+      try { await sendOwn(await home(), { content: "couldn't take that; try again", allowedMentions: { parse: [] } }); } catch (err) { say(`desk notice failed: ${snip(err?.message)}`); }
+      return;
+    }
     if (!r.running) await engineDown();
   }
   async function onDeskMessage(msg) {
     const uid = String(msg.author?.id);
-    if (!allowFrom().has(uid)) return;
+    if (!allowFrom().has(uid) || !isPlain(msg)) return; // a system message's content is not the user's ask ("thread created": the thread's name)
     const text = String(msg.content ?? '').trim().slice(0, 4000);
     if (!text) return;
-    if (L.target?.id === String(msg.id)) { L.target.desk = true; save(); } // before any await: liveTick sees whose it is
+    const mine = () => L.target?.id === String(msg.id); // a newer message may be the target by the time the add ends
+    if (mine()) { L.target.desk = true; save(); } // before any await: liveTick sees whose it is
     const ref = msg.reference?.messageId;
-    await deskAdd({ source: 'user', source_id: String(msg.id), payload: { text, message_id: String(msg.id), author_id: uid, reply_card: ref && st.desk_msgs[ref] ? st.desk_msgs[ref] : null } });
+    await deskAdd({ source: 'user', source_id: String(msg.id), payload: { text, message_id: String(msg.id), author_id: uid, reply_card: ref && st.desk_msgs[ref] ? st.desk_msgs[ref] : null } },
+      () => { if (mine()) { delete L.target.desk; save(); } }); // not taken: the lead-down mark applies again
     say(`desk message ${snip(msg.id)}`);
   }
   const isHome = (msg) => !ops && String(msg.channel?.id ?? msg.channelId ?? '') === String(cfg().channel ?? '');
@@ -892,13 +913,14 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (await commands.handle(i, ctx)) return;
     const id = i?.customId;
     if (typeof id !== 'string' || !id.startsWith('ab:')) return;
-    if (!allowFrom().has(String(i.user?.id))) {
+    const deskTap = desk && !ops && deskLib.TAP_RE.test(id);
+    if (!allowFrom().has(String(i.user?.id)) || (deskTap && !isHome(i))) { // desk cards live in the home channel only
       try { await i.reply({ content: 'Not authorized.', flags: 64 }); } catch (e) { say(`reply failed: ${snip(e?.message)}`); }
       say(`click ${snip(id)}: not authorized`);
       if (ops && id.startsWith('ab:ops:')) writeEvent({ type: 'rejected', what: id, user: String(i.user?.id), ts: now() });
       return;
     }
-    if (desk && !ops && deskLib.TAP_RE.test(id)) { // a desk card's button: one engine inbox row (source button), keyed by the interaction id
+    if (deskTap) { // a desk card's button: one engine inbox row (source button), keyed by the interaction id
       try { await i.deferUpdate(); } catch (e) { say(`ack failed: ${snip(e?.message)}`); }
       await deskAdd({ source: 'button', source_id: String(i.id), payload: { custom_id: id, message_id: String(i.message?.id ?? ''), author_id: String(i.user?.id) } });
       say(`desk tap ${snip(id)}`);
