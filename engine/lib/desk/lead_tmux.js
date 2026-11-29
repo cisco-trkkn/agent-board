@@ -8,6 +8,8 @@ const paths = require("../engine/paths");
 const { readStatusFiles } = require("../engine/backend/claude_tmux");
 
 const SHELL = /^-?(zsh|bash|sh|fish|dash)$/;
+// the engine's own checkout holds the launcher: the project's repo (the window's cwd) may be any repo
+const LAUNCHER = path.resolve(__dirname, "../../../bin/claude-orchestrator");
 const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 
 function create({ session, tmuxArgs = [], repo, project }) {
@@ -15,8 +17,8 @@ function create({ session, tmuxArgs = [], repo, project }) {
   const env = { ...process.env };
   if (tmuxArgs.length) delete env.TMUX; // -L/-S name the server; without them the engine's own pane's server (its $TMUX) is the project's
   const tmux = (args) => cp.spawnSync(bin, [...tmuxArgs, ...args], { env, encoding: "utf8", timeout: 15000 });
-  const target = `=${session}:claude`;
-  const cmd = (id, brief) => `${process.env.TC_DESK_LEAD_CMD ? q(process.env.TC_DESK_LEAD_CMD) : q(path.join(repo, "bin/claude-orchestrator"))} ${q(`Read ${brief} and follow it.`)}`;
+  const target = `=${session}:=claude`; // both exact: a bare `claude` would also match claude-next by its prefix
+  const cmd = (id, brief) => `${q(process.env.TC_DESK_LEAD_CMD || LAUNCHER)} ${q(`Read ${brief} and follow it.`)}`;
   const row = () => {
     const r = tmux(["list-panes", "-t", target, "-F", "#{pane_id}\t#{pane_current_command}"]);
     if (r.status !== 0) return null;
@@ -43,8 +45,8 @@ function create({ session, tmuxArgs = [], repo, project }) {
       if (r.status !== 0) throw new Error(`new-window: ${(r.stderr || "").trim()}`);
       return { window: "claude", pane: String(r.stdout).trim(), how: "created" };
     },
-    alive(pane) {
-      const r = tmux(["list-panes", "-a", "-F", "#{pane_id}"]);
+    alive(pane) { // a pane of window claude only: pane ids repeat after a server restart, and close() kills the pane's window
+      const r = tmux(["list-panes", "-t", target, "-F", "#{pane_id}"]);
       return r.status === 0 && String(r.stdout).split("\n").includes(pane);
     },
     status(pane) {

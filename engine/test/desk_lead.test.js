@@ -1,4 +1,6 @@
 "use strict";
+// The desk's default path, set explicitly (tools/tests/lib.zsh exports TC_DESK=0): lead.publish reads it.
+process.env.TC_DESK = "1";
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const cp = require("node:child_process");
@@ -209,6 +211,69 @@ test("a queued ask whose spec was skipped is closed, not started", async () => {
   } finally { h.done(); }
 });
 
+// mutation: drop the skipped-spec close in step() -> the open question keeps the lead running for good
+test("a skip while the spec's lead has a question open closes the question, so the lead can still be wrapped up", async () => {
+  const h = mk();
+  try {
+    leadSpec(h);
+    await h.eng.tick();
+    h.seam.rec = { state: "busy", since: h.clock.t };
+    await h.eng.tick();
+    h.row("lead", "ask", { question: "which way?", options: ["a", "b"] });
+    await h.eng.tick();
+    const q = h.cards().find((c) => c.type === "question");
+    await skip(h);
+    const w = h.db.prepare("SELECT * FROM waits WHERE spec='lead:L1'").get();
+    assert.equal(w.answer, "closed");
+    assert.notEqual(w.answered_at, null);
+    h.row("button", "tap", { custom_id: q.buttons[0].custom_id, message_id: "m", author_id: "1" });
+    await h.eng.tick();
+    assert.equal(h.cards().at(-1).text, "state changed; ask again");
+    assert.ok(!h.leadLines().some((l) => l.startsWith("[Desk] answer:")));
+    h.seam.rec = { state: "ready", since: h.clock.t };
+    h.clock.t += 601;
+    await h.eng.tick();
+    assert.equal(h.ask().state, "wrapping");
+    assert.equal(rebuild.check("demo").rc, 0);
+  } finally { h.done(); }
+});
+
+test("a question of a lead whose spec ended on its own stays open", async () => {
+  const h = mk();
+  try {
+    leadSpec(h);
+    await h.eng.tick();
+    h.seam.rec = { state: "busy", since: h.clock.t };
+    await h.eng.tick();
+    inbox.insert(h.db, { source: "user", source_id: "done-1", spec: A, kind: "done", payload: { outcome: "merged abc" } }, h.clock.t);
+    h.row("lead", "ask", { question: "anything else?", options: ["yes", "no"] });
+    await h.eng.tick(); await h.eng.tick();
+    assert.equal(spec(h).state, "done");
+    assert.equal(h.db.prepare("SELECT answered_at FROM waits WHERE spec='lead:L1'").get().answered_at, null);
+    assert.equal(h.ask().state, "running");
+  } finally { h.done(); }
+});
+
+// a pane typed into twice, or a session that died without its session.end, leaves a record behind
+test("a status record older than the ask's start is not this lead's", async () => {
+  const h = mk();
+  try {
+    await h.request("lead fresh");
+    const t = h.ask().started_at;
+    h.seam.rec = { state: "ready", since: 1, updatedAt: t - 1 };
+    h.clock.t += 5;
+    await h.eng.tick();
+    assert.equal(h.ask().state, "starting");
+    h.seam.rec = { state: "busy", since: t, updatedAt: Math.floor(t) };
+    await h.eng.tick();
+    assert.equal(h.ask().state, "running");
+    h.seam.rec = { state: "ready", since: 1, updatedAt: t - 1 }; // the new record gone, the old one left: no wrap-up from it
+    h.clock.t += 700;
+    await h.eng.tick();
+    assert.equal(h.ask().state, "running");
+  } finally { h.done(); }
+});
+
 // the on-demand lead has no Discord plugin: no text the engine gives it may send it to the reply tool
 test("neither the brief nor a lead line names the reply tool", async () => {
   const h = mk();
@@ -224,6 +289,71 @@ test("neither the brief nor a lead line names the reply tool", async () => {
     assert.ok(texts.some((t) => t.startsWith("[Desk] wrap up:")));
     for (const t of texts) assert.doesNotMatch(t, /reply tool|discord__reply|reply\(/i);
     assert.match(texts[0], /There is no Discord plugin in this session/);
+  } finally { h.done(); }
+});
+
+// ---- `[Engine] your turn` with the desk on (desk spec §4: the on-demand lead's start replaces the typed line) ----
+
+const withDesk = (v, fn) => { const old = process.env.TC_DESK; if (v === undefined) delete process.env.TC_DESK; else process.env.TC_DESK = v; try { return fn(); } finally { process.env.TC_DESK = old; } };
+// events as the core writes them, published as the queue loop does; texts() is what the board would type
+function lines() {
+  const e = tmpEnv();
+  const db = dbm.open("p");
+  lead.begin("p", db);
+  const turn = (id) => dbm.event(db, { spec: id, kind: "lead_turn" });
+  const desk = (text) => dbm.event(db, { kind: "desk", step: "answer", lead_line: text });
+  const texts = () => { try { return fs.readFileSync(lead.leadPath("p"), "utf8").trim().split("\n").map((l) => JSON.parse(l).text); } catch (_) { return []; } };
+  const publish = (v) => withDesk(v, () => lead.publish("p", db));
+  return { db, turn, desk, texts, publish, done() { db.close(); e.restore(); } };
+}
+
+// mutation: drop the desk filter in lead.publish -> the your-turn lines are published
+test("with the desk on no your-turn line is published; every other lead line is", () => {
+  for (const v of ["1", undefined]) { // unset is on
+    const l = lines();
+    try {
+      l.turn("a.md"); l.desk("[Desk] answer: a"); l.turn("b.md");
+      assert.equal(l.publish(v), 1);
+      assert.deepEqual(l.texts(), ["[Desk] answer: a"]);
+    } finally { l.done(); }
+  }
+});
+
+// mutation: do not move the floor past a skipped line -> TC_DESK=0 replays b.md's turn
+test("a your-turn line skipped with the desk on is not replayed when TC_DESK is 0 later; a new one is published", () => {
+  const l = lines();
+  try {
+    l.turn("a.md"); // alone: no lead file is written
+    assert.equal(l.publish("1"), 0);
+    assert.equal(fs.existsSync(lead.leadPath("p")), false);
+    assert.equal(l.publish("0"), 0);
+    l.desk("[Desk] answer: a"); l.turn("b.md"); // the skipped line comes after the last published one
+    assert.equal(l.publish("1"), 1);
+    lead.begin("p", l.db); // an engine start in between
+    assert.equal(l.publish("0"), 0);
+    assert.deepEqual(l.texts(), ["[Desk] answer: a"]);
+    l.turn("c.md");
+    assert.equal(l.publish("0"), 1);
+    assert.deepEqual(l.texts(), ["[Desk] answer: a", "[Engine] your turn: c.md"]);
+  } finally { l.done(); }
+});
+
+test("with TC_DESK=0 the your-turn line is published as before", () => {
+  const l = lines();
+  try {
+    l.turn("a.md");
+    assert.equal(l.publish("0"), 1);
+    assert.deepEqual(l.texts(), ["[Engine] your turn: a.md"]);
+  } finally { l.done(); }
+});
+
+test("the desk's on-demand lead for a lead-run spec gets no your-turn line beside its brief", async () => {
+  const h = mk();
+  try {
+    leadSpec(h);
+    await h.eng.tick();
+    assert.equal(starts(h).length, 1);
+    assert.ok(!h.leadLines().some((t) => t.startsWith("[Engine] your turn")));
   } finally { h.done(); }
 });
 
@@ -301,4 +431,38 @@ test("real tmux: a window claude at its shell gets the launch line typed in, and
     await waitFor(() => !s.seam.occupied().busy, "back at the shell");
     assert.deepEqual(s.windows(), ["main", "claude"]);
   } finally { s.done(); }
+});
+
+test("real tmux: only window claude counts: claude-next is not it, and a pane elsewhere is not alive", async () => {
+  const s = scratch();
+  try {
+    const other = s.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "=demo:", "-n", "claude-next", "sleep 600").stdout.trim();
+    assert.deepEqual(s.seam.occupied(), { busy: false, what: null });
+    assert.equal(s.seam.alive(other), false); // pane ids repeat after a server restart: a stored one may name any window
+    const h = s.seam.start({ id: "L3", brief: "/tmp/b.md" });
+    assert.equal(h.how, "created");
+    assert.deepEqual(s.windows(), ["main", "claude-next", "claude"]);
+  } finally { s.done(); }
+});
+
+// the project's repo is any repo; claude-orchestrator is the engine checkout's (tmux is a recording stub: nothing is started)
+test("the launched command is the engine checkout's claude-orchestrator, run in the project's repo", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edlstub-"));
+  const old = { bin: process.env.TC_TMUX_BIN, cmd: process.env.TC_DESK_LEAD_CMD };
+  try {
+    const stub = path.join(dir, "tmux");
+    fs.writeFileSync(stub, `#!/bin/sh\ncase "$*" in *new-window*) printf '%s\\n' "$@" > '${dir}/argv'; echo %7;; *) exit 1;; esac\n`, { mode: 0o755 });
+    process.env.TC_TMUX_BIN = stub;
+    delete process.env.TC_DESK_LEAD_CMD;
+    const seam = require("../lib/desk/lead_tmux").create({ session: "demo", repo: "/some/other/project", project: "demo" });
+    assert.equal(seam.start({ id: "L1", brief: "/b.md" }).pane, "%7");
+    const argv = fs.readFileSync(`${dir}/argv`, "utf8").trim().split("\n");
+    const launcher = path.resolve(__dirname, "../../bin/claude-orchestrator");
+    assert.ok(fs.existsSync(launcher));
+    assert.equal(argv.at(-1), `'${launcher}' 'Read /b.md and follow it.'`);
+    assert.equal(argv[argv.indexOf("-c") + 1], "/some/other/project");
+  } finally {
+    for (const [k, v] of [["TC_TMUX_BIN", old.bin], ["TC_DESK_LEAD_CMD", old.cmd]]) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -8,6 +8,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const paths = require("../engine/paths");
 const cards = require("./cards");
+const inbox = require("../engine/inbox");
+const { SKIPPED } = require("./actions");
 
 const START_S = 120;
 const IDLE_S = () => Number(process.env.TC_DESK_IDLE_S) || 600;
@@ -51,6 +53,16 @@ function leadCard(dctx, ask, phase, more) {
   require("./index").post(dctx, `lead_${phase}`, (id) => cards.lead(id, phase, ask.ask.slice(0, 200), more), {}, { ask: ask.id });
 }
 
+// A skip ended the lead's spec: its open question is moot, and left open it would keep the lead from ever being wrapped up.
+function closeSkippedQuestion(dctx, ask) {
+  const { db, now, emit } = dctx;
+  if (!ask.spec) return;
+  const s = db.prepare("SELECT state, outcome FROM specs WHERE id=?").get(ask.spec);
+  const w = inbox.openWaitFor(db, `lead:${ask.id}`);
+  if (!w || !s || s.state !== "done" || s.outcome !== SKIPPED) return;
+  dctx.atomic(() => emit("desk", { step: "lead_question_closed", rows: [["waits", { ...w, answered_at: now(), answer: "closed", note: "skipped by the user" }]], ask: ask.id }));
+}
+
 async function step(dctx) {
   const { db, now, emit, lead } = dctx;
   if (!lead) return;
@@ -80,8 +92,11 @@ async function step(dctx) {
     });
     return;
   }
+  closeSkippedQuestion(dctx, ask);
   const alive = lead.alive(ask.pane);
-  const rec = alive ? lead.status(ask.pane) : null;
+  const seen = alive ? lead.status(ask.pane) : null;
+  // a record last written before this start is an earlier session's, left on a pane that was typed into again
+  const rec = seen && seen.updatedAt < Math.floor(ask.started_at) ? null : seen;
   if (ask.state === "starting") {
     if (!alive) return dctx.atomic(() => failAsk(dctx, ask, "the window is gone"));
     if (rec) return dctx.atomic(() => emit("desk", { step: "lead_running", rows: [["lead_asks", { ...ask, state: "running" }]], ask: ask.id }));
