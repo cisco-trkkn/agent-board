@@ -9,6 +9,7 @@ const stateLib = require('./lib/state');
 const commands = require('./lib/commands');
 const watch = require('./lib/watch');
 const liveness = require('./lib/liveness');
+const deskLib = require('./lib/desk');
 
 const CARD_MIN_MS = 30000;
 const BACKOFF_START = 1000;
@@ -59,7 +60,8 @@ function isRetryable(e) {
   return /socket hang up|fetch failed|network|timed? ?out/i.test(String(e?.message));
 }
 
-function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), heartbeat = watch.heartbeatFile() }) {
+// desk: null (TC_DESK=0, ops mode, tests that do not inject one) or {add(row), start(), feedFile} (lib/desk.js real()).
+function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), heartbeat = watch.heartbeatFile(), desk = null }) {
   const token = readToken(dir);
   let st = stateLib.read(dir);
   let pendingCard = null; // {text} held back by the 30 s throttle
@@ -72,6 +74,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   st.liveness ||= { target: null, shown: null, added: null, bot_after: [] };
   st.own_sent ||= [];
   st.source_prompts ||= {}; // 'scout-src:<message id>' -> {id, channel}: the /source replies, so an edit op reaches them in any channel
+  st.desk_msgs ||= {}; // Discord message id -> desk card id (the newest 200): a reply to a card names it to the engine
 
   // Every log line: token replaced by ***, bodies cut to 80 chars.
   const say = (msg) => {
@@ -587,8 +590,36 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
           say(`failed ${name}: ${snip(reasonOf(e))}`);
         }
       }
+      if (desk && !closed) await deskCards();
       liveTick();
     } finally { busy = false; }
+  }
+
+  // The engine's card lines, oldest first, each posted at most once: st.card_offset is the feed byte offset after the
+  // last card handled. A first run starts at the file's end (no history replay). A card that fails to post for good is
+  // logged and skipped; one that fails retryably stops the pass and is posted on a later tick.
+  async function deskCards() {
+    const file = desk.feedFile;
+    if (st.card_offset === undefined) { let size = 0; try { size = fs.statSync(file).size; } catch { /* no feed yet */ } st.card_offset = size; save(); return; }
+    const { cards, size } = deskLib.readCards(file, st.card_offset);
+    if (size < st.card_offset) { st.card_offset = 0; save(); return; } // the file was replaced: start over from its top
+    for (const { card, end } of cards) {
+      if (closed) return;
+      try {
+        if (card.react && card.react_to) {
+          const msg = await (await home()).messages.fetch(String(card.react_to));
+          await msg.react(String(card.react));
+        } else {
+          const msg = await withRetry(async () => sendOwn(await home(), deskLib.render(card, cfg().user)));
+          st.desk_msgs[String(msg.id)] = card.id; trim(st.desk_msgs, DIALOGS_KEEP);
+        }
+        say(`desk card ${card.id} ${card.type}`);
+      } catch (e) {
+        if (isRetryable(e)) { say(`desk card ${card.id} later: ${snip(e?.message)}`); return; }
+        say(`desk card ${card.id} dropped: ${snip(reasonOf(e))}`);
+      }
+      st.card_offset = end; save();
+    }
   }
 
   // Night watch (spec 2026-11-23-night-watch-design.md §5): project mode only, called every watch.CHECK_MS by main().
@@ -809,12 +840,37 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     say(`source request ${snip(msg.id)}`);
   }
 
+  // The desk (TC_DESK on): a home-channel message from an allowlisted user is one engine inbox row (source user), its
+  // Discord message id the row's source id, so a repeated delivery is one row. Anyone else's message writes nothing.
+  let downAt = -Infinity;
+  async function engineDown() {
+    if (now() - downAt < 60000) return; // one notice and one start attempt a minute
+    downAt = now();
+    try { await sendOwn(await home(), { content: 'engine not running; starting it', allowedMentions: { parse: [] } }); } catch (e) { say(`desk notice failed: ${snip(e?.message)}`); }
+    try { await desk.start(); say('desk: engine start asked'); } catch (e) { say(`desk: engine start failed: ${snip(e?.message)}`); }
+  }
+  async function deskAdd(row) {
+    let r;
+    try { r = await desk.add(row); } catch (e) { say(`desk: inbox-add failed: ${snip(e?.message)}`); return; }
+    if (!r.running) await engineDown();
+  }
+  async function onDeskMessage(msg) {
+    const uid = String(msg.author?.id);
+    if (!allowFrom().has(uid)) return;
+    const text = String(msg.content ?? '').trim().slice(0, 4000);
+    if (!text) return;
+    const ref = msg.reference?.messageId;
+    await deskAdd({ source: 'user', source_id: String(msg.id), payload: { text, message_id: String(msg.id), author_id: uid, reply_card: ref && st.desk_msgs[ref] ? st.desk_msgs[ref] : null } });
+    say(`desk message ${snip(msg.id)}`);
+  }
+  const isHome = (msg) => !ops && String(msg.channel?.id ?? msg.channelId ?? '') === String(cfg().channel ?? '');
+
   // A reply to an armed dialog message by an allowlisted user becomes one reply event; the message is disarmed.
   async function onMessage(msg) {
     track(msg);
     if (!msg || msg.author?.bot) return;
     const ref = msg.reference?.messageId;
-    if (!ref || !Object.hasOwn(st.reply_armed, ref)) return onSourceMessage(msg);
+    if (!ref || !Object.hasOwn(st.reply_armed, ref)) return desk && isHome(msg) ? onDeskMessage(msg) : onSourceMessage(msg);
     const uid = String(msg.author?.id);
     if (!allowFrom().has(uid)) return;
     const text = String(msg.content ?? '').trim().slice(0, REPLY_TEXT_MAX);
@@ -833,6 +889,12 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
       try { await i.reply({ content: 'Not authorized.', flags: 64 }); } catch (e) { say(`reply failed: ${snip(e?.message)}`); }
       say(`click ${snip(id)}: not authorized`);
       if (ops && id.startsWith('ab:ops:')) writeEvent({ type: 'rejected', what: id, user: String(i.user?.id), ts: now() });
+      return;
+    }
+    if (desk && !ops && deskLib.TAP_RE.test(id)) { // a desk card's button: one engine inbox row (source button), keyed by the interaction id
+      try { await i.deferUpdate(); } catch (e) { say(`ack failed: ${snip(e?.message)}`); }
+      await deskAdd({ source: 'button', source_id: String(i.id), payload: { custom_id: id, message_id: String(i.message?.id ?? ''), author_id: String(i.user?.id) } });
+      say(`desk tap ${snip(id)}`);
       return;
     }
     const dm = DLG_RE.exec(id);
@@ -957,7 +1019,9 @@ function main() {
     intents: [I.Guilds, I.GuildMessages, I.GuildMessageReactions, I.DirectMessages, I.DirectMessageReactions, I.MessageContent],
     partials: [Partials.Message, Partials.Channel, Partials.Reaction, Partials.User],
   });
-  bridge = createBridge({ dir, client, ops: process.argv.includes('--ops'), log });
+  const isOps = process.argv.includes('--ops');
+  const desk = !isOps && process.env.TC_DESK !== '0' ? deskLib.real({ dir, tmuxCtl: process.env.TC_TMUX_CTL || path.resolve(__dirname, '../../bin/tmux-ctl') }) : null;
+  bridge = createBridge({ dir, client, ops: isOps, log, desk });
   bridge.attach();
   timer = setInterval(() => { bridge.tick().catch((e) => log(`tick error: ${scrub(e?.message)}`)); }, TICK_MS);
   setInterval(() => { bridge.watchTick().catch((e) => log(`watch error: ${scrub(e?.message)}`)); }, watch.CHECK_MS);

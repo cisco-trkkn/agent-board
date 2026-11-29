@@ -42,7 +42,16 @@ What it does:
   `{type:"click", custom_id, user, message_id, channel_id, ts}`. Other components are ignored.
 - Reactions (`messageReactionAdd`, partials enabled) from an allowlisted non-bot user on a bot message in the home
   channel or one of its threads, with `✅ ❌ 🛑 ▶️ ⏭️`, write `{type:"react", emoji, message_id, excerpt, user, ts}`
-  (excerpt = first 80 characters) and the bot adds 👀 once. Messages are ignored except replies to an armed dialog.
+  (excerpt = first 80 characters) and the bot adds 👀 once. Messages are ignored except replies to an armed dialog, the
+  scout's `source:` messages and, with the engine desk, home-channel messages (below).
+- The engine desk (on unless `TC_DESK=0` in the bridge's environment; project mode only): a home-channel message from an
+  allowlisted user becomes one engine inbox row (`tmux-ctl engine inbox-add --source user`, keyed by the message id) and
+  an `ab:desk:` button tap one `--source button` row (keyed by the interaction id). With no engine running it posts
+  `engine not running; starting it` and runs `tmux-ctl engine start --session <project>` from the session's checkout (once a
+  minute at most). The engine's `card` lines in `<base>/feed/<project>.jsonl` are posted oldest first, each once
+  (`bridge-state.json` `card_offset`, `desk_msgs` maps a posted message to its card for replies). A `question` card (a
+  parked question, or a failed on-demand lead) pings `bridge.json` `user` and nobody else; no other card pings. The desk
+  does no pairing: an unknown user and a direct message get no answer (add a user with `tmux-ctl discord allow <id>`).
 - Token comes only from `<dir>/.env` (`DISCORD_BOT_TOKEN=`). The log (`<dir>/bridge.log`) never holds it
   nor more than 80 characters of a message body. `<dir>/bridge.pid` exists while it runs; SIGTERM exits.
 
