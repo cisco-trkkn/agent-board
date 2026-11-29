@@ -1,4 +1,6 @@
 "use strict";
+// Today's path (TC_DESK=0): a lead turn here is the resident lead's; the desk's on-demand lead is desk_lead.test.js.
+process.env.TC_DESK = "0";
 // The queue's morning report (spec sections 7 and 11): render, write, the name of the file, the path-scoped commit, and
 // the outside calls (stub tmux-ctl). A scratch git repo is the live checkout; nothing here calls the real tmux-ctl.
 const test = require("node:test");

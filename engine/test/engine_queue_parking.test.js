@@ -1,4 +1,6 @@
 "use strict";
+// Today's path (TC_DESK=0): a lead turn here is the resident lead's; the desk's on-demand lead is desk_lead.test.js.
+process.env.TC_DESK = "0";
 // Parked specs across the queue and the queue's end (spec section 11). In-process scenarios drive core + queue.step
 // with an injected clock and one scripted worker set per spec; the child-process ones run the real CLI on the fake
 // backend, a scratch git repo and a temp TC_ENGINE_DIR. Nothing here opens ~/.local/state/agent-board.

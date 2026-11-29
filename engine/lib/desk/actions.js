@@ -1,0 +1,168 @@
+"use strict";
+// The desk's actions (desk spec §3): read-only texts, the state key a Confirm card is checked against, the confirm
+// summary, and `run`, which applies a confirmed action. Everything here runs inside the caller's transaction (the
+// drain's, or dctx.atomic): it writes through dctx.emit and inbox inserts only, never tx() or inbox.openWait/answerWait.
+const cp = require("node:child_process");
+const path = require("node:path");
+const paths = require("../engine/paths");
+const inbox = require("../engine/inbox");
+const queue = require("../engine/queue");
+const { NEVER_REPLY } = require("./schema");
+
+const SKIPPED = "failed — skipped by the user";
+const slug = (id) => (String(id).startsWith("lead:") ? "on-demand lead" : paths.specSlug(id));
+const min = (s) => Math.max(0, Math.round(s / 60));
+const parse = (s) => { if (s && typeof s === "object") return s; try { return JSON.parse(s); } catch (_) { return null; } };
+
+const paused = (db) => { const r = db.prepare("SELECT value FROM desk_state WHERE key='paused'").get(); return !!r && r.value === "1"; };
+const activeAsk = (db) => db.prepare("SELECT * FROM lead_asks WHERE state IN ('starting','running','wrapping') ORDER BY created_at LIMIT 1").get() || null;
+
+// Whether a skip comes too late: the spec's merge is on the target (or its PR is merged) and its integrate run goes on to
+// the post-merge tests or the pull (queue-fixes D10). Skipped then, an untested merge would be called skipped, so the run
+// finishes; a red result afterwards (`integrated`, tests_red) can be skipped, and that reverts the merge. Only the latest
+// result counts: an earlier run's (red before the merge, then run again) says nothing about this merge.
+const mergedAlready = (db, s) => {
+  if (s.state !== "integrating") return false;
+  if (!db.prepare("SELECT 1 FROM steps WHERE spec=? AND kind IN ('merge','pr_merge') AND state='done' LIMIT 1").get(s.id)) return false;
+  const last = db.prepare("SELECT json_extract(detail, '$.outcome') AS outcome FROM events WHERE spec=? AND kind='integrated' ORDER BY seq DESC LIMIT 1").get(s.id);
+  return !last || last.outcome !== "tests_red";
+};
+const tooLate = (id) => `${slug(id)} has merged already; it finishes on its own`;
+
+function statusText(db) {
+  const specs = db.prepare("SELECT * FROM specs ORDER BY position, created_at").all();
+  const out = [`${paused(db) ? "paused · " : ""}${specs.length} spec${specs.length === 1 ? "" : "s"}`];
+  for (const s of specs) out.push(`${slug(s.id)}  ${s.state}  ${s.outcome || "-"}`);
+  const job = db.prepare("SELECT * FROM jobs WHERE state='running' ORDER BY rowid LIMIT 1").get();
+  if (job) out.push(`running: ${job.id}${job.window ? ` (${job.window})` : ""}`);
+  const next = db.prepare("SELECT id FROM specs WHERE state='queued' ORDER BY position, created_at LIMIT 1").get();
+  out.push(`next: ${next ? slug(next.id) : "-"}`);
+  const ask = activeAsk(db);
+  if (ask) out.push(`on-demand lead: ${ask.state}: ${ask.ask.slice(0, 80)}`);
+  return out.join("\n");
+}
+
+function queueText(db) {
+  const q = db.prepare("SELECT id FROM specs WHERE state='queued' ORDER BY position, created_at").all();
+  return q.length ? q.map((s, i) => `${i + 1}. ${slug(s.id)}`).join("\n") : "nothing queued";
+}
+
+function eventsText(db, spec) {
+  const { eventLine } = require("../engine/cli");
+  const rows = db.prepare("SELECT * FROM events WHERE spec=? ORDER BY seq DESC LIMIT 10").all(spec).reverse();
+  return rows.length ? `${slug(spec)}:\n${rows.map(eventLine).join("\n")}` : `no events for ${slug(spec)}`;
+}
+
+function whyText(db, spec, now) {
+  const w = inbox.openWaitFor(db, spec);
+  if (!w) return `nothing is waiting for ${slug(spec)}`;
+  return `${slug(spec)} waits ${min(now - w.asked_at)} min: ${w.question}\noptions: ${w.options}`;
+}
+
+function readText(db, action, args, now) {
+  if (action === "status") return statusText(db);
+  if (action === "queue") return queueText(db);
+  if (action === "events") return eventsText(db, args.spec);
+  if (action === "why") return whyText(db, args.spec, now);
+  throw new Error(`not a read action: ${action}`);
+}
+
+// What a Confirm card is checked against at the tap: a spec that moved or a wait already answered changes it.
+function stateKey(db, action, args) {
+  if (action === "pause" || action === "resume") return paused(db) ? "1" : "0";
+  if (action === "lead" || action === "idea") return "";
+  if (action === "enqueue") return db.prepare("SELECT 1 FROM specs WHERE id=?").get(args.spec) ? "have" : "new";
+  const s = db.prepare("SELECT state, position FROM specs WHERE id=?").get(args.spec);
+  const w = inbox.openWaitFor(db, args.spec);
+  return `${s ? `${s.state}|${s.position}` : "-"}|${w ? w.id : "-"}`;
+}
+
+function summary(action, args) {
+  switch (action) {
+    case "answer": return `answer ${slug(args.spec)}: ${args.option}`;
+    case "pause": return "pause: no new job starts; a running job finishes";
+    case "resume": return "resume dispatch";
+    case "skip": return `skip ${slug(args.spec)}: it ends ${SKIPPED}; its branch is kept`;
+    case "reorder": return `move ${slug(args.spec)} to position ${args.position}`;
+    case "enqueue": return `add ${args.spec} to the queue`;
+    case "idea": return `file the idea: ${args.text}`;
+    case "lead": return `start an on-demand lead: ${args.ask}`;
+    default: return action;
+  }
+}
+
+function enqueueCheck(repo, spec) {
+  const file = spec.split("#")[0];
+  const g = (args) => cp.spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", timeout: 30000 });
+  if (g(["cat-file", "-e", `main:${file}`]).status !== 0) return `${file} is not committed on main`;
+  const head = (g(["show", `main:${file}`]).stdout || "").split("\n").slice(0, 15).join("\n");
+  if (!/\bStatus:\s*approved\b/i.test(head)) return `${file} is not approved (its header has no Status: approved)`;
+  return null;
+}
+
+// Applies a confirmed (or tapped) action. dctx: {db, now, emit, repo, tmuxCtl, env, effects, lead}; src: the source inbox
+// row's payload ({message_id}) or null. -> {text, react?, react_to?}
+function run(dctx, action, args, src) {
+  const { db, now, emit } = dctx;
+  const t = now();
+  if (action === "answer") {
+    const w = inbox.openWaitFor(db, args.spec);
+    if (!w) return { text: "state changed; ask again" };
+    if (String(w.step || "").startsWith("core:hold:")) return { text: NEVER_REPLY };
+    if (String(args.spec).startsWith("lead:")) return { text: require("./lead").answer(dctx, w, args.option, null) };
+    const r = inbox.signal(db, args.spec, args.option, "from Discord", t);
+    return { text: r.rc === 0 ? `answered ${slug(args.spec)}: ${args.option}` : r.msg };
+  }
+  if (action === "pause" || action === "resume") {
+    emit("desk", { step: "action", action, rows: [["desk_state", { key: "paused", value: action === "pause" ? "1" : "0", updated_at: t }]] });
+    return { text: action === "pause" ? "paused: no new job starts; a running job finishes" : "resumed" };
+  }
+  if (action === "skip") {
+    const s = db.prepare("SELECT * FROM specs WHERE id=?").get(args.spec);
+    if (!s || s.state === "done") return { text: `${slug(args.spec)} is already done` };
+    if (mergedAlready(db, s)) return { text: tooLate(s.id) };
+    if (s.state === "queued" || s.runner === "lead") { // nothing of the engine's runs for it: it ends here
+      const rows = [["specs", { ...s, state: "done", outcome: SKIPPED, updated_at: t }]];
+      const w = inbox.openWaitFor(db, s.id);
+      if (w) rows.push(["waits", { ...w, answered_at: t, answer: "closed", note: "skipped by the user" }]);
+      emit("fail_spec", { spec: s.id, rows, outcome: SKIPPED, by: "desk", text: SKIPPED });
+    } else { // the tick ends it through the core's own path (finalize, its job's window closed), after this transaction
+      emit("desk", { step: "action", action, spec: s.id, rows: [["desk_state", { key: `skip:${s.id}`, value: SKIPPED, updated_at: t }]] });
+    }
+    return { text: `skipping ${slug(args.spec)}` };
+  }
+  if (action === "reorder") {
+    const q = db.prepare("SELECT * FROM specs WHERE state='queued' ORDER BY position, created_at").all();
+    const i = q.findIndex((s) => s.id === args.spec);
+    if (i < 0) return { text: "only a pending spec moves" };
+    const slots = q.map((s) => s.position).sort((a, b) => a - b);
+    const order = q.filter((s) => s.id !== args.spec);
+    order.splice(Math.min(args.position, q.length) - 1, 0, q[i]);
+    const rows = order.map((s, k) => ["specs", { ...s, position: slots[k], updated_at: t }]).filter(([, r], k) => r.position !== order[k].position || r.id === args.spec);
+    emit("desk", { step: "action", action, spec: args.spec, rows, position: args.position });
+    return { text: `moved ${slug(args.spec)} to ${Math.min(args.position, q.length)}` };
+  }
+  if (action === "enqueue") {
+    if (db.prepare("SELECT 1 FROM specs WHERE id=?").get(args.spec)) return { text: `${slug(args.spec)} is already in the queue` };
+    const why = enqueueCheck(dctx.repo, args.spec);
+    if (why) return { text: why };
+    // the current batch's stored defaults: the newest enqueue row names it; else a desk batch with integration keep
+    const newest = db.prepare("SELECT payload FROM inbox WHERE kind='enqueue' ORDER BY id DESC LIMIT 1").get();
+    const p = (newest && parse(newest.payload)) || {};
+    const batch = p.batch || `desk-${new Date(t * 1000).toISOString().slice(0, 10)}`;
+    // runner lead: the on-demand lead picks the worktree; the engine never runs a spec from the main checkout
+    queue.enqueue(db, args.spec, { runner: "lead", integration: p.integration || "keep", push: p.push ? 1 : 0, batch, gate: null,
+      worktree: null, branch: null, plan: null, reason: "enqueued from Discord: the on-demand lead runs it" }, t);
+    return { text: `queued ${slug(args.spec)} for the on-demand lead (batch ${batch})` };
+  }
+  if (action === "idea") {
+    // `tmux-ctl idea` takes a text that is exactly --done as its flag and files nothing: never "idea filed" for it
+    if (args.text === "--done") return { text: "not filed: tmux-ctl reads --done as its own flag; write the idea in words" };
+    dctx.effects.push(async () => { cp.spawnSync(dctx.tmuxCtl, ["idea", args.text], { env: dctx.env, encoding: "utf8", timeout: 30000 }); });
+    return { text: "idea filed", react: "💡", react_to: src && src.message_id ? String(src.message_id) : null };
+  }
+  if (action === "lead") return { text: require("./lead").request(dctx, args.ask, null, "typed") };
+  throw new Error(`not a change action: ${action}`);
+}
+
+module.exports = { SKIPPED, mergedAlready, tooLate, paused, activeAsk, readText, statusText, stateKey, summary, run, enqueueCheck };
