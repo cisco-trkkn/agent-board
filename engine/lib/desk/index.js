@@ -6,7 +6,7 @@
 const inbox = require("../engine/inbox");
 const cards = require("./cards");
 const pass = require("./pass");
-const { match } = require("./match");
+const { match, optionWord } = require("./match");
 const { ACTIONS, never, NEVER_REPLY } = require("./schema");
 const actions = require("./actions");
 
@@ -48,6 +48,11 @@ function onMessage(dctx, row, p) {
   if (!text) return { drop: "empty message" };
   if (never(text)) { reply(dctx, "action", NEVER_REPLY, { row: row.id, action: "never" }); return undefined; }
   const replyCard = cardRow(db, p.reply_card);
+  // an option word replying to a question card answers that card's own wait, never one asked since (desk spec §5, §6)
+  if (optionWord(replyCard, text)) {
+    const w = inbox.openWaitFor(db, replyCard.spec);
+    if (!w || w.id !== replyCard.wait) { reply(dctx, "answer", "state changed; ask again", { row: row.id }); return undefined; }
+  }
   const m = match(text, { specs: specIds(db), replyCard });
   if (m && m.error) { reply(dctx, "action", m.error, { row: row.id }); return undefined; }
   if (m) { respond(dctx, m, row.id); return undefined; }

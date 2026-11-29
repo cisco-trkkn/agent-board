@@ -30,16 +30,21 @@ function specPath(arg) {
   return SPEC_PATH.test(p) ? p : null;
 }
 
+// The question card's option that `text` is, in any case: the card's own spelling, else undefined.
+function optionWord(card, text) {
+  if (!card || card.type !== "question") return undefined;
+  const t = String(text === undefined || text === null ? "" : text).trim().toLowerCase();
+  return String(card.options || "").split("|").filter(Boolean).find((o) => o.toLowerCase() === t);
+}
+
 // text: the message; ctx: {specs: [known spec ids], replyCard: the desk_cards row the message replies to, or null}.
 // -> {action, args} | {error: "<reply text>"} | null (not a command: the model reads it).
 function match(text, ctx = {}) {
   const t = String(text === undefined || text === null ? "" : text).trim();
   if (!t) return null;
   const card = ctx.replyCard;
-  if (card && card.type === "question" && card.used_at === null) {
-    const hit = String(card.options || "").split("|").filter(Boolean).find((o) => o.toLowerCase() === t.toLowerCase());
-    if (hit) return { action: "answer", args: { spec: card.spec, option: hit } };
-  }
+  const hit = card && card.used_at === null ? optionWord(card, t) : undefined;
+  if (hit) return { action: "answer", args: { spec: card.spec, option: hit } };
   const m = /^(\S+)(?:\s+([\s\S]*))?$/.exec(t);
   const word = m[1].toLowerCase();
   const rest = (m[2] || "").trim();
@@ -69,4 +74,4 @@ function match(text, ctx = {}) {
   }
 }
 
-module.exports = { match, resolveSpec, specPath, SPEC_PATH };
+module.exports = { match, optionWord, resolveSpec, specPath, SPEC_PATH };

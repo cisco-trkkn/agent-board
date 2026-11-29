@@ -13,6 +13,7 @@ const inbox = require("../lib/engine/inbox");
 const paths = require("../lib/engine/paths");
 const rebuild = require("../lib/engine/rebuild");
 const desk = require("../lib/desk");
+const lead = require("../lib/engine/lead");
 
 const A = "docs/superpowers/specs/2026-01-01-alpha-design.md";
 const B = "docs/superpowers/specs/2026-01-02-beta-design.md";
@@ -34,7 +35,7 @@ function mk(o = {}) {
     tickMs: 0, sleep: async () => {}, notify: () => {}, desk: o.desk === undefined ? true : o.desk,
     deskModel: { call: () => ({ error: "no model in this test" }) }, // never the real claude
     deskLead: { occupied: () => ({ busy: true }) }, // window claude taken: an on-demand lead ask stays queued, no tmux
-    integrate: o.real ? undefined : o.integrate || (async () => ({ outcome: "kept" })), finalize: async () => {}, revert: async () => {} });
+    integrate: o.real ? undefined : o.integrate || (async () => ({ outcome: "kept" })), finalize: async () => {}, revert: o.revert || (async () => {}) });
   const db = eng.db;
   // seeded rows go in with an event of their own, as every engine write does, so `rebuild --check` can replay them
   const seed = (table, row) => dbm.tx(db, () => { dbm.put(db, table, row); dbm.event(db, { kind: "test_seed", rows: [{ table, row }] }); });
@@ -65,7 +66,7 @@ test("status is answered at once from the database", async () => {
     await h.eng.tick();
     const c = h.last();
     assert.equal(c.type, "reply");
-    assert.match(c.text, /^paused · 2 specs\nalpha  queued  -\nbeta  done  merged abc\nnext: alpha$/);
+    assert.match(c.text, /^paused · 2 specs\nnext: alpha\nalpha  queued  -\nbeta  done  merged abc$/);
     const ev = h.db.prepare("SELECT detail FROM events WHERE kind='desk' ORDER BY seq").all().map((e) => JSON.parse(e.detail).step);
     assert.deepEqual(ev, ["message", "action"]);
   } finally { h.done(); }
@@ -479,4 +480,206 @@ test("a skip after a red result of the merge is accepted", () => {
     assert.equal(actions.mergedAlready(db, s), false);
     db.close();
   } finally { env.restore(); }
+});
+
+// A skip whose revert of a red merge waits for the main lock: the strategy's own `done` is pending too.
+const outcomeOf = (h, id) => ({ ...h.db.prepare("SELECT state, outcome FROM specs WHERE id=?").get(id) });
+const failEvents = (h) => h.db.prepare("SELECT detail FROM events WHERE kind IN ('fail_spec','spec_done') ORDER BY seq").all().map((e) => JSON.parse(e.detail).outcome);
+const redThenFail = (h) => dbm.tx(h.db, () => {
+  dbm.event(h.db, { spec: A, kind: "integrated", outcome: "tests_red" });
+  dbm.event(h.db, { spec: A, kind: "signal", step: "architect:tests_red_after_merge::", answer: "deny", question: "q", wait: "w" });
+});
+const SKIP = "failed — skipped by the user";
+
+// mutation: drop the skip-mark check in core pump -> the pending `done` takes the freed lock and the outcome is its own
+test("a skip that waits for the revert lock keeps its outcome: the pending done does not run", async () => {
+  let locked = true;
+  const h = mk({ paused: false, revert: async () => (locked ? { outcome: "waiting" } : { outcome: "reverted" }) });
+  try {
+    h.spec(A, { runner: "engine", state: "integrating" });
+    redThenFail(h);
+    await h.eng.tick(); // the strategy's done waits for the lock
+    assert.equal(outcomeOf(h, A).state, "integrating");
+    await skipAlpha(h);
+    assert.equal(h.last().text, "skipping alpha");
+    locked = false;
+    await h.eng.tick();
+    await h.eng.tick();
+    assert.equal(h.eng.halted, null);
+    assert.deepEqual(outcomeOf(h, A), { state: "done", outcome: SKIP });
+    assert.deepEqual(failEvents(h), [SKIP]);
+  } finally { h.done(); }
+});
+
+// The lock frees between the tick's pump and the desk's turn.
+test("a skip that wins the revert lock ends the spec once: the pending done never overwrites its outcome", async () => {
+  let calls = 0;
+  const h = mk({ paused: false, revert: async () => (++calls === 1 ? { outcome: "waiting" } : { outcome: "reverted" }) });
+  try {
+    h.spec(A, { runner: "engine", state: "integrating" });
+    redThenFail(h);
+    h.seed("desk_state", { key: `skip:${A}`, value: SKIP, updated_at: 1 });
+    for (let i = 0; i < 3; i++) await h.eng.tick();
+    assert.equal(h.eng.halted, null);
+    assert.deepEqual(outcomeOf(h, A), { state: "done", outcome: SKIP });
+    assert.deepEqual(failEvents(h), [SKIP]);
+  } finally { h.done(); }
+});
+
+// mutation: drop the skip-mark check in core advance() (the integrate runs) or in dispatch() (the job starts)
+test("while a skip waits for the revert lock, no step of the spec runs and no job of it starts", async () => {
+  let runs = 0;
+  const h = mk({ paused: false, revert: async () => ({ outcome: "waiting" }), integrate: async () => { runs++; return { outcome: "kept" }; } });
+  try {
+    h.integrating(A);
+    h.seed("jobs", { id: "alpha:fix1:1", spec: A, kind: "fix", task: 1, tier: "standard", model: "sonnet", effort: "medium",
+      state: "pending", attempt: 1, needs_you_total: 0, detail: "{}" });
+    dbm.tx(h.db, () => dbm.event(h.db, { spec: A, kind: "integrated", outcome: "tests_red" }));
+    h.seed("desk_state", { key: `skip:${A}`, value: SKIP, updated_at: 1 });
+    for (let i = 0; i < 4; i++) await h.eng.tick();
+    assert.equal(h.eng.halted, null);
+    assert.equal(runs, 0);
+    assert.equal(h.db.prepare("SELECT state FROM jobs").get().state, "pending");
+  } finally { h.done(); }
+});
+
+// With the desk off nothing would ever clear a mark left by an earlier engine: it holds nothing back.
+// mutation: drop `deskOn &&` from core skipPending -> the spec is held for ever and this fails
+test("with the desk off a left-over skip mark holds nothing back", async () => {
+  let runs = 0;
+  const h = mk({ paused: false, desk: false, integrate: async () => { runs++; return { outcome: "kept" }; } });
+  try {
+    h.integrating(A);
+    h.seed("desk_state", { key: `skip:${A}`, value: SKIP, updated_at: 1 });
+    for (let i = 0; i < 4; i++) await h.eng.tick();
+    assert.equal(h.eng.halted, null);
+    assert.equal(runs, 1);
+  } finally { h.done(); }
+});
+
+// mutation: drop the stale-card check in onMessage -> the old card's reply gets a Confirm card for the newer question
+test("an option word replying to an old question card replies state changed and changes nothing", async () => {
+  const h = mk({ paused: false });
+  const ask = (q) => inbox.openWait(h.db, { spec: A, step: "core:step:k1", question: q, kind: "cannot_tell", recommendation: REC }, h.clock.t);
+  const signals = () => h.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE kind='signal'").get().n;
+  const refused = async (card) => {
+    const before = h.cardsOut().length;
+    const had = signals();
+    h.say("Approve", { reply_card: card.id });
+    await h.eng.tick();
+    const out = h.cardsOut().slice(before);
+    assert.deepEqual(out.map((c) => [c.type, c.text]), [["reply", "state changed; ask again"]]);
+    assert.equal(signals(), had);
+    assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM desk_reads").get().n, 0);
+  };
+  try {
+    h.spec(A, { runner: "engine", state: "awaiting_you" });
+    ask("OLD: rerun the lint step?");
+    await h.eng.tick();
+    const old = h.cardsOut().find((c) => c.type === "question");
+    inbox.signal(h.db, A, "approve", "terminal", h.clock.t); // answered in the terminal: the card stays unused
+    await h.eng.tick();
+    assert.equal(inbox.openWaitFor(h.db, A), null);
+    await refused(old); // no open wait at all
+    h.clock.t += 1;
+    h.spec(A, { runner: "engine", state: "awaiting_you" });
+    ask("NEW: delete the release branch?");
+    await h.eng.tick();
+    const fresh = h.cardsOut().filter((c) => c.type === "question").at(-1);
+    assert.notEqual(fresh.id, old.id);
+    await refused(old); // a newer question is open
+    assert.equal(inbox.openWaitFor(h.db, A).question, "NEW: delete the release branch?");
+    h.say("approve", { reply_card: fresh.id }); // the current card still answers
+    await h.eng.tick();
+    assert.equal(h.last().text, "Confirm: answer alpha: approve");
+  } finally { h.done(); }
+});
+
+// mutation: drop the lead line in actions.run -> no line; drop its `runner === "lead"` or `running` condition -> extra lines
+test("skipping a running lead-run spec tells its lead once; a queued or engine-run spec gets no line", async () => {
+  const C = "docs/superpowers/specs/2026-01-03-gamma-design.md";
+  const D = "docs/superpowers/specs/2026-01-04-delta-design.md";
+  const h = mk();
+  try {
+    h.spec(A, { position: 0, runner: "lead", state: "running" });
+    h.spec(B, { position: 1, runner: "lead", state: "queued" });
+    h.spec(C, { position: 2, runner: "engine", state: "running" });
+    h.spec(D, { position: 3, runner: "engine", state: "queued" });
+    for (const name of ["alpha", "beta", "gamma", "delta"]) await confirmSaid(h, `skip ${name}`);
+    await h.eng.tick();
+    for (const id of [A, B, C, D]) assert.deepEqual(outcomeOf(h, id), { state: "done", outcome: SKIP }, id);
+    const told = h.db.prepare("SELECT kind, spec, json_extract(detail, '$.lead_line') AS line FROM events WHERE json_extract(detail, '$.lead_line') IS NOT NULL").all().map((r) => ({ ...r }));
+    const line = `[Desk] skip: ${A} was skipped from Discord; it ended ${SKIP}. Stop its work, keep its branch, do not merge or push.`;
+    assert.deepEqual(told, [{ kind: "desk", spec: A, line }]);
+    lead.publish("demo", h.db); // what the resident or on-demand lead is typed
+    const published = fs.readFileSync(lead.leadPath("demo"), "utf8").trim().split("\n").map((l) => JSON.parse(l).text);
+    assert.deepEqual(published.filter((t) => t.startsWith("[Desk]")), [line]);
+    assert.equal(rebuild.check("demo").rc, 0);
+  } finally { h.done(); }
+});
+
+// mutation: list the specs before the running/next/lead lines, drop the clip, or list every done spec -> this fails
+test("status keeps running, next and the lead line in the card whatever has piled up", async () => {
+  const h = mk();
+  const id = (name) => `docs/superpowers/specs/2026-02-01-${name}-design.md`;
+  try {
+    const long = `failed — ${"x".repeat(400)}`;
+    for (let i = 0; i < 40; i++) {
+      const n = String(i).padStart(2, "0");
+      h.spec(id(`d${n}`), { position: i, state: "done", outcome: long, updated_at: 100 + i });
+    }
+    h.spec(A, { position: 40, runner: "engine", state: "running" });
+    h.spec(B, { position: 41, state: "queued" });
+    h.seed("jobs", { id: "alpha:implement1:1", spec: A, kind: "implement", task: 1, tier: "standard", model: "sonnet", effort: "medium",
+      state: "running", window: "alpha·implement1", attempt: 1, needs_you_total: 0, detail: "{}" });
+    h.seed("lead_asks", { id: "L1", ask: "write the policies spec", state: "running", created_at: 1 });
+    h.say("status");
+    await h.eng.tick();
+    const rows = h.last().text.split("\n");
+    assert.deepEqual(rows.slice(0, 6), ["paused · 42 specs", "running: alpha:implement1:1 (alpha·implement1)", "next: beta",
+      "on-demand lead: running: write the policies spec", "alpha  running  -", "beta  queued  -"]);
+    const clipped = `${long.slice(0, 119)}…`;
+    assert.deepEqual(rows.slice(6), [...[39, 38, 37, 36, 35].map((i) => `d${i}  done  ${clipped}`), "… and 35 more done"]);
+    assert.equal(clipped.length, 120);
+  } finally { h.done(); }
+});
+
+// An outcome of exactly 120 characters is shown whole, and five done specs need no count line.
+test("status shows a 120-character outcome whole and counts nothing for five done specs", async () => {
+  const h = mk();
+  try {
+    const exact = "m".repeat(120);
+    h.spec(A, { state: "done", outcome: exact });
+    h.say("status");
+    await h.eng.tick();
+    assert.equal(h.last().text, `paused · 1 spec\nnext: -\nalpha  done  ${exact}`);
+  } finally { h.done(); }
+});
+
+// mutation: drop the atomic() around the lead turn and its ask in core leadTurn -> the turn commits without its ask
+test("a lead turn and its on-demand lead ask are one transaction", async () => {
+  const h = mk({ paused: false });
+  try {
+    h.spec(A, { runner: "lead" });
+    h.db.exec("CREATE TRIGGER no_ask BEFORE INSERT ON lead_asks BEGIN SELECT RAISE(ABORT, 'ask refused'); END");
+    await h.eng.tick();
+    assert.match(String(h.eng.halted), /ask refused/);
+    assert.equal(outcomeOf(h, A).state, "queued");
+    assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='lead_turn'").get().n, 0);
+  } finally { h.done(); }
+});
+
+// mutation: drop 'mr_automerge' from mergedAlready -> the spec is skipped while GitLab still merges it
+test("a skip after GitLab auto-merge is set is refused: the run finishes", async () => {
+  const seen = { aborted: false };
+  const h = mk({ paused: false, integrate: pending(seen) });
+  try {
+    h.integrating(A);
+    h.seed("steps", { key: `mr_automerge:${A}`, spec: A, kind: "mr_automerge", state: "done", result: "{}", created_at: 1, updated_at: 1 });
+    await h.eng.tick();
+    await skipAlpha(h);
+    assert.equal(h.last().text, "alpha has merged already; it finishes on its own");
+    assert.equal(seen.aborted, false);
+    assert.equal(outcomeOf(h, A).state, "integrating");
+  } finally { h.done(); }
 });

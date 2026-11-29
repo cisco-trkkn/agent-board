@@ -3,13 +3,14 @@
 // summary, and `run`, which applies a confirmed action. Everything here runs inside the caller's transaction (the
 // drain's, or dctx.atomic): it writes through dctx.emit and inbox inserts only, never tx() or inbox.openWait/answerWait.
 const cp = require("node:child_process");
-const path = require("node:path");
 const paths = require("../engine/paths");
 const inbox = require("../engine/inbox");
 const queue = require("../engine/queue");
 const { NEVER_REPLY } = require("./schema");
 
 const SKIPPED = "failed — skipped by the user";
+const OUTCOME_MAX = 120; // one spec's outcome in the status card
+const DONE_SHOWN = 5; // done specs listed in the status card, the newest ones; the rest are a count
 const slug = (id) => (String(id).startsWith("lead:") ? "on-demand lead" : paths.specSlug(id));
 const min = (s) => Math.max(0, Math.round(s / 60));
 const parse = (s) => { if (s && typeof s === "object") return s; try { return JSON.parse(s); } catch (_) { return null; } };
@@ -17,28 +18,35 @@ const parse = (s) => { if (s && typeof s === "object") return s; try { return JS
 const paused = (db) => { const r = db.prepare("SELECT value FROM desk_state WHERE key='paused'").get(); return !!r && r.value === "1"; };
 const activeAsk = (db) => db.prepare("SELECT * FROM lead_asks WHERE state IN ('starting','running','wrapping') ORDER BY created_at LIMIT 1").get() || null;
 
-// Whether a skip comes too late: the spec's merge is on the target (or its PR is merged) and its integrate run goes on to
-// the post-merge tests or the pull (queue-fixes D10). Skipped then, an untested merge would be called skipped, so the run
-// finishes; a red result afterwards (`integrated`, tests_red) can be skipped, and that reverts the merge. Only the latest
-// result counts: an earlier run's (red before the merge, then run again) says nothing about this merge.
+// Whether a skip comes too late: the spec's merge is on the target (or its PR is merged, or GitLab's auto-merge is set)
+// and its integrate run goes on to the post-merge tests or the pull (queue-fixes D10). Skipped then, an untested merge
+// would be called skipped, so the run finishes; a red result afterwards (`integrated`, tests_red) can be skipped, and
+// that reverts the merge. Only the latest result counts: an earlier run's (red before the merge, then run again) says
+// nothing about this merge.
 const mergedAlready = (db, s) => {
   if (s.state !== "integrating") return false;
-  if (!db.prepare("SELECT 1 FROM steps WHERE spec=? AND kind IN ('merge','pr_merge') AND state='done' LIMIT 1").get(s.id)) return false;
+  if (!db.prepare("SELECT 1 FROM steps WHERE spec=? AND kind IN ('merge','pr_merge','mr_automerge') AND state='done' LIMIT 1").get(s.id)) return false;
   const last = db.prepare("SELECT json_extract(detail, '$.outcome') AS outcome FROM events WHERE spec=? AND kind='integrated' ORDER BY seq DESC LIMIT 1").get(s.id);
   return !last || last.outcome !== "tests_red";
 };
 const tooLate = (id) => `${slug(id)} has merged already; it finishes on its own`;
 
+const clip = (s) => (s.length > OUTCOME_MAX ? `${s.slice(0, OUTCOME_MAX - 1)}…` : s);
+
+// What is going on comes first: the card is cut at its end (cards.js), and the list of specs only grows.
 function statusText(db) {
   const specs = db.prepare("SELECT * FROM specs ORDER BY position, created_at").all();
   const out = [`${paused(db) ? "paused · " : ""}${specs.length} spec${specs.length === 1 ? "" : "s"}`];
-  for (const s of specs) out.push(`${slug(s.id)}  ${s.state}  ${s.outcome || "-"}`);
   const job = db.prepare("SELECT * FROM jobs WHERE state='running' ORDER BY rowid LIMIT 1").get();
   if (job) out.push(`running: ${job.id}${job.window ? ` (${job.window})` : ""}`);
   const next = db.prepare("SELECT id FROM specs WHERE state='queued' ORDER BY position, created_at LIMIT 1").get();
   out.push(`next: ${next ? slug(next.id) : "-"}`);
   const ask = activeAsk(db);
   if (ask) out.push(`on-demand lead: ${ask.state}: ${ask.ask.slice(0, 80)}`);
+  const line = (s) => `${slug(s.id)}  ${s.state}  ${clip(String(s.outcome || "-"))}`;
+  const ended = specs.filter((s) => s.state === "done").sort((a, b) => b.updated_at - a.updated_at || b.position - a.position);
+  out.push(...specs.filter((s) => s.state !== "done").map(line), ...ended.slice(0, DONE_SHOWN).map(line));
+  if (ended.length > DONE_SHOWN) out.push(`… and ${ended.length - DONE_SHOWN} more done`);
   return out.join("\n");
 }
 
@@ -126,6 +134,11 @@ function run(dctx, action, args, src) {
       const w = inbox.openWaitFor(db, s.id);
       if (w) rows.push(["waits", { ...w, answered_at: t, answer: "closed", note: "skipped by the user" }]);
       emit("fail_spec", { spec: s.id, rows, outcome: SKIPPED, by: "desk", text: SKIPPED });
+      // a lead at work on it only learns of the skip from a lead line: nothing else of the engine's would stop it
+      if (s.runner === "lead" && s.state === "running") {
+        emit("desk", { step: "action", action, spec: s.id,
+          lead_line: `[Desk] skip: ${s.id} was skipped from Discord; it ended ${SKIPPED}. Stop its work, keep its branch, do not merge or push.` });
+      }
     } else { // the tick ends it through the core's own path (finalize, its job's window closed), after this transaction
       emit("desk", { step: "action", action, spec: s.id, rows: [["desk_state", { key: `skip:${s.id}`, value: SKIPPED, updated_at: t }]] });
     }

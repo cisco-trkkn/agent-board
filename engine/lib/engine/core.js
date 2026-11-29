@@ -1067,6 +1067,15 @@ function start(opts) {
     emit("escalated", { ...base, job: job.id, rows, case: c.case, target: c.job, task: c.task, text: `${c.case}${c.job ? ` ${c.job}` : ""}` });
   }
 
+  // A desk `skip` (desk spec §3) outranks whatever the core still has to do for the spec. Both tests read the rows, so a
+  // restarted engine answers them the same way. Pending: the skip's mark waits for its tick, and stays while the revert
+  // of a red merge waits for the main lock. With the desk off nothing would clear a mark, so it holds nothing back.
+  const skipPending = (specId) => deskOn && !!db.prepare("SELECT 1 FROM desk_state WHERE key=? AND value IS NOT NULL").get(`skip:${specId}`);
+  // Ended: a desk `fail_spec` ended the spec. An input it left unpumped (a held spec's finished job, a `done` that waited
+  // for a lock) or one that comes later (its job's end) applies no command.
+  const skipEnded = (spec) => spec.state === "done"
+    && !!db.prepare("SELECT 1 FROM events WHERE spec=? AND kind='fail_spec' AND json_extract(detail, '$.by')='desk' LIMIT 1").get(spec.id);
+
   // Applies the commands of the spec's last input event that have no event yet. Returns whether it applied any.
   async function pump(specId) {
     const marks = INPUTS.map(() => "?").join(",");
@@ -1074,6 +1083,7 @@ function start(opts) {
     if (!last || pumped.get(specId) === last.seq) return false;
     const ev = { ...last, detail: parse(last.detail) || {} };
     const spec = get("specs", specId);
+    if (skipPending(specId) || skipEnded(spec)) return false;
     const cmds = expand(spec, ev, strategy.decide(stateFor(spec, ev.seq), ev));
     const applied = all("SELECT detail FROM events WHERE spec=? AND seq>?", specId, ev.seq).filter((r) => (parse(r.detail) || {}).cause === ev.seq).length;
     for (let i = applied; i < cmds.length; i++) {
@@ -1176,7 +1186,7 @@ function start(opts) {
       for (const s of all(`SELECT * FROM specs WHERE state NOT IN ('queued','done','awaiting_you') AND ${NOT_LEAD} ORDER BY position, created_at`)) {
         const marks = MY_STEPS.map(() => "?").join(",");
         const st = db.prepare(`SELECT * FROM steps WHERE spec=? AND state='intent' AND kind IN (${marks}) ORDER BY created_at, key LIMIT 1`).get(s.id, ...MY_STEPS);
-        if (!st) continue;
+        if (!st || skipPending(s.id)) continue; // a spec being skipped starts no check and no integrate
         if (!(await act(s, st))) continue; // an integrate still running: the next spec's row
         moved = true;
         break; // pump before the next row
@@ -1302,7 +1312,8 @@ function start(opts) {
     // concurrency 1 for the spec that holds the turn; a parked spec's worker still at its prompt does not block the next spec (A3)
     if (db.prepare("SELECT 1 FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='running' AND s.state!='awaiting_you' LIMIT 1").get()) return;
     if (deskOn && desk.paused(db)) return; // desk `pause`: a running job finishes, no new one starts
-    const job = db.prepare(`SELECT j.* FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='pending' AND s.state NOT IN ('queued','done','awaiting_you') AND ${NOT_LEAD.replace("runner", "s.runner")} ORDER BY j.rowid LIMIT 1`).get();
+    const job = all(`SELECT j.* FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='pending' AND s.state NOT IN ('queued','done','awaiting_you') AND ${NOT_LEAD.replace("runner", "s.runner")} ORDER BY j.rowid`)
+      .find((j) => !skipPending(j.spec));
     if (!job) return;
     if (!usagePaused()) { // the status-line tap reads 100%: pause before spending a start
       const until = tapReset(now());
@@ -1464,8 +1475,10 @@ function start(opts) {
         return;
       }
     }
-    emit("lead_turn", { spec: spec.id, rows: [["specs", { ...spec, state: "running", updated_at: now() }]], text: spec.id });
-    if (deskOn) desk.leadForSpec(dctx, get("specs", spec.id)); // the desk starts an on-demand lead for it (desk spec §4)
+    atomic(() => { // one transaction: a turn without its ask would hold the queue with nobody to take it
+      emit("lead_turn", { spec: spec.id, rows: [["specs", { ...spec, state: "running", updated_at: now() }]], text: spec.id });
+      if (deskOn) desk.leadForSpec(dctx, get("specs", spec.id)); // the desk starts an on-demand lead for it (desk spec §4)
+    });
   }
 
   // The turn: at most one spec is past `queued` and not parked or done. When none is, an answered parked spec gets it
