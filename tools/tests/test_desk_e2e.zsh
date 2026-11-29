@@ -6,7 +6,8 @@ source "${0:A:h}/lib.zsh"
 tt_setup claude
 CTL="$TT_REPO/bin/tmux-ctl"
 export TC_DESK=1 TC_ENGINE_DIR="$TT_DIR/engine" TC_DESK_IDLE_S=2 TC_DESK_NOTE_S=60 TC_DESK_LINGER_S=5 TC_DESK_LEAD_CMD="$TT_DIR/fake-lead"
-for v in TC_DESK TC_ENGINE_DIR TC_DESK_IDLE_S TC_DESK_NOTE_S TC_DESK_LINGER_S TC_DESK_LEAD_CMD; do tt set-environment -g $v "${(P)v}"; done   # the server is already up: new windows read these
+export TC_DESK_CLAUDE=/usr/bin/false   # no real model call: a message the command matcher missed would be read by `claude -p`
+for v in TC_DESK TC_ENGINE_DIR TC_DESK_IDLE_S TC_DESK_NOTE_S TC_DESK_LINGER_S TC_DESK_LEAD_CMD TC_DESK_CLAUDE; do tt set-environment -g $v "${(P)v}"; done   # the server is already up: new windows read these
 FEED="$TC_STATE/feed/tt.jsonl"; LEADF="$TC_ENGINE_DIR/tt.lead.jsonl"
 
 # The stand-in is a python process, not a shell script: the desk takes a typed pane whose current command is a shell for
