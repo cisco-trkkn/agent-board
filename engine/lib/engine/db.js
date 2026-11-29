@@ -22,6 +22,13 @@ CREATE TABLE IF NOT EXISTS retry_policies(kind TEXT PRIMARY KEY, max_attempts IN
 CREATE TABLE IF NOT EXISTS inbox(id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, source_id TEXT, spec TEXT, job TEXT, kind TEXT,
   payload TEXT, received_at REAL, state TEXT DEFAULT 'new', handled_at REAL, reason TEXT, UNIQUE(source, source_id));
 CREATE TABLE IF NOT EXISTS holds(hold_id TEXT PRIMARY KEY, spec TEXT, job TEXT, call_hash TEXT, tool TEXT, input TEXT, created_at REAL, expires_at REAL, used_at REAL);
+CREATE TABLE IF NOT EXISTS desk_cards(id TEXT PRIMARY KEY, type TEXT, src_row INT, action TEXT, args TEXT, hash TEXT, options TEXT,
+  spec TEXT, wait TEXT, state_key TEXT, text TEXT, created_at REAL, expires_at REAL, used_at REAL);
+CREATE TABLE IF NOT EXISTS desk_reads(id INTEGER PRIMARY KEY, text TEXT, reply_card TEXT, message_id TEXT, state TEXT, tries INT DEFAULT 0,
+  result TEXT, created_at REAL, updated_at REAL);
+CREATE TABLE IF NOT EXISTS desk_state(key TEXT PRIMARY KEY, value TEXT, updated_at REAL);
+CREATE TABLE IF NOT EXISTS lead_asks(id TEXT PRIMARY KEY, ask TEXT, spec TEXT, reading TEXT, state TEXT, window TEXT, pane TEXT, how TEXT,
+  brief TEXT, note TEXT, reason TEXT, created_at REAL, started_at REAL, note_asked_at REAL, ended_at REAL);
 CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY, source TEXT, kind TEXT, target TEXT, patch TEXT, evidence TEXT, class TEXT, state TEXT, outcome TEXT, created_at REAL, updated_at REAL, trial_started_at REAL, trial_len INTEGER DEFAULT 5, commit_sha TEXT, dedupe_key TEXT UNIQUE, title TEXT, shrinks_reads INTEGER DEFAULT 0, reason TEXT);
 CREATE TABLE IF NOT EXISTS locks(name TEXT PRIMARY KEY, holder TEXT, taken_at REAL);
 `;
