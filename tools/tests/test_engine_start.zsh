@@ -125,9 +125,9 @@ check "lead env: returns 0" test $rc -eq 0
 # mutation: drop env -u AGENT_BOARD_LEAD from the preflight (or from ecmd) → a LEAD 1 line
 check "lead env: preflight and engine both print LEAD unset ($(grep -c '^LEAD unset$' "$nodelog") of 2)" test "$(grep -c '^LEAD unset$' "$nodelog")" -eq 2 -a "$(grep -c '^LEAD 1$' "$nodelog")" -eq 0
 
-# TC_DESK: the engine window gets its starter's value, 1 when the starter has none, whatever the tmux server's environment
-# says; so a bridge with the desk on never starts an engine that drops its rows.
-# mutations: drop TC_DESK from eenv -> the window shows the server's value; forward it only when set -> `unset` case shows 0
+# TC_DESK: a starter that has it passes it to the engine window; a starter without it (a lead, the restore job) leaves the
+# tmux server's value in force. The bridge sets 1 itself (tools/discord-bridge/lib/desk.js).
+# mutations: drop TC_DESK from eenv -> the last two show the server's value; forward `${TC_DESK-1}` -> the `unset` case shows 1
 desk_case() {   # desk_case <server value> <caller: unset|value> <preflight sees> <window sees>
   tt kill-window -t '=tt-bg:engine' 2>/dev/null
   : > "$nodelog"; tt set-environment -g TC_DESK "$1"
@@ -137,7 +137,7 @@ desk_case() {   # desk_case <server value> <caller: unset|value> <preflight sees
   check "TC_DESK server=$1 caller=$2: preflight sees $3 ($(grep '^DESK preflight' "$nodelog"))" log_has "DESK preflight $3"
   check "TC_DESK server=$1 caller=$2: the engine window sees $4 ($(grep '^DESK run' "$nodelog"))" log_has "DESK run $4"
 }
-desk_case 0 unset unset 1
+desk_case 0 unset unset 0
 desk_case 1 0 0 0
 desk_case 0 1 1 1
 tt set-environment -g TC_DESK 0

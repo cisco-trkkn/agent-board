@@ -55,8 +55,10 @@ What it does:
   A message the desk takes never gets the ⚠️ lead-down reaction; a lead that holds the bot still shows its state.
   Switching the desk off means `TC_DESK=0` for the bridge, then a restart of the bridge and of the engine. The bridge's
   window takes the tmux server's environment (`tmux set-environment -g TC_DESK 0` on its server, then
-  `tmux-ctl discord bridge stop` and `start`). `tmux-ctl engine start` gives the engine its caller's `TC_DESK` (1 when
-  unset), so start the engine again, and the lead, from a shell that has `TC_DESK=0`.
+  `tmux-ctl discord bridge stop` and `start`). `tmux-ctl engine start` gives the engine its caller's `TC_DESK` when the
+  caller has it, else the engine keeps the tmux server's; a shell that still has `TC_DESK=1` therefore overrides the
+  server's 0. (The bridge, which starts an engine only with the desk on, passes `TC_DESK=1`.) A lead needs `TC_DESK=0`
+  too: after the change, start it from a new window (a shell that was already open keeps its old environment).
 - Token comes only from `<dir>/.env` (`DISCORD_BOT_TOKEN=`). The log (`<dir>/bridge.log`) never holds it
   nor more than 80 characters of a message body. `<dir>/bridge.pid` exists while it runs; SIGTERM exits.
 

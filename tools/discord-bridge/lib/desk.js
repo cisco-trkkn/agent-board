@@ -72,7 +72,8 @@ function real({ dir, tmuxCtl, spawn = cp.spawn, spawnSync = cp.spawnSync }) {
       const pane = spawnSync('tmux', ['display', '-p', '-t', `=${project}:^`, '#{pane_current_path}'], { encoding: 'utf8' });
       const cwd = String(pane.stdout || '').trim();
       if (pane.status !== 0 || !cwd) throw new Error(`no session ${project}`);
-      const env = { ...process.env };
+      // TC_DESK=1: this runs only with the desk on, and the engine window would else keep the tmux server's value
+      const env = { ...process.env, TC_DESK: '1' };
       delete env.TMUX; delete env.TMUX_PANE;
       const r = spawnSync(tmuxCtl, ['engine', 'start', '--session', project, '--project', project], { cwd, env, encoding: 'utf8', timeout: 30000 });
       if (r.status !== 0 && r.status !== 4) throw new Error(`engine start exit ${r.status}: ${String(r.stderr || '').trim().split('\n')[0]}`);

@@ -206,15 +206,18 @@ test('real().add passes --project and reads stdout only; its error is the engine
   await assert.rejects(mk({ rc: 2, err: `engine: inbox-add: bad\n${WARNING}` }).add(row), { message: 'inbox-add exit 2: engine: inbox-add: bad' });
 });
 
-test('real().start passes --project, takes exit 4 as success, and fails on any other exit or a missing session', async () => {
-  const calls = [];
+test('real().start passes --project, takes exit 4 as success, and fails on any other exit or a missing session', async (t) => {
+  const had = process.env.TC_DESK; delete process.env.TC_DESK; // an ambient 1 would pass without start() setting it
+  t.after(() => { if (had !== undefined) process.env.TC_DESK = had; });
+  const calls = []; const desks = [];
   const mk = (ctl, pane = { status: 0, stdout: '/repo\n' }) => deskLib.real({ dir: '/s/discord/p', tmuxCtl: '/x/tmux-ctl',
-    spawnSync: (cmd, args, o) => { calls.push({ cmd, args, cwd: o.cwd }); return cmd === 'tmux' ? pane : ctl; } });
+    spawnSync: (cmd, args, o) => { calls.push({ cmd, args, cwd: o.cwd }); if (cmd !== 'tmux') desks.push(o.env.TC_DESK); return cmd === 'tmux' ? pane : ctl; } });
   await mk({ status: 0 }).start();
   await mk({ status: 4, stderr: 'tmux-ctl: engine start: window engine already exists in p-bg\n' }).start();
   await mk({ status: 4 }).start();
   assert.deepStrictEqual(calls[1], { cmd: '/x/tmux-ctl', args: ['engine', 'start', '--session', 'p', '--project', 'p'], cwd: '/repo' });
   assert.strictEqual(calls.filter((c) => c.cmd === '/x/tmux-ctl').length, 3); // no lock of its own: every call asks engine start
+  assert.deepStrictEqual(desks, ['1', '1', '1']); // a bridge that starts an engine has the desk on, and says so
   await assert.rejects(mk({ status: 1, stderr: `engine: start: nothing queued and no unfinished spec\n${WARNING}` }).start(),
     { message: 'engine start exit 1: engine: start: nothing queued and no unfinished spec' });
   await assert.rejects(mk({ status: 0 }, { status: 1, stdout: '' }).start(), { message: 'no session p' });
@@ -305,7 +308,8 @@ test('real run: start opens one engine on a scratch tmux server, a second start 
   } finally { await srv.stop(); e.restore(); }
 });
 
-// mutation: drop TC_DESK from the engine window's env in bin/tmux-ctl -> the row is dropped 'desk off (TC_DESK=0)'
+// mutations: drop TC_DESK=1 from real().start(), or TC_DESK from the engine window's env in bin/tmux-ctl -> the row is
+// dropped 'desk off (TC_DESK=0)'
 test('real run: with TC_DESK=0 in the tmux server and unset in the bridge, the started engine takes the row', needsServer, async () => {
   const e = scratchEnv();
   const srv = scratchServer(e, { TC_DESK: '0' });
