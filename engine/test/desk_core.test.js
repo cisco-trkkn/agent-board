@@ -36,7 +36,7 @@ function mk(o = {}) {
     tickMs: 0, sleep: async () => {}, notify: () => {}, desk: o.desk === undefined ? true : o.desk,
     deskModel: { call: () => ({ error: "no model in this test" }) }, // never the real claude
     deskLead: { occupied: () => ({ busy: true }) }, // window claude taken: an on-demand lead ask stays queued, no tmux
-    integrate: o.real ? undefined : o.integrate || (async () => ({ outcome: "kept" })), finalize: async () => {}, revert: o.revert || (async () => {}) });
+    report: o.report, integrate: o.real ? undefined : o.integrate || (async () => ({ outcome: "kept" })), finalize: async () => {}, revert: o.revert || (async () => {}) });
   const db = eng.db;
   // seeded rows go in with an event of their own, as every engine write does, so `rebuild --check` can replay them
   const seed = (table, row) => dbm.tx(db, () => { dbm.put(db, table, row); dbm.event(db, { kind: "test_seed", rows: [{ table, row }] }); });
@@ -713,5 +713,28 @@ test("a ⏭️ reaction with no spec running is answered, not guessed", async ()
     await h.eng.tick();
     assert.deepEqual({ type: h.last().type, text: h.last().text }, { type: "reply", text: "no spec is running" });
     assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM desk_reads").get().n, 0);
+  } finally { h.done(); }
+});
+
+// final review I4: desk work keeps the engine alive; it never holds back the end of a finished queue
+// mutation: count desk.busy in atEnd again -> no queue_finished and no report while the ask waits
+test("a finished queue runs its end once while a lead ask still waits, and the engine stays until the desk is done", async () => {
+  const reports = [];
+  const h = mk({ paused: false, report: async () => { reports.push(1); return null; } });
+  try {
+    h.spec(A, { state: "done" });
+    dbm.event(h.db, { spec: A, kind: "spec_added", queued: true });
+    dbm.put(h.db, "lead_asks", { id: "L1", ask: "later", state: "queued", created_at: 1 }); // window claude is taken in mk: it waits
+    const ended = () => h.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='queue_finished'").get().n;
+    for (let i = 0; i < 3; i++) {
+      await h.eng.tick();
+      assert.equal(await h.eng.finish(), false);
+      h.clock.t += 3600;
+    }
+    assert.deepEqual([ended(), reports.length], [1, 1]);
+    h.db.prepare("UPDATE lead_asks SET state='done' WHERE id='L1'").run();
+    await h.eng.tick();
+    assert.equal(await h.eng.finish(), true);
+    assert.deepEqual([ended(), reports.length], [1, 1]);
   } finally { h.done(); }
 });

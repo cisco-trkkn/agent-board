@@ -156,7 +156,8 @@ async function afterDrain(dctx, hooks) {
 }
 
 const paused = (db) => actions.paused(db);
-// Work the desk still has: the engine's queue loop does not end while this is true (core atEnd). Besides open work, the
+// Work the desk still has: the engine's queue loop does not end while this is true (core finish; the queue's own end
+// does not wait for it). Besides open work, the
 // engine lingers LINGER_S after the last desk event and while a Confirm card can still be tapped, so the user's next
 // message or tap does not need a new engine start. A wait with no question card yet is work too: an integrate run parks
 // its spec after the desk's turn in the tick (queue-fixes D10), and the queue must not end before the card is posted.

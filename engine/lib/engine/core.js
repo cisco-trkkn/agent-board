@@ -1521,7 +1521,9 @@ function start(opts) {
   // Nothing is runnable: no spec is at work (an open lead turn is; so is a spec that integrates without the turn), none
   // is queued, no parked spec has an answer waiting, no revert waits for its lock and the inbox is empty.
   const atEnd = () => !reverting.size && !active().length && !db.prepare("SELECT 1 FROM specs WHERE state='queued' LIMIT 1").get() && !heldSpecs().length
-    && !db.prepare("SELECT 1 FROM inbox WHERE state='new' LIMIT 1").get() && !(deskOn && desk.busy(db, now()));
+    && !db.prepare("SELECT 1 FROM inbox WHERE state='new' LIMIT 1").get();
+  // Desk work (a waiting lead ask, an open confirm card, the linger) keeps the engine running after the queue's end; it
+  // never holds that end back: the report and the awake off it brings run as soon as nothing of the queue's is left.
   const queueOpen = () => {
     const fin = db.prepare("SELECT MAX(seq) AS s FROM events WHERE kind='queue_finished'").get().s || 0;
     return !!db.prepare("SELECT 1 FROM events WHERE kind='spec_added' AND seq>? AND json_extract(detail, '$.queued')=1 LIMIT 1").get(fin);
@@ -1668,6 +1670,7 @@ function start(opts) {
 
     // The end of the queue, when nothing is runnable (else false): parked specs are failed with their waits kept, and
     // an open queue gets its report (opts.report) and its queue_finished. A queue that already has one gets no second.
+    // True when the engine may stop too: the desk has no work left.
     async finish() {
       if (halted || stopped) return false;
       try {
@@ -1678,7 +1681,7 @@ function start(opts) {
           const report = await queueReport();
           emit("queue_finished", { report, text: report || "no report" });
         }
-        return true;
+        return !(deskOn && desk.busy(db, now()));
       } catch (e) {
         fail(e);
         return false;
