@@ -17,8 +17,8 @@ for a in "\$@"; do echo "ARG [\$a]" >> "$nodelog"; done
 echo "ENV TC_PROJECT=\$TC_PROJECT TC_SESSION=\$TC_SESSION TC_ENGINE_DIR=\$TC_ENGINE_DIR" >> "$nodelog"
 echo "LEAD \${AGENT_BOARD_LEAD-unset}" >> "$nodelog"
 case "\$*" in
-  *--preflight*) rc=\$(cat "$work/pre_rc" 2>/dev/null || echo 0); [ "\$rc" = 0 ] || echo "nothing to do: stub reason"; exit "\$rc" ;;
-  *) [ -f "$work/die_now" ] && { echo "engine died: stub"; exit 3; }; echo "engine output line"; sleep 30 ;;
+  *--preflight*) echo "DESK preflight \${TC_DESK-unset}" >> "$nodelog"; rc=\$(cat "$work/pre_rc" 2>/dev/null || echo 0); [ "\$rc" = 0 ] || echo "nothing to do: stub reason"; exit "\$rc" ;;
+  *) echo "DESK run \${TC_DESK-unset}" >> "$nodelog"; [ -f "$work/die_now" ] && { echo "engine died: stub"; exit 3; }; echo "engine output line"; sleep 30 ;;
 esac
 STUB
 chmod +x "$work/bin/node"
@@ -124,6 +124,23 @@ tt set-environment -g -u AGENT_BOARD_LEAD
 check "lead env: returns 0" test $rc -eq 0
 # mutation: drop env -u AGENT_BOARD_LEAD from the preflight (or from ecmd) → a LEAD 1 line
 check "lead env: preflight and engine both print LEAD unset ($(grep -c '^LEAD unset$' "$nodelog") of 2)" test "$(grep -c '^LEAD unset$' "$nodelog")" -eq 2 -a "$(grep -c '^LEAD 1$' "$nodelog")" -eq 0
+
+# TC_DESK: the engine window gets its starter's value, 1 when the starter has none, whatever the tmux server's environment
+# says; so a bridge with the desk on never starts an engine that drops its rows.
+# mutations: drop TC_DESK from eenv -> the window shows the server's value; forward it only when set -> `unset` case shows 0
+desk_case() {   # desk_case <server value> <caller: unset|value> <preflight sees> <window sees>
+  tt kill-window -t '=tt-bg:engine' 2>/dev/null
+  : > "$nodelog"; tt set-environment -g TC_DESK "$1"
+  local -a e=(-u AGENT_BOARD_LEAD -u TC_DESK); [[ "$2" == unset ]] || e+=("TC_DESK=$2")
+  ( cd "$repo" && env "${e[@]}" "$ctl" engine start ) >/dev/null 2>&1
+  tt_wait 5 log_has "DESK run "
+  check "TC_DESK server=$1 caller=$2: preflight sees $3 ($(grep '^DESK preflight' "$nodelog"))" log_has "DESK preflight $3"
+  check "TC_DESK server=$1 caller=$2: the engine window sees $4 ($(grep '^DESK run' "$nodelog"))" log_has "DESK run $4"
+}
+desk_case 0 unset unset 1
+desk_case 1 0 0 0
+desk_case 0 1 1 1
+tt set-environment -g TC_DESK 0
 
 # a server started through tc_tmux new-session from a shell with AGENT_BOARD_LEAD=1 never gets it
 lsock="tcl$$"
