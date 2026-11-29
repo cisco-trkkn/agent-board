@@ -3,7 +3,8 @@
 // derived from the events. The board (board/engine_lines.py) is the only reader and types them into the lead's window;
 // the engine never types there itself. The queue loop calls publish after every tick; `engine run` does not.
 // With the engine desk on (TC_DESK not 0) a `lead_turn` is no line: the desk starts an on-demand lead for that spec, whose
-// brief carries the turn (desk spec §4), and the board would type the line into whatever lead sits in window claude.
+// brief carries the turn (desk spec §4), and the board would type the line into whatever lead sits in window claude. When
+// a lead the desk did not start holds that window, the desk publishes the turn itself, as a `desk` event (desk/lifecycle.js).
 const fs = require("node:fs");
 const path = require("node:path");
 const paths = require("./paths");

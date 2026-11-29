@@ -1,9 +1,13 @@
 "use strict";
 // The on-demand lead's window (desk spec §4): start one lead per project in the session's window `claude`, watch it,
 // ask it for a handoff note when its ask is done and it has idled IDLE_S at its prompt, then close the window. A lead
-// that does not come up within START_S, or whose window goes, parks its ask as awaiting you (retry|drop).
-// The window itself is the seam dctx.lead (lead_tmux.js; a fake in tests): occupied(), start({id, brief}) -> {window,
-// pane, how}, status(pane) -> {state, since} | null, alive(pane), close({pane, how}).
+// that does not come up within START_S, or whose window goes, parks its ask as awaiting you (retry|drop). While a
+// session the desk did not start holds the window, a lead-run spec's turn is that session's.
+// A lead_asks row's pane is the desk's claim on it: set at the start, kept until the pane is seen gone (a typed one:
+// back at its shell), then dropped, so whatever runs there later is not the desk's.
+// The window itself is the seam dctx.lead (lead_tmux.js; a fake in tests): occupied() -> {busy, pane}, start({id,
+// brief}) -> {window, pane, how}, status(pane) -> {state, since} | null, alive(pane), atShell(pane),
+// close({pane, how, since}).
 const fs = require("node:fs");
 const path = require("node:path");
 const paths = require("../engine/paths");
@@ -14,6 +18,8 @@ const { SKIPPED } = require("./actions");
 const START_S = 120;
 const IDLE_S = () => Number(process.env.TC_DESK_IDLE_S) || 600;
 const NOTE_S = () => Number(process.env.TC_DESK_NOTE_S) || 600;
+const HANDED = "handed to the resident lead";
+const TAKEN = "window claude is taken";
 const WRAP = (file) => `[Desk] wrap up: your ask is done. Write a handoff note for the next on-demand lead (at most 3K tokens) to ${file}, run tmux-ctl engine note --file ${file}, then stop.`;
 
 const briefDir = (project) => path.join(paths.engineDir(), "desk", project);
@@ -39,6 +45,16 @@ function brief(dctx, ask) {
   ].filter((l, i, a) => !(l === "" && a[i - 1] === "")).join("\n");
 }
 
+const waitsFor = (db, id) => db.prepare("SELECT * FROM waits WHERE spec=? AND answered_at IS NULL ORDER BY asked_at").all(`lead:${id}`);
+
+// An ask's new row, with the close of every question it still has open: nobody is left to hear the answer.
+const ended = ({ db, now }, ask) => [["lead_asks", ask], ...waitsFor(db, ask.id).map((w) => ["waits", { ...w, answered_at: now(), answer: "closed", note: "the ask ended" }])];
+
+function finishAsk(dctx, ask, reason) {
+  const row = { ...ask, state: "done", ended_at: dctx.now(), ...(reason ? { reason } : {}) };
+  dctx.emit("desk", { step: "lead_done", rows: ended(dctx, row), ask: ask.id });
+}
+
 function failAsk(dctx, ask, reason) {
   const { now, emit } = dctx;
   const t = now();
@@ -46,7 +62,7 @@ function failAsk(dctx, ask, reason) {
   const wait = { id: `${spec}@${t}#f`, spec, step: "desk:lead_failed", question: `on-demand lead for "${ask.ask.slice(0, 200)}" failed: ${reason} (window ${ask.window || "claude"})`,
     options: "retry|drop", asked_at: t, answered_at: null, answer: null, note: null, kind: "cannot_tell",
     recommendation: JSON.stringify({ option: "retry", why: "a retry starts a fresh lead", confidence: "low" }) };
-  emit("desk", { step: "lead_failed", rows: [["lead_asks", { ...ask, state: "failed", reason }], ["waits", wait]], ask: ask.id, reason });
+  emit("desk", { step: "lead_failed", rows: [...ended(dctx, { ...ask, state: "failed", reason }), ["waits", wait]], ask: ask.id, reason });
 }
 
 function leadCard(dctx, ask, phase, more) {
@@ -63,21 +79,68 @@ function closeSkippedQuestion(dctx, ask) {
   dctx.atomic(() => emit("desk", { step: "lead_question_closed", rows: [["waits", { ...w, answered_at: now(), answer: "closed", note: "skipped by the user" }]], ask: ask.id }));
 }
 
+function shut(dctx, ask) {
+  try { dctx.lead.close({ pane: ask.pane, how: ask.how, since: ask.started_at }); } catch (_) { /* a window that cannot close is left; the ask goes on */ }
+}
+
+// The panes of asks with no lead at work: a claim ends once its pane is seen gone or back at its shell. A retried or
+// dropped ask's pane that still runs something is closed first, once (how: closing); a failed one is kept for a look
+// until the tap, and a done one is on its way out.
+function releasePanes(dctx) {
+  const { db, emit, lead } = dctx;
+  for (const a of db.prepare("SELECT * FROM lead_asks WHERE state IN ('queued','failed','dropped','done') AND pane IS NOT NULL ORDER BY created_at").all()) {
+    if (!lead.alive(a.pane) || (a.how !== "created" && lead.atShell(a.pane))) {
+      dctx.atomic(() => emit("desk", { step: "lead_released", rows: [["lead_asks", { ...a, pane: null, how: null }]], ask: a.id }));
+    } else if ((a.state === "queued" || a.state === "dropped") && a.how !== "closing") {
+      shut(dctx, a);
+      dctx.atomic(() => emit("desk", { step: "lead_closing", rows: [["lead_asks", { ...a, how: "closing" }]], ask: a.id }));
+    }
+  }
+}
+
+// A queued ask whose spec ended before a lead came has nothing to do: it is closed. -> whether it was.
+function moot(dctx, ask) {
+  const s = ask.spec ? dctx.db.prepare("SELECT state FROM specs WHERE id=?").get(ask.spec) : null;
+  if (!ask.spec || (s && s.state !== "done")) return false;
+  dctx.atomic(() => finishAsk(dctx, ask, "spec ended"));
+  return true;
+}
+
+// A session the desk did not start (a resident lead) holds window claude. A lead-run spec's turn is its lead's: the line
+// the desk otherwise keeps back is published and the ask ends (the engine still waits for `engine done`). A typed ask
+// stays queued, said once.
+function behindResident(dctx) {
+  const { db, emit } = dctx;
+  for (const a of db.prepare("SELECT * FROM lead_asks WHERE state='queued' ORDER BY created_at").all()) {
+    if (moot(dctx, a)) continue;
+    if (a.spec) {
+      dctx.atomic(() => {
+        emit("desk", { step: "lead_handed", rows: ended(dctx, { ...a, state: "done", reason: HANDED, ended_at: dctx.now() }), ask: a.id, lead_line: `[Engine] your turn: ${a.spec}` });
+        leadCard(dctx, a, "waiting", "window claude has a lead: it runs this spec");
+      });
+    } else if (a.reason !== TAKEN) {
+      dctx.atomic(() => {
+        emit("desk", { step: "lead_blocked", rows: [["lead_asks", { ...a, reason: TAKEN }]], ask: a.id });
+        leadCard(dctx, a, "waiting", "window claude is taken by another session; it starts when that one ends");
+      });
+    }
+  }
+}
+
 async function step(dctx) {
   const { db, now, emit, lead } = dctx;
   if (!lead) return;
   const t = now();
+  releasePanes(dctx);
   let ask = db.prepare("SELECT * FROM lead_asks WHERE state IN ('starting','running','wrapping') ORDER BY created_at LIMIT 1").get();
   if (!ask) {
     const next = db.prepare("SELECT * FROM lead_asks WHERE state='queued' ORDER BY created_at LIMIT 1").get();
-    if (!next) return;
-    const s = next.spec ? db.prepare("SELECT state FROM specs WHERE id=?").get(next.spec) : null;
-    if (next.spec && (!s || s.state === "done")) { // its spec ended before a lead came: nothing to do
-      dctx.atomic(() => emit("desk", { step: "lead_done", rows: [["lead_asks", { ...next, state: "done", reason: "spec ended", ended_at: t }]], ask: next.id }));
+    if (!next || moot(dctx, next)) return;
+    const occ = lead.occupied();
+    if (occ.busy) { // the ask waits; behind a session the desk did not start, behindResident says so
+      if (occ.pane && !db.prepare("SELECT 1 FROM lead_asks WHERE pane=? LIMIT 1").get(occ.pane)) behindResident(dctx);
       return;
     }
-    const occ = lead.occupied();
-    if (occ.busy) return; // a lead (resident or not) is in window claude: the ask waits
     const file = path.join(briefDir(dctx.project), `lead-${next.id}.md`);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, brief(dctx, next));
@@ -87,7 +150,9 @@ async function step(dctx) {
       return;
     }
     dctx.atomic(() => {
-      emit("desk", { step: "lead_started", rows: [["lead_asks", { ...next, state: "starting", window: h.window, pane: h.pane, how: h.how, brief: file, started_at: t }]], ask: next.id, window: h.window });
+      // an earlier ask's claim on this pane is over: its lead is gone, and this one must never be closed for it
+      const earlier = db.prepare("SELECT * FROM lead_asks WHERE pane=? AND id!=?").all(h.pane, next.id).map((a) => ["lead_asks", { ...a, pane: null, how: null }]);
+      emit("desk", { step: "lead_started", rows: [...earlier, ["lead_asks", { ...next, state: "starting", reason: null, window: h.window, pane: h.pane, how: h.how, brief: file, started_at: t }]], ask: next.id, window: h.window });
       leadCard(dctx, next, "started");
     });
     return;
@@ -98,27 +163,32 @@ async function step(dctx) {
   // a record last written before this start is an earlier session's, left on a pane that was typed into again
   const rec = seen && seen.updatedAt < Math.floor(ask.started_at) ? null : seen;
   if (ask.state === "starting") {
-    if (!alive) return dctx.atomic(() => failAsk(dctx, ask, "the window is gone"));
+    if (!alive) return dctx.atomic(() => failAsk(dctx, { ...ask, pane: null }, "the window is gone"));
     if (rec) return dctx.atomic(() => emit("desk", { step: "lead_running", rows: [["lead_asks", { ...ask, state: "running" }]], ask: ask.id }));
     if (t - ask.started_at > START_S) return dctx.atomic(() => failAsk(dctx, ask, "no session within 2 min (a trust dialog or an expired login?)"));
     return;
   }
-  if (!alive) {
-    if (ask.state === "wrapping") return dctx.atomic(() => emit("desk", { step: "lead_done", rows: [["lead_asks", { ...ask, state: "done", ended_at: t }]], ask: ask.id }));
-    return dctx.atomic(() => failAsk(dctx, ask, "the window is gone"));
+  // a typed lead's pane outlives it: once it was seen running, a shell in front again means it is gone
+  const exited = alive && ask.how === "typed" && lead.atShell(ask.pane);
+  if (!alive || exited) {
+    const left = { ...ask, pane: null }; // nothing of the desk's runs there any more
+    if (ask.state === "wrapping") return dctx.atomic(() => finishAsk(dctx, left));
+    return dctx.atomic(() => failAsk(dctx, left, exited ? "the lead exited" : "the window is gone"));
   }
   if (ask.state === "running") {
-    const open = db.prepare("SELECT 1 FROM waits WHERE spec=? AND answered_at IS NULL").get(`lead:${ask.id}`);
+    const open = waitsFor(db, ask.id).length > 0;
+    const answered = db.prepare("SELECT MAX(answered_at) AS t FROM waits WHERE spec=?").get(`lead:${ask.id}`).t || 0;
     const s = ask.spec ? db.prepare("SELECT state FROM specs WHERE id=?").get(ask.spec) : null;
-    const idle = rec && rec.state === "ready" && t - Number(rec.since) >= IDLE_S();
+    // a lead that asked has been ready since the question: it idles from the answer on
+    const idle = rec && rec.state === "ready" && t - Math.max(Number(rec.since), answered) >= IDLE_S();
     if (!idle || open || (ask.spec && s && s.state !== "done")) return;
     const file = path.join(briefDir(dctx.project), `note-${ask.id}.md`);
     return dctx.atomic(() => emit("desk", { step: "lead_wrap", rows: [["lead_asks", { ...ask, state: "wrapping", note_asked_at: t }]], ask: ask.id, lead_line: WRAP(file) }));
   }
   if (ask.state === "wrapping" && (ask.note || t - ask.note_asked_at >= NOTE_S())) {
-    try { lead.close({ pane: ask.pane, how: ask.how, window: ask.window }); } catch (_) { /* a window that cannot close is left; the ask still ends */ }
+    shut(dctx, ask);
     dctx.atomic(() => {
-      emit("desk", { step: "lead_done", rows: [["lead_asks", { ...ask, state: "done", ended_at: t }]], ask: ask.id });
+      finishAsk(dctx, ask);
       leadCard(dctx, ask, "done", ask.note ? null : "no note");
     });
   }
