@@ -170,6 +170,7 @@ function leadForSpec(dctx, spec) { return require("./lead").request(dctx, `[Engi
 // plus the seams a test passes (model, lead). Task 6 adds readPending (read.js), Task 7 leadStep (lifecycle.js).
 function context(o) {
   const dctx = { ...o };
+  require("./read").wire(dctx);
   return dctx;
 }
 
