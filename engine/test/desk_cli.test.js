@@ -9,6 +9,10 @@ const path = require("node:path");
 const { tmpEnv } = require("./engine_helpers");
 const cli = require("../lib/engine/cli");
 const dbm = require("../lib/engine/db");
+const inbox = require("../lib/engine/inbox");
+const paths = require("../lib/engine/paths");
+const desk = require("../lib/desk");
+const deskLead = require("../lib/desk/lead");
 
 async function run(argv, stdin = "") {
   const out = []; const err = [];
@@ -16,6 +20,18 @@ async function run(argv, stdin = "") {
   return { rc, out, err: err.join("") };
 }
 const rows = () => { const d = dbm.open("p"); try { return d.prepare("SELECT source, source_id, kind, payload, state FROM inbox ORDER BY id").all().map((r) => ({ ...r })); } finally { d.close(); } };
+// Runs `fn` with the part of the core's desk context that lead rows and answers use.
+const withDesk = (fn) => {
+  const d = dbm.open("p");
+  const emit = (kind, { rows: put = [], ...extra }) => {
+    for (const [table, row] of put) dbm.put(d, table, row);
+    dbm.event(d, { ...extra, kind, rows: put.map(([table, row]) => ({ table, row })) });
+  };
+  try { return fn({ db: d, now: () => Date.now() / 1000, emit, atomic: (f) => f() }, d); } finally { d.close(); }
+};
+const ASKED = "asked: the answer comes to this window as [Desk] answer: <option>";
+const OPEN = "engine: ask: a question is already open; wait for its answer\n";
+const askArgv = (question) => ["ask", "--lead", question, "--option", "yes", "--option", "no", "--project", "p"];
 // One lead_asks row in the given state, as the desk's lifecycle would leave it.
 const seedAsk = (id, state) => { const d = dbm.open("p"); try { dbm.put(d, "lead_asks", { id, ask: "write the spec", state, created_at: 1 }); } finally { d.close(); } };
 
@@ -68,6 +84,7 @@ test("ask --lead, say and note write lead rows", async () => {
     assert.equal((await run(["ask", "--lead", "q", "--option", "only", "--project", "p"])).rc, 2);
     assert.equal((await run(["ask", "q", "--option", "a", "--option", "b", "--project", "p"])).rc, 2);
     assert.equal((await run(["note", "--file", path.join(e.root, "missing.md"), "--project", "p"])).rc, 1);
+    assert.equal(rows().length, 3);
   } finally { e.restore(); }
 });
 
@@ -100,6 +117,85 @@ test("ask --lead is taken while the lead is starting, running or wrapping", asyn
       assert.equal(rows().length, 1, state);
     } finally { e.restore(); }
   }
+});
+
+test("ask --lead is refused while an earlier question still waits for the desk to read it", async () => {
+  const e = tmpEnv();
+  try {
+    seedAsk("L1", "running");
+    assert.equal((await run(["say", "on it", "--project", "p"])).rc, 0); // another kind of row holds nothing back
+    assert.equal((await run(askArgv("merge A?"))).rc, 0);
+    const r = await run(askArgv("delete branch B?"));
+    assert.deepEqual([r.rc, r.out, r.err], [1, [], OPEN]);
+    assert.deepEqual(rows().map((x) => x.kind), ["say", "ask"]);
+  } finally { e.restore(); }
+});
+
+test("ask --lead is refused while the lead's question is open, and taken once it is answered", async () => {
+  const e = tmpEnv();
+  try {
+    seedAsk("L1", "running");
+    // the open retry|drop question of an earlier, failed ask is not this lead's
+    withDesk((dctx, d) => dbm.put(d, "waits", { id: "lead:L0@1#f", spec: "lead:L0", step: "desk:lead_failed", question: "failed", options: "retry|drop",
+      asked_at: 1, answered_at: null, answer: null, note: null, kind: "cannot_tell", recommendation: JSON.stringify({ option: "retry", why: "w", confidence: "low" }) }));
+    assert.equal((await run(askArgv("merge A?"))).rc, 0);
+    withDesk((dctx, d) => inbox.drain(d, (row) => desk.handle(dctx, row)));
+    assert.deepEqual(rows().map((x) => x.state), ["done"]);
+    const r = await run(askArgv("delete branch B?"));
+    assert.deepEqual([r.rc, r.out, r.err], [1, [], OPEN]);
+    assert.equal(rows().length, 1);
+    withDesk((dctx, d) => deskLead.answer(dctx, inbox.openWaitFor(d, "lead:L1"), "yes", null));
+    const after = await run(askArgv("delete branch B?"));
+    assert.deepEqual([after.rc, after.out.at(-1)], [0, ASKED]);
+    assert.equal(rows().length, 2);
+  } finally { e.restore(); }
+});
+
+test("ask --lead refuses a missing or bad value, says why and writes no row", async () => {
+  const e = tmpEnv();
+  try {
+    seedAsk("L1", "running"); // an ask that passed the checks would write its row
+    const two = ["--option", "a", "--option", "b"];
+    const eleven = Array.from({ length: 11 }, (_, i) => ["--option", `o${i + 1}`]).flat();
+    const chars = /options are 1-40 characters of A-Za-z0-9\._-/;
+    for (const [args, why] of [
+      [["q", "--option", "only", "--option"], /--option needs a value/],
+      [["q", "--option", "a", "--option", "--recommend"], /--option needs a value/],
+      [["q", "--option", "a", "--option", "--force"], /--option needs a value/],
+      [["q", ...two, "--recommend"], /--recommend needs a value/],
+      [["q", ...two, "--recommend", "--why"], /--recommend needs a value/],
+      [["q", ...two, "--why"], /--why needs a value/],
+      [["q", ...two, "--recommend", "a", "--why", " "], /--why needs a value/],
+      [["q", ...two, "--recommend", "a", "--why", "--lead"], /--why needs a value/],
+      [["q", ...two, "--project"], /--project needs a value/],
+      [["q", ...two, "--recommend", "c", "--why", "newest"], /--recommend must be one of the options/],
+      [["q", ...eleven], /at most 10 options/],
+      [["q", "--option", "a"], /at least two options/],
+      [["q", ...two, "--why", "newest"], /--why needs --recommend/],
+      [["q", "--option", "one spec", "--option", "b"], chars],
+      [["q", "--option", "x".repeat(41), "--option", "b"], chars],
+      [["  ", ...two], /the question is empty/],
+    ]) {
+      const r = await run(["ask", "--lead", "--project", "p", ...args]);
+      assert.deepEqual([r.rc, r.out], [2, []], JSON.stringify(args));
+      assert.match(r.err, why, JSON.stringify(args));
+      assert.match(r.err, /^engine: ask: .*usage: engine ask --lead .*\n$/, JSON.stringify(args));
+      assert.deepEqual(rows(), [], JSON.stringify(args));
+    }
+    const ten = Array.from({ length: 10 }, (_, i) => ["--option", `o${i + 1}`]).flat();
+    assert.equal((await run(["ask", "--lead", "q", ...ten, "--recommend", "o10", "--project", "p"])).rc, 0);
+    assert.equal(JSON.parse(rows()[0].payload).options.length, 10);
+  } finally { e.restore(); }
+});
+
+test("inbox-add with an engine running prints only added", async () => {
+  const e = tmpEnv();
+  try {
+    fs.mkdirSync(e.engineDir, { recursive: true });
+    fs.writeFileSync(paths.lockPath("p"), `${process.pid}\n`);
+    const r = await run(["inbox-add", "--project", "p", "--source", "user", "--source-id", "1200000020"], JSON.stringify({ text: "status", message_id: "1", author_id: "1" }));
+    assert.deepEqual([r.rc, r.out], [0, ["added"]]);
+  } finally { e.restore(); }
 });
 
 test("note cuts a long note to 12000 characters and says so; an empty one is refused", async () => {

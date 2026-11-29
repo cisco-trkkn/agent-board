@@ -678,42 +678,65 @@ function cmdInboxAdd(args, io) {
 
 // The on-demand lead's three calls: `ask --lead "<q>" --option a --option b [--recommend a --why "<r>"]`,
 // `say "<line>"`, `note --file <path>`. Each is one `lead` row; the desk drops it when no on-demand lead runs.
-function leadRow(io, kind, payload, project) {
+// `refusal(db)` is read in the insert's own transaction: a reason it returns is printed, and no row is written (exit 1).
+function leadRow(io, kind, payload, project, refusal = () => null) {
   const d = db.open(project);
-  try { inbox.insert(d, { source: "lead", source_id: require("node:crypto").randomUUID(), kind, payload }, Date.now() / 1000); } finally { d.close(); }
+  let why;
+  try {
+    why = db.tx(d, () => {
+      const no = refusal(d);
+      if (!no) inbox.insert(d, { source: "lead", source_id: require("node:crypto").randomUUID(), kind, payload }, Date.now() / 1000);
+      return no;
+    });
+  } finally { d.close(); }
+  if (why) { io.err(`engine: ${kind}: ${why}\n`); return 1; }
   if (!engineRunning(project)) io.out("no engine is running: the desk reads this when it starts");
   return 0;
 }
 
-function leadAtWork(project) {
-  if (!dbExists(project)) return false;
-  const d = db.open(project);
-  try { return !!deskLead.active(d); } finally { d.close(); }
+const NO_LEAD = "no on-demand lead is running";
+
+// The desk drops a question when no on-demand lead is at work, or when that lead has one open: neither may read as sent.
+// A question the desk has not read yet counts as open.
+function askRefusal(d) {
+  const ask = deskLead.active(d);
+  if (!ask) return NO_LEAD;
+  const open = inbox.openWaitFor(d, deskLead.waitSpec(ask))
+    || d.prepare("SELECT 1 FROM inbox WHERE source='lead' AND kind='ask' AND state='new' LIMIT 1").get();
+  return open ? "a question is already open; wait for its answer" : null;
 }
 
 function cmdAsk(args, io) {
-  const usage = () => { io.err('engine: ask: usage: engine ask --lead "<question>" --option <a> --option <b> [--recommend <a>] [--why "<reason>"] [--project P]\n'); return 2; };
+  // The desk rewrites what it cannot show (an unknown recommendation, options past ten): the lead is told here instead.
+  const usage = (why) => { io.err(`engine: ask: ${why ? `${why}; ` : ""}usage: engine ask --lead "<question>" --option <a> --option <b> [--recommend <a> [--why "<reason>"]] [--project P]\n`); return 2; };
   const options = [];
   let question = null; let recommend = null; let why = null; let lead = false; let project = null;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    const v = () => (i + 1 < args.length ? args[++i] : null);
     if (a === "--lead") lead = true;
-    else if (a === "--option") options.push(v());
-    else if (a === "--recommend") recommend = v();
-    else if (a === "--why") why = v();
-    else if (a === "--project") project = v();
-    else if (a.startsWith("--") || question !== null) return usage();
+    else if (["--option", "--recommend", "--why", "--project"].includes(a)) {
+      const v = args[++i];
+      if (v === undefined || !v.trim() || v.startsWith("--")) return usage(`${a} needs a value`);
+      if (a === "--option") options.push(v);
+      else if (a === "--recommend") recommend = v;
+      else if (a === "--why") why = v;
+      else project = v;
+    } else if (a.startsWith("--") || question !== null) return usage();
     else question = a;
   }
-  if (!lead || !question || options.length < 2 || options.some((o) => !/^[A-Za-z0-9._-]{1,40}$/.test(String(o)))) return usage();
+  if (!lead || question === null) return usage();
+  if (!question.trim()) return usage("the question is empty");
+  if (options.some((o) => !/^[A-Za-z0-9._-]{1,40}$/.test(o))) return usage("options are 1-40 characters of A-Za-z0-9._-");
+  if (options.length < 2) return usage("give at least two options");
+  if (options.length > 10) return usage("give at most 10 options");
+  if (recommend !== null && !options.includes(recommend)) return usage("--recommend must be one of the options");
+  if (why !== null && recommend === null) return usage("--why needs --recommend");
   const p = resolveProject({ project }, io);
   if (!p) return 2;
-  // the desk drops a question when no on-demand lead is at work: it must not read as sent
-  if (!leadAtWork(p)) { io.err("engine: ask: no on-demand lead is running\n"); return 1; }
-  leadRow(io, "ask", { question, options, recommend, why }, p);
-  io.out("asked: the answer comes to this window as [Desk] answer: <option>");
-  return 0;
+  if (!dbExists(p)) { io.err(`engine: ask: ${NO_LEAD}\n`); return 1; } // and no database is made for a refused ask
+  const rc = leadRow(io, "ask", { question, options, recommend, why }, p, askRefusal);
+  if (rc === 0) io.out("asked: the answer comes to this window as [Desk] answer: <option>");
+  return rc;
 }
 
 function cmdSay(args, io) {
