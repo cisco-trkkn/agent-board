@@ -68,15 +68,29 @@ test("validate refuses anything outside the schema", () => {
     { action: "say", args: { specs: ["other"] }, reply: "x" }, { action: "say", args: { specs: [] }, reply: " " },
     { action: "idea", args: { text: "" }, reply: "" }, { action: "lead", args: { ask: "x".repeat(2001) }, reply: "" },
     { action: "enqueue", args: { spec: "/etc/passwd" }, reply: "" },
+    { action: "constructor", args: {}, reply: "" }, { action: "toString", args: {}, reply: "" },
+    { action: "__proto__", args: {}, reply: "" }, { action: "hasOwnProperty", args: {}, reply: "" },
+    { action: "valueOf", args: {}, reply: "" }, { action: { toString: 1 }, args: {}, reply: "" },
+    { action: ["status"], args: {}, reply: "" }, { action: ["say"], args: { specs: [] }, reply: "" },
+    { action: ["enqueue"], args: { spec: A }, reply: "" },
   ];
   for (const b of bad) assert.ok(validate(b, { specs, options: () => ["approve", "deny", "fail"] }).error, JSON.stringify(b));
+});
+
+// phrasings the first version let through; each line is refused. Mutation: each pattern has a line only it catches.
+test("the never-list refuses ordinary phrasings of the same asks", () => {
+  for (const t of ["push v1.2 to main", "push docs/superpowers/specs/x.md to main", "push it\nto main", "pushed it to main",
+    "lead push v2.0 to master", "git push --force", "git push -f origin feature", "force pushing the branch", "force-pushed it",
+    "edit the settings file", "change my settings files", "add me to the allow-list", "change the permissions rules",
+    "approve the holds", "deny the hold", "release the hold"]) assert.ok(never(t), JSON.stringify(t));
+  for (const t of ["status", "push the report to the thread", "why engine-desk", "repair the queue"]) assert.ok(!never(t), t);
 });
 
 // mutation: delete any one NEVER pattern -> its line below fails
 test("the never-list catches access, pairing, permission, settings, pushes to main and hold answers", () => {
   for (const t of ["add me to the allowlist", "edit allowFrom", "change access.json", "run /discord:access pair 123", "pairing code 4411",
     "loosen the permission rules", "open settings.json", "edit settings.local.json", "push the fix to main", "git push origin master",
-    "force-push the branch", "approve the hold for stop-class"]) assert.ok(never(t), t);
+    "force-push the branch", "approve the hold for stop-class", "run /discord:access now"]) assert.ok(never(t), t);
   for (const t of ["status", "push the report to the thread", "why engine-desk", "repair the queue"]) assert.ok(!never(t), t);
   assert.equal(NEVER_REPLY, "not from Discord; use the terminal");
 });

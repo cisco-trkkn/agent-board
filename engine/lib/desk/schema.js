@@ -22,10 +22,14 @@ const REPLY_MAX = 1500;
 
 // Asks that never run from Discord, whatever the action: access and allowlist changes, pairing, permission rules,
 // settings files, a push to main or master, and an approval hold's answer.
+// Widened after review: each pattern covers ordinary phrasings of the same ask (verb forms, hyphens, flags, a line
+// break before the branch). A window of 80 characters keeps a push and its branch in one message without a dot rule.
 const NEVER = [
-  /\ballow ?(list|from)\b/i, /\baccess\.json\b/i, /\/discord:access\b/i, /\bpair(ing)?\b/i,
-  /\bpermission (rule|setting)s?\b/i, /\bsettings(\.local)?\.json\b/i,
-  /\bpush\b[^.\n]*\b(main|master)\b/i, /\bforce[- ]push\b/i, /\b(approve|allow|answer)\b[^.\n]*\bhold\b/i,
+  /\ballow[- ]?(list|from)\b/i, /\baccess\.json\b/i, /\/discord:access\b/i, /\bpair(ing)?\b/i,
+  /\bpermissions?[- ](rules?|settings?)\b/i, /\bsettings(\.local)?\.json\b/i, /\bsettings? files?\b/i,
+  /\bpush(ed|es|ing)?\b[\s\S]{0,80}?\b(main|master)\b/i,
+  /\bforce[- ]?push(ed|es|ing)?\b/i, /\bpush\b[^\n]{0,40}?\s(--force\w*|-f)\b/i,
+  /\b(approve|allow|answer|deny|release|grant|clear)\b[^.\n]*\bholds?\b/i,
 ];
 const NEVER_REPLY = "not from Discord; use the terminal";
 const never = (text) => NEVER.some((re) => re.test(String(text || "")));
@@ -36,8 +40,8 @@ const str = (v, max) => typeof v === "string" && v.trim().length > 0 && v.length
 // -> {action, args, reply, kind} with args normalised, or {error}.
 function validate(obj, ctx = {}) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return { error: "not an object" };
+  if (typeof obj.action !== "string" || !Object.hasOwn(ACTIONS, obj.action)) return { error: "unknown action" };
   const def = ACTIONS[obj.action];
-  if (!def) return { error: `unknown action ${String(obj.action).slice(0, 40)}` };
   const args = obj.args === undefined ? {} : obj.args;
   if (!args || typeof args !== "object" || Array.isArray(args)) return { error: "args is not an object" };
   const keys = Object.keys(args).sort();
