@@ -28,6 +28,8 @@ const stateDir = (tcState, tmpdir, uid) =>
   (tcState || (tmpdir || '/tmp').replace(/\/+$/, '') + '/tmux-ctl-' + uid) + '/agent-status'
 
 const secs = (ms) => Math.floor(ms / 1000)
+// the tmux server's pid in $TMUX (`socket,pid,session`): pane ids repeat across servers
+const serverOf = (tmux) => (/,(\d+),[^,]*$/.exec(tmux || '') || [])[1] || null
 
 const ARG_MAX = 80
 // the short argument shown beside a tool's name; `a` is the call's arguments (flat on tool.call, e.input on tool.check)
@@ -74,7 +76,7 @@ const dialogOpen = async ($, a, waiting) => {
 }
 
 const render = () =>
-  JSON.stringify({ session_id: st.sid, pane: st.pane, state: st.state, since: st.since, updatedAt: st.updatedAt, tool: st.tool, turnStartedAt: st.turnStartedAt, waiting: st.waiting, failStreak: st.failStreak, lastToolAt: st.lastToolAt })
+  JSON.stringify({ session_id: st.sid, pane: st.pane, server: st.server, state: st.state, since: st.since, updatedAt: st.updatedAt, tool: st.tool, turnStartedAt: st.turnStartedAt, waiting: st.waiting, failStreak: st.failStreak, lastToolAt: st.lastToolAt })
 
 // Writes st to <file>.tmp then mv (direct write if mv fails). The session id is read here, so after a /clear or a
 // resume the next write goes to the new id's file and the old one is removed. Writes of the session run in a chain.
@@ -107,6 +109,7 @@ export async function start($, e) {
   try {
     const sid = await $.session.id()
     const pane = (await $.env.get('TMUX_PANE')) || null
+    const server = serverOf(await $.env.get('TMUX'))
     const tcState = await $.env.get('TC_STATE')
     const tmpdir = await $.env.get('TMPDIR')
     let uid = ''
@@ -118,7 +121,7 @@ export async function start($, e) {
       if (all && all.permissions && all.permissions.defaultMode) mode = all.permissions.defaultMode
     } catch (x) { /* unknown mode prompts */ }
     const now = await $.clock.now()
-    st = { sid, pane, dir, file: dir + '/' + sid + '.json', tmp: dir + '/' + sid + '.json.tmp', state: 'ready', since: secs(now), updatedAt: secs(now), askId: null, asks: [], tool: null, toolId: null, turnStartedAt: null, waiting: null, failStreak: 0, lastToolAt: null, mode, ended: false, q: Promise.resolve(), tick: null }
+    st = { sid, pane, server, dir, file: dir + '/' + sid + '.json', tmp: dir + '/' + sid + '.json.tmp', state: 'ready', since: secs(now), updatedAt: secs(now), askId: null, asks: [], tool: null, toolId: null, turnStartedAt: null, waiting: null, failStreak: 0, lastToolAt: null, mode, ended: false, q: Promise.resolve(), tick: null }
     await flush($)
     st.tick = $.clock.every(HEARTBEAT_MS, async () => {
       try {

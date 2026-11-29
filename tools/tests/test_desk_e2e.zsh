@@ -29,7 +29,7 @@ os.makedirs(os.path.dirname(status), exist_ok=True)
 def rec(state):
     now = int(time.time())
     with open(status + ".tmp", "w") as f:
-        json.dump({"session_id": "fake-" + lead, "pane": os.environ["TMUX_PANE"], "state": state, "since": now, "updatedAt": now}, f)
+        json.dump({"session_id": "fake-" + lead, "pane": os.environ["TMUX_PANE"], "server": os.environ["TMUX"].split(",")[-2], "state": state, "since": now, "updatedAt": now}, f)
     os.replace(status + ".tmp", status)
 
 def heard(pattern):

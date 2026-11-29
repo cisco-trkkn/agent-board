@@ -68,9 +68,10 @@ function create({ session, tmuxArgs = [], repo, project }) {
   const alive = (pane) => rows().some((r) => r.pane === pane);
   const status = (pane) => {
     if (!alive(pane)) return null;
-    const id = idOf(pane);
+    const [id, server] = String(pane).split("@");
     let best = null;
-    for (const rec of readStatusFiles(paths.statusDir()).records) if (rec.pane === id && (!best || (rec.updatedAt || 0) >= (best.updatedAt || 0))) best = rec;
+    // every session on the machine writes here, and pane ids repeat across servers: a record that names no server is not a match
+    for (const rec of readStatusFiles(paths.statusDir()).records) if (rec.pane === id && rec.server === server && (!best || (rec.updatedAt || 0) >= (best.updatedAt || 0))) best = rec;
     return best;
   };
   // what tmux itself runs in a new window. Passed to respawn-pane: bare, it re-runs the pane's start command, which after

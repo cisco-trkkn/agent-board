@@ -1077,7 +1077,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
   const record = (state, updatedAt, pane) => { // as the status mod writes it, in the state dir in force now
     const d = path.join(process.env.TC_STATE, "agent-status");
     fs.mkdirSync(d, { recursive: true });
-    fs.writeFileSync(path.join(d, "lead.json"), JSON.stringify({ pane: bare(pane), state, since: updatedAt, updatedAt }));
+    fs.writeFileSync(path.join(d, "lead.json"), JSON.stringify({ pane: bare(pane), server: serverPid(), state, since: updatedAt, updatedAt }));
   };
   const serverPid = () => tmux("display-message", "-p", "#{pid}").stdout.trim();
   // window claude at a shell prompt, in a folder that is not the project's repo
@@ -1108,7 +1108,7 @@ test("real tmux: a missing window claude is created with the lead's env and clos
     assert.equal(s.seam.occupied().busy, true);
     assert.equal(s.seam.status(h.pane), null);
     fs.mkdirSync(path.join(s.e.state, "agent-status"), { recursive: true });
-    const rec = (n, state, updatedAt) => fs.writeFileSync(path.join(s.e.state, "agent-status", `${n}.json`), JSON.stringify({ pane: bare(h.pane), state, since: 1, updatedAt }));
+    const rec = (n, state, updatedAt) => fs.writeFileSync(path.join(s.e.state, "agent-status", `${n}.json`), JSON.stringify({ pane: bare(h.pane), server: s.serverPid(), state, since: 1, updatedAt }));
     rec("old", "ready", 5); rec("new", "busy", 9);
     assert.equal(s.seam.status(h.pane).state, "busy");
     s.seam.close(h);
@@ -1217,7 +1217,7 @@ test("a typed close of a ready lead types /exit, waits 0.2 s and presses Enter",
   recording(({ e, calls }) => {
     const seam = require("../lib/desk/lead_tmux").create({ session: "demo", repo: "/r", project: "demo" });
     fs.mkdirSync(path.join(e.state, "agent-status"), { recursive: true });
-    fs.writeFileSync(path.join(e.state, "agent-status", "s.json"), JSON.stringify({ pane: "%7", state: "ready", since: 1, updatedAt: 20 }));
+    fs.writeFileSync(path.join(e.state, "agent-status", "s.json"), JSON.stringify({ pane: "%7", server: "1", state: "ready", since: 1, updatedAt: 20 }));
     for (let i = 0; i < 3; i++) seam.close({ pane: "%7@1", how: "created" }); // a new script's first runs are slow on macOS
     const t = process.hrtime.bigint();
     seam.close({ pane: "%7@1", how: "typed", since: 10 });
@@ -1699,5 +1699,29 @@ test("real tmux: closing a created lead leaves the panes someone else split into
     s.seam.close(h);
     assert.equal(s.seam.alive(h.pane), false);
     assert.deepEqual(s.tmux("list-panes", "-t", "=demo:=claude", "-F", "#{pane_id}").stdout.trim().split("\n"), [other]);
+  } finally { s.done(); }
+});
+
+// final review I2: pane ids repeat across tmux servers, and every session on the machine writes to one status dir
+// mutation: match a record by its pane id alone -> another server's ready record lets /exit and Enter into a dialog
+test("real tmux: a status record of another server, or naming no server, is not this pane's", async () => {
+  const s = scratch();
+  try {
+    await s.shellWindow();
+    const h = s.seam.start({ id: "L1", brief: "/tmp/b.md" });
+    await waitFor(() => read(`${s.out}.cwd`), "the stand-in");
+    await waitFor(() => s.seam.occupied().busy, "the lead in the foreground");
+    const d = path.join(process.env.TC_STATE, "agent-status");
+    fs.mkdirSync(d, { recursive: true });
+    const write = (name, state, updatedAt, server) => fs.writeFileSync(path.join(d, `${name}.json`), JSON.stringify({ pane: bare(h.pane), server, state, since: 1, updatedAt }));
+    write("elsewhere", "ready", 90, "1");
+    write("older-mod", "ready", 95, undefined);
+    assert.equal(s.seam.status(h.pane), null);
+    write("own", "needs-you", 50, s.serverPid());
+    assert.equal(s.seam.status(h.pane).state, "needs-you");
+    const before = panePid(s, bare(h.pane));
+    s.seam.close({ ...h, since: 10 });
+    await waitFor(() => panePid(s, bare(h.pane)) !== before, "a respawned pane");
+    assert.equal(read(`${s.out}.in`), ""); // nothing was typed into the dialog
   } finally { s.done(); }
 });
