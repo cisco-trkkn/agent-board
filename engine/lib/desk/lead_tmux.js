@@ -1,6 +1,6 @@
 "use strict";
 // The on-demand lead's window on the real tmux server: window `claude` of the project's session (dctx.session).
-// A missing window is created (how: created; closing kills it); a window at a shell prompt gets the launch line typed
+// A missing window is created (how: created; closing kills its pane); a window at a shell prompt gets the launch line typed
 // into it (how: typed; closing types /exit into a ready lead, else respawns the pane's shell). With no project session
 // there is no window and no tmux call.
 // The desk types only into a pane that is free (atPrompt): its command is a shell, that shell is the pane's own
@@ -64,7 +64,7 @@ function create({ session, tmuxArgs = [], repo, project }) {
     const [argv0, ...args] = own.args.trim().split(/\s+/);
     return SHELL.test(path.basename(argv0)) && args.every((a) => INTERACTIVE_FLAG.test(a)) && !all.some((p) => p.ppid === r.pid);
   };
-  // a pane of window claude, of this server, only: close() kills a created pane's window
+  // a pane of window claude, of this server, only: close() kills a created pane
   const alive = (pane) => rows().some((r) => r.pane === pane);
   const status = (pane) => {
     if (!alive(pane)) return null;
@@ -115,7 +115,7 @@ function create({ session, tmuxArgs = [], repo, project }) {
     close({ pane, how, since }) {
       if (!alive(pane)) return;
       const id = idOf(pane);
-      if (how === "created") { answer(["kill-window", "-t", id]); return; }
+      if (how === "created") { answer(["kill-pane", "-t", id]); return; } // its window goes with its last pane only
       const rec = status(pane);
       if (rec && rec.state === "ready" && !(rec.updatedAt < Math.floor(since))) {
         answer(["send-keys", "-t", id, "-l", "/exit"]);

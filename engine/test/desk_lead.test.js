@@ -1094,7 +1094,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
   } };
 }
 
-test("real tmux: a missing window claude is created with the lead's env and closed by kill-window", async () => {
+test("real tmux: a missing window claude is created with the lead's env and closed by kill-pane", async () => {
   const s = scratch();
   try {
     assert.deepEqual(s.seam.occupied(), { busy: false, what: null });
@@ -1462,7 +1462,7 @@ for (const how of ["typed", "created"]) {
   }
 }
 
-for (const [how, command] of [["created", "kill-window"], ["typed", "respawn-pane"], ["typed", "send-keys"], ["created", "capture-pane"]]) {
+for (const [how, command] of [["created", "kill-pane"], ["typed", "respawn-pane"], ["typed", "send-keys"], ["created", "capture-pane"]]) {
   test(`real tmux: a ${command} that fails leaves the ${how} lead's ask for the next tick`, async () => {
     const s = scratch({ flaky: true });
     const h = mk(s.seam);
@@ -1513,7 +1513,7 @@ test("real tmux: while tmux fails, a queued ask starts nothing and a closed pane
     h.clock.t += 601;
     await h.eng.tick();
     h.row("lead", "note", { text: "n" });
-    s.fail("kill-window");
+    s.fail("kill-pane");
     await h.eng.tick();
     assert.equal(h.ask().state, "wrapping");
     s.fail(null);
@@ -1686,4 +1686,18 @@ test("real tmux: when the process list cannot be read, window claude is unknown,
     assert.throws(() => s.seam.start({ id: "L1", brief: "/tmp/b.md" }), unknown);
     assert.doesNotMatch(screenOf(s, pane), /TC_DESK_LEAD/);
   } finally { s.done(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// final review I1. mutation: kill the window -> the pane someone else split into it goes too
+test("real tmux: closing a created lead leaves the panes someone else split into its window", async () => {
+  const s = scratch();
+  try {
+    const h = s.seam.start({ id: "L1", brief: "/tmp/b.md" });
+    await waitFor(() => read(`${s.out}.cwd`), "the stand-in");
+    const other = s.tmux("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", bare(h.pane), "sleep 600").stdout.trim();
+    assert.match(other, /^%\d+$/);
+    s.seam.close(h);
+    assert.equal(s.seam.alive(h.pane), false);
+    assert.deepEqual(s.tmux("list-panes", "-t", "=demo:=claude", "-F", "#{pane_id}").stdout.trim().split("\n"), [other]);
+  } finally { s.done(); }
 });
