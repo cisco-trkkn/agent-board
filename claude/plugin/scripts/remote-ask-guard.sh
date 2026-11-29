@@ -4,8 +4,11 @@
 #   1. payload agent_id, TC_ROLE=worker, or a teammate (the Claude process argv holds --agent-id, or the pane's @tc_teammate is 1)
 #        -> deny, "ask the lead with SendMessage; the user is not at your window"
 #   2. AGENT_BOARD_LEAD=1 with its own marker <state>/remote/<session id>
-#        -> deny. With the engine desk on (TC_DESK unset or not 0: the lead has no Discord reply tool):
-#           'the user is remote: ask with tmux-ctl engine ask --lead "<question>" --option <a> --option <b>'
+#        -> deny. With the engine desk on (TC_DESK unset or not 0: no lead has the Discord reply tool), by TC_DESK_LEAD:
+#           non-empty (the engine's on-demand lead):
+#             'the user is remote: ask with tmux-ctl engine ask --lead "<question>" --option <a> --option <b>'
+#           unset or empty (a resident lead):
+#             "the user is remote: write the question as plain text and end your turn; it reaches Discord as a Needs you item"
 #           With TC_DESK=0: "the user is remote: ask in Discord as a numbered list with the reply tool"
 #   2b. AGENT_BOARD_LEAD=1 with no marker of its own, when the project's discord dir (DISCORD_STATE_DIR, else the tmux session of
 #        TMUX_PANE under <TC_STATE or ~/.local/state/agent-board>/discord/) holds last-user-message.json within 43200 s and no typed
@@ -43,8 +46,10 @@ PEER = "the user is remote: write the question as plain text and end your turn; 
 env = os.environ
 if env.get("TC_DESK") == "0":
     LEAD = "the user is remote: ask in Discord as a numbered list with the reply tool"
-else:   # the engine desk owns the channel and the lead has no reply tool: its question goes through the engine
+elif env.get("TC_DESK_LEAD"):   # the engine's on-demand lead has no reply tool: its question goes through the engine
     LEAD = 'the user is remote: ask with tmux-ctl engine ask --lead "<question>" --option <a> --option <b>'
+else:   # a resident lead with the desk on: no reply tool, and `ask --lead` is the on-demand lead's only
+    LEAD = PEER
 
 def deny(text):
     sys.stderr.write(text + "\n")
