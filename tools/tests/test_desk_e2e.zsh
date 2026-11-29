@@ -3,7 +3,10 @@ source "${0:A:h}/lib.zsh"
 # `engine inbox-add` with no engine running, `engine start`, the Confirm tap, an on-demand lead (a stand-in for
 # claude-orchestrator) typed into window claude, its question answered by a tap, its note, its close after idle, and the
 # engine's own exit. Then one read-only check against the real engine database. Spec 2026-11-25-engine-desk-design.md §7.
+unset -m 'ANTHROPIC_*'   # before the server starts: its panes inherit nothing that points a stray Claude at an account
 tt_setup claude
+# the engine takes the caller's git checkout as the project's repo: an empty scratch one, never a live checkout
+git init -q "$TT_DIR/repo" && cd "$TT_DIR/repo" || { print -u2 "test_desk_e2e: no scratch repo"; exit 1 }
 CTL="$TT_REPO/bin/tmux-ctl"
 export TC_DESK=1 TC_ENGINE_DIR="$TT_DIR/engine" TC_DESK_IDLE_S=2 TC_DESK_NOTE_S=60 TC_DESK_LINGER_S=5 TC_DESK_LEAD_CMD="$TT_DIR/fake-lead"
 export TC_DESK_CLAUDE=/usr/bin/false   # no real model call: a message the command matcher missed would be read by `claude -p`
@@ -75,6 +78,8 @@ sql() { node -e 'const {DatabaseSync}=require("node:sqlite"); const d=new Databa
 ask_done() { [[ "$(sql "SELECT state || ' ' || (ended_at - note_asked_at < $TC_DESK_NOTE_S) FROM lead_asks WHERE id='L1'")" == "done 1" ]] }
 at_shell() { [[ "$(tt display -p -t '=tt:claude' '#{pane_current_command}')" == zsh ]] }
 left_by_exit() { at_shell && [[ -f "$TT_DIR/fake-lead.exit" ]] }   # /exit reached it: a respawned pane is at a shell too
+# a crashed engine's window goes too: the log says how it ended
+engine_done() { ! tt list-windows -t "=tt-bg:" -F '#{window_name}' 2>/dev/null | grep -qx engine && grep -qx 'engine exited rc=0' "$TC_ENGINE_DIR/tt.log" }
 tap() { print -r -- "{\"custom_id\":\"$1\",\"message_id\":\"9\",\"author_id\":\"1\"}" | "$CTL" engine inbox-add --project tt --source button --source-id "$2" }
 
 out="$(print -r -- '{"text":"lead plan the policies spec","message_id":"100001","author_id":"1","reply_card":null}' | "$CTL" engine inbox-add --project tt --source user --source-id 1000000001)"
@@ -92,8 +97,8 @@ check "the tap reaches the lead as [Desk] answer: two" wait_for 30 grep -qs 'Des
 check "idle with its note, the ask ends"   wait_for 60 ask_done
 check "the note is stored"                 test "$(sql "SELECT note FROM lead_asks WHERE id='L1'")" = "fake note for L1"
 check "window claude is back at its shell" wait_for 20 left_by_exit
-check "a done card was posted"             grep -q 'on-demand lead done: plan the policies spec' "$FEED"
-check "with nothing left the engine exits" wait_for 60 eval '! tt list-windows -t "=tt-bg:" -F "#{window_name}" 2>/dev/null | grep -qx engine'
+check "a done card was posted"             wait_for 10 grep -q 'on-demand lead done: plan the policies spec' "$FEED"
+check "with nothing left the engine exits" wait_for 60 engine_done
 check "leak check: no tt database in the real engine dir" test ! -e "$HOME/.local/state/agent-board/engine/tt.sqlite"
 check "replay matches the live tables"     env TC_PROJECT=tt "$CTL" engine rebuild --check --project tt
 
