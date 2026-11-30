@@ -189,3 +189,4 @@ Final fix: re-review rrev-final: C1, I1-I7, I9 and both minors ADDRESSED (12 mut
 Final: minor (deferred): R1 C-c may not clear under a rebound intr or trap; R2 a childless foreground command reads as idle; R3 a held line survives a gone session; R4 core reads desk-on once at start (restart the engine after setting a first home channel); R5 never-list misses rebase/land/cherry-pick to main; N2 /pause, /resume, ops and merge/gate lines are still typed into a running Claude without a desk Confirm
 Final: note: I8 now covers reactions too (a 🛑 with no engine running starts it before its Confirm); told to the user
 Final: complete (branch head f85f516); leftover scratch tmux server from a desk_lead test run (pid 32209) stopped by the lead
+Final: I8 decided by the user 2026-11-30: option 2, Confirm before start; fixed in f928e1b
