@@ -29,6 +29,7 @@ const DIALOGS_KEEP = 200;
 // The dialog custom-id grammar: ab:dlg:<key>:<n>, :<n>:confirm|cancel, :t<n>, :submit, :reply.
 const DLG_RE = /^ab:dlg:(p[0-9]+-[0-9a-f]{16}):(?:t([0-9]{1,2})|([0-9]{1,2})(?::(confirm|cancel))?|(submit|reply))$/;
 const LIVE_MS = 10000;
+const START_TTL_MS = 24 * 3600 * 1000; // how long a Start / Not now prompt for a stopped engine is good
 const OWN_KEEP = 200;
 const BOT_AFTER_KEEP = 50;
 const REACT_EMOJI = new Set(['✅', '❌', '🛑', '▶', '⏭']);
@@ -863,11 +864,28 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   // The desk (TC_DESK on): a home-channel message from an allowlisted user is one engine inbox row (source user), its
   // Discord message id the row's source id, so a repeated delivery is one row. Anyone else's message writes nothing.
   let downAt = -Infinity;
+  // A stopped engine is not started here: the user is asked, and only the latest prompt (st.desk_start) can start it.
   async function engineDown() {
-    if (now() - downAt < 60000) return; // one notice and one start attempt a minute
+    if (now() - downAt < 60000) return; // one prompt a minute
     downAt = now();
-    try { await sendOwn(await home(), { content: 'engine not running; starting it', allowedMentions: { parse: [] } }); } catch (e) { say(`desk notice failed: ${snip(e?.message)}`); }
-    try { await desk.start(); say('desk: engine start asked'); } catch (e) { say(`desk: engine start failed: ${snip(e?.message)}`); }
+    const nonce = crypto.randomBytes(6).toString('hex');
+    st.desk_start = { nonce, at: now() }; save(); // before the send: a tap can arrive before send() resolves
+    try { await sendOwn(await home(), deskLib.startPrompt(nonce)); } catch (e) { say(`desk notice failed: ${snip(e?.message)}`); }
+  }
+  // A tap on that prompt. The nonce is cleared before any await, so one prompt starts the engine at most once; the tap is
+  // answered before desk.start(), which blocks for longer than Discord waits for an answer.
+  async function onDeskStart(i, nonce, choice) {
+    const p = st.desk_start;
+    if (!desk || p?.nonce !== nonce || now() - p.at >= START_TTL_MS) { await answer(i, 'this prompt has expired'); return; }
+    st.desk_start = null; save();
+    const edit = (content) => ({ content: cut(content, REPLY_MAX), allowedMentions: NO_MENTIONS, components: [] });
+    try { await i.update(edit(choice === 'start' ? 'starting the engine' : 'left stopped; your message is queued for when it starts')); } catch (e) { say(`ack failed: ${snip(e?.message)}`); }
+    say(`desk start prompt: ${choice}`);
+    if (choice !== 'start') return;
+    try { await desk.start(); say('desk: engine start asked'); } catch (e) {
+      say(`desk: engine start failed: ${snip(e?.message)}`);
+      try { await i.editReply(edit(`engine start failed: ${String(e?.message).replace(/\s+/g, ' ')}`)); } catch (err) { say(`reply failed: ${snip(err?.message)}`); }
+    }
   }
   // A row that could not be written is gone, so the sender is told in the home channel; failed() runs first.
   async function deskAdd(row, failed = () => {}) {
@@ -915,12 +933,14 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const id = i?.customId;
     if (typeof id !== 'string' || !id.startsWith('ab:')) return;
     const deskTap = desk && !ops && deskLib.TAP_RE.test(id);
-    if (!allowFrom().has(String(i.user?.id)) || (deskTap && !isHome(i))) { // desk cards live in the home channel only
+    const startTap = deskLib.START_RE.exec(id); // matched with no desk too: a leftover prompt is never an event
+    if (!allowFrom().has(String(i.user?.id)) || ((deskTap || startTap) && !isHome(i))) { // desk cards live in the home channel only
       try { await i.reply({ content: 'Not authorized.', flags: 64 }); } catch (e) { say(`reply failed: ${snip(e?.message)}`); }
       say(`click ${snip(id)}: not authorized`);
       if (ops && id.startsWith('ab:ops:')) writeEvent({ type: 'rejected', what: id, user: String(i.user?.id), ts: now() });
       return;
     }
+    if (startTap) return onDeskStart(i, startTap[1], startTap[2]);
     if (deskTap) { // a desk card's button: one engine inbox row (source button), keyed by the interaction id
       try { await i.deferUpdate(); } catch (e) { say(`ack failed: ${snip(e?.message)}`); }
       await deskAdd({ source: 'button', source_id: String(i.id), payload: { custom_id: id, message_id: String(i.message?.id ?? ''), author_id: String(i.user?.id) } });

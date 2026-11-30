@@ -1,13 +1,20 @@
 'use strict';
 // The bridge's side of the engine desk (spec docs/superpowers/specs/2026-11-25-engine-desk-design.md §2): home-channel
 // messages and ab:desk: taps become engine inbox rows through `tmux-ctl engine inbox-add`, and the engine's `card` lines
-// in the project's feed file become posts. TC_DESK=0 turns all of it off (main passes no desk).
+// in the project's feed file become posts. A stopped engine starts only on the user's Start tap. TC_DESK=0 turns all of it
+// off (main passes no desk).
 const cp = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
 const TAP_RE = /^ab:desk:(c[0-9]{1,9}):(?:(confirm|cancel):([0-9a-f]{12})|opt:([0-9]{1,2}))$/;
 const TEXT_MAX = 1900;
+// The Start / Not now prompt for a stopped engine is the bridge's own: never a desk row (TAP_RE does not match it).
+const START_RE = /^ab:deskstart:([0-9a-f]{12}):(start|cancel)$/;
+const startPrompt = (nonce) => ({ content: 'engine not running; start it?', allowedMentions: { parse: [] }, components: [{ type: 1, components: [
+  { type: 2, style: 3, label: 'Start', custom_id: `ab:deskstart:${nonce}:start` },
+  { type: 2, style: 2, label: 'Not now', custom_id: `ab:deskstart:${nonce}:cancel` },
+] }] });
 
 // <base>/discord/<project> -> <base>/feed/<project>.jsonl (board/tc_env.py feed_path: the same base).
 const feedFile = (dir) => path.join(path.dirname(path.dirname(dir)), 'feed', `${path.basename(dir)}.jsonl`);
@@ -81,4 +88,4 @@ function real({ dir, tmuxCtl, spawn = cp.spawn, spawnSync = cp.spawnSync }) {
   };
 }
 
-module.exports = { TAP_RE, feedFile, readCards, render, real };
+module.exports = { TAP_RE, START_RE, startPrompt, feedFile, readCards, render, real };

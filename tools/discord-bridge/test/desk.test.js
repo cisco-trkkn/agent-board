@@ -88,16 +88,151 @@ test('a desk tap from an allowlisted user is one button row; from anyone else No
   assert.match(String(j.replies[0]?.content), /Not authorized/);
 });
 
-test('engine not running: one notice and one start a minute', async () => {
+// ---- engine not running: the user confirms the start (final review I8, user decision: Start / Not now).
+const PROMPT = 'engine not running; start it?';
+const EXPIRED = [{ content: 'this prompt has expired', allowedMentions: { parse: [] }, flags: 64 }];
+const prompts = (s) => s.sends().filter((c) => c.payload.content === PROMPT);
+const idsOf = (c) => { const [start, cancel] = c.payload.components[0].components.map((b) => b.custom_id); return { start, cancel }; };
+// A message with the engine down. -> the custom ids of the latest prompt's buttons
+async function down(s, id = '2000001') {
+  await s.bridge.onMessage(msg({ id, text: 'status' }));
+  return idsOf(prompts(s).at(-1));
+}
+const click = (customId, o = {}) => fakeInteraction({ customId, user: 'U1', channelId: 'C1', ...o });
+const press = async (bridge, customId, o) => { const i = click(customId, o); await bridge.onInteraction(i); return i; };
+
+test('engine not running: a message posts the Start / Not now prompt and starts nothing', async () => {
   const s = setup({ running: false });
   await s.bridge.onMessage(msg({ id: '2000001', text: 'status' }));
+  assert.strictEqual(s.rows.length, 1); // the row is written all the same
+  assert.strictEqual(s.starts.length, 0);
+  assert.strictEqual(s.sends().length, 1);
+  const { nonce } = s.st().desk_start;
+  assert.match(nonce, /^[0-9a-f]{12}$/);
+  assert.deepStrictEqual(s.sends()[0].payload, { content: PROMPT, allowedMentions: { parse: [] }, components: [{ type: 1, components: [
+    { type: 2, style: 3, label: 'Start', custom_id: `ab:deskstart:${nonce}:start` },
+    { type: 2, style: 2, label: 'Not now', custom_id: `ab:deskstart:${nonce}:cancel` },
+  ] }] });
+  assert.ok(s.st().own_sent.length === 1, 'the prompt is the bridge\'s own message, not a lead\'s answer');
+});
+
+test('a desk tap and a queue reaction with the engine down post the prompt and start nothing', async () => {
+  const tap = setup({ running: false });
+  await press(tap.bridge, 'ab:desk:c2:opt:1', { id: '3000001' });
+  const react = setup({ running: false });
+  await react.bridge.onReaction(fakeReaction({ emoji: '🛑', message: fakeMessage({ id: '3000001', authorId: 'BOT', channelId: 'C1' }) }), { id: 'U1', bot: false });
+  for (const s of [tap, react]) assert.deepStrictEqual([s.rows.length, s.starts.length, prompts(s).length, s.sends().length], [1, 0, 1, 1]);
+});
+
+test('engine not running: one prompt a minute, each with a fresh nonce', async () => {
+  const s = setup({ running: false });
+  const first = await down(s, '2000001');
+  s.clock.t += 59999;
   await s.bridge.onMessage(msg({ id: '2000002', text: 'queue' }));
-  assert.strictEqual(s.rows.length, 2); // rows are written all the same
-  assert.strictEqual(s.starts.length, 1);
-  assert.deepStrictEqual(s.sends().map((c) => c.payload.content), ['engine not running; starting it']);
+  assert.deepStrictEqual([s.rows.length, prompts(s).length], [2, 1]);
+  s.clock.t += 2;
+  const second = await down(s, '2000003');
+  assert.strictEqual(prompts(s).length, 2);
+  assert.notStrictEqual(second.start, first.start);
+  assert.strictEqual(s.starts.length, 0);
+});
+
+// mutations: start before the ack -> the ack count is 0; keep the nonce -> the later clicks start again
+test('Start answers the click, then starts the engine once; later clicks on the prompt start nothing', async () => {
+  const s = setup({ running: false });
+  const ids = await down(s);
+  const log = []; const answeredAtStart = []; let i;
+  const b = rebridge(s, { log, desk: { start: async () => { answeredAtStart.push(i.updates.length); } } });
+  i = click(ids.start);
+  await b.onInteraction(i);
+  assert.deepStrictEqual(answeredAtStart, [1]); // one start, after the ack: real().start() blocks for longer than Discord waits
+  assert.deepStrictEqual(i.updates, [{ content: 'starting the engine', allowedMentions: { parse: [] }, components: [] }]);
+  assert.deepStrictEqual([i.replies, i.edits, i.deferred], [[], [], 0]);
+  assert.ok(log.includes('desk: engine start asked'));
+  assert.strictEqual(s.st().desk_start, null);
+  for (const id of [ids.start, ids.cancel]) assert.deepStrictEqual((await press(b, id)).replies, EXPIRED);
+  assert.strictEqual(answeredAtStart.length, 1);
+  assert.deepStrictEqual([s.rows.length, fs.existsSync(path.join(s.dir, 'events'))], [1, false]); // a click is no desk row and no event
+});
+
+test('Not now starts nothing, says the message waits, and a later Start on that prompt starts nothing', async () => {
+  const s = setup({ running: false });
+  const ids = await down(s);
+  const i = await press(s.bridge, ids.cancel);
+  assert.deepStrictEqual(i.updates, [{ content: 'left stopped; your message is queued for when it starts', allowedMentions: { parse: [] }, components: [] }]);
+  assert.strictEqual(s.st().desk_start, null);
+  for (const id of [ids.start, ids.cancel]) assert.deepStrictEqual((await press(s.bridge, id)).replies, EXPIRED);
+  assert.deepStrictEqual([s.starts.length, s.rows.length, fs.existsSync(path.join(s.dir, 'events'))], [0, 1, false]);
+});
+
+test('a stale nonce starts nothing and leaves the latest prompt live', async () => {
+  const s = setup({ running: false });
+  const old = await down(s, '2000001');
   s.clock.t += 60001;
-  await s.bridge.onMessage(msg({ id: '2000003', text: 'queue' }));
-  assert.strictEqual(s.starts.length, 2);
+  const latest = await down(s, '2000002');
+  for (const id of [old.start, old.cancel, 'ab:deskstart:0123456789ab:start']) assert.deepStrictEqual((await press(s.bridge, id)).replies, EXPIRED);
+  assert.strictEqual(s.starts.length, 0);
+  await press(s.bridge, latest.start);
+  assert.strictEqual(s.starts.length, 1);
+});
+
+test('a prompt is good for 24 h', async () => {
+  const day = 24 * 3600 * 1000;
+  const late = setup({ running: false });
+  const a = await down(late);
+  late.clock.t += day;
+  assert.deepStrictEqual((await press(late.bridge, a.start)).replies, EXPIRED);
+  const intime = setup({ running: false });
+  const b = await down(intime);
+  intime.clock.t += day - 1;
+  await press(intime.bridge, b.start);
+  assert.deepStrictEqual([late.starts.length, intime.starts.length], [0, 1]);
+});
+
+test('a Start from anyone else or from outside the home channel starts nothing and leaves the prompt live', async () => {
+  const s = setup({ running: false });
+  const ids = await down(s);
+  for (const o of [{ user: 'U9' }, { channelId: 'C7' }, { channelId: 'DM1' }]) {
+    const i = await press(s.bridge, ids.start, o);
+    assert.deepStrictEqual([i.replies, i.updates, i.deferred], [[{ content: 'Not authorized.', flags: 64 }], [], 0]);
+  }
+  assert.deepStrictEqual([s.starts.length, fs.existsSync(path.join(s.dir, 'events'))], [0, false]);
+  await press(s.bridge, ids.start);
+  assert.strictEqual(s.starts.length, 1);
+});
+
+test('a restarted bridge still takes the prompt', async () => {
+  const s = setup({ running: false });
+  const ids = await down(s);
+  const starts = [];
+  await press(rebridge(s, { desk: { start: async () => { starts.push(1); } } }), ids.start);
+  assert.strictEqual(starts.length, 1);
+});
+
+test('a failed start is told on the prompt in one line', async () => {
+  const s = setup({ running: false });
+  const ids = await down(s);
+  const log = [];
+  const b = rebridge(s, { log, desk: { start: async () => { throw new Error('engine start exit 1: engine: start: nothing queued and no unfinished spec\nsecond line'); } } });
+  const i = await press(b, ids.start);
+  assert.deepStrictEqual(i.edits, [{ content: 'engine start failed: engine start exit 1: engine: start: nothing queued and no unfinished spec second line', allowedMentions: { parse: [] }, components: [] }]);
+  assert.ok(log.some((l) => l.startsWith('desk: engine start failed: engine start exit 1')));
+  assert.deepStrictEqual((await press(b, ids.start)).replies, EXPIRED);
+});
+
+test('a Start whose answer Discord refuses still starts the engine', async () => {
+  const s = setup({ running: false });
+  const ids = await down(s);
+  const i = click(ids.start);
+  i.update = async () => { throw new Error('Unknown interaction'); };
+  await s.bridge.onInteraction(i);
+  assert.strictEqual(s.starts.length, 1);
+});
+
+test('with no desk a click on a leftover prompt writes no event', async () => {
+  const s = setup({ desk: false });
+  const i = await press(s.bridge, 'ab:deskstart:0123456789ab:start');
+  assert.deepStrictEqual([i.replies, i.deferred, fs.existsSync(path.join(s.dir, 'events'))], [EXPIRED, 0, false]);
 });
 
 // ---- pings: a question card (a parked wait, or the failed on-demand lead's retry|drop) calls the user; no other card does.
@@ -483,6 +618,28 @@ test('real run: a discord.js client that has not cached the guild keeps the card
     assert.strictEqual(await client.channels.fetch('1000'), null);
     await rebridge(s, { client }).tick();
     assert.deepStrictEqual([s.st().card_offset, routes], [offset, ['/channels/1000', '/channels/1000']]);
+  } finally { await client.destroy(); }
+});
+
+// The platform calls Start rests on, unpatched: discord.js's own ButtonInteraction, only its network writes replaced.
+// editReply() after update() must edit the prompt itself.
+test('real run: a discord.js button click is answered by editing the prompt, and a failed start edits it again', { skip: !djs }, async () => {
+  const s = setup({ running: false });
+  const ids = await down(s);
+  const b = rebridge(s, { desk: { start: async () => { throw new Error('no session p'); } } });
+  const client = new djs.Client({ intents: [djs.GatewayIntentBits.Guilds] }); // never logged in
+  const calls = [];
+  client.rest.post = async (route, o) => { calls.push(['post', route, o.body]); return {}; };
+  client.rest.patch = async (route, o) => { calls.push(['patch', route, o.body]); return { id: '5000', channel_id: 'C1' }; };
+  for (const m of ['get', 'put', 'delete']) client.rest[m] = async () => { throw new Error('no network in tests'); };
+  const i = new djs.ButtonInteraction(client, { id: '4000', application_id: '3000', type: 3, token: 'tok', version: 1, channel: { id: 'C1', type: 0 }, channel_id: 'C1',
+    user: { id: 'U1', username: 'u', discriminator: '0' }, data: { custom_id: ids.start, component_type: 2 }, entitlements: [], authorizing_integration_owners: {}, app_permissions: '0', locale: 'en-US',
+    message: { id: '5000', channel_id: 'C1', content: PROMPT, flags: 0, author: { id: '6000', username: 'bot', discriminator: '0' } } });
+  try {
+    await b.onInteraction(i);
+    assert.deepStrictEqual(calls.map((c) => [c[0], c[1]]), [['post', '/interactions/4000/tok/callback'], ['patch', '/webhooks/3000/tok/messages/%40original']]);
+    assert.deepStrictEqual([calls[0][2].type, calls[0][2].data.content, calls[0][2].data.components], [7, 'starting the engine', []]); // 7: update the message
+    assert.deepStrictEqual([calls[1][2].content, calls[1][2].components], ['engine start failed: no session p', []]);
   } finally { await client.destroy(); }
 });
 
