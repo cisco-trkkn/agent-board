@@ -130,9 +130,14 @@ def load_prices():
 
 
 def call_cost(r, prices):
+    """USD of one call (or None for an unpriced model). `r` must be a single call when the model has a long_prompt
+    tier: a prompt over long_prompt.above tokens pays that rate set for all of its tokens."""
     p = prices["models"].get(norm_model(r["model"]))
     if not p:
         return None
+    long = p.get("long_prompt")
+    if long and context_tokens(r) > long["above"]:
+        p = long
     return sum(r[k] * (p[k] or 0) for k in ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")) / 1e6
 
 
@@ -406,14 +411,17 @@ def report(conn, repo, prices, th, now):
 
 
 def spend_since(conn, repo, since, prices):
-    """USD of the project's priced calls since `since` (one SQL pass grouped by model). 0.0 with no calls;
+    """USD of the project's priced calls since `since` (one SQL pass grouped by model; a model with a long_prompt tier
+    stays one row per call, since its rate depends on each prompt's size). 0.0 with no calls;
     None when every call is on an unpriced model (never shown as $0)."""
     repo = repo.rstrip("/")
     prefix = repo + "/.claude/worktrees/"
+    tiered = [m for m, p in prices.get("models", {}).items() if "long_prompt" in p]
     rows = _rows(conn, "select model, sum(input) input, sum(output) output, sum(cache_read) cache_read, "
                        "sum(cache_write_5m) cache_write_5m, sum(cache_write_1h) cache_write_1h, count(*) n from calls "
-                       "where ts >= ? and (cwd = ? or substr(cwd, 1, ?) = ?) group by model",
-                 (since, repo, len(prefix), prefix))
+                       "where ts >= ? and (cwd = ? or substr(cwd, 1, ?) = ?) "
+                       "group by model, case when model in (%s) then request_id end" % ",".join("?" * len(tiered)),
+                 (since, repo, len(prefix), prefix, *tiered))
     total, priced = 0.0, 0
     for r in rows:
         c = call_cost(r, prices)
