@@ -50,25 +50,17 @@ want = {"matcher": "*", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLU
 assert d[0] == want, d[0]
 assert len([h for e in d for h in e["hooks"] if "engine-hold" in h["command"]]) == 1
 PY
-check "hooks.json registers sdd-call-guard on PreToolUse Agent, --scoped, timeout 10" python3 - "$P/hooks/hooks.json" <<'PY'
+check "hooks.json registers agent-name-guard alone on PreToolUse Agent, --scoped, timeout 10" python3 - "$P/hooks/hooks.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
-hit = [(e["matcher"], h) for e in d for h in e["hooks"] if h["command"].endswith("/scripts/sdd-call-guard.sh\" --scoped")]
-assert len(hit) == 1 and hit[0][0] == "Agent" and hit[0][1]["timeout"] == 10, hit
-PY
-check "hooks.json registers agent-name-guard on PreToolUse Agent after sdd-call-guard, --scoped, timeout 10" python3 - "$P/hooks/hooks.json" <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
-assert len([h for e in d for h in e["hooks"] if "agent-name-guard" in h["command"]]) == 1
 ent = [e for e in d if e["matcher"] == "Agent"]
 assert len(ent) == 1, ent
-hs = ent[0]["hooks"]; cmds = [h["command"] for h in hs]
-i = [k for k, c in enumerate(cmds) if c.endswith("/scripts/agent-name-guard.sh\" --scoped")]
-j = [k for k, c in enumerate(cmds) if c.endswith("/scripts/sdd-call-guard.sh\" --scoped")]
-assert len(i) == 1 and len(j) == 1 and i[0] > j[0] and hs[i[0]]["timeout"] == 10, cmds
+hs = ent[0]["hooks"]
+assert len(hs) == 1 and hs[0]["command"].endswith("/scripts/agent-name-guard.sh\" --scoped") and hs[0]["timeout"] == 10, hs
 PY
+check "the retired sdd-call-guard is gone: no script, no hooks.json or plugin.json mention" zsh -c '! test -e "$1/scripts/sdd-call-guard.sh" && ! grep -q sdd-call-guard "$1/hooks/hooks.json" "$1/.claude-plugin/plugin.json"' _ "$P"
 check "agent-name-guard.sh is executable" test -x "$P/scripts/agent-name-guard.sh"
-check "plugin.json description names agent-name-guard" zsh -c 'python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"description\"])" "$1" | grep -qF "plan-handoff-guard, sdd-call-guard, agent-name-guard, context-inject and context-recall hooks"' _ "$P/.claude-plugin/plugin.json"
+check "plugin.json description names agent-name-guard" zsh -c 'python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"description\"])" "$1" | grep -qF "plan-handoff-guard, agent-name-guard, context-inject and context-recall hooks"' _ "$P/.claude-plugin/plugin.json"
 check "hooks.json registers context-inject on SessionStart (no matcher: every source), --scoped, timeout 5" python3 - "$P/hooks/hooks.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))["hooks"]["SessionStart"]
