@@ -19,7 +19,7 @@ Add to every implementer brief: the report must carry the task's `verifyCommand`
 
 Before any reviewer dispatch, read the report file. Both results present and both exit 0: dispatch the reviewer. Either one missing or red: **bounce**. Send the report back to the same implementer with the missing or failing item quoted.
 
-- A bounce is not a fix round and does not count toward the 5-round cap.
+- A bounce is not a fix round and does not count toward the 5-round cap (base `references/fix-loop.md`).
 - Ledger: `Task <N>: bounced <k>/2 (<what was missing or red>)`.
 - A third bounce makes the task `BLOCKED`, handled by the base escalation (a fresh implementer on a higher tier).
 
@@ -29,7 +29,7 @@ Example: a report that says "tests pass" with no command output is bounced, not 
 
 ## 2. Small-fix re-review on the task's tier
 
-Narrows base "4. The fix loop", where scoped re-reviews of small fix diffs already take a cheap-to-mid tier: Haiku only on a mechanical task, standard otherwise.
+Narrows the base skill's "Model Selection", where scoped re-reviews of small fix diffs already take a cheap-to-mid tier (the fix loop itself is in the base `references/fix-loop.md`): Haiku only on a mechanical task, standard otherwise.
 
 A fix is **small** when FIX_BASE..HEAD has ≤20 changed lines, ≤2 files, no added files, no deleted or skipped tests, and the fix report shows the covering tests green.
 
@@ -62,7 +62,7 @@ Example: tasks 2, 3 and 4 are mechanical and green; task 5 edits `.gitlab-ci.yml
 
 ## 4. Archive the ledger before the workspace is deleted
 
-Overrides: base Finish, "delete this plan's workspace (`rm -rf <workspace>`)". A ledger holds the rulings and fix rounds that `git log` does not, and deleting the workspace deletes them. Archive first, then run the base deletion.
+Overrides: the base skill's `references/final-review.md`, section "Finish", "delete this plan's workspace (`rm -rf <workspace>`)". A ledger holds the rulings and fix rounds that `git log` does not, and deleting the workspace deletes them. Archive first, then run the base deletion.
 
 1. Copy `<workspace>/progress.md` to `docs/superpowers/ledgers/<plan-basename>/progress.md` (`<plan-basename>` is the plan file's name without `.md`; create the directory).
 2. Check the plan's `<plan-basename>.md.tasks.json` sits beside the plan file; if it is missing or untracked, restore or add it.

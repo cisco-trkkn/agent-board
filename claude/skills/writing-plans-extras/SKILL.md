@@ -11,9 +11,9 @@ Load alongside `superpowers-extended-cc:writing-plans`. Where this file and the 
 
 How much a plan prescribes should match how capable its executor is. Scripted steps help a small model and hurt a frontier one, which does better with a goal and room to choose the method.
 
-- `mechanical`: full steps with code, as the base skill says.
-- `standard`: the base format, with code where the pattern is non-obvious.
-- `frontier`: Goal, Constraints, Acceptance Criteria, Verify. No Steps block and no code. The executor chooses the method. "No Placeholders" does not apply; the acceptance criteria and the Verify line are the contract.
+- `mechanical`: every code step carries its complete code, function bodies included, and every test step its complete test. This overrides the base skill's "What a Step Contains", which gives a code step only its signature and leaves the body to the implementer. Do not apply the base Self-Review's "Step scan" and "Proportion" to these tasks: both would strip the bodies a small model needs.
+- `standard`: the base format ("What a Step Contains"), with the body where the pattern is non-obvious.
+- `frontier`: Goal, Constraints, Acceptance Criteria, Verify. No Steps block and no code. The executor chooses the method. "What a Step Contains" and the Self-Review's "Step scan" do not apply; the acceptance criteria and the Verify line are the contract.
 
 Example, a frontier task:
 
@@ -35,9 +35,9 @@ A security review, threat model or inventory cannot have its code written in adv
 
 ## 3. Execution handoff: never ask
 
-Plans run without asking how. When the plan is complete, skip the `AskUserQuestion` in Execution Handoff in every session, watched or not, and invoke the Skill tool with `superpowers-extended-cc:subagent-driven-development`. Make that call every time a plan starts running, even when the skill is already in context (the harness answers "already loaded"; make the call anyway): the call is the signal that disarms superpowers' `pre-askuser-handoff-guard`, and without it that guard refuses the later regroup and finishing questions. In a `dev` session the agent-board plugin's `plan-handoff-guard.sh` hook refuses the question anyway, and its `sdd-call-guard.sh` hook denies the first Agent dispatch of a plan whose Skill call is missing (kill switch `SDD_CALL_GUARD=0`); another hook quoting the handoff YAML does not change this.
+Plans run without asking how. When the plan is complete, skip the `AskUserQuestion` in Execution Handoff in every session, watched or not, and invoke the Skill tool with `superpowers-extended-cc:subagent-driven-development`. Make that call every time a plan starts running, even when the skill is already in context (the harness answers "already loaded"; make the call anyway): the call is the signal that disarms superpowers' `pre-askuser-handoff-guard`, and without it that guard refuses one question after the latest TaskCreate (none after a later dispatch or `in_progress` update, but each new TaskCreate arms it again; only a `subagent-driven-development` or `executing-plans` Skill call after `writing-plans` keeps it off). In a `dev` session the agent-board plugin's `plan-handoff-guard.sh` hook refuses the execution question anyway; another hook quoting the handoff YAML does not change this.
 
-The one exception is a session nearly out of context: print the base skill's Parallel Session kickoff prompt in a fenced block, name the plan path, and end the turn. A line before the fence says which execution skill the prompt invokes. Still no question.
+The one exception is a session nearly out of context: follow the base skill's "If Parallel Session chosen" branch (the one that runs `subagent-driven-development`, not the inline one) as if the user had chosen it: call `ListAgents` once, print the base skill's quoted kickoff line with the plan path and this session's name filled in, and end the turn. Still no question.
 
 ## 4. e2e acceptance criteria use real state
 
