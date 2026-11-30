@@ -1,6 +1,8 @@
 import importlib.util
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -45,6 +47,39 @@ class ClassifyTest(unittest.TestCase):
 
 
 class PaneStatusTest(unittest.TestCase):
+    """pane_status reads agent-status files under TC_STATE: each test runs in its own temp state dir, so a live lead's
+    status file for the same pane id cannot change the verdict. setUpClass stands in for that live state dir: it points
+    TC_STATE at a dir with a fresh `ready` status for pane %3, which only the per-test setUp hides."""
+    @classmethod
+    def setUpClass(cls):
+        cls._outer = os.environ.get("TC_STATE")
+        cls._live = tempfile.TemporaryDirectory()
+        d = Path(cls._live.name) / "agent-status"
+        d.mkdir()
+        (d / "live-lead.json").write_text(json.dumps({"pane": "%3", "state": "ready", "updatedAt": time.time()}))
+        os.environ["TC_STATE"] = cls._live.name
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._outer is None:
+            os.environ.pop("TC_STATE", None)
+        else:
+            os.environ["TC_STATE"] = cls._outer
+        cls._live.cleanup()
+
+    def setUp(self):
+        # mutation: delete this setUp -> the planted `ready` status wins and test_pane_status fails (ready != working)
+        self._old = os.environ.get("TC_STATE")
+        self._tmp = tempfile.TemporaryDirectory()
+        os.environ["TC_STATE"] = self._tmp.name
+
+    def tearDown(self):
+        if self._old is None:
+            os.environ.pop("TC_STATE", None)
+        else:
+            os.environ["TC_STATE"] = self._old
+        self._tmp.cleanup()
+
     def test_pane_status(self):
         calls = []
 
@@ -543,6 +578,157 @@ class ModStatesTest(unittest.TestCase):
             return "2.1.318~|~0" if args[0] == "display" else "> \n"
 
         self.assertEqual(paneclass.pane_status(tmux, "%7"), ("claude", "waiting"))
+
+
+RULE = "─" * 40
+STALL_ROW = "✽ Nesting… (16h 21m · ↓ 21.0k tokens · thinking)"   # rev-t9's row, 2026-11-26 (stall watch spec)
+TEAM_BAND = HERE.parent / "claude" / "plugin" / "mods" / "team-band.js"
+# prints, as JSON, the lines the mod's own bandLine returns: a waiting name may be any window name, not only a `✦` one
+BAND_ROWS_JS = """
+import { pathToFileURL } from 'node:url'
+const { bandLine } = await import(pathToFileURL(process.argv[1]))
+const names = ['✦ n0', 'tests·impl', 'shell'], rows = []
+for (const need of [0, 1, 3]) for (const busy of [0, 1, 2]) for (const ready of [0, 1, 2]) for (const unknown of [0, 1, 2]) {
+  const panes = new Map([['%0', 'claude']]), files = []
+  const add = (name, state) => {
+    const pane = '%' + panes.size
+    panes.set(pane, name)
+    if (state) files.push({ pane, state, updatedAt: 100 })
+  }
+  for (let i = 0; i < need; i++) add(names[i], 'needs-you')
+  for (let i = 0; i < busy; i++) add('✦ b' + i, 'busy')
+  for (let i = 0; i < ready; i++) add('✦ r' + i, 'ready')
+  for (let i = 0; i < unknown; i++) add('✦ u' + i, null)
+  const line = bandLine(panes, files, '%0', 100)
+  if (line) rows.push(line)
+}
+console.log(JSON.stringify(rows))
+"""
+
+
+class SpinnerSampleTest(unittest.TestCase):
+    """paneclass.spinner_sample (stall watch spec D1): (live, tokens) from the lowest spinner row."""
+
+    def test_the_16h_row_reads_21k(self):
+        rows = ["⏺ Reading the diff", "", STALL_ROW, "", RULE, "❯ ", RULE]
+        # mutation: drop the `.` from TOKENS_RE's number class -> `21.0k` does not match, tokens None, this fails
+        self.assertEqual(paneclass.spinner_sample(rows), (True, "21.0k"))
+
+    def test_a_transcript_spinner_has_no_tokens(self):
+        rows = [STALL_ROW, "⏺ Done.", "", RULE, "❯ ", RULE]
+        # mutation: compute tokens from any SPINNER_RE row without the live check -> (False, "21.0k"), this fails
+        self.assertEqual(paneclass.spinner_sample(rows), (False, None))
+
+    def test_a_real_row_with_thought_for(self):
+        rows = ["· Scampering… (3m 38s · ↓ 16.7k tokens · thought for 16s)", "", RULE, "❯ ", RULE]   # captured 2026-11-26
+        self.assertEqual(paneclass.spinner_sample(rows), (True, "16.7k"))
+
+    def test_a_wrapped_row_and_a_plain_count(self):
+        rows = ["✻ Cogitating… (2s · ↓ 512", "tokens)", "", RULE, "❯ ", RULE]
+        self.assertEqual(paneclass.spinner_sample(rows), (True, "512"))
+
+    def test_a_first_frame_is_live_with_no_count(self):
+        self.assertEqual(paneclass.spinner_sample(["✢ Thinking…", "", RULE, "❯ ", RULE]), (True, None))
+
+    def test_a_team_row_with_one_count_is_skipped(self):   # a real lead pane, 2026-11-28: the capture read (False, None)
+        for team in ("ready 2" + " " * 35 + "[-]", "busy 2 [-]", "ready 2", "busy 2", "busy 1 · ready 1" + " " * 20 + "[-]"):
+            rows = ["✽ Building stall-watch… (31s · ↓ 3.3k tokens)", "  ⎿  ◼ Plan & run: …", "     … +4 tasks (1 open, 3 done)",
+                    team, RULE, "❯ ", RULE]
+            with self.subTest(team=team):
+                # mutation: require both counts (`busy N · ready N`) -> the one-count rows read as transcript, this fails
+                self.assertEqual(paneclass.spinner_sample(rows), (True, "3.3k"))
+
+    def test_other_column0_rows_that_start_like_a_team_row_are_transcript(self):
+        for row in ("ready 2 reviewers are waiting", "busy 2 [-] and more", "busy 1 · ready 1 reviews done",
+                    "ready 1 · busy 1", "ready", "ready 2[-]", "busy 0", "busy 1 · busy 1", "? 1 · ready 1", "ready 1 · ?",
+                    "busy 1 · ", "? 1 left to answer", "busy 1 · ready 1 · ? 1 · done 1", "Needs you:", "Needs your call: yes or no"):
+            with self.subTest(row=row):
+                # mutation: drop the end anchor from TEAM_ROW_RE -> prose after the count is skipped, this fails
+                self.assertEqual(paneclass.spinner_sample([STALL_ROW, row, "", RULE, "❯ ", RULE]), (False, None))
+
+    def test_captured_team_band_rows_are_skipped(self):   # a real lead's band, tools/tests/e2e-team-band.md
+        pad = " " * 40 + "[-]"
+        for band in ("Needs you: ✦ qrev · ? 1", "busy 1 · ? 1", "busy 1 · ready 1 · ? 1", "busy 1 · ? 2"):
+            with self.subTest(band=band):
+                self.assertEqual(paneclass.spinner_sample([STALL_ROW, band + pad, "", RULE, "❯ ", RULE]), (True, "21.0k"))
+
+    @unittest.skipUnless(shutil.which("node"), "node not on PATH")
+    def test_every_row_the_team_band_mod_can_draw_is_skipped(self):
+        r = subprocess.run(["node", "--input-type=module", "-e", BAND_ROWS_JS, str(TEAM_BAND)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        bands = json.loads(r.stdout)
+        # every mix of 0-2 busy, ready and unknown and of 0, 1 or 3 waiting names, less the empty line: 3*3*3*3 - 1
+        self.assertEqual(len(set(bands)), 80)
+        for want in ("busy 1 · ready 1 · ? 1", "? 2", "Needs you: ✦ n0", "Needs you: ✦ n0, tests·impl, shell · busy 2 · ready 2 · ? 2"):
+            self.assertIn(want, bands)
+        for band in bands:
+            for row in (band, band + " " * 40 + "[-]"):
+                with self.subTest(row=row):
+                    # mutation: leave `? N` or the `Needs you:` prefix out of TEAM_ROW_RE -> a working lead reads idle, this fails
+                    self.assertEqual(paneclass.spinner_sample([STALL_ROW, row, "", RULE, "❯ ", RULE]), (True, "21.0k"))
+
+    def test_spinner_live_agrees(self):
+        for rows in ([STALL_ROW, "", RULE], [STALL_ROW, "⏺ x", RULE], ["✢ Thinking…", "", RULE], ["❯ "]):
+            self.assertEqual(paneclass.spinner_live(rows), paneclass.spinner_sample(rows)[0], rows)
+
+
+class UsageLimitTest(unittest.TestCase):
+    """paneclass.usage_limit (stall watch spec D9). Rows as a real teammate pane drew them on 2026-11-28."""
+    REAL = ["  Searched for 2 patterns, listed 1 directory, ran 6 shell commands",
+            "  ⎿  You've hit your weekly limit · resets Nov 28 at 1pm", "     (America/New_York)",
+            "     /upgrade or /usage-credits to finish what you’re working on.", "", RULE, "❯ ", RULE]
+
+    def test_the_real_rows_give_the_reset_time(self):
+        # mutation: drop the wrapped `(<zone>)` join -> "Nov 28 at 1pm", this fails
+        self.assertEqual(paneclass.usage_limit(self.REAL), "Nov 28 at 1pm (America/New_York)")
+
+    def test_one_row_form_and_the_spec_form(self):
+        self.assertEqual(paneclass.usage_limit(["⎿  You've hit your weekly limit · resets 1pm (America/New_York)", RULE]),
+                         "1pm (America/New_York)")
+        self.assertEqual(paneclass.usage_limit(["You've hit your weekly limit · resets Nov 28 at 1pm"]), "Nov 28 at 1pm")
+
+    def test_assistant_output_after_it_ends_the_limit(self):
+        rows = self.REAL[:4] + ["", "› Message from @team-lead", "⏺ Picking up Task 10.", "", RULE, "❯ ", RULE]
+        # mutation: drop the `⏺` check -> the hold never ends after the reset; this fails
+        self.assertIsNone(paneclass.usage_limit(rows))
+
+    def drawn(self, *rows):
+        return paneclass.usage_limit([*rows, "", RULE, "❯ ", RULE])
+
+    def test_the_row_starts_the_real_shapes_use(self):
+        line = "You've hit your weekly limit · resets Nov 28 at 1pm (America/New_York)"
+        for start in ("", "⎿  ", "  ⎿  ", "  ⎿ \xa0"):
+            with self.subTest(start=start):
+                self.assertEqual(self.drawn(start + line), "Nov 28 at 1pm (America/New_York)")
+        for kind in ("5-hour", "session", "Opus"):
+            self.assertEqual(self.drawn(f"  ⎿  You’ve hit your {kind} limit · resets 5:30pm (UTC)"), "5:30pm (UTC)")
+        # the zone wrapped to its own row, under each start
+        for start in ("", "  ⎿  "):
+            with self.subTest(wrapped=start):
+                self.assertEqual(self.drawn(start + "You've hit your weekly limit · resets Nov 28 at 1pm", "     (America/New_York)"),
+                                 "Nov 28 at 1pm (America/New_York)")
+
+    QUOTE = "You've hit your weekly limit · resets Nov 28 at 1pm (UTC)"
+
+    def test_an_assistant_row_that_quotes_the_line(self):
+        # mutation: match the sentence anywhere in a row -> an idle lead that quoted it is held until then, this fails
+        self.assertIsNone(self.drawn("⏺ It showed: " + self.QUOTE))
+        self.assertIsNone(self.drawn("⏺ " + self.QUOTE))
+
+    def test_an_indented_continuation_row_that_quotes_the_line(self):
+        # mutation: allow any leading spaces without the `⎿` -> this fails
+        self.assertIsNone(self.drawn("⏺ The teammate pane showed", "  " + self.QUOTE))
+        self.assertIsNone(self.drawn("⏺ The teammate pane showed", "  the line " + self.QUOTE))
+
+    def test_a_source_line_a_tool_shows(self):
+        self.assertIsNone(self.drawn('  ⎿  +LIMITED = ["  ⎿  You\'ve hit your weekly limit · resets Nov 28 at 1pm",'))
+        self.assertIsNone(self.drawn("      678 +            \"  ⎿  " + self.QUOTE + "\","))
+
+    def test_the_spec_sentence_in_a_read_file(self):
+        self.assertIsNone(self.drawn("     line (`You've hit your … limit · resets <when>`), the watch sends no nudge"))
+
+    def test_no_limit_line(self):
+        self.assertIsNone(paneclass.usage_limit(["⏺ done", "", RULE, "❯ ", RULE]))
 
 
 if __name__ == "__main__":

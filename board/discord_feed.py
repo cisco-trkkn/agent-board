@@ -428,7 +428,8 @@ def _failed_run_log(project, now, worktree=None, root=None):
         return None
     m = re.search(r"/\.claude/worktrees/([^/]+)", str(r.get("cwd", "")))
     where = m.group(1) if m else os.path.basename(str(r.get("cwd", "")).rstrip("/"))
-    cmd = " ".join(str(r.get("cmd", "")).split())
+    import overview
+    cmd = overview.redact(" ".join(str(r.get("cmd", "")).split()))   # before the cut: half a secret would not match
     cmd = (cmd[:200] + "…") if len(cmd) > 200 else cmd
     at = datetime.datetime.fromtimestamp(r["ts"]).strftime("%H:%M")
     return {"log_file": str(dest), "log_cmd": cmd or str(r["id"]), "log_exit": r["exit"], "log_where": where, "log_at": at}
@@ -674,7 +675,7 @@ def tick(project, record, root, now, lead_tasks=None, list_id="", live=None, lim
 NOTIFY_TIERS = {"needs_you": "decision", "test_failed": "critical", "failing": "critical", "stuck": "critical",
                 "plan_done": "progress", "lead_idle": "routine", "context": "routine", "usage": "routine",
                 "teammate_gone": "critical", "teammate_silent": "critical", "awake_dropped": "critical", "weekly_pace": "critical",
-                "watch": "critical", "run_overdue": "critical"}
+                "watch": "critical", "run_overdue": "critical", "stall": "critical", "standstill": "critical", "limit_hold": "critical"}
 
 
 def channel_of(project):

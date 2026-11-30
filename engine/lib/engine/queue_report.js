@@ -2,7 +2,8 @@
 // The queue's morning report (spec sections 7 and 11): `render` is the text, a pure function of the database and the
 // outputs of the outside reads; `write` is the engine's report hook (core.start({report})). Every outside
 // call is a `steps.run` row of a never-park kind, so a failing read or notice leaves a note, never a parked queue. The
-// hook is idempotent: run twice it gives one file and one commit.
+// run watch's kills.jsonl (<state dir>/watch/kills.jsonl, board/tc_env.state_dir()'s rule) is one more output: a missing
+// or unreadable file is "none". The hook is idempotent: run twice it gives one file and one commit.
 const fs = require("node:fs");
 const path = require("node:path");
 const cp = require("node:child_process");
@@ -70,6 +71,31 @@ function improveLines(db) {
   return out;
 }
 
+// The run watch's kill log: $TC_STATE, else ${TMPDIR:-/tmp}/tmux-ctl-<uid> (board/tc_env.state_dir()), then watch/kills.jsonl.
+function killsPath(env) {
+  const base = env.TC_STATE || `${String(env.TMPDIR || "/tmp").replace(/\/+$/, "")}/tmux-ctl-${process.getuid()}`;
+  return path.join(base, "watch", "kills.jsonl");
+}
+
+// The Seen section: this project's kills from the queue's first spec_added on, one line each; `raw` is the file's lines
+// (null: no file). A line that is not a kill record is skipped and counted.
+function seenLines(raw, project, since) {
+  if (!Array.isArray(raw)) return ["none"];
+  const out = [];
+  let bad = 0;
+  for (const l of raw) {
+    if (!String(l).trim()) continue;
+    let k;
+    try { k = JSON.parse(l); } catch (_) { bad++; continue; }
+    if (!k || typeof k !== "object" || typeof k.at !== "string" || Number.isNaN(Date.parse(k.at))) { bad++; continue; }
+    if (k.project !== project || since === null || Date.parse(k.at) / 1000 < Math.floor(since)) continue;
+    out.push(`${k.at} ${k.project} ${k.window}: killed ${k.cmd} after ${Math.floor(Number(k.elapsed_s) / 60)} min (cap ${Math.floor(Number(k.cap_s) / 60)} min)`);
+  }
+  if (!out.length) out.push("none");
+  if (bad) out.push(`(${bad} unreadable lines)`);
+  return out;
+}
+
 // ---- render ----------------------------------------------------------------------------------------------------
 
 function render({ db, project, outputs = {}, now }) {
@@ -81,6 +107,7 @@ function render({ db, project, outputs = {}, now }) {
     out.push(`### ${s.id}`, "", `- Outcome: ${s.outcome || s.state}`, `- Runner: ${s.runner}`, `- Branch: ${s.branch || "-"}`);
     const merged = evs(s.id, "integrated").filter((e) => e.d.merge).pop();
     if (merged) out.push(`- Merge commit: ${merged.d.merge}`);
+    for (const f of evs(s.id, "flake")) out.push(`- flaky: ${(f.d.jobs || []).join(", ")}`);
     const mr = /^mr (\S+)/.exec(String(s.outcome || ""));
     if (mr) out.push(`- MR: ${mr[1]}`);
     if (s.runner !== "lead") {
@@ -120,6 +147,7 @@ function render({ db, project, outputs = {}, now }) {
     out.push("");
   }
   out.push(o.statusErr ? `(not available: ${o.statusErr})` : (String(o.status || "").split("\n").find((l) => l.startsWith("PCEE:")) || firstLine(o.status) || "(no status)"), "");
+  out.push("## Seen", "", ...seenLines(o.kills, project, q.first ? q.first.ts : null), "");
   out.push("## Sleep", "");
   if (o.sleepsErr) out.push(`(not available: ${o.sleepsErr})`);
   else if (!(o.sleeps || []).length) out.push("none");
@@ -179,6 +207,7 @@ function write(ctx) {
   o.status = st.out; o.statusErr = st.err;
   const sl = call(ctx, q, "registry_report", `awake_sleeps:${seq}`, ["awake", "sleeps", q.first ? isoOf(q.first.ts) : isoOf(typeof ctx.now === "function" ? ctx.now() : Date.now() / 1000)]);
   o.sleeps = (sl.out || "").split("\n").map((l) => l.trimEnd()).filter(Boolean); o.sleepsErr = sl.err;
+  try { o.kills = fs.readFileSync(killsPath(envOf(ctx)), "utf8").split("\n"); } catch (_) { o.kills = null; }
 
   const rel = reportName(ctx, q);
   const abs = path.resolve(ctx.repo, rel);
@@ -226,4 +255,4 @@ function write(ctx) {
   return rel;
 }
 
-module.exports = { render, write, reportPath, reportName, queueOf };
+module.exports = { render, write, reportPath, reportName, queueOf, killsPath, seenLines };

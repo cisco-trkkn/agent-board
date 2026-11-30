@@ -9,6 +9,11 @@
 //   after a crash `pump` recomputes the commands of the last input and applies the ones without an event.
 // - Work outside the database that a command asks for is a row first: a `pending` job, or a `steps` row at `intent`
 //   of kind `check`, `stale_check` or `integrate`. The tick acts on those rows, so nothing lives only in memory.
+// - An integrate runs across ticks (queue-fixes D10): the tick starts it and a later tick emits its result. Its `steps`
+//   row stays at `intent` until that result is emitted, so a restarted engine runs it again; the run in flight and the
+//   suite and main locks it holds (locks.js) are memory and runtime rows a start clears.
+// - The revert of a red merge waits for the main lock across ticks too: its `done` command has no event until the revert
+//   has run, so a later tick (or a restarted engine) applies it again.
 // - A worker's latest status (heartbeat, tool, turn times) is memory only: it is re-read from the backend.
 // - An approval hold (spec 13) is an `approval` inbox row written by the worker's PreToolUse hook (hold.js). Its drain
 //   marks the job held and parks the spec; the answer is a `signal` like any other, and its commands (the pass row, the
@@ -19,11 +24,13 @@ const cp = require("node:child_process");
 const { open, tx, put, event } = require("./db");
 const paths = require("./paths");
 const policy = require("./policy");
+const evidence = require("./evidence");
 const { compile } = require("./compile");
 const report = require("./report");
 const bounce = require("./bounce");
 const inbox = require("./inbox");
 const steps = require("./steps");
+const locks = require("./locks");
 const feed = require("./feed");
 const realIntegrate = require("./integrate");
 const architect = require("./architect");
@@ -42,6 +49,8 @@ const NEEDS_YOU_PARK_S = 600;
 const REPORT_GRACE_S = 300; // told the report path and still idle without one
 const USAGE_FALLBACK_S = 3600;
 const CHECK_TIMEOUT_MS = 30 * 60 * 1000;
+const INTEGRATE_GRACE_MS = 50; // how long a later tick waits for an integrate run still going: ticks that follow each other at once give it time
+const LOCK_MAX_AGE_S = realIntegrate.TEST_TIMEOUT / 1000 + 600; // a lock older than the test timeout plus 10 minutes is cleared
 
 const INPUTS = ["spec_started", "stale_result", "job_done", "job_failed", "check_result", "architect_decision", "integrated", "signal"];
 const PK = { specs: "id", jobs: "id", steps: "key", timers: "id", waits: "id", retry_policies: "kind", inbox: "id", holds: "hold_id" };
@@ -59,6 +68,10 @@ const STATUS_SHAPES = {
 };
 const STOP = Symbol("stop drain");
 const ENDED_AT_PROMPT = ["worker_busy", "job_ended"]; // how a needs-you wait closes without the user
+const RED_RUN_FIELDS = ["command", "rc", "log", "failed", "rerun"]; // of an integrate result whose tests are red
+const TEST_LOG_DAYS = 14; // how long a merge test run's log is kept (queue-fixes D2)
+const STALE_S = 1800; // a wait or a held answer this old is posted again (queue-fixes D14)
+const STALE_REPEAT_S = 3600; // and again this long after the last post, while it stays
 const NOT_LEAD = "COALESCE(runner, 'engine') != 'lead'"; // a lead-run spec never reaches the strategy, a job or the policy check (R7)
 
 const parse = (s) => {
@@ -140,6 +153,17 @@ function tapReset(t) {
   return full.length ? Math.max(...full.map((w) => w.resets_at)) : null;
 }
 
+// Removes the test logs older than TEST_LOG_DAYS. Best effort: a log that cannot be read or removed stays.
+function pruneTestLogs() {
+  const dir = path.join(paths.engineDir(), "logs");
+  const oldest = Date.now() - TEST_LOG_DAYS * 86400 * 1000;
+  let names = [];
+  try { names = fs.readdirSync(dir).filter((f) => f.endsWith(".log")); } catch (_) { return; }
+  for (const f of names) {
+    try { if (fs.statSync(path.join(dir, f)).mtimeMs < oldest) fs.rmSync(path.join(dir, f)); } catch (_) { /* gone, or not ours to remove */ }
+  }
+}
+
 // ---- the engine ------------------------------------------------------------------------------------------------
 
 function start(opts) {
@@ -148,6 +172,8 @@ function start(opts) {
   const lockFile = takeLock(project);
   let db;
   try { db = open(project); } catch (e) { fs.rmSync(lockFile, { force: true }); throw e; }
+  locks.clearAll(db); // this process is the project's one engine: a lock row here was left by a killed one
+  pruneTestLogs();
 
   const now = opts.now || (() => Date.now() / 1000);
   const strategy = opts.strategy || specDriven;
@@ -161,7 +187,13 @@ function start(opts) {
   const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   // a worktree that is gone (a merged spec's, removed by its finalize) is read from the main checkout, where its work now is
   const wtOf = (spec) => (spec.worktree && fs.existsSync(spec.worktree) ? spec.worktree : repo);
-  const ictx = (spec) => ({ db, repo, worktree: wtOf(spec), tmuxCtl, tasks: plan(spec).tasks, env: opts.env, now });
+  // What a run in flight needs from the engine: a pause that ends at the next tick (a lock wait re-checks each tick, on
+  // the engine's own clock) and the signal that the engine stopped.
+  const stopping = new AbortController();
+  let tickWaiters = [];
+  const nextTick = () => new Promise((r) => { if (stopped) r(); else tickWaiters.push(r); });
+  const wakeWaiters = () => { for (const r of tickWaiters.splice(0)) r(); };
+  const ictx = (spec) => ({ db, repo, worktree: wtOf(spec), tmuxCtl, tasks: plan(spec).tasks, env: opts.env, now, sleep: nextTick, signal: stopping.signal });
   const integrateFn = opts.integrate || ((spec) => realIntegrate.run(ictx(spec), spec));
   const revertFn = opts.revert || ((spec) => realIntegrate.revert(ictx(spec), spec));
   const finalizeFn = opts.finalize || ((spec, outcome) => realIntegrate.finalize(ictx(spec), spec, outcome));
@@ -171,12 +203,17 @@ function start(opts) {
   const pumped = new Map(); // spec id -> seq of the last input whose commands are all applied
   const plans = new Map();
   const closed = new Set();
+  const integrating = new Map(); // `integrate` step key -> its run in flight {tick, promise, settled, res, err} (memory only)
+  const reverting = new Set(); // specs whose revert waits for the main lock (memory only: the next pump says it again)
+  let ticks = 0;
+  const graceMs = opts.integrateGraceMs === undefined ? INTEGRATE_GRACE_MS : opts.integrateGraceMs;
   const effects = []; // actions to run after the drain's transaction commits (a tell)
   let inTx = false;
   let produced = false; // an input event was written since the last pump
   let halted = null;
   let stopped = false;
   let publishedSeq = (db.prepare("SELECT MAX(seq) AS s FROM events").get().s) || 0;
+  let staleWritten = null; // the stale.json text this engine wrote last; null: the first tick writes whatever is there
 
   // ---- rows and events ----
 
@@ -239,6 +276,14 @@ function start(opts) {
 
   // ---- parking (spec 10.3) ----
 
+  // What a core park of an architect case asks. After a red post-merge run it carries that run's evidence (queue-fixes
+  // D13), and `short_question` keeps the reason alone: what a denied answer names.
+  function caseAsk(specId, kase, reason, rec) {
+    if (kase !== "tests_red_after_merge") return { question: reason };
+    const run = (lastEvent(specId, "integrated") || { detail: {} }).detail;
+    return { question: evidence.question(reason, run, rec), short_question: reason };
+  }
+
   // extra: {kind (required), recommendation?, options?, stored?, ...tag}. The recommendation is the site's, else the kind's default.
   function park(spec, question, step, extra = {}) {
     const { kind, recommendation, options: opts, ...rest } = extra;
@@ -251,9 +296,11 @@ function start(opts) {
     const wait = { id: `${spec.id}@${t}#${n + 1}`, spec: spec.id, step, question, options,
       asked_at: t, answered_at: null, answer: null, note: null, kind, recommendation: JSON.stringify(rec) };
     const command = `tmux-ctl engine signal ${spec.id} ${options}`;
+    // the text says the recommendation once: a question with evidence (evidence.question) already ends with it
+    const lead = question.includes(`I recommend ${rec.option} (${rec.confidence}): `) ? "" : `I recommend: ${rec.option} (${rec.confidence}): ${rec.why} — `;
     emit("awaiting_you", { spec: spec.id, rows: [["waits", wait], ["specs", { ...spec, state: "awaiting_you", updated_at: t }]],
       question, step, prev_state: spec.state, command, kind, recommendation: rec,
-      text: `I recommend: ${rec.option} (${rec.confidence}): ${rec.why} — ${question} — answer with: ${command}`, ...rest });
+      text: `${lead}${question} — answer with: ${command}`, ...rest });
     return true;
   }
 
@@ -600,7 +647,22 @@ function start(opts) {
     }
     return out.sort((x, y) => x.wait.answered_at - y.wait.answered_at);
   }
-  const holder = (but) => db.prepare("SELECT id FROM specs WHERE state NOT IN ('queued','done','awaiting_you') AND id IS NOT ? LIMIT 1").get(but === undefined ? null : but);
+  // Integrate-only (queue-fixes D10): all the spec has left is its tests and merge. Its newest wait has step `integrate`
+  // (tests red before the merge), or was asked while it was integrating (a park raised by the integrate itself, or
+  // after it), or its PR is open and watched or merged (a `pr_watch` row, D12). An answer to such a parked spec is
+  // applied at once, and while it integrates it does not hold the turn.
+  function integrateOnly(spec) {
+    if (db.prepare("SELECT 1 FROM steps WHERE spec=? AND kind='pr_watch' LIMIT 1").get(spec.id)) return true;
+    const wait = newestWait(spec.id);
+    if (!wait) return false;
+    if (wait.step === "integrate") return true;
+    const asked = lastEvent(spec.id, "awaiting_you");
+    return !!asked && asked.detail.prev_state === "integrating";
+  }
+  // Every spec past `queued` that is neither parked nor done, in queue order.
+  const active = () => all("SELECT * FROM specs WHERE state NOT IN ('queued','done','awaiting_you') ORDER BY position, created_at");
+  // The spec that holds the turn, but for `but`: an integrate-only spec that integrates is skipped.
+  const holder = (but) => active().find((s) => s.id !== but && !(s.state === "integrating" && integrateOnly(s))) || null;
   // Whether a parked spec may go on now: no other spec holds the turn and no other answered spec is ahead of it.
   const turnFreeFor = (specId) => !holder(specId) && !heldSpecs().some((h) => h.spec.id !== specId);
   // A needs-you wait its worker ended while the spec is still parked: the job's end is decided when the spec is unparked.
@@ -619,7 +681,8 @@ function start(opts) {
     const goesOn = wait.answer === "approve" || (wait.answer === "deny" && String(wait.step).startsWith("core:hold:"));
     if (goesOn) rows.push(["specs", { ...spec, state: asked.prev_state || "running", outcome: null, updated_at: now() }]);
     emit("signal", { spec: spec.id, rows, answer: wait.answer, note: wait.note, step: wait.step, question: wait.question, wait: wait.id, kind: wait.kind,
-      recommendation: parse(wait.recommendation), stored: asked.stored, answered_at: wait.answered_at, text: `${wait.answer}: ${wait.question}` });
+      recommendation: parse(wait.recommendation), stored: asked.stored, short_question: asked.short_question, answered_at: wait.answered_at,
+      text: `${wait.answer}: ${wait.question}` });
   }
 
   function onSignal(row) {
@@ -630,7 +693,7 @@ function start(opts) {
     const p = parse(row.payload) || {};
     if (!String(wait.options || "approve|deny|fail").split("|").includes(p.answer)) return { drop: `unknown answer ${p.answer}` };
     const answered = { ...wait, answered_at: t, answer: p.answer, note: p.note === undefined ? null : p.note };
-    if (turnFreeFor(spec.id)) { writeSignal(spec, answered); return undefined; }
+    if (integrateOnly(spec) || turnFreeFor(spec.id)) { writeSignal(spec, answered); return undefined; }
     // another spec holds the turn: the answer is stored on the wait at once and applied when the turn is free
     emit("answer_held", { spec: spec.id, rows: [["waits", answered]], answer: answered.answer, note: answered.note, wait: wait.id, text: `${p.answer} (held): ${wait.question}` });
     return undefined;
@@ -731,6 +794,54 @@ function start(opts) {
     }
   }
 
+  // ---- stale waits (queue-fixes D14) ----
+
+  // The wait a parked spec is stuck on: its open one, or an answered one stored as `answer_held`. A spec leaves
+  // `awaiting_you` in the tick that applies a held answer, so a held answer found here is not applied yet.
+  function stuckWait(specId) {
+    const open = inbox.openWaitFor(db, specId);
+    if (open) return open;
+    const w = newestWait(specId);
+    if (!w) return null;
+    return db.prepare("SELECT 1 FROM events WHERE spec=? AND kind='answer_held' AND json_extract(detail, '$.wait')=? LIMIT 1").get(specId, w.id) ? w : null;
+  }
+
+  // <project>.stale.json, what the tasks window shows red. Best effort: a failed write is tried again next tick.
+  function writeStale(listed) {
+    const text = `${JSON.stringify(listed)}\n`;
+    if (text === staleWritten) return;
+    const file = path.join(paths.engineDir(), `${project}.stale.json`);
+    const tmp = `${file}.tmp`;
+    try {
+      fs.writeFileSync(tmp, text);
+      fs.renameSync(tmp, file);
+      staleWritten = text;
+    } catch (_) {
+      try { fs.rmSync(tmp, { force: true }); } catch (__) { /* nothing to clean */ }
+    }
+  }
+
+  // Posts every spec, engine-run or lead-run, that has waited for the user for STALE_S since the question or since the
+  // held answer, then every STALE_REPEAT_S. The wait row keeps the last post's time, so a restart posts nothing twice.
+  // An open wait whose spec a queue's end failed (failParked: only it gives a parked spec an outcome) is over: the
+  // morning report lists it. An answer to it that is held is posted like any other.
+  function staleWaits() {
+    const t = now();
+    const listed = {};
+    for (const spec of all("SELECT * FROM specs WHERE state='awaiting_you' ORDER BY position, created_at")) {
+      const wait = stuckWait(spec.id);
+      if (!wait || (wait.answered_at === null && spec.outcome !== null)) continue;
+      const since = wait.answered_at === null ? wait.asked_at : wait.answered_at;
+      if (t - since < STALE_S) continue;
+      const min = Math.floor((t - since) / 60);
+      listed[spec.id] = { since, min };
+      if (wait.alerted_at !== null && t - wait.alerted_at < STALE_REPEAT_S) continue;
+      const text = `[Engine] still awaiting you (${min} min): ${spec.id}: ${wait.question}`.replace(/\s+/g, " ").trim();
+      emit("stale_wait", { spec: spec.id, rows: [["waits", { ...wait, alerted_at: t }]], age_min: min, question: wait.question, text });
+    }
+    writeStale(listed);
+  }
+
   // ---- commands ----
 
   function stateFor(spec, upto) {
@@ -751,7 +862,7 @@ function start(opts) {
     }
     if (d.answer !== "approve") {
       if (what === "policy") return [done("failed — policy changed")];
-      return [done(d.answer === "deny" ? `denied: ${d.question}` : `failed — ${d.note === null || d.note === undefined ? "" : d.note}`)];
+      return [done(d.answer === "deny" ? `denied: ${d.short_question || d.question}` : `failed — ${d.note === null || d.note === undefined ? "" : d.note}`)];
     }
     if (what === "gate" && d.stored) return [{ ...d.stored, gate_ok: true }];
     if (what === "refused" && d.stored) return [{ ...d.stored, refusal: undefined }];
@@ -808,7 +919,8 @@ function start(opts) {
     });
     if (ev.kind === "job_failed" && d.exhausted && job) {
       const what = `${label(job)} failed: ${d.reason}`;
-      if (d.on_exhausted === "park") out.push({ type: "park", question: what, step: `core:exhausted:${job.id}`, kind: "architect_park", recommendation: policy.SITE_RECS.exhausted });
+      const rec = policy.SITE_RECS.exhausted;
+      if (d.on_exhausted === "park") out.push({ type: "park", ...caseAsk(spec.id, detailOf(job).case, what, rec), step: `core:exhausted:${job.id}`, kind: "architect_park", recommendation: rec });
       if (d.on_exhausted === "fail_spec") out.push(done(`failed — ${label(job)}: ${d.reason}`));
     }
     // 8b: a finished job whose cost cannot be measured parks the spec (only a finished job; a failed attempt is a lower bound)
@@ -819,6 +931,7 @@ function start(opts) {
     return out;
   }
 
+  // Applies one command. Returns false when it cannot be applied yet and has written no event: a later tick tries again.
   async function apply(spec, c, tag) {
     const t = now();
     const base = { spec: spec.id, ...tag };
@@ -834,7 +947,8 @@ function start(opts) {
       const row = { key: `integrate:${spec.id}:${tag.cause}`, spec: spec.id, kind: "integrate", state: "intent", result: "{}", created_at: t, updated_at: t };
       emit("integrate_requested", { ...base, rows: [["steps", row]] });
     } else if (c.type === "park") {
-      if (!park(spec, c.question, c.step, { options: c.options, stored: c.stored, kind: c.kind, recommendation: c.recommendation || policy.SITE_RECS[c.site], ...tag })) emit("park_skipped", { ...base, question: c.question, step: c.step });
+      const extra = { options: c.options, stored: c.stored, short_question: c.short_question, kind: c.kind, recommendation: c.recommendation || policy.SITE_RECS[c.site], ...tag };
+      if (!park(spec, c.question, c.step, extra)) emit("park_skipped", { ...base, question: c.question, step: c.step });
     } else if (c.type === "escalate") {
       applyEscalate(spec, c, base);
     } else if (c.type === "record_ruling") {
@@ -844,8 +958,11 @@ function start(opts) {
       metricsAsk(spec, c, base);
     } else if (c.type === "set_state" && c.state === "done") {
       const merged = lastEvent(spec.id, "integrated");
-      // section 4: a spec that fails after tests red after its merge reverts that merge
-      if (merged && merged.detail.outcome === "tests_red" && realIntegrate.isFailure(c.outcome)) await revertFn(spec);
+      // section 4: a spec that fails after tests red after its merge reverts that merge, under the main lock
+      if (merged && merged.detail.outcome === "tests_red" && realIntegrate.isFailure(c.outcome)) {
+        if (((await revertFn(spec)) || {}).outcome === "waiting") { reverting.add(spec.id); return false; }
+        reverting.delete(spec.id);
+      }
       // every terminal outcome, failed and denied included, gets its ledger archive and metrics record. This runs before
       // the event commits; finalize's steps are keyed per spec, so a replay after a crash runs none of them twice.
       await finalizeFn(spec, c.outcome);
@@ -924,8 +1041,9 @@ function start(opts) {
       const n = all("SELECT * FROM events WHERE spec=? AND kind='refused' AND seq>?", spec.id, since)
         .map((e) => parse(e.detail) || {}).filter((d) => d.case === c.case && d.target === c.job).length;
       if (n >= 2) {
-        const question = `retry_higher_tier refused twice for ${c.job === undefined ? c.case : c.job}`;
-        if (!park(spec, question, `core:refused:${c.case}`, { stored: c, kind: "architect_park", recommendation: policy.SITE_RECS.refused, ...base })) emit("park_skipped", { ...base, question });
+        const rec = policy.SITE_RECS.refused;
+        const { question, short_question } = caseAsk(spec.id, c.case, `retry_higher_tier refused twice for ${c.job === undefined ? c.case : c.job}`, rec);
+        if (!park(spec, question, `core:refused:${c.case}`, { stored: c, short_question, kind: "architect_park", recommendation: rec, ...base })) emit("park_skipped", { ...base, question });
         return;
       }
     }
@@ -945,7 +1063,9 @@ function start(opts) {
     const spec = get("specs", specId);
     const cmds = expand(spec, ev, strategy.decide(stateFor(spec, ev.seq), ev));
     const applied = all("SELECT detail FROM events WHERE spec=? AND seq>?", specId, ev.seq).filter((r) => (parse(r.detail) || {}).cause === ev.seq).length;
-    for (let i = applied; i < cmds.length; i++) await apply(get("specs", specId), cmds[i], { cause: ev.seq, idx: i });
+    for (let i = applied; i < cmds.length; i++) {
+      if ((await apply(get("specs", specId), cmds[i], { cause: ev.seq, idx: i })) === false) return i > applied;
+    }
     pumped.set(specId, ev.seq);
     return applied < cmds.length;
   }
@@ -961,6 +1081,7 @@ function start(opts) {
 
   // ---- acting on rows: checks, integrate, windows, dispatch ----
 
+  // Acts on one row. Returns false only for an integrate still running: its row stays at intent and the tick goes on.
   async function act(spec, st) {
     const t = now();
     const wt = wtOf(spec);
@@ -992,10 +1113,33 @@ function start(opts) {
           rc: r.status === undefined ? null : r.status });
       }
     } else if (st.kind === "integrate") {
-      const res = (await integrateFn(spec)) || {};
-      if (res.outcome === "parked") { park(get("specs", spec.id), res.question, "core:integrate", { kind: "stop_class", recommendation: res.recommendation }); return; }
-      emit("integrated", { spec: spec.id, rows: [finished(res)], outcome: res.outcome, merge: res.merge, text: String(res.outcome) });
+      let run = integrating.get(st.key);
+      if (!run) {
+        run = { settled: false, tick: ticks };
+        run.promise = (async () => integrateFn(spec))().then((res) => { run.res = res || {}; }, (err) => { run.err = err; }).then(() => { run.settled = true; });
+        integrating.set(st.key, run);
+      }
+      // The result is emitted by a later tick than the one that started the run, however fast the run was: the tick that
+      // starts it goes on to close the last job's window first, so the order of the events never depends on the run's time.
+      if (run.tick === ticks) return false;
+      if (!run.settled) {
+        let timer;
+        await Promise.race([run.promise, new Promise((r) => { timer = setTimeout(r, graceMs); })]);
+        clearTimeout(timer);
+      }
+      if (!run.settled) return false;
+      integrating.delete(st.key);
+      if (run.err) throw run.err;
+      const res = run.res;
+      if (res.outcome === "parked") {
+        park(get("specs", spec.id), res.question, "core:integrate", { kind: "stop_class", recommendation: res.recommendation, options: res.options });
+        return true;
+      }
+      // a red test run's evidence goes with the result, for the ask and the architect (queue-fixes D13)
+      const proof = Object.fromEntries(RED_RUN_FIELDS.filter((k) => res[k] !== undefined).map((k) => [k, res[k]]));
+      emit("integrated", { spec: spec.id, rows: [finished(res)], outcome: res.outcome, merge: res.merge, ...proof, text: String(res.outcome) });
     }
+    return true;
   }
 
   async function advance() {
@@ -1005,7 +1149,7 @@ function start(opts) {
         const marks = MY_STEPS.map(() => "?").join(",");
         const st = db.prepare(`SELECT * FROM steps WHERE spec=? AND state='intent' AND kind IN (${marks}) ORDER BY created_at, key LIMIT 1`).get(s.id, ...MY_STEPS);
         if (!st) continue;
-        await act(s, st);
+        if (!(await act(s, st))) continue; // an integrate still running: the next spec's row
         moved = true;
         break; // pump before the next row
       }
@@ -1108,7 +1252,10 @@ function start(opts) {
     }
     if (d.case === "blocked") finding += `\nThe implementer reported blocked: ${(((lastOf("job_done", (e) => e.job === d.target).status) || {}).concerns || []).join("; ")}`;
     if (d.case === "failed_twice") finding += `\nFailures: ${all("SELECT * FROM events WHERE spec=? AND kind='job_failed' ORDER BY seq", spec.id).map((e) => `${e.job} ${(parse(e.detail) || {}).reason}`).join(", ")}`;
-    if (d.case === "tests_red_after_merge") finding += `\nThe project tests are red after the merge (merge commit ${lastOf("integrated").merge || "unknown"}).`;
+    if (d.case === "tests_red_after_merge") {
+      const run = lastOf("integrated");
+      finding += `\n${evidence.question(`The project tests are red after the merge (merge commit ${run.merge || "unknown"}).`, run, null)}`;
+    }
     return architect.build({
       kase: d.case, spec: spec.id, job: d.target, task: taskN, finding,
       report: target ? readOr(target.report, "") : "", review: review ? readOr(review.report, "") : "",
@@ -1326,9 +1473,9 @@ function start(opts) {
 
   // ---- the end of the queue (spec section 11) ----
 
-  // Nothing is runnable: no spec holds the turn (an open lead turn does), none is queued, no parked spec has an answer
-  // waiting and the inbox is empty.
-  const atEnd = () => !holder() && !db.prepare("SELECT 1 FROM specs WHERE state='queued' LIMIT 1").get() && !heldSpecs().length
+  // Nothing is runnable: no spec is at work (an open lead turn is; so is a spec that integrates without the turn), none
+  // is queued, no parked spec has an answer waiting, no revert waits for its lock and the inbox is empty.
+  const atEnd = () => !reverting.size && !active().length && !db.prepare("SELECT 1 FROM specs WHERE state='queued' LIMIT 1").get() && !heldSpecs().length
     && !db.prepare("SELECT 1 FROM inbox WHERE state='new' LIMIT 1").get();
   const queueOpen = () => {
     const fin = db.prepare("SELECT MAX(seq) AS s FROM events WHERE kind='queue_finished'").get().s || 0;
@@ -1442,13 +1589,19 @@ function start(opts) {
     // One tick (spec section 10). After an internal error it does nothing: `engine resume` continues.
     async tick() {
       if (halted || stopped) return;
+      ticks += 1;
       try {
+        wakeWaiters(); // a run waiting for a lock re-checks now
+        for (const l of locks.expire(db, LOCK_MAX_AGE_S, now())) {
+          emit("lock_expired", { spec: l.holder, lock: l.name, holder: l.holder, taken_at: l.taken_at, text: `${l.name} lock expired (held by ${l.holder})` });
+        }
         startQueued();
         policyCheck();
         inbox.moveDueTimers(db, now());
         pollBackend();
         await pumpAll(); // the commands of an input decided last tick come before the next row
         await drainAll();
+        staleWaits();
         endHeldWithReport();
         await advance();
         // scheduled runs are not jobs: their windows open and their ends are recorded here, and neither waits for the command
@@ -1471,6 +1624,7 @@ function start(opts) {
       try {
         if (!atEnd()) return false;
         failParked();
+        staleWaits(); // the specs just failed leave stale.json here: no tick follows
         if (queueOpen()) {
           const report = await queueReport();
           emit("queue_finished", { report, text: report || "no report" });
@@ -1502,7 +1656,7 @@ function start(opts) {
     // every job marked running. The ticks that follow fire due timers, drain the inbox and compare the policy.
     async resume() {
       try {
-        const rec = steps.reconcile(db, opts.stepsCtx || { repo, mainRepo: repo, tmuxCtl, session: opts.session, tmuxArgs: opts.tmuxArgs, project }, { now });
+        const rec = steps.reconcile(db, opts.stepsCtx || { repo, mainRepo: repo, tmuxCtl, session: opts.session, tmuxArgs: opts.tmuxArgs, project, env: opts.env }, { now });
         for (const r of rec.rerun) {
           const sp = r.kind === "metrics_start" && r.spec ? get("specs", r.spec) : null;
           if (sp) metricsStart(sp); // the start never ran
@@ -1559,6 +1713,8 @@ function start(opts) {
     stop() {
       if (stopped) return;
       stopped = true;
+      stopping.abort(); // a run in flight ends at its next await: its suite is killed and nothing more is written
+      wakeWaiters();
       try { flush(); } catch (_) { /* best effort */ }
       try { db.close(); } catch (_) { /* already closed */ }
       if (readOr(lockFile).split("\n")[0] === String(process.pid)) fs.rmSync(lockFile, { force: true });

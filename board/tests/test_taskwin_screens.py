@@ -1,7 +1,13 @@
+import io
+import json
+import os
+import re
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import taskwin  # noqa: E402
@@ -122,6 +128,102 @@ class QueueScreenTest(unittest.TestCase):
     def test_ui_none_is_todays_render(self):
         v = {"name": "p", "active": True, "tasks": QTASKS}
         self.assertNotIn("[1 queue]", taskwin.render(v, QTIMING, 120, 40, NOW, 0, "none"))
+
+
+SB = "docs/superpowers/specs/b-design.md"
+SE = "docs/superpowers/specs/e-design.md"
+SF = "docs/superpowers/specs/f-design.md"
+LATE = {"since": NOW - 2700, "min": 45}
+NOTE = "awaiting you 45 min"
+
+
+class StaleRowTest(unittest.TestCase):
+    """queue-fixes D14: a queue row whose spec is in <engine dir>/<project>.stale.json is red and says how long."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        env = mock.patch.dict(os.environ, {"TC_ENGINE_DIR": str(self.dir)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def write(self, value, project="demo"):
+        raw = value if isinstance(value, bytes) else (value if isinstance(value, str) else json.dumps(value)).encode()
+        (self.dir / f"{project}.stale.json").write_bytes(raw)
+
+    def out(self, tasks=QTASKS, color="256", width=120, project="demo"):
+        ctx = taskwin._ctx(str(self.dir), {"tasks": tasks}, ui(tasks), None, project)
+        return render(tasks=tasks, width=width, color=color, ctx=ctx)
+
+    def plain(self):
+        return render(color="256", ctx={"titles": {}, "report": "", "history": []})
+
+    def assertRedAt(self, row, text):
+        """The style in effect where `text` starts in `row` is red."""
+        codes = re.findall(r"\x1b\[([0-9;]*)m", row[:row.index(text)])
+        self.assertTrue(codes and RED256 in codes[-1], repr(row))
+
+    def test_a_stale_spec_row_is_red_with_its_age(self):
+        # mutations: "no red on the label" / "no red on the note" -> assertRedAt; "no note" -> assertIn
+        self.write({SF: LATE, SE: LATE})
+        out = self.out()
+        for name in ("f-design.md", "e-design.md"):  # a pending item and the running one
+            row = line_with(out, name)
+            self.assertIn(NOTE, taskwin.strip(row))
+            self.assertRedAt(row, "docs/superpowers")
+            self.assertRedAt(row, NOTE)
+        other = line_with(out, "c-design.md")
+        self.assertNotIn("awaiting you", other)
+        self.assertNotIn(RED256, other)
+
+    def test_without_the_file_the_rows_are_unchanged(self):
+        # mutation: "let a missing file raise" -> an error
+        self.assertEqual(self.out(), self.plain())
+
+    def test_only_this_projects_file_is_read(self):
+        # mutation: "read every *.stale.json in the engine dir" -> the other project's note
+        self.write({SF: LATE}, project="other")
+        self.assertEqual(self.out(), self.plain())
+
+    def test_part_suffix(self):
+        # mutations: "exact match only" -> the two one-sided cases; "strip #part from both sides" -> the sibling case
+        for key, name, stale in ((SB + "#part-1", "b-design.md", True),    # the same part
+                                 (SB, "b-design.md", True),                # the task has a part, the entry none
+                                 (SF + "#part-2", "f-design.md", True),    # the entry has a part, the task none
+                                 (SB + "#part-2", "b-design.md", False)):  # a sibling part
+            self.write({key: LATE})
+            self.assertEqual(NOTE in taskwin.strip(line_with(self.out(), name)), stale, key)
+
+    def test_a_bad_file_changes_nothing(self):
+        # mutation: "trust the file's shape" -> an exception or a row that changed
+        for bad in ("", "not json", b"\xff\xfe", "[1]", "null", {SF: 45}, {SF: {"since": 1}}, {SF: {"min": "45"}},
+                    {SF: {"min": True}}):
+            self.write(bad)
+            self.assertEqual(self.out(), self.plain(), bad)
+
+    def test_a_bad_entry_leaves_the_good_ones(self):
+        # mutation: "one bad entry empties the whole file" -> no note on the good one
+        self.write({SE: "junk", SF: LATE})
+        out = self.out()
+        self.assertIn(NOTE, taskwin.strip(line_with(out, "f-design.md")))
+        self.assertNotIn("awaiting you", line_with(out, "e-design.md"))
+
+    def test_the_age_survives_a_long_outcome(self):
+        # mutation: "put the note after the outcome" -> it is cut off
+        tasks = [task(4, "Plan & run: " + SF, "completed", outcome="failed — awaiting you: " + "why " * 40)]
+        self.write({SF: LATE})
+        self.assertIn(NOTE, taskwin.strip(self.out(tasks, width=60)))
+
+    def test_watch_draws_the_projects_stale_rows(self):
+        # mutation: "watch does not hand the project to _ctx" -> no note
+        self.write({SF: LATE})
+        view = {"name": "p", "active": True, "tasks": QTASKS}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"TC_STATE": str(self.dir), "COLUMNS": "120", "LINES": "40"}), \
+                mock.patch.object(taskwin, "_fetch", return_value=(view, "L", "demo")), mock.patch("sys.stdout", out):
+            taskwin.watch("s", str(self.dir), str(self.dir), frames=1, stdin=io.StringIO())
+        self.assertIn(NOTE, taskwin.strip(out.getvalue()))
 
 
 class PlanScreenTest(unittest.TestCase):
