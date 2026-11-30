@@ -180,7 +180,7 @@ def consume_events(d, project, state, run, add_line, lead_run=None, spawn=None):
                 cid = str(ev.get("custom_id"))
                 discord_feed.audit_append(d, user, "click", cid, analytics_post.click(d, user, cid, time.time()) if user in allow else "rejected")
             else:
-                discord_feed.audit_append(d, user, "click", str(ev.get("custom_id") or ""), "ignored" if user in allow else "rejected")
+                discord_feed.audit_append(d, user, kind or "unknown", str(ev.get("custom_id") or ""), "ignored" if user in allow else "rejected")
         except NoLead:   # the reply is posted by whoever refused the line; what the click changes stays as it was
             discord_feed.audit_append(d, user, kind, str(ev.get("custom_id") or ev.get("emoji") or ev.get("key") or ""), "no lead running")
         finally:

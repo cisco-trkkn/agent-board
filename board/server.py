@@ -52,9 +52,9 @@ ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 
 SEP = "~|~"   # printable: tmux 3.4 on Linux prints control characters as octal escapes (\037) in list output
 
-# Stale-server guard: remember when this process started and each module's mtime. On a request
-# (checked at most every RELOAD_EVERY seconds) a changed module makes the process re-exec itself,
-# so a code edit can never keep being served by an old process.
+# Stale-server guard: remember when this process started and each module's mtime. On a request, and on each
+# pass of the overview thread (checked at most every RELOAD_EVERY seconds), a changed module makes the
+# process re-exec itself, so a code edit can never keep being served by an old process, browser open or not.
 STARTED = time.time()
 RELOAD_EVERY = 5
 _reload = {"at": time.monotonic(), "mtimes": None}
@@ -96,6 +96,14 @@ def code_changed():
         return False
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def reexec_if_changed():
+    """Replace this process with the new code when code_changed(); the pid stays the same."""
+    if code_changed():
+        print("tmux-dash: module changed, re-executing (in-flight requests on other threads are dropped)", flush=True)
+        sys.stdout.flush()
+        os.execv(sys.executable, [sys.executable, *sys.argv])
 
 # Every process spawn costs ~0.5s on this Mac (endpoint security scans each exec), so
 # subprocesses run in parallel, worktree info is cached, and concurrent polls share one result.
@@ -780,6 +788,7 @@ def overview_loop():
     """The notifier thread: builds the overview every OVERVIEW_EVERY seconds, so events fire with no browser open."""
     logged = set()
     while True:
+        reexec_if_changed()   # the Discord controls step runs from this loop: it must not stay on old code with no browser open
         try:
             overview_payload()
         except Exception as e:   # noqa: BLE001 - tmux down, etc.: log once, keep going
@@ -1326,10 +1335,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_one_request(self):
         super().handle_one_request()
-        if code_changed():   # after the response went out, so the request that noticed still gets answered
-            print("tmux-dash: module changed, re-executing (in-flight requests on other threads are dropped)", flush=True)
-            sys.stdout.flush()
-            os.execv(sys.executable, [sys.executable, *sys.argv])
+        reexec_if_changed()   # after the response went out, so the request that noticed still gets answered
 
     def do_GET(self):
         sub = self._guard()
