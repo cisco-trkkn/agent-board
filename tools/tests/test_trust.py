@@ -2,13 +2,14 @@
 
 Isolation: every call gets a scratch TC_CLAUDE_JSON and HOME, so the real ~/.claude.json is never read or
 written, and TC_TMUX=/usr/bin/false with a scratch TC_STATE, so bin/tmux-ctl never reaches a tmux server
-(it reaps idle lanes before every command) or the real state dir.
+or the real state dir.
 """
 import contextlib
 import importlib.util
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -166,6 +167,25 @@ class TrustTest(TrustCase):
             self.assertIn("usage: tmux-ctl trust [--remove] <dir>", r.stderr, args)
         self.assertEqual(self.raw(), before)
 
+    def tmux_calls(self, *args, **env):
+        """Run trust with a TC_TMUX that logs its calls; returns them."""
+        log, stub = os.path.join(self.tmp, "tmux.log"), os.path.join(self.tmp, "tmux-stub")
+        self.put(stub, f'#!/bin/sh\necho "$@" >> "{log}"\nexit 1\n')
+        os.chmod(stub, 0o755)
+        self.run_trust(*args, TC_TMUX=stub, **env)
+        if not os.path.exists(log):
+            return []
+        calls = self.raw(log).decode().splitlines()
+        os.unlink(log)
+        return calls
+
+    def test_outside_tmux_never_calls_tmux(self):
+        root = self.repo()
+        for args in ((root,), (root,), ("--remove", root), ()):
+            self.assertEqual(self.tmux_calls(*args), [], args)
+        # the stub is the tmux that tmux-ctl would use: inside "a tmux" it is called
+        self.assertNotEqual(self.tmux_calls(root, TMUX=os.path.join(self.tmp, "sock") + ",1,0"), [])
+
     def test_help_line(self):
         r = subprocess.run([CTL, "help"], env=self.env, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -226,6 +246,29 @@ class RootTest(TrustCase):
                 self.assertIn(f"refusing to trust {self.home}", r.stderr)
                 self.assertEqual(self.raw(), before)
 
+    def test_home_refused_in_another_case(self):
+        upper = os.path.join(self.tmp, "HOME")
+        if not os.path.exists(upper):
+            self.skipTest("case-sensitive volume: HOME and home are different folders")
+        before = self.raw()
+        for arg, home in ((upper, self.home), (self.home, upper)):
+            for flags in ((), ("--remove",)):
+                r = self.run_trust(*flags, arg, HOME=home)
+                self.assertEqual(r.returncode, 2, (arg, home, flags, r.stdout, r.stderr))
+                self.assertIn("refusing to trust ", r.stderr)
+                self.assertEqual(self.raw(), before)
+
+    def test_home_that_does_not_exist(self):
+        root = self.repo()
+        self.assert_trusts(root, root, HOME=os.path.join(self.tmp, "nohome"))
+
+    def test_worktree_of_a_bare_repo_is_itself(self):
+        src = self.repo("src", commit=True)
+        bare, wt = os.path.join(self.tmp, "bare.git"), os.path.join(self.tmp, "barewt")
+        self.git(self.tmp, "clone", "-q", "--bare", src, bare)
+        self.git(bare, "worktree", "add", "-q", wt, "-b", "b")
+        self.assert_trusts(wt, wt)
+
     def test_folder_in_a_home_that_is_a_repo_refused(self):
         self.git(self.home, "init", "-q")
         before = self.raw()
@@ -272,6 +315,60 @@ class UntouchedTest(TrustCase):
         self.assertEqual(r.stdout, "")
         self.assertEqual(self.raw(target), before)
         self.assertEqual(os.listdir(locked), ["claude.json"])
+
+
+class GitFailureTest(TrustCase):
+    """Only "not a git repository" means "the folder itself": any other git failure trusts nothing."""
+
+    def assert_could_not(self, folder, why, **env):
+        before = self.raw()
+        for flags in ((), ("--remove",)):
+            r = self.run_trust(*flags, folder, **env)
+            self.assertEqual((r.returncode, r.stdout), (1, ""), (flags, r.stderr))
+            self.assertTrue(r.stderr.startswith(f"could not trust {folder}: "), r.stderr)
+            self.assertIn(why, r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertEqual(r.stderr.count("\n"), 1, r.stderr)
+            self.assertEqual(self.raw(), before)
+
+    def stub_path(self, name, script):
+        bin_dir = self.mkdir(name)
+        self.put(os.path.join(bin_dir, "git"), script)
+        os.chmod(os.path.join(bin_dir, "git"), 0o755)
+        return bin_dir
+
+    def test_broken_repo_config(self):
+        root = self.repo()
+        self.put(os.path.join(root, ".git", "config"), "[\n")
+        self.assert_could_not(root, "fatal: bad config")
+
+    def test_bare_repo(self):
+        bare = self.mkdir("bare.git")
+        self.git(bare, "init", "-q", "--bare")
+        self.assert_could_not(bare, "must be run in a work tree")
+
+    def test_git_missing_from_path(self):
+        tools = self.mkdir("tools-without-git")
+        for name, target in (("zsh", shutil.which("zsh")), ("mkdir", shutil.which("mkdir")),
+                             ("python3", sys.executable)):
+            os.symlink(target, os.path.join(tools, name))
+        self.assert_could_not(self.mkdir("plain"), "cannot run git", PATH=tools, ZDOTDIR=None)
+
+    def test_git_is_asked_in_english(self):
+        bin_dir = self.stub_path("german-git", """#!/bin/sh
+if [ "$LC_ALL" = C ]; then echo "fatal: not a git repository (or any of the parent directories): .git" >&2
+else echo "Schwerwiegend: Kein Git-Repository" >&2; fi
+exit 128
+""")
+        folder = self.mkdir("plain")
+        out = self.ok(folder, PATH=bin_dir + os.pathsep + self.env["PATH"],
+                      LC_ALL="de_DE.UTF-8", LANGUAGE="de")
+        self.assertEqual(out, f"trusted {folder}\n")
+
+    def test_silent_git_failure(self):
+        bin_dir = self.stub_path("silent-git", "#!/bin/sh\nexit 7\n")
+        self.assert_could_not(self.mkdir("plain"), "git rev-parse exited 7",
+                              PATH=bin_dir + os.pathsep + self.env["PATH"])
 
 
 class ReadBackTest(TrustCase):
@@ -358,6 +455,39 @@ class ReadBackTest(TrustCase):
         self.assertEqual(rc, 1)
         self.assertTrue(err.getvalue().startswith(f"could not trust {root}: "), err.getvalue())
         self.assertNotIn("not touched", err.getvalue())
+
+    def torn_file(self, whole_again_at_pause):
+        """A session's half-written file lands after our first write and is whole again during that pause."""
+        root = self.repo()
+        helper = load_helper()
+        real_write, writes, sleeps = helper.write_atomic, [], []
+
+        def write(path, data):
+            real_write(path, data)
+            writes.append(1)
+            if len(writes) == 1:
+                self.put(self.file, "{")
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == whole_again_at_pause:
+                self.seed()
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, dict(self.env, TC_TRUST_TRACE="1"), clear=True), \
+                mock.patch.object(helper, "write_atomic", write), \
+                mock.patch.object(helper.time, "sleep", sleep), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = helper.main([root])
+        self.assertEqual((rc, out.getvalue(), err.getvalue()), (0, f"trusted {root}\n", "readback ok\n"))
+        self.assertTrue(self.data()["projects"][root]["hasTrustDialogAccepted"])
+        return len(writes), sleeps
+
+    def test_parse_error_on_the_first_read_back_is_retried(self):
+        self.assertEqual(self.torn_file(1), (2, [0.2]))
+
+    def test_parse_error_on_a_retry_is_retried(self):
+        self.assertEqual(self.torn_file(2), (2, [0.2, 0.2]))
 
     def test_remove_rewritten_every_time_gives_up(self):
         root = self.repo()

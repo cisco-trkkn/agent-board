@@ -4,6 +4,7 @@ Spec 2026-11-25-engine-worker-trust D2: only projects[<root>] changes, the write
 and the file is read back, because a running Claude Code session rewrites it. --remove deletes the entry.
 Seams: HOME (where .claude.json lives) and TC_CLAUDE_JSON (a full path override, which wins).
 TC_TRUST_TRACE=1 prints `readback ok` once a read-back of the file has confirmed the change.
+TC_TRUST_LOG names a file that gets a line `trust` per call (tests: the order of trust and claude).
 """
 import json
 import os
@@ -22,15 +23,37 @@ def home_dir():
     return os.path.realpath(os.environ.get("HOME") or os.path.expanduser("~"))
 
 
+def is_home(root):
+    home = home_dir()
+    try:   # samefile: a case-insensitive volume names one folder in several ways
+        return root == home or os.path.samefile(root, home)
+    except OSError:
+        return False
+
+
 def resolve_root(d):
-    """The folder Claude Code keys trust on: the main checkout of <d>'s repo, else <d> itself."""
+    """The folder Claude Code keys trust on: the main checkout of <d>'s repo, else <d> itself.
+
+    RuntimeError when git cannot tell: trusting <d> then could name the wrong folder.
+    """
     # an inherited GIT_DIR (a git hook) would answer for that repo instead of <d>'s
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}
+    env["LC_ALL"] = "C"   # "not a git repository" is matched in git's English
 
     def rev_parse(*args):
-        r = subprocess.run(["git", "-C", d, "rev-parse", "--path-format=absolute", *args],
-                           env=env, capture_output=True)
-        return os.fsdecode(r.stdout.rstrip(b"\n")) if r.returncode == 0 else ""
+        """git's answer, or "" outside a repository."""
+        try:
+            r = subprocess.run(["git", "-C", d, "rev-parse", "--path-format=absolute", *args],
+                               env=env, capture_output=True)
+        except OSError as e:
+            raise RuntimeError(f"cannot run git: {e}")
+        if r.returncode == 0:
+            return os.fsdecode(r.stdout.rstrip(b"\n"))
+        lines = os.fsdecode(r.stderr).strip().splitlines()
+        if any("not a git repository" in line for line in lines):
+            return ""
+        fatal = [line for line in lines if line.startswith("fatal:")]
+        raise RuntimeError((fatal or lines or [f"git rev-parse exited {r.returncode}"])[0])
 
     common = rev_parse("--git-common-dir")
     if os.path.basename(common) == ".git":
@@ -113,8 +136,15 @@ def main(argv):
     if len(args) != 1 or not os.path.isdir(args[0]):
         print(USAGE, file=sys.stderr)
         return 2
-    root = resolve_root(args[0])
-    if root == home_dir():
+    if log := os.environ.get("TC_TRUST_LOG"):
+        with open(log, "a") as f:
+            f.write("trust\n")
+    try:
+        root = resolve_root(args[0])
+    except RuntimeError as e:
+        print(f"could not trust {args[0]}: {e}", file=sys.stderr)
+        return 1
+    if is_home(root):
         print(f"refusing to trust {root}", file=sys.stderr)
         return 2
     path = claude_json_path()
