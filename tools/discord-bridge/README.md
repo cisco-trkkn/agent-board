@@ -51,9 +51,12 @@ What it does:
   an `ab:desk:` button tap one `--source button` row (keyed by the interaction id). Only default messages and replies
   count (a system message such as "thread created" writes nothing), and a tap from any other channel is answered
   `Not authorized.` and writes nothing. A row that cannot be written is not kept for later: the home channel gets
-  `couldn't take that; try again` (message and tap alike). With no engine running it posts
-  `engine not running; starting it` and runs `tmux-ctl engine start --session <project>` from the session's checkout (once a
-  minute at most). The engine's `card` lines in `<base>/feed/<project>.jsonl` are posted oldest first, each once
+  `couldn't take that; try again` (message and tap alike). With no engine running the row is written all the same and the
+  home channel gets `engine not running; start it?` with `Start` and `Not now` buttons (once a minute at most; a queue
+  reaction prompts too). The bridge runs `tmux-ctl engine start --session <project>`, from the session's checkout, only when
+  an allowlisted user taps `Start`; a failure is written on the prompt. A prompt is answered once, and only the latest one
+  is live, for 24 h (`bridge-state.json` `desk_start`, so a bridge restart keeps it); an allowlisted user's tap on any
+  other prompt gets `this prompt has expired`. The engine's `card` lines in `<base>/feed/<project>.jsonl` are posted oldest first, each once
   (`bridge-state.json` `card_offset`, `desk_msgs` maps a posted message to its card for replies). While the home channel
   cannot be resolved (the client is not ready yet, or `bridge.json` names no channel) the cards wait, and the log says
   `desk cards wait: no home channel yet` once. A card that Discord refuses for good is logged and skipped. A `question` card (a
