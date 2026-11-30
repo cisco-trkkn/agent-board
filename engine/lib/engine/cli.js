@@ -658,7 +658,7 @@ const readStdin = (io) => (typeof io.stdin === "function" ? io.stdin() : fs.read
 
 // The bridge's path in: `engine inbox-add --source user|button --source-id <discord id>`, the row's payload as JSON on
 // stdin. A repeated delivery (the same source id) is one row. Prints `added` or `duplicate`, then `engine not running`
-// when no engine runs (the bridge starts one).
+// when no engine runs (the bridge then asks the user with a Start prompt).
 function cmdInboxAdd(args, io) {
   const at = (f) => { const i = args.indexOf(f); return i >= 0 && i + 1 < args.length ? args[i + 1] : null; };
   const source = at("--source");
