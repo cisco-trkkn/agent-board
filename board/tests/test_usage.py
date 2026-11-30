@@ -18,8 +18,10 @@ class PricesTest(unittest.TestCase):
       claude-opus-5-5        opus-lead, opus-teammate, opus-haiku-mixed
       claude-opus-5-5[1m]    opus-1m
       claude-sonnet-5-5      sonnet-lead
-      claude-haiku-5-5       haiku-with-subagent (+ its subagents/ file), opus-haiku-mixed
+      claude-haiku-5-5       haiku-with-subagent (+ its subagents/ file), opus-haiku-mixed,
+                             haiku-long-prompt (has prompts over 100,000 tokens)
       claude-fable-5-1       fable-teammate
+      claude-fable-5-2       fable-5-2
     A fixture with a subagents/ directory is summed with its subagent file before the comparison.
     """
 
