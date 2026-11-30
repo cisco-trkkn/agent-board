@@ -221,7 +221,7 @@ const REC = { option: "approve", why: "because", confidence: "low" };
 
 test("policy: version 2, ASK_DEFAULTS rows, recommendationFor", () => {
   assert.equal(policy.POLICY_VERSION, 2);
-  assert.deepEqual(policy.ASK_KINDS, ["stop_class", "needs_you", "architect_park", "policy_change", "cannot_tell", "user_gate", "budget"]);
+  assert.deepEqual(policy.ASK_KINDS, ["stop_class", "needs_you", "architect_park", "policy_change", "cannot_tell", "user_gate", "budget", "trust"]);
   assert.deepEqual(policy.ASK_DEFAULTS, {
     cannot_tell: { option: "approve", why: "the check cannot see the side effect; it most likely ran", confidence: "low" },
     policy_change: { option: "approve", why: "the new policy was set by the user", confidence: "medium" },

@@ -5,7 +5,7 @@ const crypto = require("node:crypto");
 
 const POLICY_VERSION = 2;
 
-const ASK_KINDS = ["stop_class", "needs_you", "architect_park", "policy_change", "cannot_tell", "user_gate", "budget"];
+const ASK_KINDS = ["stop_class", "needs_you", "architect_park", "policy_change", "cannot_tell", "user_gate", "budget", "trust"];
 const CONFIDENCE = ["low", "medium", "high"];
 const ASK_DEFAULTS = {
   cannot_tell: { option: "approve", why: "the check cannot see the side effect; it most likely ran", confidence: "low" },
@@ -30,6 +30,8 @@ const SITE_RECS = {
   pr_refused: { option: "approve", why: "approve tries the merge again once the PR is mergeable", confidence: "low" },
   pr_noanswer: { option: "approve", why: "fix gh (auth, network, PATH) first; approve watches again", confidence: "medium" },
   // a merge behind another spec's red merge that waits for the user
+  // a worker stopped at Claude Code's folder-trust dialog (engine worker trust D4)
+  trust: { option: "approve", why: "approve trusts the folder and starts the job again", confidence: "low" },
   red_main: { option: "approve", why: "decide that spec first; approve then tries the merge again", confidence: "medium" },
 };
 const DEFAULT_BUDGET = { attempts: 60, tokens: 5000000 };

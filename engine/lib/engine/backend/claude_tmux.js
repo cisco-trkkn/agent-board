@@ -4,6 +4,7 @@ const path = require("node:path");
 const cp = require("node:child_process");
 const report = require("../report.js");
 const paths = require("../paths.js");
+const trust = require("../trust.js");
 
 // Reads every <dir>/*.json agent-status file. A record needs a string `pane` and `state`; anything else
 // (unparsable, partial, wrong shape) is counted in `skipped`. Read-only.
@@ -95,7 +96,8 @@ function createBackend(opts) {
   function launch(window, job, extra, briefPath) {
     // a job's own env (a trial's Code Mode switch) reaches the worker through `tmux-ctl agent --env K=V`
     const jobEnv = Object.entries(job.env || {}).flatMap(([k, v]) => ["--env", `${k}=${v}`]);
-    const args = ["agent", window, "--dir", job.worktree, ...extra, ...jobEnv,
+    // --trust: the worker's repo root is trusted before claude starts (engine worker trust D3), resumes included
+    const args = ["agent", window, "--dir", job.worktree, "--trust", ...extra, ...jobEnv,
       "--model", job.model, "--effort", job.effort, "--brief", briefPath];
     const env = ctlEnv();
     env.ENGINE_JOB = String(job.id);
@@ -107,12 +109,18 @@ function createBackend(opts) {
     const l = tmux(["list-panes", "-s", "-t", `=${session}:`, "-F", "#{window_name} #{pane_id}"]);
     const row = (l.stdout || "").split("\n").map((x) => x.split(" ")).find((x) => x[0] === window);
     if (!row) throw new Error(`window ${window} not found after start`);
-    return row[1];
+    // what `agent --trust` said about the folder (trusted, hooks declared in, could not trust): the user saw no dialog,
+    // so the lines go with the handle and the core logs them (engine worker trust D6)
+    const said = `${r.stdout || ""}\n${r.stderr || ""}`.split("\n").map((x) => x.trim()).filter((x) => trust.LOG_LINE.test(x));
+    return { pane: row[1], trust: said };
   }
 
-  function register(job, window, pane, minMtime) {
+  // `started` is launch()'s answer, or the pane id of a window an earlier process started
+  function register(job, window, started, minMtime) {
+    const pane = typeof started === "string" ? started : started.pane;
     const handle = { job: job.id, window, pane };
-    entries.push({ handle, job, worktree: job.worktree, minMtime: minMtime || 0, started: false, reportSent: false, limitSent: false, lastKey: null, gone: false });
+    if (started.trust && started.trust.length) handle.trust = started.trust;
+    entries.push({ handle, job, worktree: job.worktree, minMtime: minMtime || 0, started: false, reportSent: false, limitSent: false, trustSent: false, lastKey: null, gone: false });
     return handle;
   }
 
@@ -157,6 +165,22 @@ function createBackend(opts) {
       fs.writeFileSync(path.join(dir, logName(id)), cap.stdout);
     }
     tmux(["kill-pane", "-t", handle.pane]);
+  }
+
+  // Ends a pane that is stuck (at the trust dialog): its process by pid, then the pane. tmux reuses pane ids after a
+  // server restart, so a pane under another window name is not this job's and is left alone, as is one that is gone.
+  async function kill(handle) {
+    if (!handle || !handle.pane) return false;
+    const d = tmux(["display", "-p", "-t", handle.pane, "#{pane_pid}\t#{window_name}"]);
+    if (d.status !== 0) return false;
+    const [pidText, window] = d.stdout.replace(/\n$/, "").split("\t");
+    const pid = parseInt(pidText, 10);
+    if (handle.window && window !== handle.window) return false;
+    if (Number.isInteger(pid) && pid > 1) { try { process.kill(pid, "SIGTERM"); } catch { /* already gone */ } }
+    tmux(["kill-pane", "-t", handle.pane]);
+    const e = entryOf(handle);
+    if (e) e.gone = true;
+    return true;
   }
 
   async function resume(handle, text, job) {
@@ -205,14 +229,23 @@ function createBackend(opts) {
             turnStartedAt: best.turnStartedAt == null ? null : best.turnStartedAt });
         }
       }
-      // Claude's limit message is only in the pane text: look at ready or unknown handles, once per handle.
-      if (!e.limitSent && (!best || best.state === "ready")) {
+      // Two things are only in the pane text, each reported once per handle, from one capture per poll: Claude's limit
+      // message (ready or unknown handles), and the folder-trust dialog, which only a handle with no status record yet
+      // is held against (engine worker trust D4: a later dialog is the heartbeat's to catch).
+      const wantLimit = !e.limitSent && (!best || best.state === "ready");
+      const wantTrust = !e.trustSent && !best;
+      if (wantLimit || wantTrust) {
         const cap = tmux(["capture-pane", "-p", "-J", "-t", h.pane, "-S", "-40"]);
-        const m = cap.status === 0 ? /^\s*You've hit your (\S+(?: \S+)?) limit/m.exec(cap.stdout) : null;
+        const text = cap.status === 0 ? cap.stdout : "";
+        const quiet = { updatedAt: Math.floor(Date.now() / 1000), tool: null, lastToolAt: null, turnStartedAt: null };
+        const m = wantLimit ? /^\s*You've hit your (\S+(?: \S+)?) limit/m.exec(text) : null;
         if (m) {
           e.limitSent = true;
-          out.push({ handle: h, type: "status", state: USAGE_KINDS.has(m[1]) ? "usage_limit" : "model_limit",
-            updatedAt: Math.floor(Date.now() / 1000), tool: null, lastToolAt: null, turnStartedAt: null });
+          out.push({ handle: h, type: "status", state: USAGE_KINDS.has(m[1]) ? "usage_limit" : "model_limit", ...quiet });
+        }
+        if (wantTrust && trust.shows(text)) {
+          e.trustSent = true;
+          out.push({ handle: h, type: "status", state: "trust_dialog", ...quiet });
         }
       }
       if (!e.reportSent && e.job.report) {
@@ -234,7 +267,7 @@ function createBackend(opts) {
     return transcriptUsage(root, handle && handle.session_id, since);
   }
 
-  return { start, close, resume, poll, adopt, usage };
+  return { start, close, kill, resume, poll, adopt, usage };
 }
 
 module.exports = { createBackend, readStatusFiles, transcriptUsage };

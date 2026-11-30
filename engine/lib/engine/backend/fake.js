@@ -4,6 +4,8 @@ const path = require("node:path");
 
 // Scripted backend for tests. script["<kind><task>"] = steps:
 //   {status, tool?, at}  {report: text, at}  {gone: true, at}  {hang: true, at}  {tokens: N|null} (the job's usage)
+//   {trust_dialog: true, at} (the pane shows Claude Code's folder-trust dialog)
+//   {trust_lines: [text]} (what the launch printed about the folder's trust: the handle's `trust`)
 // `at` is seconds after start; poll() returns events due by opts.now().
 function createBackend(opts = {}) {
   const script = opts.script || {};
@@ -30,6 +32,8 @@ function createBackend(opts = {}) {
     const t0 = now();
     queue(t0, () => ({ handle, type: "started" }));
     const steps = script[`${job.kind}${job.task == null ? "" : job.task}`] || [];
+    const said = steps.find((s) => s.trust_lines);
+    if (said) handle.trust = said.trust_lines;
     const tk = steps.find((s) => Object.prototype.hasOwnProperty.call(s, "tokens"));
     jobs.set(job.id, { reportPath: rp, tokens: tk ? tk.tokens : 0 }); // a job without a tokens step used none
     for (const s of steps) {
@@ -42,6 +46,8 @@ function createBackend(opts = {}) {
         });
       } else if (s.gone) {
         queue(due, () => ({ handle, type: "gone" }));
+      } else if (s.trust_dialog) {
+        queue(due, () => ({ handle, type: "status", state: "trust_dialog", updatedAt: due, tool: null, lastToolAt: null, turnStartedAt: null }));
       } else if (s.hang) {
         queue(due, () => ({ handle, type: "status", state: "busy", updatedAt: due, tool: null, lastToolAt: null, turnStartedAt: t0 }));
       } else if (s.status) {
@@ -57,6 +63,11 @@ function createBackend(opts = {}) {
   async function close(handle) {
     calls.push({ method: "close", handle });
     queue(now(), () => ({ handle, type: "gone" }));
+  }
+
+  // The stuck pane of a job that failed at the trust dialog: only recorded.
+  async function kill(handle) {
+    calls.push({ method: "kill", handle });
   }
 
   async function resume(handle, text, job) {
@@ -79,7 +90,7 @@ function createBackend(opts = {}) {
     return j.tokens === null ? { tokens: null, reason: "scripted as unmeasurable" } : { tokens: j.tokens };
   }
 
-  return { start, close, resume, poll, usage, calls };
+  return { start, close, kill, resume, poll, usage, calls };
 }
 
 module.exports = { createBackend };
