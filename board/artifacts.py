@@ -239,7 +239,16 @@ class CommentQueue:
             self._items.setdefault(sess, []).append(c)
         return c
 
-    def add_line(self, sess, text):
+    def drop_discord(self, sess):
+        """Take out the waiting lines a Discord click or reaction made -> their texts."""
+        with self._lock:
+            items = self._items.get(sess, [])
+            self._items[sess] = [c for c in items if not c.get("discord")]
+            if not self._items[sess]:
+                del self._items[sess]
+        return [c["text"] for c in items if c.get("discord")]
+
+    def add_line(self, sess, text, discord=False):
         """Queue one literal line for the lead (board requests). A line already waiting is not queued twice."""
         text = _flat(text, 2000)
         if not text:
@@ -249,7 +258,7 @@ class CommentQueue:
             for c in items:
                 if c.get("text") == text:
                     return c
-            c = {"id": uuid.uuid4().hex[:8], "text": text, "ts": time.time()}
+            c = {"id": uuid.uuid4().hex[:8], "text": text, "ts": time.time(), **({"discord": True} if discord else {})}
             items.append(c)
         return c
 

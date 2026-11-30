@@ -85,7 +85,7 @@ Discord home channel ──> bridge (tools/discord-bridge) ──> engine inbox 
 |---|---|
 | The model call fails, is over its limit, or the reply fails the schema twice | Reply "couldn't read that; try a command or `lead <ask>`", or route to `lead` (§2 step 2). |
 | The bridge is down | Cards wait in the outbox. On restart the bridge posts them oldest first, each at most once (it records the last card offset). |
-| The engine is not running | The bridge replies "engine not running", keeps writing inbox rows through `tmux-ctl engine inbox-add`, and they drain when the engine starts. |
+| The engine is not running | The bridge posts "engine not running; start it?" with Start and Not now buttons (at most one a minute) and starts the engine only on Start. It keeps writing inbox rows through `tmux-ctl engine inbox-add`, and they drain when the engine starts. |
 | The on-demand lead fails to start or dies (trust dialog, login expiry, a window gone within 2 min) | The ask parks as awaiting you, with the reason and the window name. |
 | Two messages race | Inbox rows drain one at a time. A confirm whose state changed since it was posted (a spec moved, a wait already answered) replies "state changed; ask again". |
 

@@ -33,6 +33,22 @@ EMOJI_LINES = {
 }
 
 
+class NoLead(RuntimeError):
+    """A Discord click or reaction needs the lead and none runs (engine desk on): its line is refused, never held."""
+
+    def __init__(self):
+        super().__init__("no lead is running")
+
+
+def refuse(project, line):
+    """The reply for a line that is not passed on, in the project's home channel. A failed post is logged, never raised."""
+    try:
+        discord_feed.outbox_write(tc_env.discord_dir(project), {"op": "post", "tier": "progress", "mention_user": False,
+                                                              "text": f"no lead is running; not passed on: {line}"[:2000]})
+    except Exception as e:  # noqa: BLE001
+        print(f"discord_controls: refusal post failed ({project}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+
+
 def _load(p):
     try:
         v = json.loads(Path(p).read_text(encoding="utf-8"))
@@ -165,6 +181,8 @@ def consume_events(d, project, state, run, add_line, lead_run=None, spawn=None):
                 discord_feed.audit_append(d, user, "click", cid, analytics_post.click(d, user, cid, time.time()) if user in allow else "rejected")
             else:
                 discord_feed.audit_append(d, user, kind or "unknown", str(ev.get("custom_id") or ""), "ignored" if user in allow else "rejected")
+        except NoLead:   # the reply is posted by whoever refused the line; what the click changes stays as it was
+            discord_feed.audit_append(d, user, kind, str(ev.get("custom_id") or ev.get("emoji") or ev.get("key") or ""), "no lead running")
         finally:
             if not keep:
                 try:

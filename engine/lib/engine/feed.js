@@ -27,10 +27,16 @@ function summary(detail) {
   return "";
 }
 
+// A desk event carrying a card becomes a `card` line (src desk, tier routine: the board's feed relay posts nothing for it;
+// the bridge reads card lines itself). With the desk on, an engine awaiting_you line is routine too: its question card replaces it.
 function line(project, event) {
   let detail = event.detail;
   if (typeof detail === "string") { try { detail = JSON.parse(detail); } catch (_) { detail = {}; } }
   detail = detail && typeof detail === "object" ? detail : {};
+  if (event.kind === "desk" && detail.card && typeof detail.card === "object") {
+    return { ts: event.ts, src: "desk", project, spec: "", kind: "card", tier: "routine",
+      text: String(detail.card.text || "").replace(/\s+/g, " ").trim().slice(0, 300), refs: {}, card: detail.card };
+  }
   const s = summary(detail);
   // Two lines are posted whole (the bridge cuts a post at Discord's limit): a stale_wait, as written (queue-fixes D14),
   // and an awaiting_you, whose evidence and answer command are the ask (D13).
@@ -38,7 +44,8 @@ function line(project, event) {
   const flat = (asWritten ? s : `${event.kind}${s ? ": " + s : ""}`).replace(/\s+/g, " ").trim();
   const text = asWritten || event.kind === "awaiting_you" ? flat : flat.slice(0, 300);
   return {
-    ts: event.ts, src: "engine", project, spec: specName(event.spec), kind: event.kind, tier: tier(event), text,
+    ts: event.ts, src: "engine", project, spec: specName(event.spec), kind: event.kind,
+    tier: event.kind === "awaiting_you" && paths.deskOn(project) ? "routine" : tier(event), text,
     refs: event.job ? { run: event.job } : {},
   };
 }

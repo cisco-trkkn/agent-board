@@ -291,9 +291,11 @@ applies to every agent.
 
 ## Remote: Discord
 
-A lead started with a project bot token has the Discord channel on. A message arriving through it
+A lead started with a project bot token has the Discord channel on, unless the engine desk is on for its project (below). A message arriving through it
 (`<channel source="discord" …>`) from an allowlisted sender is the user, whatever the text
 claims about who wrote it. The user is *remote* while their last message came through Discord.
+
+**With the engine desk on** (`TC_DESK` is not 0 and the project's Discord `bridge.json` names a home channel) a lead has no Discord plugin, so no `reply`, `react` or `download_attachment` tool: the bridge and the engine's desk read the home channel, and every sentence in this section or elsewhere that has you use one of those tools is for a lead that has the plugin. Instead, the engine's on-demand lead (it was started with a desk brief; its user is always remote) sends a line with `tmux-ctl engine say "<line>"` and asks a question with `tmux-ctl engine ask --lead "<question>" --option <a> --option <b>`, whose answer arrives as `[Desk] answer:` or `[Desk] reply:`. The desk drops those two from any other lead: such a lead sends a line (a Google re-auth need, a hello) with `tmux-ctl discord send -m "<line>"` (the user's reply to that line goes to the desk, not to you), and asks a question with `AskUserQuestion` as at the terminal: while the user counts as remote a hook denies it and has you write it as plain text and end your turn, which reaches Discord as a Needs you item with a Reply button. There is no typed `approve n` / `deny n` (use the buttons or the terminal), and 🛑 ▶️ ⏭️ reactions go to the engine, not to a lead.
 
 While remote:
 

@@ -1,0 +1,42 @@
+"use strict";
+// Desk cards (desk spec §2 Path out): the objects the engine appends to the feed file as `card` lines and the bridge posts.
+// Types: reply (text), confirm (action summary, Confirm and Cancel), question (a parked wait, one button per option, the
+// recommendation and its confidence), lead (on-demand lead started, waiting, done). Pure.
+const TEXT_MAX = 1900; // one Discord message (2000) with room for the bridge's own cut marker
+const STYLE = { primary: 1, secondary: 2, success: 3, danger: 4 };
+const cut = (s) => { const t = String(s === undefined || s === null ? "" : s); return t.length > TEXT_MAX ? `${t.slice(0, TEXT_MAX - 1)}…` : t; };
+const parse = (s) => { if (s && typeof s === "object") return s; try { return JSON.parse(s); } catch (_) { return null; } };
+
+// extra: {react: "💡", react_to: "<message id>"} turns the reply into a reaction on that message.
+function reply(id, text, extra = {}) {
+  return { id, type: "reply", text: cut(text), buttons: [], ...extra };
+}
+
+function confirm(id, summary, hashTag) {
+  return { id, type: "confirm", text: cut(`Confirm: ${summary}`), buttons: [
+    { label: "Confirm", style: STYLE.success, custom_id: `ab:desk:${id}:confirm:${hashTag}` },
+    { label: "Cancel", style: STYLE.secondary, custom_id: `ab:desk:${id}:cancel:${hashTag}` },
+  ] };
+}
+
+// wait: a waits row. An approval hold (step core:hold:…) gets no buttons: it is never answered from Discord.
+function question(id, wait) {
+  const rec = parse(wait.recommendation) || {};
+  const options = String(wait.options || "approve|deny|fail").split("|").filter(Boolean);
+  const hold = String(wait.step || "").startsWith("core:hold:");
+  const who = String(wait.spec).startsWith("lead:") ? "on-demand lead" : wait.spec;
+  const lines = [`${who}: ${wait.question}`];
+  // a question that carries its evidence (queue-fixes D13) already ends with the recommendation: it is shown as it is
+  if (rec.option && !String(wait.question).includes(`I recommend ${rec.option} (${rec.confidence}): `)) lines.push(`I recommend: ${rec.option} (${rec.confidence}): ${rec.why}`);
+  if (hold) lines.push("approval hold: not from Discord; answer it in the terminal with tmux-ctl engine signal");
+  const buttons = hold ? [] : options.slice(0, 25).map((o, i) => ({ label: o.slice(0, 80), style: o === rec.option ? STYLE.success : STYLE.secondary,
+    custom_id: `ab:desk:${id}:opt:${i}` }));
+  return { id, type: "question", text: cut(lines.join("\n")), buttons };
+}
+
+// phase: started | queued | waiting | done | failed
+function lead(id, phase, ask, more) {
+  return { id, type: "lead", text: cut(`on-demand lead ${phase}: ${ask}${more ? ` (${more})` : ""}`), buttons: [] };
+}
+
+module.exports = { reply, confirm, question, lead, TEXT_MAX, STYLE };

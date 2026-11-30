@@ -841,6 +841,8 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
       ensure_bg
       edir="${TC_ENGINE_DIR:-$HOME/.local/state/agent-board/engine}"
       eenv=(TC_PROJECT="$FEEDKEY" TC_SESSION="$SESSION")
+      # a caller that has TC_DESK passes it on; without it (a lead, the restore job) the tmux server's value stays in force
+      [[ -n ${TC_DESK+x} ]] && eenv+=(TC_DESK="$TC_DESK")
       [[ -n "$TC_ENGINE_DIR" ]] && eenv+=(TC_ENGINE_DIR="$TC_ENGINE_DIR")
       [[ -n "$TC_STATE" ]] && eenv+=(TC_STATE="$TC_STATE")
       ecmd=(env -u AGENT_BOARD_LEAD "$enode" "$eis" start --here "${eargs[@]}")

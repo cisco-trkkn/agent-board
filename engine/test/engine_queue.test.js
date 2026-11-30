@@ -1,4 +1,6 @@
 "use strict";
+// Today's path (TC_DESK=0): a lead turn here is the resident lead's; the desk's on-demand lead is desk_lead.test.js.
+process.env.TC_DESK = "0";
 // The queue runner (spec section 6): engine enqueue, start and done, gates, and the lead-lines file.
 // Child-process scenarios run the real CLI on the fake backend, a scratch git repo and a temp TC_ENGINE_DIR; the
 // in-process ones drive core + queue.step with an injected clock. Nothing here opens ~/.local/state/agent-board.

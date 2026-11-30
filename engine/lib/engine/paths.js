@@ -1,4 +1,5 @@
 "use strict";
+const fs = require("node:fs");
 const path = require("node:path");
 
 const home = () => process.env.HOME || require("node:os").homedir();
@@ -18,6 +19,13 @@ function feedPath(project) {
   const base = process.env.TC_STATE || path.join(home(), ".local/state/agent-board");
   return path.join(base, "feed", `${project}.jsonl`);
 }
+// The engine desk is on for a project: TC_DESK is not 0 and its Discord bridge.json names a home channel. The one rule:
+// board/tc_env.py desk_on is the same.
+function deskOn(project) {
+  if (process.env.TC_DESK === "0" || !project) return false;
+  const base = process.env.TC_STATE || path.join(home(), ".local/state/agent-board");
+  try { return !!JSON.parse(fs.readFileSync(path.join(base, "discord", project, "bridge.json"), "utf8")).channel; } catch (_) { return false; }
+}
 const workspace = (worktree) => path.join(worktree, ".superpowers", "engine");
 
 function specSlug(spec) {
@@ -28,4 +36,4 @@ function specSlug(spec) {
   return s;
 }
 
-module.exports = { engineDir, dbPath, lockPath, stateDir, statusDir, feedPath, workspace, specSlug };
+module.exports = { engineDir, dbPath, lockPath, stateDir, statusDir, feedPath, deskOn, workspace, specSlug };

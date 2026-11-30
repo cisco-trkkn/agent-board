@@ -1,8 +1,10 @@
 """tc_env: the board's view of tools/lib/tc-env.zsh, the single definition of the state dir,
 the shell-command list, the waiting-prompt regex and the worker model/effort choices.
 Parsed, not copied: edit the .zsh file only. Test: tests/test_tc_env.py."""
+import json
 import os
 import re
+import sys
 from pathlib import Path
 
 LIB = Path(__file__).resolve().parent.parent / "tools" / "lib" / "tc-env.zsh"
@@ -56,3 +58,24 @@ def ops_dir():
 
 def feed_path(project):
     return agent_base() / "feed" / f"{project}.jsonl"
+
+
+def desk_on(project, env=None, base=None):
+    """The engine desk is on for <project>: TC_DESK is not 0 and its Discord bridge.json names a home channel. The one
+    rule: engine/lib/engine/paths.js deskOn is the same, and the shell callers run `tc_env.py desk-on <project>`.
+    base: the state dir that holds discord/ (default: agent_base()'s rule over env)."""
+    env = os.environ if env is None else env
+    if env.get("TC_DESK") == "0" or not project:
+        return False
+    base = base or env.get("TC_STATE") or f"{env.get('HOME', '')}/.local/state/agent-board"
+    try:
+        return bool(json.loads((Path(base) / "discord" / project / "bridge.json").read_text(encoding="utf-8")).get("channel"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3 or sys.argv[1] != "desk-on":
+        print("usage: tc_env.py desk-on <project>", file=sys.stderr)
+        sys.exit(2)
+    sys.exit(0 if desk_on(sys.argv[2]) else 1)

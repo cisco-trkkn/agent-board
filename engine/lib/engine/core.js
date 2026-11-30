@@ -38,6 +38,7 @@ const hold = require("./hold");
 const schedule = require("./schedule");
 const specDriven = require("./strategy/spec_driven");
 const improve = require("../improve");
+const desk = require("../desk");
 
 const TICK_S = 5;
 const HEARTBEAT_S = 120; // no status for this long fails the attempt
@@ -53,7 +54,8 @@ const INTEGRATE_GRACE_MS = 50; // how long a later tick waits for an integrate r
 const LOCK_MAX_AGE_S = realIntegrate.TEST_TIMEOUT / 1000 + 600; // a lock older than the test timeout plus 10 minutes is cleared
 
 const INPUTS = ["spec_started", "stale_result", "job_done", "job_failed", "check_result", "architect_decision", "integrated", "signal"];
-const PK = { specs: "id", jobs: "id", steps: "key", timers: "id", waits: "id", retry_policies: "kind", inbox: "id", holds: "hold_id" };
+const PK = { specs: "id", jobs: "id", steps: "key", timers: "id", waits: "id", retry_policies: "kind", inbox: "id", holds: "hold_id",
+  desk_cards: "id", desk_reads: "id", desk_state: "key", lead_asks: "id" };
 const PASS_S = 3600; // an approval's pass is good for one hour from the answer (spec 13)
 const MY_STEPS = ["check", "stale_check", "integrate"];
 const NEVER_PARK = ["metrics_start", "metrics_record", "metrics_ask", "artifact", "awake_off", "registry_report", "commit_report", "metrics_record_parked", "queue_report", "schedule_run", "plist_remove"]; // measurement and notices
@@ -193,8 +195,9 @@ function start(opts) {
   let tickWaiters = [];
   const nextTick = () => new Promise((r) => { if (stopped) r(); else tickWaiters.push(r); });
   const wakeWaiters = () => { for (const r of tickWaiters.splice(0)) r(); };
-  const ictx = (spec) => ({ db, repo, worktree: wtOf(spec), tmuxCtl, tasks: plan(spec).tasks, env: opts.env, now, sleep: nextTick, signal: stopping.signal });
-  const integrateFn = opts.integrate || ((spec) => realIntegrate.run(ictx(spec), spec));
+  const ictx = (spec, signal = stopping.signal) => ({ db, repo, worktree: wtOf(spec), tmuxCtl, tasks: plan(spec).tasks, env: opts.env, now, sleep: nextTick, signal });
+  // `skip` is one run's own signal (a desk skip); the engine's stop ends every run
+  const integrateFn = opts.integrate || ((spec, skip) => realIntegrate.run(ictx(spec, AbortSignal.any([stopping.signal, skip])), spec));
   const revertFn = opts.revert || ((spec) => realIntegrate.revert(ictx(spec), spec));
   const finalizeFn = opts.finalize || ((spec, outcome) => realIntegrate.finalize(ictx(spec), spec, outcome));
 
@@ -203,7 +206,7 @@ function start(opts) {
   const pumped = new Map(); // spec id -> seq of the last input whose commands are all applied
   const plans = new Map();
   const closed = new Set();
-  const integrating = new Map(); // `integrate` step key -> its run in flight {tick, promise, settled, res, err} (memory only)
+  const integrating = new Map(); // `integrate` step key -> its run in flight {spec, ctl, tick, promise, settled, res, err} (memory only)
   const reverting = new Set(); // specs whose revert waits for the main lock (memory only: the next pump says it again)
   let ticks = 0;
   const graceMs = opts.integrateGraceMs === undefined ? INTEGRATE_GRACE_MS : opts.integrateGraceMs;
@@ -214,6 +217,9 @@ function start(opts) {
   let stopped = false;
   let publishedSeq = (db.prepare("SELECT MAX(seq) AS s FROM events").get().s) || 0;
   let staleWritten = null; // the stale.json text this engine wrote last; null: the first tick writes whatever is there
+  // The desk (desk spec): on for a project with a home channel unless TC_DESK=0 (paths.deskOn; opts.desk overrides, for
+  // tests). Off, its rows are dropped and nothing changes.
+  const deskOn = opts.desk !== undefined ? !!opts.desk : paths.deskOn(project);
 
   // ---- rows and events ----
 
@@ -240,6 +246,11 @@ function start(opts) {
     const e = db.prepare("SELECT * FROM events WHERE spec=? AND kind=? ORDER BY seq DESC LIMIT 1").get(spec, kind);
     return e ? { ...e, detail: parse(e.detail) || {} } : null;
   };
+
+  // Several emits outside the drain in one transaction (the desk's readings and lead steps); inside the drain, its own.
+  const atomic = (fn) => (inTx ? fn() : tx(db, () => { inTx = true; try { return fn(); } finally { inTx = false; } }));
+  const dctx = deskOn ? desk.context({ db, now, emit, atomic, get, all, project, repo, tmuxCtl, env, effects, session: opts.session,
+    tmuxArgs: opts.tmuxArgs, routing: engineRouting, model: opts.deskModel, lead: opts.deskLead }) : null;
 
   function flush() {
     for (const e of all("SELECT * FROM events WHERE seq>? ORDER BY seq", publishedSeq)) {
@@ -773,6 +784,9 @@ function start(opts) {
     if (row.source === "schedule") return schedule.handleRow(db, row, { project, tmuxArgs: opts.tmuxArgs, now: now() });
     if (row.source === "worker") return onWorker(row);
     if (row.source === "timer") return onTimer(row);
+    if (row.source === "button" || row.source === "lead" || (row.source === "user" && row.kind === "message")) {
+      return deskOn ? desk.handle(dctx, row) : { drop: process.env.TC_DESK === "0" ? "desk off (TC_DESK=0)" : "desk off (no home channel)" };
+    }
     if (row.source === "user") {
       if (row.kind === "signal") return onSignal(row);
       if (row.kind === "enqueue") return onEnqueue(row);
@@ -1054,6 +1068,15 @@ function start(opts) {
     emit("escalated", { ...base, job: job.id, rows, case: c.case, target: c.job, task: c.task, text: `${c.case}${c.job ? ` ${c.job}` : ""}` });
   }
 
+  // A desk `skip` (desk spec §3) outranks whatever the core still has to do for the spec. Both tests read the rows, so a
+  // restarted engine answers them the same way. Pending: the skip's mark waits for its tick, and stays while the revert
+  // of a red merge waits for the main lock. With the desk off nothing would clear a mark, so it holds nothing back.
+  const skipPending = (specId) => deskOn && !!db.prepare("SELECT 1 FROM desk_state WHERE key=? AND value IS NOT NULL").get(`skip:${specId}`);
+  // Ended: a desk `fail_spec` ended the spec. An input it left unpumped (a held spec's finished job, a `done` that waited
+  // for a lock) or one that comes later (its job's end) applies no command.
+  const skipEnded = (spec) => spec.state === "done"
+    && !!db.prepare("SELECT 1 FROM events WHERE spec=? AND kind='fail_spec' AND json_extract(detail, '$.by')='desk' LIMIT 1").get(spec.id);
+
   // Applies the commands of the spec's last input event that have no event yet. Returns whether it applied any.
   async function pump(specId) {
     const marks = INPUTS.map(() => "?").join(",");
@@ -1061,6 +1084,7 @@ function start(opts) {
     if (!last || pumped.get(specId) === last.seq) return false;
     const ev = { ...last, detail: parse(last.detail) || {} };
     const spec = get("specs", specId);
+    if (skipPending(specId) || skipEnded(spec)) return false;
     const cmds = expand(spec, ev, strategy.decide(stateFor(spec, ev.seq), ev));
     const applied = all("SELECT detail FROM events WHERE spec=? AND seq>?", specId, ev.seq).filter((r) => (parse(r.detail) || {}).cause === ev.seq).length;
     for (let i = applied; i < cmds.length; i++) {
@@ -1115,8 +1139,8 @@ function start(opts) {
     } else if (st.kind === "integrate") {
       let run = integrating.get(st.key);
       if (!run) {
-        run = { settled: false, tick: ticks };
-        run.promise = (async () => integrateFn(spec))().then((res) => { run.res = res || {}; }, (err) => { run.err = err; }).then(() => { run.settled = true; });
+        run = { spec: spec.id, ctl: new AbortController(), settled: false, tick: ticks };
+        run.promise = (async () => integrateFn(spec, run.ctl.signal))().then((res) => { run.res = res || {}; }, (err) => { run.err = err; }).then(() => { run.settled = true; });
         integrating.set(st.key, run);
       }
       // The result is emitted by a later tick than the one that started the run, however fast the run was: the tick that
@@ -1142,13 +1166,28 @@ function start(opts) {
     return true;
   }
 
+  // A desk `skip` of a spec the engine runs (desk spec §3). An integrate in flight (queue-fixes D10) is ended first: its
+  // signal aborts, so its suite is killed and nothing merges after the skip, and its row ends as failed. Then the spec
+  // ends through apply's own path, which says false while a revert waits for the main lock: the desk asks again.
+  async function skipSpec(spec, outcome) {
+    for (const [key, run] of [...integrating]) {
+      if (run.spec !== spec.id) continue;
+      integrating.delete(key);
+      run.ctl.abort();
+      wakeWaiters(); // a run waiting for a lock re-checks now, and ends
+      await run.promise;
+      emit("integrate_aborted", { spec: spec.id, rows: [["steps", { ...get("steps", key), state: "failed", updated_at: now() }]], text: outcome });
+    }
+    return apply(get("specs", spec.id), done(outcome), { by: "desk" });
+  }
+
   async function advance() {
     for (let moved = true; moved;) {
       moved = await pumpAll();
       for (const s of all(`SELECT * FROM specs WHERE state NOT IN ('queued','done','awaiting_you') AND ${NOT_LEAD} ORDER BY position, created_at`)) {
         const marks = MY_STEPS.map(() => "?").join(",");
         const st = db.prepare(`SELECT * FROM steps WHERE spec=? AND state='intent' AND kind IN (${marks}) ORDER BY created_at, key LIMIT 1`).get(s.id, ...MY_STEPS);
-        if (!st) continue;
+        if (!st || skipPending(s.id)) continue; // a spec being skipped starts no check and no integrate
         if (!(await act(s, st))) continue; // an integrate still running: the next spec's row
         moved = true;
         break; // pump before the next row
@@ -1273,7 +1312,9 @@ function start(opts) {
   async function dispatch() {
     // concurrency 1 for the spec that holds the turn; a parked spec's worker still at its prompt does not block the next spec (A3)
     if (db.prepare("SELECT 1 FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='running' AND s.state!='awaiting_you' LIMIT 1").get()) return;
-    const job = db.prepare(`SELECT j.* FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='pending' AND s.state NOT IN ('queued','done','awaiting_you') AND ${NOT_LEAD.replace("runner", "s.runner")} ORDER BY j.rowid LIMIT 1`).get();
+    if (deskOn && desk.paused(db)) return; // desk `pause`: a running job finishes, no new one starts
+    const job = all(`SELECT j.* FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='pending' AND s.state NOT IN ('queued','done','awaiting_you') AND ${NOT_LEAD.replace("runner", "s.runner")} ORDER BY j.rowid`)
+      .find((j) => !skipPending(j.spec));
     if (!job) return;
     if (!usagePaused()) { // the status-line tap reads 100%: pause before spending a start
       const until = tapReset(now());
@@ -1435,13 +1476,17 @@ function start(opts) {
         return;
       }
     }
-    emit("lead_turn", { spec: spec.id, rows: [["specs", { ...spec, state: "running", updated_at: now() }]], text: spec.id });
+    atomic(() => { // one transaction: a turn without its ask would hold the queue with nobody to take it
+      emit("lead_turn", { spec: spec.id, rows: [["specs", { ...spec, state: "running", updated_at: now() }]], text: spec.id });
+      if (deskOn) desk.leadForSpec(dctx, get("specs", spec.id)); // the desk starts an on-demand lead for it (desk spec §4)
+    });
   }
 
   // The turn: at most one spec is past `queued` and not parked or done. When none is, an answered parked spec gets it
   // first (oldest answer first), then the next queued spec by position.
   function startQueued() {
     if (holder()) return;
+    if (deskOn && desk.paused(db)) return; // desk `pause`: no spec starts and no held answer is applied
     const held = heldSpecs()[0];
     if (held) {
       if (ENDED_AT_PROMPT.includes(held.wait.answer)) {
@@ -1477,6 +1522,8 @@ function start(opts) {
   // is queued, no parked spec has an answer waiting, no revert waits for its lock and the inbox is empty.
   const atEnd = () => !reverting.size && !active().length && !db.prepare("SELECT 1 FROM specs WHERE state='queued' LIMIT 1").get() && !heldSpecs().length
     && !db.prepare("SELECT 1 FROM inbox WHERE state='new' LIMIT 1").get();
+  // Desk work (a waiting lead ask, an open confirm card, the linger) keeps the engine running after the queue's end; it
+  // never holds that end back: the report and the awake off it brings run as soon as nothing of the queue's is left.
   const queueOpen = () => {
     const fin = db.prepare("SELECT MAX(seq) AS s FROM events WHERE kind='queue_finished'").get().s || 0;
     return !!db.prepare("SELECT 1 FROM events WHERE kind='spec_added' AND seq>? AND json_extract(detail, '$.queued')=1 LIMIT 1").get(fin);
@@ -1601,6 +1648,10 @@ function start(opts) {
         pollBackend();
         await pumpAll(); // the commands of an input decided last tick come before the next row
         await drainAll();
+        if (deskOn) {
+          await desk.afterDrain(dctx, { skip: skipSpec });
+          for (const f of effects.splice(0)) await f();
+        }
         staleWaits();
         endHeldWithReport();
         await advance();
@@ -1619,6 +1670,7 @@ function start(opts) {
 
     // The end of the queue, when nothing is runnable (else false): parked specs are failed with their waits kept, and
     // an open queue gets its report (opts.report) and its queue_finished. A queue that already has one gets no second.
+    // True when the engine may stop too: the desk has no work left.
     async finish() {
       if (halted || stopped) return false;
       try {
@@ -1629,7 +1681,7 @@ function start(opts) {
           const report = await queueReport();
           emit("queue_finished", { report, text: report || "no report" });
         }
-        return true;
+        return !(deskOn && desk.busy(db, now()));
       } catch (e) {
         fail(e);
         return false;

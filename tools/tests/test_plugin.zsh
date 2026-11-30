@@ -134,6 +134,14 @@ check "ab_claude_args loads the plugin" zsh -c 'source "$1/bin/_ab_claude.zsh"; 
 check "lead and handoff rules name \${TC_IDEAS_DIR:-~/.local/state/agent-board/ideas}" test "$(grep -lF '${TC_IDEAS_DIR:-~/.local/state/agent-board/ideas}/<project>.md' "$R/claude/orchestrator.md" "$P/skills/handoff/SKILL.md" | wc -l)" -eq 2
 check "no rule names the ideas dir without TC_IDEAS_DIR" test -z "$(grep -n '~/.local/state/agent-board/ideas' "$R/claude/orchestrator.md" "$P/skills/handoff/SKILL.md" | grep -vF '${TC_IDEAS_DIR:-~/.local/state/agent-board/ideas}')"
 # the shared context file (spec 2026-10-28-shared-project-context): the teammate rule, the lead's merge duty and the handoff line
+# the engine desk (final review I7): a desk-on lead has no Discord plugin, so the remote rules say what it does instead
+remote="$(awk '/^## Remote: Discord/{f=1;next} /^## /{f=0} f' "$R/claude/orchestrator.md")"
+desk="$(print -r -- "$remote" | grep -F '**With the engine desk on**')"
+check "remote rules: a desk-on lead has no reply tool" test -n "$(print -r -- "$desk" | grep -F 'no Discord plugin')"
+for cmd in 'tmux-ctl engine say "<line>"' 'tmux-ctl engine ask --lead' 'tmux-ctl discord send -m "<line>"'; do
+  check "remote rules, desk on: $cmd" test -n "$(print -r -- "$desk" | grep -F -- "$cmd")"
+done
+check "remote rules: a lead with the plugin still answers with the reply tool" test -n "$(print -r -- "$remote" | grep -F "Answer with the Discord plugin's \`reply\` tool")"
 check "orchestrator.md names Context learned" grep -qF 'Context learned' "$R/claude/orchestrator.md"
 check "worker.md names Context learned" grep -qF 'Context learned' "$R/claude/worker.md"
 check "orchestrator.md tells the lead to merge with tmux-ctl context add" grep -qF 'tmux-ctl context add' "$R/claude/orchestrator.md"

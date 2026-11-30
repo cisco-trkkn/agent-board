@@ -1,4 +1,6 @@
 "use strict";
+// Today's path (TC_DESK=0): these tests pin the engine's own feed tiers; the desk's own tests are desk_*.test.js.
+process.env.TC_DESK = "0";
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

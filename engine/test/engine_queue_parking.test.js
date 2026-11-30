@@ -1,4 +1,6 @@
 "use strict";
+// Today's path (TC_DESK=0): a lead turn here is the resident lead's; the desk's on-demand lead is desk_lead.test.js.
+process.env.TC_DESK = "0";
 // Parked specs across the queue and the queue's end (spec section 11). In-process scenarios drive core + queue.step
 // with an injected clock and one scripted worker set per spec; the child-process ones run the real CLI on the fake
 // backend, a scratch git repo and a temp TC_ENGINE_DIR. Nothing here opens ~/.local/state/agent-board.
@@ -59,11 +61,14 @@ function mkq(t, o = {}) {
   const inner = fake.createBackend({ script, now: () => clock.t });
   const backend = { ...inner, start: (job) => { cur = String(job.id).split(":")[0]; return inner.start(job); } };
   const finals = [];
-  const eng = core.start({
+  const start = () => core.start({
     project: "demo", repo: wt, backend, now: () => clock.t, tmuxCtl: ctl, report: o.report, reportPath: o.reportPath,
-    integrate: async (s) => ({ outcome: `kept ${s.branch}` }), revert: async () => {}, finalize: async (s, outcome) => { finals.push([s.id, outcome]); },
+    integrate: o.integrate || (async (s) => ({ outcome: `kept ${s.branch}` })), revert: async () => {}, finalize: async (s, outcome) => { finals.push([s.id, outcome]); },
     tell: () => {}, notify: () => {}, transcriptRoot: path.join(env.root, "transcripts"), sleep: async () => { clock.t += 5; },
+    // a test that turns the desk on never reaches the real model or tmux
+    desk: o.desk, deskModel: { call: () => ({ error: "no model in this test" }) }, deskLead: { occupied: () => ({ busy: true }) },
   });
+  let eng = start();
   const h = {
     env, wt, clock, eng, finals,
     enqueue: (name, payload = {}) => queue.enqueue(eng.db, spec(name), { runner: "engine", integration: "keep", push: 0, batch: "b1", worktree: wt, branch: `spec-${name}`, plan: plan(name), ...payload }, clock.t),
@@ -72,6 +77,8 @@ function mkq(t, o = {}) {
       for (let i = 0; i < max; i++) { if (pred()) return; await h.step(); }
       assert.fail(`not reached after ${max} ticks: ${what}; events: ${h.kinds().join(" ")}`);
     },
+    // a new engine on the same database: nothing the old one kept in memory survives
+    async restart() { eng.stop(); eng = start(); h.eng = eng; await eng.resume(); },
     // the loop of `engine start`, on the injected clock
     run: () => queue.run(eng, { project: "demo" }),
     events: () => eng.db.prepare("SELECT * FROM events ORDER BY seq").all().map((e) => ({ ...e, detail: JSON.parse(e.detail) })),
@@ -123,6 +130,34 @@ test("the first spec parks on a user gate, the second runs; an answer during it 
   assert.equal(ask.length, 1);
   assert.match(ask[0], new RegExp(`"answered_at":"${new Date(heldAt * 1000).toISOString()}"`));
   assert.equal(rebuild.check("demo").rc, 0);
+});
+
+// A desk skip (desk spec §3) of a parked spec that holds an input the core has not pumped: a worker at a permission
+// prompt, the next spec took the turn, and the prompt was answered in the window with a passing final review.
+// mutation: drop the desk-ended check in core pump -> the review is pumped after the skip and the spec merges;
+// keep the drop in memory only (pumped.set at the skip) -> the restarted engine merges it
+test("a desk skip of a held spec whose final review ended runs none of its pending commands, also after a restart", async (t) => {
+  const prompt = [{ status: "needs-you", at: 1 }, { status: "busy", at: 640 }, { report: PASS, at: 642 }, { status: "ready", at: 644 }];
+  const merged = [];
+  const h = mkq(t, { desk: true, integrate: async (s) => { merged.push(s.id); return { outcome: `merged abc1234 (${s.branch})` }; },
+    specs: { one: { script: { ...GOOD(1), final_review: prompt } }, two: { script: GOOD(100) } } });
+  h.enqueue("one"); h.enqueue("two");
+  await h.until(() => h.of("job_done", S1).some((e) => /final_review/.test(e.job)), "the first spec's final review done while the second works");
+  assert.equal(h.spec(S1).state, "awaiting_you", "held: the second spec has the turn");
+  const lastCard = () => readLines(path.join(h.env.state, "feed", "demo.jsonl")).filter((l) => l.kind === "card").map((l) => l.card).at(-1);
+  inbox.insert(h.eng.db, { source: "user", source_id: "m1", kind: "message", payload: { text: "skip one", message_id: "1", author_id: "1", reply_card: null } }, h.clock.t);
+  await h.step();
+  assert.equal(lastCard().text, "Confirm: skip one: it ends failed — skipped by the user; its branch is kept");
+  inbox.insert(h.eng.db, { source: "button", source_id: "b1", kind: "tap", payload: { custom_id: lastCard().buttons[0].custom_id, message_id: "m", author_id: "1" } }, h.clock.t);
+  const from = h.events().at(-1).seq;
+  await h.step(2);
+  await h.restart();
+  await h.step(6);
+  assert.equal(h.eng.halted, null);
+  assert.deepEqual([h.spec(S1).state, h.spec(S1).outcome], ["done", "failed — skipped by the user"]);
+  assert.deepEqual(merged.filter((id) => id === S1), []);
+  const after = h.events().filter((e) => e.seq > from && e.spec === S1 && !/^(inbox_|step_)/.test(e.kind)).map((e) => e.kind);
+  assert.deepEqual(after, ["desk", "fail_spec", "desk"]); // the skip's mark, the end, the mark cleared: no command of it
 });
 
 // Mutation: "held answers resume by queue position" -> the first spec's signal comes first.

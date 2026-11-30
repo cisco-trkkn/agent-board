@@ -1,4 +1,6 @@
 "use strict";
+// Today's path (TC_DESK=0): a lead turn here is the resident lead's; the desk's on-demand lead is desk_lead.test.js.
+process.env.TC_DESK = "0";
 // Crash, resume and isolation (spec Testing, "Crash and resume"; spec section 9): the engine CLI as real child
 // processes on the fake backend, killed with SIGKILL by pid at each event kind of a run, then `engine resume`.
 // Everything lives in temp dirs (TC_ENGINE_DIR, TC_STATE, HOME, a scratch git repo); a leak check compares the real

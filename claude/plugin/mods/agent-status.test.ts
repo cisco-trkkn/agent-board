@@ -70,13 +70,20 @@ const START = { surface: 'terminal', isInteractive: true, cwd: '/work' } as cons
 test('session.start writes a ready file with all five keys and the pane', async ($, on) => {
   const { w } = world(on, { TC_STATE: '/s', TMUX_PANE: '%3' })
   await $.session.start(START)
-  expect(read(w)).toEqual({ session_id: 'sid1', pane: '%3', state: 'ready', since: 1000, updatedAt: 1000, tool: null, turnStartedAt: null, waiting: null, failStreak: 0, lastToolAt: null })
+  expect(read(w)).toEqual({ session_id: 'sid1', pane: '%3', server: null, state: 'ready', since: 1000, updatedAt: 1000, tool: null, turnStartedAt: null, waiting: null, failStreak: 0, lastToolAt: null })
 })
 
 test('pane is null when TMUX_PANE is unset', async ($, on) => {
   const { w } = world(on, { TC_STATE: '/s' })
   await $.session.start(START)
-  expect(read(w)).toEqual({ session_id: 'sid1', pane: null, state: 'ready', since: 1000, updatedAt: 1000, tool: null, turnStartedAt: null, waiting: null, failStreak: 0, lastToolAt: null })
+  expect(read(w)).toEqual({ session_id: 'sid1', pane: null, server: null, state: 'ready', since: 1000, updatedAt: 1000, tool: null, turnStartedAt: null, waiting: null, failStreak: 0, lastToolAt: null })
+})
+
+// pane ids repeat across tmux servers: the record names its server too
+test('the record names the tmux server of its pane: the server pid in $TMUX', async ($, on) => {
+  const { w } = world(on, { TC_STATE: '/s', TMUX_PANE: '%3', TMUX: '/tmp/a,b/sock,4242,0' })
+  await $.session.start(START)
+  expect(read(w)).toMatchObject({ pane: '%3', server: '4242' })
 })
 
 test('state dir: TC_STATE wins; else TMPDIR minus trailing slash + /tmux-ctl-<uid>', async ($, on) => {

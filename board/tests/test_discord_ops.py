@@ -445,6 +445,49 @@ class Tick(Base):
         self.tick([rec("a")])
         self.assertEqual([o for o in self.outbox() if o["op"] == "approval"], [])
 
+    def engine_line(self, tier, kind="awaiting_you", src="engine", ts=NOW):
+        # a line as engine/lib/engine/feed.js `line` writes it: its own keys, appended to the feed file as they are
+        text = f"{kind}: I recommend: deny (high): red \u2014 tests are red \u2014 answer with: tmux-ctl engine signal docs/superpowers/specs/s.md approve|deny|fail"
+        p = tc_env.feed_path("a")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": ts, "src": src, "project": "a", "spec": "s", "kind": kind, "tier": tier, "text": text, "refs": {}}) + "\n")
+        return text
+
+    def test_awaiting_you_reaches_approvals_with_the_desk_on_and_off(self):
+        # desk on, feed.js writes the line routine; TC_DESK=0, decision: command-center approvals get it either way, once.
+        # mutations: drop the routine awaiting_you rule -> no approval for the routine line; post it instead -> a post op
+        for tier in ("routine", "decision"):
+            with self.subTest(tier=tier):
+                self.setUp()
+                self.configure()
+                self.project("a")
+                self.tick([rec("a")])
+                text = self.engine_line(tier)
+                self.tick([rec("a")])
+                aps = [o for o in self.outbox() if o["op"] == "approval"]
+                self.assertEqual(len(aps), 1)
+                ap = aps[0]
+                self.assertEqual((ap["kind"], ap["mention_user"], ap["text"], ap["project"]), ("other", True, f"a: {text}", "a"))
+                self.assertEqual([o for o in self.outbox() if o["op"] == "post"], [])
+                st = self.state()
+                self.assertEqual([v["spec"] for v in st["approvals"].values()], ["s"])
+                st["offsets"]["a"] = 0
+                (self.ops / "ops-state.json").write_text(json.dumps(st))
+                self.tick([rec("a")])
+                self.assertEqual(len([o for o in self.outbox() if o["op"] == "approval"]), 1)
+
+    def test_other_routine_lines_are_not_mirrored(self):
+        # mutation: mirror every routine line, or every routine awaiting_you whatever wrote it -> an approval appears
+        self.configure()
+        self.project("a")
+        self.tick([rec("a")])
+        self.engine_line("routine", kind="desk")
+        self.engine_line("routine", kind="card", src="desk", ts=NOW + 1)
+        self.engine_line("routine", src="notify", ts=NOW + 2)
+        self.tick([rec("a")])
+        self.assertEqual([o for o in self.outbox() if o["op"] in ("post", "approval")], [])
+
     def test_progress_events_are_ignored(self):
         self.configure()
         self.project("a")
@@ -659,6 +702,41 @@ class Events(Base):
         self.consume()
         self.assertEqual(self.lines, [("a", PAUSE)])
         self.assertEqual(self.audit()[-1]["result"], "queued 1")
+
+    def no_lead_in(self, project):
+        def add(p, line):
+            if p == project:
+                raise ops.discord_controls.NoLead()
+            self.lines.append((p, line))
+        self.add = add
+
+    def test_pause_all_passes_on_to_the_projects_with_a_lead_and_remembers_only_them(self):
+        # mutation: let NoLead out of _line_all -> project b is never paused
+        self.no_lead_in("a")
+        self.seed_queues(a="queue: running x (1/2)", b="queue: running y (1/1)")
+        self.event("1.json", ok(f"ab:ops:pause-all-confirm:{int(NOW * 1000)}"))
+        self.consume()
+        self.assertEqual(self.lines, [("b", PAUSE)])
+        self.assertEqual(self.audit()[-1]["result"], "queued 1")
+        self.assertEqual(list(self.state()["paused_by_ops"]), ["b"])
+
+    def test_resume_all_keeps_the_pause_of_a_project_with_no_lead(self):
+        self.no_lead_in("a")
+        self.seed_queues(a="queue: paused", b="queue: paused")
+        st = json.loads((self.ops / "ops-state.json").read_text())
+        st["paused_by_ops"] = {"a": NOW, "b": NOW}
+        (self.ops / "ops-state.json").write_text(json.dumps(st))
+        self.event("1.json", ok("ab:ops:resume-all"))
+        self.consume()
+        self.assertEqual((self.lines, self.audit()[-1]["result"]), ([("b", RESUME)], "queued 1"))
+        self.assertEqual(list(self.state()["paused_by_ops"]), ["a"])
+
+    def test_a_slash_pause_with_no_lead_pauses_nothing_and_remembers_nothing(self):
+        self.no_lead_in("a")
+        self.event("1.json", {"type": "slash", "command": "pause", "project": "a", "user": "U1", "ts": NOW})
+        self.consume()
+        self.assertEqual(self.audit()[-1]["result"], "no lead running")
+        self.assertEqual(self.state()["paused_by_ops"], {})
 
     def test_pause_all_confirm_expired(self):
         # mutation: drop the 60 s check -> the pause line is sent and the test fails

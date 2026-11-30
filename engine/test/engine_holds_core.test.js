@@ -1,4 +1,6 @@
 "use strict";
+// Today's path (TC_DESK=0): these tests pin the engine's own feed tiers; the desk's own tests are desk_*.test.js.
+process.env.TC_DESK = "0";
 // Approval holds in the core (spec 13, plan part 3 Task 3): a drained `approval` row parks the spec with the exact
 // call; approve writes a one-time pass and resumes the worker, deny resumes it with the note, fail fails the spec.
 // The hook is the real one: engine/bin/hold.js as a child process with the job's ENGINE_* environment.
