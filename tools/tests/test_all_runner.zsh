@@ -198,19 +198,54 @@ rm -rf $SCR/tc-all.*(N)
 # --- failure
 FROOT="$SCR/froot"; mkroot $FROOT; stub $FROOT tools/tests/test_bad.zsh 0.1 1
 ROOT_SAVE=$ROOT; ROOT=$FROOT
+rm -rf $SCR/st/test-logs
 run zsh $ALL -j 4
 ROOT=$ROOT_SAVE
 # mutation: exit 0 on failure, or list no names → fails
 check "fail: verdict FAIL 1/13: zsh/test_bad.zsh" grep -q '^FAIL 1/13: zsh/test_bad.zsh$' <<<"$out"
 check "fail: verdict is the last line" [ "$(tail -1 <<<"$out" | cut -c1-4)" = FAIL ]
 check "fail: exit 1" [ $rc -eq 1 ]
-check "fail: FAIL <job> (<s>s) line" grep -Eq '^FAIL zsh/test_bad.zsh \([0-9]+s\)$' <<<"$out"
+check "fail: FAIL <job> (<s>s) <kept log> line" grep -Eq "^FAIL zsh/test_bad.zsh \\([0-9]+s\\) $SCR/st/test-logs/[0-9T]+-[0-9]+/zsh/test_bad.zsh.log\$" <<<"$out"
+# --- D3: the failed job's full log survives at the path its FAIL line names; a passing job keeps none
+kp=$(sed -n 's/^FAIL zsh\/test_bad.zsh ([0-9]*s) //p' <<<"$out")
+# mutation: drop the keep_log call → no path on the FAIL line and no file, these fail
+check "kept log: the FAIL line names a file under \$TC_STATE/test-logs" [ -n "$kp" -a "${kp#$SCR/st/test-logs/}" != "$kp" -a -f "$kp" ]
+check "kept log: the whole log, longer than 30 lines (noise 1 and LAST-LINE)" [ -n "$(grep -x 'noise 1' "$kp" 2>/dev/null)" -a "$(grep -cx LAST-LINE "$kp" 2>/dev/null)" = 1 -a "$(wc -l < "$kp" | tr -d ' ')" -gt 30 ]
+nk=$(find $SCR/st/test-logs -name '*.log' | wc -l | tr -d ' ')
+check "kept log: one log kept for 13 jobs, none for the 12 passing ones (found $nk)" [ "$nk" = 1 ]
 # mutation: print the whole log, or none → LAST-LINE missing / "noise 1" present
 check "fail: failed log tail printed (last line present)" grep -q '^LAST-LINE$' <<<"$out"
 check "fail: only the last 30 lines (noise 1 absent, noise 12 present)" [ -n "$(grep -x 'noise 12' <<<"$out")" -a -z "$(grep -x 'noise 11' <<<"$out")" ]
 dk=$(sed -n 's/^run dir kept: //p' <<<"$out")
 # mutation: remove the run dir on failure too → fails
 check "fail: run dir kept and its path printed" [ -n "$dk" -a -d "$dk" -a -f "$dk/zsh/test_bad.zsh.log" ]
+rm -rf $SCR/tc-all.*(N)
+
+# --- D3: kept runs older than 7 days are pruned when a run starts
+mkdir -p $SCR/st/test-logs/old-run $SCR/st/test-logs/new-run; touch -t 202001010000 $SCR/st/test-logs/old-run
+run zsh $ALL --suite hooks
+# mutation: drop the find … -mtime +7 prune → old-run stays
+check "kept log: a run dir older than 7 days is pruned, a fresh one stays" [ ! -e $SCR/st/test-logs/old-run -a -d $SCR/st/test-logs/new-run ]
+rm -rf $SCR/tc-all.*(N)
+
+# --- D11: --job runs only the named jobs, serially; an unknown name exits 2; no timings rewrite
+run zsh $ALL --job zsh/test_z1.zsh
+# mutation: ignore --job → every stub starts
+check "--job: only that job ran" [ "$(slog)" = "test_z1.zsh " ]
+check "--job: verdict ALL PASS 1 jobs" grep -q '^ALL PASS 1 jobs' <<<"$out"
+run zsh $ALL --job board/test_slow --job=zsh/test_z2.zsh -j 8
+maxc=$(awk '$1=="S"{r++; if(r>m)m=r} $1=="E"{r--} END{print m+0}' "$STUB_LOG")
+# mutation: keep -j for --job runs (drop serial=1) → both start together, max 2
+check "--job twice: both ran, in the order given" [ "$(slog)" = "test_slow.py test_z2.zsh " ]
+check "--job twice: one at a time" [ "$maxc" -eq 1 ]
+run zsh $ALL --job zsh/nope.zsh
+# mutation: skip an unknown name instead of exiting → rc 0 (no jobs) or 2 for the wrong reason; the message check fails
+unk() { [ $rc -eq 2 -a ! -s "$STUB_LOG" ] && grep -q "unknown job 'zsh/nope.zsh'" <<<"$out" }
+check "--job unknown: exit 2, nothing ran, the name is in the message" unk
+printf 'bogus\t99\n' > $SCR/st/test-timings.tsv; cp $SCR/st/test-timings.tsv $SCR/st/before
+run zsh $ALL --job zsh/test_z1.zsh
+# mutation: rewrite the timings after a --job run → file differs
+check "--job: timings not rewritten" cmp -s $SCR/st/test-timings.tsv $SCR/st/before
 rm -rf $SCR/tc-all.*(N)
 
 # --- M2: a non-numeric -j is a usage error

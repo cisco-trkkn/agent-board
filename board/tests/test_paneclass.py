@@ -45,6 +45,39 @@ class ClassifyTest(unittest.TestCase):
 
 
 class PaneStatusTest(unittest.TestCase):
+    """pane_status reads agent-status files under TC_STATE: each test runs in its own temp state dir, so a live lead's
+    status file for the same pane id cannot change the verdict. setUpClass stands in for that live state dir: it points
+    TC_STATE at a dir with a fresh `ready` status for pane %3, which only the per-test setUp hides."""
+    @classmethod
+    def setUpClass(cls):
+        cls._outer = os.environ.get("TC_STATE")
+        cls._live = tempfile.TemporaryDirectory()
+        d = Path(cls._live.name) / "agent-status"
+        d.mkdir()
+        (d / "live-lead.json").write_text(json.dumps({"pane": "%3", "state": "ready", "updatedAt": time.time()}))
+        os.environ["TC_STATE"] = cls._live.name
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._outer is None:
+            os.environ.pop("TC_STATE", None)
+        else:
+            os.environ["TC_STATE"] = cls._outer
+        cls._live.cleanup()
+
+    def setUp(self):
+        # mutation: delete this setUp -> the planted `ready` status wins and test_pane_status fails (ready != working)
+        self._old = os.environ.get("TC_STATE")
+        self._tmp = tempfile.TemporaryDirectory()
+        os.environ["TC_STATE"] = self._tmp.name
+
+    def tearDown(self):
+        if self._old is None:
+            os.environ.pop("TC_STATE", None)
+        else:
+            os.environ["TC_STATE"] = self._old
+        self._tmp.cleanup()
+
     def test_pane_status(self):
         calls = []
 

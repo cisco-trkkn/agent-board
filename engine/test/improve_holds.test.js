@@ -408,7 +408,7 @@ const variantsOf = (d, spec, ids) => dbm.event(d, { spec, kind: "improve_variant
 test("the report's Improve section: `no trials` with no proposal; `trial: 2/5 specs` for a trial with two specs; the last tick's line", () => {
   const empty = reportWorld();
   empty.write();
-  assert.deepEqual(empty.md().split("\n").filter((l) => l.startsWith("## ")), ["## Specs", "## Awaiting you", "## Metrics", "## Sleep", "## Improve"]);
+  assert.deepEqual(empty.md().split("\n").filter((l) => l.startsWith("## ")), ["## Specs", "## Awaiting you", "## Metrics", "## Seen", "## Sleep", "## Improve"]);
   assert.deepEqual(empty.section(), ["## Improve", "", "no trials"]);
 
   const w = reportWorld();

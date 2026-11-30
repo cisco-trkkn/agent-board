@@ -1336,6 +1336,7 @@ class Handler(BaseHTTPRequestHandler):
                 sess = project_arg(q)
                 rs = activity.runs(sess)
                 for r in rs:   # "Open live" for a running run: its window index from the state build's own list-panes, no exec
+                    r["cmd"] = overview.redact(r.get("cmd"))   # the record on disk is raw; secrets are never served
                     if r.get("exit") is None and r.get("session"):
                         r["window_index"] = window_index(r["session"], r.get("win"))
                 self._json(200, {"runs": rs}, etag=True)
