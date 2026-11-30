@@ -134,6 +134,14 @@ class FilesTest(Base):
         self.assertEqual(list((self.d / "events").glob("*.json")), [])
         self.assertEqual(sorted(f.name for f in (self.d / "events" / "failed").iterdir()), ["3-c.json", "4-d.json"])
 
+    def test_unknown_event_type_is_audited_by_its_type(self):   # mutation: the catch-all audits "click" -> a dropped event looks like a button tap
+        self.event("1-a.json", {"type": "newkind", "user": "U1", "ts": 1})
+        self.event("2-b.json", {"type": "newkind", "user": "X", "ts": 1})
+        self.event("3-c.json", {"user": "U1", "ts": 1})
+        self.step(Runner())
+        self.assertEqual([(a["action"], a["result"]) for a in self.audit()],
+                         [("newkind", "ignored"), ("newkind", "rejected"), ("unknown", "ignored")])
+
     def test_click_rejected_user(self):
         self.event("1-a.json", {"type": "click", "custom_id": "ab:x", "user": "X", "message_id": "m", "channel_id": "c", "ts": 1})
         self.step(Runner())
@@ -354,7 +362,7 @@ class ScoutSourceRouteTest(Base):
             dc.step("p", self.rec(), 100.0, Runner(), self.add)
         req.assert_not_called()
         a = [json.loads(l) for l in (tc_env.discord_dir("p") / "audit.jsonl").read_text().splitlines()]
-        self.assertEqual([(x["action"], x["result"]) for x in a], [("click", "ignored")])
+        self.assertEqual([(x["action"], x["result"]) for x in a], [("source", "ignored")])
 
     def test_busy_scout_lock_leaves_the_event_for_the_next_tick(self):
         # mutation: consume a busy event -> a check mark given while the daily poll runs is lost until the next poll

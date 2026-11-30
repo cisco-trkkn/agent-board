@@ -93,6 +93,15 @@ class ReloadTest(unittest.TestCase):
         self.assertEqual(self.get("api/version")["pid"], self.proc.pid, "re-exec must keep the same pid")
 
 
+    def test_touching_a_module_restarts_the_server_with_no_request(self):
+        time.sleep(0.05)
+        os.utime(self.app / "activity.py", None)
+        log = self.tmp / "server.log"
+        end = time.time() + 60   # one overview pass is 10 s apart; a loaded machine is slower
+        while time.time() < end and log.read_text().count("tmux-dash on ") < 2:
+            time.sleep(0.5)   # no self.get() here: a request would trigger the reload by itself
+        self.assertEqual(log.read_text().count("tmux-dash on "), 2, "no request came and the server kept running old code\n" + log.read_text())
+
     def test_broken_module_keeps_the_old_server_running(self):
         first = self.get("api/version")["started"]
         with open(self.app / "activity.py", "a") as f:

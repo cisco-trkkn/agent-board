@@ -1,0 +1,8 @@
+[
+  {
+    "a": "docs/superpowers/specs/2026-11-25-engine-desk-design.md",
+    "b": "docs/superpowers/specs/2026-11-25-engine-queue-fixes-design.md",
+    "kind": "order",
+    "why": "desk relies on queue-fixes D10 (integrate-only answers), D13 (ask evidence on cards) and D14 (stale_wait); the user ordered queue-fixes first"
+  }
+]

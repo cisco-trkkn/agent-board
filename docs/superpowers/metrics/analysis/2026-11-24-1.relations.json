@@ -1,0 +1,92 @@
+[
+  {
+    "a": "docs/superpowers/specs/2026-11-23-remote-lead-liveness-design.md",
+    "b": "docs/superpowers/specs/2026-11-23-night-watch-design.md",
+    "kind": "conflict",
+    "why": "Night watch types `[Watch] …` nudges into the lead pane; a typed line is an origin.kind=human prompt (remote-ask-guard.sh removes the marker on it today), so liveness §3's 12 h rule ('no terminal prompt newer than the Discord message') reads every overnight nudge as the user at the terminal and lets AskUserQuestion open there: the rule must skip board-typed `[Watch]`/`[Board]`/`[Discord]` lines."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-11-23-remote-lead-liveness-design.md",
+    "b": "docs/superpowers/specs/2026-11-24-run-watch-design.md",
+    "kind": "conflict",
+    "why": "Same as night-watch: run-watch's `[Watch] killed <name>'s <cmd> …` lead nudge is a typed terminal prompt and defeats liveness §3's 12 h remote rule in remote-ask-guard.sh."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-11-23-remote-lead-liveness-design.md",
+    "b": "docs/superpowers/specs/2026-11-23-night-watch-design.md",
+    "kind": "conflict",
+    "why": "Liveness shows ✅ when 'the bot posted a message in the channel after it (the lead answered)'; night-watch alerts, re-alerts and the bridge's 'board down / board back' posts go out through the same project bot in the home channel (discord_feed.channel_of), so each one marks the user's unanswered message as answered (✅ outranks 👀/⏳)."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-11-23-remote-lead-liveness-design.md",
+    "b": "docs/superpowers/specs/2026-11-23-night-watch-design.md",
+    "kind": "conflict",
+    "why": "Two 'board down' detectors in bridge.js with different files and thresholds: liveness ⚠️ when lead-state.json `at` is over 180 s old, night-watch posts 'board down' when watch/heartbeat is over 5 min old and only in queue mode; between 3 and 5 min, and outside queue mode, the two disagree."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-11-23-new-project-remote-design.md",
+    "b": "docs/superpowers/specs/2026-11-23-remote-lead-liveness-design.md",
+    "kind": "conflict",
+    "why": "commands.js payload() filter (line 26) and the pinned lists in commands.test.js (lines 47-50, payload length 11 at line 66): new-project adds ops-only `/new-project`, liveness makes project bots register `/ideas`; each passes alone, the merged list and counts must be rewritten by hand."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-11-23-hardening-design.md",
+    "b": "docs/superpowers/specs/2026-11-23-new-project-remote-design.md",
+    "kind": "conflict",
+    "why": "Same pinned command list: hardening adds `/source` on the agent-board project bot only (payload(ops) has no project argument today), new-project adds ops-only `/new-project`; commands.test.js lines 47-50 and 66 need one combined expectation."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-11-23-hardening-design.md",
+    "b": "docs/superpowers/specs/2026-11-23-remote-lead-liveness-design.md",
+    "kind": "conflict",
+    "why": "Both change what a project bot registers (`/source` only on agent-board's bot, `/ideas` on every project bot) through the same payload() filter and the same commands.test.js assertion that project bots get names minus 'ideas'; also a `/source` reply in the home channel is a bot post that liveness counts as ✅ 'lead answered'."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-11-23-new-project-remote-design.md",
+    "b": "docs/superpowers/specs/2026-11-23-remote-lead-liveness-design.md",
+    "kind": "interface",
+    "why": "new-project step 7 starts the new lead with `tmux-ctl project start`, with no `$TC_STATE/remote/<sid>` marker and no user message yet in `#<name>`, so liveness §3's rule (a home-channel user message within 12 h) says not remote and the phone-created lead asks at the Mac terminal; one of the two has to mark that lead remote."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-11-23-new-project-remote-design.md",
+    "b": "docs/superpowers/specs/2026-11-16-supervised-improvement-loop-design.md",
+    "kind": "conflict",
+    "why": "tmux-ctl help range: main prints `sed -n '2,85p'` (line 857; the new-project spec still says 84). new-project adds a usage line and moves it to 86; supervised adds its `improve` usage line from another base and also writes 86: the identical edit merges clean, the header then has 87 lines and the last one (`metrics <sub>`, pinned by test_metrics_weekly HelpTest and 9 suites) is cut."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-11-23-new-project-remote-design.md",
+    "b": "docs/superpowers/specs/2026-11-10-pcee-engine-design.md#part-3",
+    "kind": "conflict",
+    "why": "Same help-range clash if part 3 adds header lines for `engine schedule`/`engine wake` (its manifest writes bin/tmux-ctl and test_plugin.zsh; plan body not read): each branch moves 85 to its own N, git merges equal edits clean and the range ends one line short."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-11-23-hardening-design.md",
+    "b": "docs/superpowers/specs/2026-11-24-run-watch-design.md",
+    "kind": "conflict",
+    "why": "Both add a synchronous PostToolUse entry to claude/plugin/hooks/hooks.json that matches Write and Edit (hardening `Read|Edit|Write|Grep|Glob` context-recall-file, run-watch `Write|Edit|MultiEdit` handoff-arm, which must run before the turn can end), next to the async artifact-register entry and the matcher-less teammate-remind; part 3 adds a PreToolUse engine-hold entry and all three edit the hooks.json checks in tools/tests/test_plugin.zsh."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-11-24-run-watch-design.md",
+    "b": "docs/superpowers/specs/2026-11-10-pcee-engine-design.md#part-3",
+    "kind": "conflict",
+    "why": "run-caps.json caps `node --test` and `npm test` at 360 s and kills a process whose own CPU time is flat on 2 overviews; engine `npm test` is `node --test test/*.test.js`, whose parent runner idles while children wait (engine_resume kill matrix needs --test-timeout=300000 under load) and part 3 adds 7 engine test files: once run-watch is live, a teammate's healthy engine suite run in queue mode can be killed. Applies to supervised's engine tests too."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-11-16-supervised-improvement-loop-design.md",
+    "b": "docs/superpowers/specs/2026-11-23-metrics-model-and-successor-design.md",
+    "kind": "interface",
+    "why": "Supervised reads docs/superpowers/metrics/tasks.jsonl and `metrics report` and modifies board/metrics.py (variants, halves) without seeing metrics-model, which adds `model_source` to KEYS, appends re-derived duplicate task lines via backfill-tasks (readers must take the last line per batch/spec/task_id or tokens per task double count) and adds a `tasks without a model:` line to `metrics report`; board/metrics.py is also in supervised's protected.txt."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-11-16-supervised-improvement-loop-design.md",
+    "b": "docs/superpowers/specs/2026-11-10-pcee-engine-design.md#part-3",
+    "kind": "interface",
+    "why": "Supervised's protected.txt lists `claude/plugin/hooks/**` (hooks.json only) but part 3 puts the hold that enforces the protected set in claude/hooks/engine-hold.sh, claude/plugin/scripts/engine-hold.sh, engine/bin/hold.js and engine.json key `holds`, none of which a listed glob covers; the Decision says hooks and gates are never changed by the loop."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-11-16-supervised-improvement-loop-design.md",
+    "b": "docs/superpowers/specs/2026-11-23-night-watch-design.md",
+    "kind": "interface",
+    "why": "Night-watch Decision 1 calls the watch 'one more source of findings' for the improvement loop, but it writes only watch.json, watch/heartbeat (and run-watch's kills.jsonl), not the findings core, and supervised's adapter list (dream, discovery, scout, observer, user) has no watch source: neither side builds the link."
+  }
+]
