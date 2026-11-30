@@ -453,6 +453,26 @@ class Tick(Base):
         self.tick([rec("a")])
         self.assertEqual([o for o in self.outbox() if o["op"] in ("post", "approval")], [])
 
+    def test_stale_wait_is_posted_without_an_approval(self):
+        # queue-fixes D14: the engine repeats it hourly and nothing resolves an `other` approval.
+        # mutations: mirror it like any decision -> approvals and no post; add it to _COVERED -> no post; do not remember
+        # it as mirrored -> four posts after the offset is reset; post it as critical -> the tier differs
+        self.configure()
+        self.project("a")
+        self.tick([rec("a")])
+        texts = [f"[Engine] still awaiting you ({n} min): s.md: q" for n in (30, 90)]
+        self.feed("a", kind="stale_wait", text=texts[0])
+        self.feed("a", kind="stale_wait", text=texts[1], ts=NOW + 3600)
+        self.tick([rec("a")])
+        st = self.state()
+        st["offsets"]["a"] = 0
+        (self.ops / "ops-state.json").write_text(json.dumps(st))
+        self.tick([rec("a")])
+        self.assertEqual([(o["text"], o["tier"], o["mention_user"]) for o in self.outbox() if o["op"] == "post"],
+                         [(f"a: {t}", "decision", True) for t in texts])
+        self.assertEqual([o for o in self.outbox() if o["op"] == "approval"], [])
+        self.assertEqual(self.state()["approvals"], {})
+
     def test_decision_mirrored_once(self):
         # mutation: skip the `mirrored` membership check -> a second approval appears after the offset is reset
         self.configure()

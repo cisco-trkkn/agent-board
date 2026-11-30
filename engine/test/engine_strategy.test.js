@@ -8,7 +8,8 @@ const path = require("node:path");
 
 const strategy = require("../lib/engine/strategy/spec_driven");
 const bounce = require("../lib/engine/bounce");
-const { DEFAULT_RETRY, retryFor } = require("../lib/engine/policy");
+const evidence = require("../lib/engine/evidence");
+const { DEFAULT_RETRY, retryFor, SITE_RECS } = require("../lib/engine/policy");
 
 const { decide } = strategy;
 const RETRY = Object.fromEntries(Object.keys(DEFAULT_RETRY).map((k) => [k, retryFor({}, k)]));
@@ -475,7 +476,8 @@ test("tests red before the merge park the spec; approve integrates again, deny a
     const h = harness(plan("standard"));
     h.throughTasks();
     h.done("final_review");
-    assert.deepEqual(h.feed("integrated", { outcome: "tests_red_before" }), [{ type: "park", question, step: "integrate", kind: "stop_class", site: "tests_red" }]);
+    assert.deepEqual(h.feed("integrated", { outcome: "tests_red_before" }),
+      [{ type: "park", question: evidence.question(question, {}, SITE_RECS.tests_red), step: "integrate", kind: "stop_class", site: "tests_red" }]);
     return h;
   };
   assert.deepEqual(mk().feed("signal", { answer: "approve", note: null, step: "integrate" }), [{ type: "request_integrate" }]);
@@ -483,6 +485,24 @@ test("tests red before the merge park the spec; approve integrates again, deny a
     [{ type: "set_state", state: "done", outcome: `denied: ${question}` }]);
   assert.deepEqual(mk().feed("signal", { answer: "fail", note: "give up", step: "integrate" }),
     [{ type: "set_state", state: "done", outcome: "failed — give up" }]);
+});
+
+// Mutation: the park question stays the bare TESTS_RED_BEFORE → this test fails.
+test("tests red before the merge: the park question carries the run's evidence and the recommendation (D13)", () => {
+  const d = { outcome: "tests_red_before", command: "zsh tools/tests/all.zsh", rc: 1, log: "/e/logs/s-tests-before-1.log",
+    failed: { jobs: ["zsh/test_x.zsh"] }, rerun: { state: "still_red", log: "/e/logs/s-tests-rerun-2.log", rc: 1 } };
+  const h = harness(plan("standard"));
+  h.throughTasks();
+  h.done("final_review");
+  const [park] = h.feed("integrated", d);
+  assert.equal(park.question, evidence.question("project tests are red before the merge", d, SITE_RECS.tests_red));
+  for (const part of ["command: zsh tools/tests/all.zsh (rc 1)", "failing: zsh/test_x.zsh", "rerun: still red alone (/e/logs/s-tests-rerun-2.log)",
+    "logs: /e/logs/s-tests-before-1.log, /e/logs/s-tests-rerun-2.log", "I recommend approve (low): approve runs the project tests again"]) {
+    assert.ok(park.question.includes(part), part);
+  }
+  // the denied outcome stays short
+  assert.deepEqual(h.feed("signal", { answer: "deny", note: null, step: "integrate" }),
+    [{ type: "set_state", state: "done", outcome: "denied: project tests are red before the merge" }]);
 });
 
 // ---- architect decisions (spec section 4) --------------------------------------------------------------------------
@@ -637,11 +657,30 @@ test("architect park parks the spec with the ruling as the question", () => {
   for (const [name, mk] of Object.entries(CASES)) {
     const [h, esc] = mk();
     const recommend = { option: "fail", why: "the plan is wrong", confidence: "high" };
+    // the park on a red post-merge run carries that run's evidence (queue-fixes D13), here the recommendation alone
+    const question = name === "tests_red_after_merge" ? evidence.question("should we drop task 1?", {}, recommend) : "should we drop task 1?";
     assert.deepEqual(h.feed("architect_decision", { case: name, decision: "park", ruling: "should we drop task 1?", cost_if_wrong: "a day", recommend, ...at(esc) }), [
       ruling("should we drop task 1?", "a day"),
-      { type: "park", question: "should we drop task 1?", step: `architect:${name}:${esc.task || ""}:${esc.job || ""}`, kind: "architect_park", recommendation: recommend },
+      { type: "park", question, step: `architect:${name}:${esc.task || ""}:${esc.job || ""}`, kind: "architect_park", recommendation: recommend },
     ], name);
   }
+});
+
+// Mutation: the architect park's question stays the bare ruling → this test fails.
+test("architect park after a red post-merge run: the question carries the run's evidence; deny names the ruling alone (D13)", () => {
+  const run = { outcome: "tests_red", merge: "abc", command: "zsh tools/tests/all.zsh", rc: 1, log: "/e/logs/s-tests-after-1.log",
+    failed: { jobs: ["zsh/test_x.zsh"] }, rerun: { state: "still_red", log: "/e/logs/s-tests-rerun-2.log", rc: 1 } };
+  const h = harness(plan("standard"));
+  h.throughTasks();
+  h.done("final_review");
+  const [esc] = h.feed("integrated", run);
+  const recommend = { option: "deny", why: "the merge is broken", confidence: "high" };
+  const [, park] = h.feed("architect_decision", { case: esc.case, decision: "park", ruling: "revert the merge?", cost_if_wrong: "a day", recommend });
+  assert.equal(park.question, evidence.question("revert the merge?", run, recommend));
+  for (const part of ["failing: zsh/test_x.zsh", "rerun: still red alone (/e/logs/s-tests-rerun-2.log)", "/e/logs/s-tests-after-1.log", "I recommend deny (high): the merge is broken"]) {
+    assert.ok(park.question.includes(part), part);
+  }
+  assert.deepEqual(h.feed("signal", { answer: "deny", note: null, step: park.step }), [{ type: "set_state", state: "done", outcome: "denied: revert the merge?" }]);
 });
 
 test("architect fail_spec ends the spec as failed with the ruling", () => {
@@ -746,7 +785,11 @@ test("BOUNCE_MAX_LINES lives in the strategy; bounce.js re-exports it without a 
   const dir = path.join(__dirname, "..", "lib", "engine");
   assert.match(fs.readFileSync(path.join(dir, "bounce.js"), "utf8"), /require\("\.\/strategy\/spec_driven"\)/);
   assert.doesNotMatch(fs.readFileSync(path.join(dir, "bounce.js"), "utf8"), /BOUNCE_MAX_LINES\s*=\s*\d/);
-  assert.doesNotMatch(fs.readFileSync(path.join(dir, "strategy", "spec_driven.js"), "utf8"), /require\(/, "the strategy requires nothing");
+  // the strategy requires the two modules its park question comes from (queue-fixes D13), and neither leads back here
+  const requires = (...file) => [...fs.readFileSync(path.join(dir, ...file), "utf8").matchAll(/require\("([^"]+)"\)/g)].map((m) => m[1]).sort();
+  assert.deepEqual(requires("strategy", "spec_driven.js"), ["../evidence", "../policy"]);
+  assert.deepEqual(requires("evidence.js"), []);
+  assert.deepEqual(requires("policy.js"), ["node:crypto", "node:fs", "node:path"]);
   // 61 failing lines in, at most 60 lines out
   const out = bounce.text(Array.from({ length: 80 }, (_, i) => `not ok ${i}`).join("\n"), "/log").text.split("\n");
   assert.equal(out.length, 60);

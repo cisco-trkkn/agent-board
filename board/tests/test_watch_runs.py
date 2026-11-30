@@ -18,7 +18,7 @@ CLAUDE = "/Users/u/.local/share/claude/versions/2.1.331 --agent-id fake@t --agen
 BASH = "/bin/zsh -c source /Users/u/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'npm test' < /dev/null"
 
 
-def ps(etime="07:00", cpu="0:05.00", child_cpu="0:01.00", cmd="node /usr/local/bin/npm test"):
+def ps(etime="07:00", cpu="0:05.00", child_cpu="0:01.00", cmd="node /usr/local/bin/npm test", child="node --test test/"):
     """A ps sample of one teammate pane (claude 500): its MCP server and caffeinate (never runs), a Bash tool shell 600
     running `npm test` (700) whose child is `node --test` (701)."""
     return "\n".join([
@@ -28,7 +28,7 @@ def ps(etime="07:00", cpu="0:05.00", child_cpu="0:01.00", cmd="node /usr/local/b
         "  511   500    02:00:00   0:00.00 caffeinate -i -t 300",
         f"  600   500       {etime}   0:00.01 {BASH}",
         f"  700   600       {etime}   {cpu} {cmd}",
-        f"  701   700       {etime}   {child_cpu} node --test test/",
+        f"  701   700       {etime}   {child_cpu} {child}",
     ]) + "\n"
 
 
@@ -222,9 +222,9 @@ class RunWatchTest(Base):
 
     def test_missing_caps_file_uses_the_defaults(self):
         self.caps.unlink()
-        self.step(project(runs(ps(etime="14:59", cmd="make all"))))   # default 900 s
+        self.step(project(runs(ps(etime="14:59", cmd="make all", child="cc -c a.c"))))   # default 900 s
         self.assertEqual(self.alerts, [])
-        self.step(project(runs(ps(etime="15:01", cmd="make all"))))
+        self.step(project(runs(ps(etime="15:01", cmd="make all", child="cc -c a.c"))))
         self.assertEqual(len(self.alerts), 1)
 
     def test_restart_from_watch_json_no_repeat(self):
@@ -289,7 +289,7 @@ class FixRound1Test(Base):
     def test_reused_pid_with_a_new_cmd_starts_afresh(self):
         self.alive = {700, 701}
         self.step(project(runs(ps(etime="10:00")))); self.step(project(runs(ps(etime="10:00"))))   # flat 1
-        self.step(project(runs(ps(etime="20:00", cmd="make all"))))   # same window:pid, other command
+        self.step(project(runs(ps(etime="20:00", cmd="make all", child="cc -c a.c"))))   # same window:pid, other command
         e = json.loads((self.dir / "watch.json").read_text())["runs"]["✦ fake:700"]
         self.assertEqual((self.kills, e["flat_count"], e["cmd"]), ([], 0, "make all"))
 

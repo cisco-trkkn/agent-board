@@ -5,7 +5,7 @@ const path = require("node:path");
 const paths = require("./paths");
 
 const CRITICAL = new Set(["fail_spec", "engine_error"]);
-const DECISION = new Set(["park", "awaiting_you"]);
+const DECISION = new Set(["park", "awaiting_you", "stale_wait"]);
 const PROGRESS = new Set(["job_done", "review", "integrated", "spec_done"]);
 
 function tier(event) {
@@ -32,7 +32,11 @@ function line(project, event) {
   if (typeof detail === "string") { try { detail = JSON.parse(detail); } catch (_) { detail = {}; } }
   detail = detail && typeof detail === "object" ? detail : {};
   const s = summary(detail);
-  const text = `${event.kind}${s ? ": " + s : ""}`.replace(/\s+/g, " ").trim().slice(0, 300);
+  // Two lines are posted whole (the bridge cuts a post at Discord's limit): a stale_wait, as written (queue-fixes D14),
+  // and an awaiting_you, whose evidence and answer command are the ask (D13).
+  const asWritten = event.kind === "stale_wait";
+  const flat = (asWritten ? s : `${event.kind}${s ? ": " + s : ""}`).replace(/\s+/g, " ").trim();
+  const text = asWritten || event.kind === "awaiting_you" ? flat : flat.slice(0, 300);
   return {
     ts: event.ts, src: "engine", project, spec: specName(event.spec), kind: event.kind, tier: tier(event), text,
     refs: event.job ? { run: event.job } : {},

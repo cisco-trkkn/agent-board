@@ -162,6 +162,7 @@ def _real(p):
 
 
 def failed_runs(records_path, root, now):
+    import overview
     try:
         text = Path(records_path).read_text()
     except OSError:
@@ -196,9 +197,10 @@ def failed_runs(records_path, root, now):
                       and not any(g[2] == 0 and f[0] <= g[0] <= f[0] + DAY for g in rs)]
         if not qualifying:
             continue
-        ev = [{"text": f"{_date(f[0])} rc={f[2]} {cmd[:80]}", "path": f[3].get("log"),
+        shown = overview.redact(cmd)   # a finding reaches the report and Discord; redact before any cut
+        ev = [{"text": f"{_date(f[0])} rc={f[2]} {shown[:80]}", "path": f[3].get("log"),
                "line": None, "url": None} for f in fails]
         key = "failed_run:" + hashlib.sha1(cmd.encode()).hexdigest()[:10]
-        out.append(_cand("failed_run", key, f"Failing run: {cmd[:60]}", ev, len(fails),
+        out.append(_cand("failed_run", key, f"Failing run: {shown[:60]}", ev, len(fails),
                          fails[0][0]))
     return out

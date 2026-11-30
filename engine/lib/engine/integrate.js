@@ -1,16 +1,23 @@
 "use strict";
-// Engine-core step 7 (spec §3) and the revert of §4. Every outside action is a `steps.run` row.
-// ctx = {db, repo (main checkout), worktree, tmuxCtl, tasks?, now?, env?, target?}.
+// Engine-core step 7 (spec §3) and the revert of §4. Every outside action that cannot simply be repeated is a `steps` row.
+// ctx = {db, repo (main checkout), worktree, tmuxCtl, tasks?, now?, env?, target?, sleep?, signal?}.
+// `run` and `runTests` are async (queue-fixes D10): the suite runs as a child process while the engine keeps ticking.
+// `sleep()` is one tick's pause (a lock wait re-checks after it) and `signal` an AbortSignal the engine aborts when it stops.
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const cp = require("node:child_process");
 const steps = require("./steps");
+const locks = require("./locks");
+const { tx, event } = require("./db");
 const ledger = require("./ledger");
 const improve = require("../improve");
+const evidence = require("./evidence");
+const paths = require("./paths");
 const { loadConfig, SITE_RECS } = require("./policy");
 
 const TEST_TIMEOUT = 30 * 60 * 1000;
+const TAIL_LINES = 40; // the `tail` of a test run's result
 const PROTECTED = new Set(["main", "master"]);
 // A terminal outcome that is not a success: `failed — …` and `denied: <question>` (the only strings the engine emits).
 const isFailure = (outcome) => /^(failed|denied)/.test(String(outcome));
@@ -24,22 +31,192 @@ const must = (r, what) => {
   return (r.stdout || "").trim();
 };
 const parked = (question, recommendation) => (recommendation ? { outcome: "parked", question, recommendation } : { outcome: "parked", question });
+// The park of a merge behind a red spec that waits for the user: asked, not waited out, so the turn is free for it.
+const redParked = ({ spec, merge }) => ({ ...parked(`main is red after ${spec}'s merge ${String(merge).slice(0, 12)}: decide ${spec} first`,
+  SITE_RECS.red_main), options: "approve|fail" });
 const stepOpts = (ctx) => ({ now: ctx.now });
 const run = (ctx, spec, kind, key, facts, act) =>
   steps.run(ctx.db, { key, spec: spec.id, kind, facts }, act, stepOpts(ctx));
 
+// ---- locks (queue-fixes D10) --------------------------------------------------------------------------------
+
+const LOCK_POLL_MS = 5000; // a ctx without `sleep` (a direct call): the engine's own tick
+const nowOf = (ctx) => (typeof ctx.now === "function" ? ctx.now() : typeof ctx.now === "number" ? ctx.now : Date.now() / 1000);
+const pause = (ctx) => (typeof ctx.sleep === "function" ? ctx.sleep() : new Promise((r) => setTimeout(r, LOCK_POLL_MS)));
+// The engine stopped while this run was awaiting: nothing more is done, and the `integrate` row stays at intent.
+const live = (ctx) => { if (ctx.signal && ctx.signal.aborted) throw new Error("engine stopped"); };
+const specEvent = (ctx, spec, kind, fields) => tx(ctx.db, () => event(ctx.db, { spec: spec.id, kind, ts: nowOf(ctx), ...fields }));
+
+// A `lock_wait` event says what the spec waits for (its text is the status line); a `lock_taken` or a `lock_left` ends
+// the wait.
+const saidWait = (ctx, spec, lock, holder) => specEvent(ctx, spec, "lock_wait", { lock, holder, text: locks.waitText(lock, holder) });
+const saidTaken = (ctx, spec, name) => specEvent(ctx, spec, "lock_taken", { lock: name, text: `${name} lock taken` });
+const saidLeft = (ctx, spec, name) => specEvent(ctx, spec, "lock_left", { lock: name, text: `stopped waiting for the ${name} lock` });
+
+// Takes the lock for the spec, waiting one tick at a time while another spec holds it, and, with `redOf`, while that
+// names a spec whose red merge is being decided (the lock is then left alone). One `lock_wait` per thing waited for. What
+// the spec holds already (the main lock, while it waits for the suite) stays fresh while it waits. -> null once taken;
+// the red spec, with nothing taken, as soon as it waits for the user.
+async function takeLock(ctx, spec, name, redOf = null) {
+  let waitingFor = null;
+  for (;;) {
+    live(ctx);
+    const red = redOf ? redOf() : null;
+    if (red && red.parked) {
+      if (waitingFor) saidLeft(ctx, spec, name);
+      return red;
+    }
+    if (!red && locks.take(ctx.db, name, spec.id, nowOf(ctx))) break;
+    const have = locks.holderOf(ctx.db, name);
+    const [lock, holder] = have && have.holder !== spec.id ? [name, have.holder] : [locks.RED, red.spec];
+    if (waitingFor !== lock) saidWait(ctx, spec, lock, holder);
+    waitingFor = lock;
+    for (const held of [locks.SUITE, locks.MAIN]) locks.touch(ctx.db, held, spec.id, nowOf(ctx));
+    await pause(ctx);
+  }
+  if (waitingFor) saidTaken(ctx, spec, name);
+  return null;
+}
+
+// One try at the lock, for a caller that cannot await (the revert, inside the core's tick) and tries again later.
+function tryLock(ctx, spec, name) {
+  const e = locks.lastLockEvent(ctx.db, spec.id);
+  const waiting = !!e && e.kind === "lock_wait" && JSON.parse(e.detail).lock === name;
+  if (locks.take(ctx.db, name, spec.id, nowOf(ctx))) {
+    if (waiting) saidTaken(ctx, spec, name);
+    return true;
+  }
+  if (!waiting) saidWait(ctx, spec, name, locks.holderOf(ctx.db, name).holder);
+  return false;
+}
+
+// Runs `fn` holding the lock; with `redOf`, a red spec that waits for the user gives the park instead. The release never
+// throws: a stopped engine's database is closed, and its start clears the table.
+async function withLock(ctx, spec, name, fn, redOf = null) {
+  const red = await takeLock(ctx, spec, name, redOf);
+  if (red) return redParked(red);
+  try { return await fn(); } finally {
+    try { locks.release(ctx.db, name, spec.id); } catch (_) { /* the database is closed */ }
+  }
+}
+
 // ---- tests ------------------------------------------------------------------------------------------------
 
-// The project test command, else every task's verifyCommand in order. Runs as `zsh -c` in `cwd`.
-function runTests(ctx, cwd) {
-  const cfg = loadConfig(ctx.repo);
-  const cmds = cfg.test ? [cfg.test] : (ctx.tasks || []).map((t) => t.verifyCommand).filter(Boolean);
-  for (const c of cmds) {
-    const r = cp.spawnSync("zsh", ["-c", c], { cwd, encoding: "utf8", timeout: TEST_TIMEOUT, env: envOf(ctx) });
-    if (r.error || !cfg.test_ok.includes(r.status)) return { ok: false, command: c, rc: r.status };
-  }
-  return { ok: true };
+const EXIT_GRACE_MS = 1000; // after the shell's exit, how long its output pipes may stay open (a process the suite left behind)
+const KILL_GRACE_S = 10; // after a SIGTERM, how long the suite's process group has before the SIGKILL
+// Waits for the group `$1` to end and sends SIGKILL to what is left after the grace. A process of its own, because a
+// stopped engine exits at once (cli.js) and no timer of its would fire.
+const KILL_WATCH = `n=0; while kill -0 -- "-$1" 2>/dev/null; do if [ $n -ge ${KILL_GRACE_S * 10} ]; then kill -KILL -- "-$1"; exit; fi; sleep 0.1; n=$((n+1)); done`;
+
+// SIGTERM to the process group `pgid`, then SIGKILL after the grace if any of it is still alive.
+function killGroup(pgid) {
+  try { process.kill(-pgid, "SIGTERM"); } catch (_) { return; } // the group is gone
+  cp.spawn("/bin/sh", ["-c", KILL_WATCH, "sh", String(pgid)], { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
 }
+
+// `zsh -c <command>` in `cwd` as a child process: -> {status, error, unstarted, output}, the output being its stdout
+// then its stderr; `unstarted` marks an `error` of a shell that never ran. The shell leads its own process group,
+// and the group is killed at TEST_TIMEOUT and when the engine stops, so the suite's own processes go with it. A closed
+// terminal's SIGHUP no longer reaches that group: while the suite runs, the engine kills it and then takes the signal.
+function shell(ctx, command, cwd) {
+  return new Promise((resolve) => {
+    const stop = ctx.signal;
+    const out = ["", ""]; // stdout, stderr
+    let done = false;
+    let timedOut = false;
+    let timer = null;
+    let limit = null;
+    let child = null;
+    const kill = () => { if (child && child.pid) killGroup(child.pid); };
+    const onAbort = () => { kill(); end(null, new Error("engine stopped")); };
+    const onHup = () => { kill(); process.removeListener("SIGHUP", onHup); process.kill(process.pid, "SIGHUP"); };
+    const end = (status, error, unstarted = false) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      clearTimeout(limit);
+      if (stop) stop.removeEventListener("abort", onAbort);
+      process.removeListener("SIGHUP", onHup);
+      const [a, b] = out;
+      resolve({ status, error, unstarted, output: a && b && !a.endsWith("\n") ? `${a}\n${b}` : a + b });
+    };
+    // a suite past the timeout is red whatever it exits with
+    const why = (sig) => (timedOut ? new Error("test timeout") : sig ? new Error(`killed by ${sig}`) : null);
+    if (stop && stop.aborted) { end(null, new Error("engine stopped")); return; }
+    try {
+      child = cp.spawn("zsh", ["-c", command], { cwd, env: envOf(ctx), stdio: ["ignore", "pipe", "pipe"], detached: true });
+    } catch (e) { end(null, e, true); return; }
+    if (stop) stop.addEventListener("abort", onAbort);
+    process.on("SIGHUP", onHup);
+    limit = setTimeout(() => { timedOut = true; kill(); }, TEST_TIMEOUT);
+    [child.stdout, child.stderr].forEach((s, i) => { s.setEncoding("utf8"); s.on("data", (d) => { out[i] += d; }); });
+    child.on("error", (e) => end(null, e, true));
+    child.on("exit", (code, sig) => { if (!done) timer = setTimeout(() => end(code, why(sig)), EXIT_GRACE_MS); });
+    child.on("close", (code, sig) => end(code, why(sig)));
+  });
+}
+
+const tailOf = (output) => output.replace(/\n+$/, "").split("\n").slice(-TAIL_LINES);
+
+// One test run: each command as `zsh -c` in `cwd`, up to the first red one, with the output kept in
+// `<engine dir>/logs/<spec slug>-tests-<phase>-<ts>.log` (queue-fixes D2). The caller holds the suite lock.
+// -> {ok, command, rc, log, tail, output}; `error` is set when a command's shell never started.
+async function logged(ctx, cwd, spec, phase, cmds, okCodes) {
+  const log = path.join(paths.engineDir(), "logs", `${paths.specSlug(spec.id)}-tests-${phase}-${Date.now()}.log`);
+  fs.mkdirSync(path.dirname(log), { recursive: true });
+  fs.writeFileSync(log, "");
+  let output = "";
+  let command = null;
+  let rc = null;
+  const result = (ok) => ({ ok, command, rc, log, tail: tailOf(output), output });
+  for (const c of cmds) {
+    // each command has its own TEST_TIMEOUT: the age of the locks the run holds counts from its latest command
+    for (const name of [locks.SUITE, locks.MAIN]) locks.touch(ctx.db, name, spec.id, nowOf(ctx));
+    const r = await shell(ctx, c, cwd);
+    command = c;
+    rc = r.status;
+    output += r.output;
+    fs.appendFileSync(log, r.output); // command by command, so a stopped engine keeps what ran
+    live(ctx);
+    if (r.unstarted) return { ...result(false), error: r.error.message };
+    if (r.error || !okCodes.includes(r.status)) return result(false);
+  }
+  return result(true);
+}
+
+// The project test command, else every task's verifyCommand in order.
+const testCommands = (ctx, cfg) => (cfg.test ? [cfg.test] : (ctx.tasks || []).map((t) => t.verifyCommand).filter(Boolean));
+
+// One run of the project tests. It holds the suite lock for `spec` (at most one project suite at a time, engine-wide).
+function runTests(ctx, cwd, spec, phase = "before") {
+  const cfg = loadConfig(ctx.repo);
+  const cmds = testCommands(ctx, cfg);
+  return withLock(ctx, spec, locks.SUITE, () => logged(ctx, cwd, spec, phase, cmds, cfg.test_ok));
+}
+
+// One red run gets one rerun of its failed jobs alone (D11), under the same hold of the suite lock. -> the run that
+// decides; a red one carries `failed` and `rerun`, the evidence of the ask (D13).
+function testsWithRerun(ctx, cwd, spec, phase) {
+  const cfg = loadConfig(ctx.repo);
+  const cmds = testCommands(ctx, cfg);
+  return withLock(ctx, spec, locks.SUITE, async () => {
+    const first = await logged(ctx, cwd, spec, phase, cmds, cfg.test_ok);
+    if (first.ok) return first;
+    const red = (rerun) => ({ ...first, failed: evidence.failing(first.output), rerun });
+    if (!cfg.test_rerun) return red({ state: "none", why: "no test_rerun command" });
+    const jobs = evidence.summaryJobs(first.output);
+    if (!jobs) return red({ state: "none", why: "no FAIL line in the output" });
+    const again = await logged(ctx, cwd, spec, "rerun", [evidence.rerunArgv(cfg.test_rerun, jobs)], cfg.test_ok);
+    if (again.error) return red({ state: "none", why: `the rerun did not start: ${again.error}` });
+    if (!again.ok) return red({ state: "still_red", log: again.log, rc: again.rc });
+    const logs = [first.log, again.log];
+    specEvent(ctx, spec, "flake", { phase, jobs, logs, text: `flaky: ${jobs.join(", ")}` });
+    return { ...again, ok: true, flake: { jobs, logs } };
+  });
+}
+
+// What a red run leaves in the integrate result and its event (the output itself stays in the log).
+const evidenceOf = ({ command, rc, log, failed, rerun }) => ({ command, rc, log, failed, rerun });
 
 // ---- live checkout (Queue mode's check) -----------------------------------------------------------------------
 
@@ -120,7 +297,158 @@ function doMr(ctx, spec) {
     const m = out.match(/https?:\/\/\S+/g);
     return { url: m ? m[m.length - 1] : out.split("\n").pop() };
   });
-  return { url: r.result.url };
+  return { url: r.result.url, github };
+}
+
+// ---- the PR after `mr create` (queue-fixes D12) -------------------------------------------------------------
+
+const PR_POLL_S = 60; // a PR's checks are looked at no more often than this
+
+// A park about a PR: the question of an ask (D13), answered with approve or fail.
+const prParked = (what, rec) => ({ ...parked(evidence.question(what, {}, rec), rec), options: "approve|fail" });
+const linesOf = (r) => String(r.stderr || r.stdout || (r.error && r.error.message) || "").split("\n").map((l) => l.trim()).filter(Boolean);
+const lastLine = (r) => linesOf(r).pop() || `exit ${r.status}`;
+// What a refused `gh pr merge` says: its last line, and gh's reason when hint lines follow it.
+function refusal(r) {
+  const last = lastLine(r);
+  const reason = linesOf(r).find((l) => l.includes("is not mergeable"));
+  return reason && reason !== last ? `${last} (${reason})` : last;
+}
+
+// One look at the PR: {head} (merge that commit) | "wait" | {red: [check names]} | {noAnswer: why}. gh exits 8 while
+// checks are pending and still prints them, so its JSON is read first. All green, or no check at all (the pre-merge
+// suite was green), merges only once the watch is `settled`: right after `pr create`, CI may not have registered every
+// check yet. The head is read before the checks, so a push after that read is refused by the merge.
+function checksOf(ctx, url, settled) {
+  const view = steps.askPr(ctx, url);
+  const r = spawn(ctx, "gh", ["pr", "checks", url, "--json", "name,state,bucket"], { cwd: ctx.repo });
+  let list = null;
+  try { list = JSON.parse(r.stdout); } catch (_) { /* no JSON: stderr says why */ }
+  if (!Array.isArray(list)) {
+    if (!/no checks reported/.test(r.stderr || "")) return { noAnswer: steps.ghWhy(r) };
+    list = [];
+  }
+  const red = list.filter((c) => c.bucket === "fail" || c.bucket === "cancel").map((c) => c.name);
+  if (red.length) return { red };
+  if (!(settled && list.every((c) => c.bucket === "pass" || c.bucket === "skipping"))) return "wait";
+  const head = view.pr && view.pr.head;
+  return head ? { head } : { noAnswer: view.why || "gh pr view named no head commit" };
+}
+
+// Watches the checks until they decide: {head} to merge that commit, else {park}. The `pr_watch` row is at intent while it watches
+// and holds the watch's start, so a restarted engine keeps the timeout; it is done once the watch has decided, and an
+// approve starts a new watch. No lock is held: the spec holds no turn while it waits (core's integrateOnly).
+async function prWatch(ctx, spec, url) {
+  const minutes = loadConfig(ctx.repo).pr_watch_timeout_min;
+  const desc = { key: `pr_watch:${spec.id}`, spec: spec.id, kind: "pr_watch" };
+  const have = steps.getRow(ctx.db, desc.key);
+  const resumed = !!have && have.state === "intent";
+  const since = resumed ? have.result.since : nowOf(ctx);
+  if (!resumed) steps.begin(ctx.db, { ...desc, facts: { url, since } }, stepOpts(ctx));
+  const decided = (decision, answer) => {
+    steps.finish(ctx.db, desc, { url, since, decision }, stepOpts(ctx));
+    return answer;
+  };
+  const park = (decision, asked) => decided(decision, { park: asked });
+  for (;;) {
+    live(ctx);
+    const at = nowOf(ctx);
+    const seen = checksOf(ctx, url, at - since >= PR_POLL_S);
+    if (seen.head) return decided("merge", { head: seen.head });
+    if (seen.red) return park("red", prParked(`checks red on ${url}: ${seen.red.join(", ")}`, SITE_RECS.pr_red));
+    if (at - since >= minutes * 60) {
+      const what = `checks still pending after ${minutes} min on ${url}`;
+      // gh was silent on this look: the ask carries why, as waiting longer will not help (D13)
+      if (seen.noAnswer) return park("pending", prParked(`${what} (gh gave no answer: ${seen.noAnswer})`, SITE_RECS.pr_noanswer));
+      const rec = { ...SITE_RECS.pr_pending, why: SITE_RECS.pr_pending.why.replace("<n>", minutes) };
+      return park("pending", prParked(what, rec));
+    }
+    while (nowOf(ctx) - at < PR_POLL_S) {
+      await pause(ctx);
+      live(ctx);
+    }
+  }
+}
+
+// `gh pr merge <url> --merge --match-head-commit <head>`, once: a PR that already reads MERGED (an engine killed after
+// the merge, or a merge by hand) completes the step, and a PR that cannot be read is not merged, as it may be merged
+// already. `head` is the commit the watch saw green. -> {sha, number}, or the park.
+function prMerge(ctx, spec, url, head) {
+  try {
+    return run(ctx, spec, "pr_merge", `pr_merge:${spec.id}`, { url }, () => {
+      let { pr, why } = steps.askPr(ctx, url);
+      if (!pr) throw Object.assign(new Error(why), { unread: true });
+      if (pr.state !== "MERGED") {
+        const m = spawn(ctx, "gh", ["pr", "merge", url, "--merge", "--match-head-commit", head], { cwd: ctx.repo });
+        if (m.error || m.status !== 0) throw new Error(refusal(m));
+        ({ pr } = steps.askPr(ctx, url));
+        // exit 0 is not a merge: with a merge queue gh only queues the PR
+        if (!pr || pr.state !== "MERGED") throw new Error(`it exited 0 but the PR reads ${pr ? pr.state : "nothing (gh pr view failed)"}`);
+      }
+      return { url, sha: pr.sha, number: pr.number };
+    }).result;
+  } catch (e) {
+    if (e.unread) return prParked(`cannot tell whether ${url} is merged: ${e.message}`, SITE_RECS.pr_noanswer);
+    return prParked(`gh pr merge refused on ${url}: ${e.message}`, SITE_RECS.pr_refused);
+  }
+}
+
+// Why a `git pull` failed: git puts the fetch progress on stderr and CONFLICT on stdout, so both are read for its last
+// fatal, error or CONFLICT line, with the file names indented under it; else the last line of the two.
+function pullReason(r) {
+  if (r.error) return r.error.message;
+  const lines = `${r.stdout}\n${r.stderr}`.split("\n");
+  let at = -1;
+  lines.forEach((l, i) => { if (/^(fatal|error|CONFLICT)/.test(l)) at = i; });
+  if (at < 0) return lines.map((l) => l.trim()).filter(Boolean).pop() || `exit ${r.status}`;
+  const files = [];
+  for (let i = at + 1; /^\s+\S/.test(lines[i] || ""); i += 1) files.push(lines[i].trim());
+  return files.length ? `${lines[at].trim()} ${files.join(", ")}` : lines[at].trim();
+}
+
+// Brings the target in the main checkout up to the merge on the remote, when it is clean and on the target. The caller
+// holds the main lock. No step row: a repeated pull changes nothing. -> why nothing moved, or null.
+function pullTarget(ctx) {
+  const busy = liveCheckoutBusy(ctx);
+  if (busy) return busy;
+  const cur = (git(ctx, ctx.repo, ["rev-parse", "--abbrev-ref", "HEAD"]).stdout || "").trim();
+  if (cur !== target(ctx)) return `on ${cur}`;
+  // a merge the user has not committed: the pull would fail, and the abort below would throw that merge away
+  if (git(ctx, ctx.repo, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]).status === 0) return "a merge is in progress";
+  // LC_ALL=C: the abort is decided on git's own words
+  const r = spawn(ctx, "git", ["-C", ctx.repo, "pull", "--no-rebase", "origin", target(ctx)], { env: { ...envOf(ctx), LC_ALL: "C" } });
+  if (!r.error && r.status === 0) return null;
+  // aborted only when this pull says it left a merge: one the user started while it fetched makes it fail too
+  if (/^(Automatic merge failed|Not committing merge)/m.test(`${r.stdout}\n${r.stderr}`)) git(ctx, ctx.repo, ["merge", "--abort"]);
+  return `pull failed: ${pullReason(r)}`;
+}
+
+// GitHub: watch the checks, merge, pull. The PR's checks were the post-merge run. -> {outcome} (a park's is "parked").
+async function landPr(ctx, spec, url) {
+  let head = null; // a finished merge step needs none
+  if ((steps.getRow(ctx.db, `pr_merge:${spec.id}`) || {}).state !== "done") {
+    const watched = await prWatch(ctx, spec, url);
+    if (watched.park) return watched.park;
+    head = watched.head;
+  }
+  const merged = prMerge(ctx, spec, url, head);
+  if (merged.outcome === "parked") return merged;
+  const why = await withLock(ctx, spec, locks.MAIN, async () => pullTarget(ctx));
+  return { outcome: `merged ${merged.sha} (PR #${merged.number})${why ? `; local ${target(ctx)} not pulled: ${why}` : ""}` };
+}
+
+// GitLab: auto-merge set once; GitLab merges when the pipeline succeeds. -> {outcome} (a park's is "parked").
+function autoMerge(ctx, spec, url) {
+  try {
+    run(ctx, spec, "mr_automerge", `mr_automerge:${spec.id}`, { url }, () => {
+      const r = spawn(ctx, "glab", ["mr", "merge", url, "--auto-merge", "--yes"], { cwd: ctx.repo });
+      if (r.error || r.status !== 0) throw new Error(lastLine(r));
+      return { url };
+    });
+  } catch (e) {
+    return prParked(`glab mr merge refused on ${url}: ${e.message}`, SITE_RECS.pr_refused);
+  }
+  return { outcome: `mr ${url} (auto-merge set)` };
 }
 
 // The ledger commit: `merge` -> the target branch in the main checkout (after the merge); `mr` and `keep` -> the
@@ -289,21 +617,38 @@ function mergeBranch(ctx, { branch, key, proposal }) {
 
 // ---- entry points -------------------------------------------------------------------------------------------
 
-function runIntegrate(ctx, spec) {
+async function runIntegrate(ctx, spec) {
   const wt = spec.worktree || ctx.worktree;
   const merged = spec.integration === "merge";
-  const mergeDone = merged && (steps.getRow(ctx.db, mergeKey(ctx, spec)) || {}).state === "done";
-  if (!mergeDone && !runTests(ctx, wt).ok) return { outcome: "tests_red_before" };
+  const stepDone = (key) => (steps.getRow(ctx.db, key) || {}).state === "done";
+  // past its merge, or with its PR open, the spec is not tested again here: the post-merge run or the PR's checks follow
+  const tested = merged ? stepDone(mergeKey(ctx, spec)) : spec.integration === "mr" && stepDone(`mr_create:${spec.id}`);
+  if (!tested) {
+    const before = await testsWithRerun(ctx, wt, spec, "before");
+    if (!before.ok) return { outcome: "tests_red_before", ...evidenceOf(before) };
+  }
   let outcome;
   if (merged) {
-    const m = doMerge(ctx, spec);
-    if (m.outcome === "parked") return m;
-    if (!runTests(ctx, ctx.repo).ok) return { outcome: "tests_red", merge: m.merge };
+    // the main lock: one merge into the main checkout at a time, from the merge to the end of its post-merge run. A
+    // spec not on the target yet also waits while another spec's red merge is being decided, and parks when that spec
+    // waits for the user; one that is on it does neither, so no two specs can wait for each other.
+    const redOf = tested ? null : () => locks.redMerge(ctx.db, spec.id);
+    const m = await withLock(ctx, spec, locks.MAIN, async () => {
+      const done = doMerge(ctx, spec);
+      if (done.outcome === "parked") return done;
+      const after = await testsWithRerun(ctx, ctx.repo, spec, "after");
+      // written while the lock is held: the core's `integrated` comes a tick later, and the next merge must see this
+      specEvent(ctx, spec, "post_merge", { ok: after.ok, merge: done.merge, text: `tests ${after.ok ? "green" : "red"} after the merge` });
+      return after.ok ? done : { outcome: "tests_red", merge: done.merge, ...evidenceOf(after) };
+    }, redOf);
+    if (m.outcome) return m;
     outcome = "merged";
   } else if (spec.integration === "mr") {
     const m = doMr(ctx, spec);
     if (m.outcome === "parked") return m;
-    outcome = `mr ${m.url}`;
+    const landed = m.github ? await landPr(ctx, spec, m.url) : autoMerge(ctx, spec, m.url);
+    if (landed.outcome === "parked") return landed;
+    outcome = landed.outcome;
   } else if (spec.integration === "keep") {
     outcome = `kept ${spec.branch}`;
   } else {
@@ -313,17 +658,49 @@ function runIntegrate(ctx, spec) {
   return { outcome };
 }
 
+// The commit a revert in progress in the main checkout is of, or null.
+function revertHead(ctx) {
+  const r = git(ctx, ctx.repo, ["rev-parse", "-q", "--verify", "REVERT_HEAD"]);
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+// `git revert` of the merge and its commit. A revert in progress is the engine's own only when it is of this merge and
+// `own`: the step row was at intent before this attempt (the engine was killed before its commit), and it is finished.
+// A user's revert looks the same to git, so any other one halts, as staged changes do: nothing is started or aborted. A
+// failure aborts the revert of this merge it leaves, and nothing else: `--abort` also drops staged changes, and after a
+// revert git refused to start it would end the user's cherry-pick.
+function revertMerge(ctx, sha, key, own) {
+  const underWay = revertHead(ctx);
+  if (underWay && !(own && underWay === sha)) throw new Error("git revert failed: another revert is in progress in the main checkout");
+  if (!underWay && git(ctx, ctx.repo, ["diff", "--cached", "--quiet"]).status !== 0) {
+    throw new Error("git revert failed: the main checkout has staged changes");
+  }
+  try {
+    must(git(ctx, ctx.repo, ["revert", "-m", "1", "--no-commit", sha]), "git revert");
+    must(git(ctx, ctx.repo, ["commit", "-q", "-m", `Revert merge ${sha.slice(0, 12)}\n\nEngine-Step: ${key}`]), "git commit");
+  } catch (e) {
+    if (revertHead(ctx) === sha) git(ctx, ctx.repo, ["revert", "--abort"]);
+    throw e;
+  }
+  return { merge: sha, revert: must(git(ctx, ctx.repo, ["rev-parse", "HEAD"]), "rev-parse") };
+}
+
+// Reverts the spec's merge under the main lock. -> {outcome: "reverted"}, or {outcome: "waiting"} while another spec
+// holds the lock: the caller tries again on a later tick.
 function revert(ctx, spec) {
   const row = ctx.db.prepare("SELECT key FROM steps WHERE spec=? AND kind='merge' AND state='done' ORDER BY created_at DESC LIMIT 1").get(spec.id);
   if (!row) return parked("no merge to revert");
   const sha = steps.getRow(ctx.db, row.key).result.merge;
   const key = `revert:${sha}`;
-  const r = run(ctx, spec, "revert", key, { merge: sha }, () => {
-    must(git(ctx, ctx.repo, ["revert", "-m", "1", "--no-commit", sha]), "git revert");
-    must(git(ctx, ctx.repo, ["commit", "-q", "-m", `Revert merge ${sha.slice(0, 12)}\n\nEngine-Step: ${key}`]), "git commit");
-    return { merge: sha, revert: must(git(ctx, ctx.repo, ["rev-parse", "HEAD"]), "rev-parse") };
-  });
-  return { outcome: "reverted", merge: sha, revert: r.result.revert };
+  const was = (steps.getRow(ctx.db, key) || {}).state; // read before `run`, which writes the row at intent
+  const finished = was === "done"; // a finished revert is only reported
+  if (!finished && !tryLock(ctx, spec, locks.MAIN)) return { outcome: "waiting", merge: sha };
+  try {
+    const r = run(ctx, spec, "revert", key, { merge: sha }, () => revertMerge(ctx, sha, key, was === "intent"));
+    return { outcome: "reverted", merge: sha, revert: r.result.revert };
+  } finally {
+    locks.release(ctx.db, locks.MAIN, spec.id);
+  }
 }
 
-module.exports = { isFailure, run: runIntegrate, revert, finalize, metricsRecordArgv, runTests, liveCheckoutBusy, mergeBranch };
+module.exports = { isFailure, run: runIntegrate, revert, finalize, metricsRecordArgv, runTests, withLock, liveCheckoutBusy, mergeBranch, TEST_TIMEOUT };

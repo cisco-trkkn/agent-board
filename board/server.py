@@ -30,7 +30,7 @@ TMUX_CTL = str(BIN / "tmux-ctl")
 DEV = str(BIN / "dev")
 sys.path.insert(0, str(HERE))
 import tc_env  # noqa: E402
-from paneclass import SHELLS, VERSION_RE, WAITING_RE, WORKING_RE, classify, input_has_text, is_claude_cmd, mod_records, mod_states, tmux_cmd  # noqa: E402,F401
+from paneclass import SHELLS, VERSION_RE, WAITING_RE, WORKING_RE, classify, input_has_text, is_claude_cmd, mod_records, mod_states, spinner_sample, tmux_cmd, usage_limit  # noqa: E402,F401
 TMUX = tmux_cmd()   # which tmux server the board shows: bin/_tc_bins.zsh decides (tmux-dash passes TMUX_DASH_TMUX_ARGS)
 import activity, artifacts, dirs, discord_controls, discord_dialogs, discord_digest, discord_feed, engine_lines, discord_ideas, discord_merge, discord_ops, gitlab_sync, ideas, lead_state, newproject, notify, overview, planview, relay, restore, usage, watch, worktree_safety  # noqa: E402
 from worktree_safety import claude_lock_owner  # noqa: E402,F401
@@ -240,7 +240,7 @@ NOTIFIER = notify.Notifier()   # TC_NOTIFY=0 turns banners and the events list o
 WATCH = watch.Watch(run=lambda argv: run_script([TMUX_CTL, *argv], timeout=30),   # the night watch; TC_WATCH=0 turns it off
                     nudge=lambda project, line: COMMENTS.add_line(project, line),
                     alert=None if os.environ.get("TC_DISCORD_ALERTS") == "0" else notify.discord_sink,
-                    tell=lambda pane, line: tell_pane(pane, line))
+                    tell=lambda pane, line: tell_pane(pane, line), keys=lambda pane, key: send_key(pane, key))
 OVERSEER_SESSION = "overseer"   # the read-only overseer's tmux session: never a project card
 TERMINAL_SESSION = os.environ.get("TC_TERMINAL_SESSION", "main")   # the session new terminals attach to: no card unless Claude runs in it; "" shows it always
 OVERVIEW_EVERY = 10   # seconds between overview builds (the notifier thread) and the cache life of /api/overview
@@ -258,6 +258,23 @@ def send_line(pane, text):
     tmux("send-keys", "-t", pane, "-l", "--", text, check=True)
     time.sleep(0.2)
     tmux("send-keys", "-t", pane, "Enter", check=True)
+
+
+def send_key(pane, key):
+    """One tmux key name (Escape) to a pane: the stall watch's interrupt (spec 2026-11-26-stall-watch-design.md D3, D4).
+    A pane left in a tmux mode (scrolled up in copy mode, a clock, a tree) would take the key itself, so the mode is left
+    first: `copy-mode -q` ends every mode, where `send-keys -X cancel` fails outside copy mode."""
+    if tmux("display-message", "-p", "-t", pane, "#{pane_in_mode}", check=True).strip() not in ("", "0"):
+        tmux("copy-mode", "-q", "-t", pane, check=True)
+    tmux("send-keys", "-t", pane, key, check=True)
+
+
+def branch_heads(repo):
+    """`<sha> <ref>` per local branch: the queue standstill's branch fingerprint (stall watch spec D5). Raises when git fails."""
+    r = git(repo, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/")
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.strip() or "git for-each-ref failed")
+    return r.stdout
 
 
 def _input_busy(pane):
@@ -451,6 +468,9 @@ def build_state():
         w["panes"].append({
             "id": pid, "index": int(pidx), "title": title, "command": cmd, "path": path,
             "active": pact == "1", "kind": kind, "status": status, "preview": preview(rows), "discord": False,
+            "spinner": list(spinner_sample(rows)) if kind == "claude" else [False, None],   # the stall watch's sample (D1)
+            "pid": int(f[16]) if f[16].isdigit() else None,
+            "limit": usage_limit(rows) if kind == "claude" else None,   # the stall watch's hold (D9)
         })
         if wname == "claude" and kind == "claude" and mate != "1" and f[16].isdigit():
             leads.append((pid, int(f[16])))
@@ -707,7 +727,7 @@ def build_overview(now=None, limits=None):
         limits = read_limits(now)
     return overview.build(st["sessions"], live, now, home=HOME / ".claude", state_dir=tc_env.state_dir(), tmux=tmux, th=th,
                           spend=lambda repo: spend_today(repo, now), activity=window_activity(), mods=mod_records(now), limits=limits,
-                          ps=ps_text)
+                          ps=ps_text, heads=branch_heads)
 
 
 def observe_overview(ov):
@@ -1342,6 +1362,7 @@ class Handler(BaseHTTPRequestHandler):
                 sess = project_arg(q)
                 rs = activity.runs(sess)
                 for r in rs:   # "Open live" for a running run: its window index from the state build's own list-panes, no exec
+                    r["cmd"] = overview.redact(r.get("cmd"))   # the record on disk is raw; secrets are never served
                     if r.get("exit") is None and r.get("session"):
                         r["window_index"] = window_index(r["session"], r.get("win"))
                 self._json(200, {"runs": rs}, etag=True)

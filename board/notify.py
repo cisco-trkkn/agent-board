@@ -12,7 +12,7 @@ import time
 from collections import deque
 
 KINDS = ("needs_you", "plan_done", "test_failed", "lead_idle", "context", "usage", "failing", "stuck",
-         "teammate_gone", "teammate_silent", "awake_dropped", "weekly_pace", "run_overdue")
+         "teammate_gone", "teammate_silent", "awake_dropped", "weekly_pace", "run_overdue", "stall", "standstill", "limit_hold")
 RATE_S = 300      # at most one event of a kind per project in this window
 IDLE_S = 900      # a lead idle this long with open tasks is event 4
 USAGE_KINDS = ("burn", "total", "day_total")

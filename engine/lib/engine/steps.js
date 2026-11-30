@@ -87,6 +87,23 @@ function metricsHas(which) {
   };
 }
 
+// What a gh call that gave no answer says: its last line, or `spawn gh <code>` when it did not run to its end.
+function ghWhy(r) {
+  if (r.error) return `spawn gh ${r.error.code || r.error.message}`;
+  const lines = String(r.stderr || r.stdout || "").split("\n").map((l) => l.trim()).filter(Boolean);
+  return lines.pop() || `exit ${r.status}`;
+}
+
+// A PR as `gh pr view` reports it: {pr: {state, sha (the merge commit, or null), number, head (its head commit, or
+// null)}}, or {why} when gh cannot say.
+function askPr(ctx, url) {
+  const r = spawn("gh", ["pr", "view", url, "--json", "state,number,mergeCommit,headRefOid"], { cwd: mainRepo(ctx), env: { ...process.env, ...(ctx.env || {}) } });
+  const v = r.error || r.status !== 0 ? null : parse(r.stdout);
+  if (!v || typeof v.state !== "string") return { why: ghWhy(r) };
+  return { pr: { state: v.state, sha: (v.mergeCommit && v.mergeCommit.oid) || null, number: v.number, head: v.headRefOid || null } };
+}
+const prView = (ctx, url) => askPr(ctx, url).pr || null;
+
 const norm = (p) => {
   try { return fs.realpathSync(p); } catch (_) {
     try { return path.join(fs.realpathSync(path.dirname(p)), path.basename(p)); } catch (_2) { return path.resolve(p); }
@@ -126,6 +143,13 @@ const CHECKS = {
     const r = launchd.launchctl(["list"]);
     if (r.status !== 0) return "unknown";
     return r.stdout.split("\n").some((l) => l.trim().split(/\s+/).pop() === f.label) ? "not_done" : "done";
+  },
+  // a PR's watch only reads: the integrate step runs it again (queue-fixes D12)
+  pr_watch: () => "not_done",
+  pr_merge(ctx, row) {
+    const v = prView(ctx, (row.result || {}).url);
+    if (v && v.state === "MERGED") { row.found = { sha: v.sha, number: v.number }; return "done"; }
+    return v && v.state === "OPEN" ? "not_done" : "unknown";
   },
   merge(ctx, row) {
     const f = row.result || {};
@@ -199,4 +223,4 @@ function reconcile(db, ctx, { now, only } = {}) {
 
 const listWindows = (ctx, session) => tmuxList(ctx, ["list-windows", "-t", `=${session}:`, "-F", "#{window_name}"]);
 
-module.exports = { listWindows, run, begin, finish, fail, reconcile, CHECKS, getRow };
+module.exports = { listWindows, run, begin, finish, fail, reconcile, CHECKS, getRow, askPr, ghWhy };

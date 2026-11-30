@@ -347,12 +347,13 @@ def _mirror_events(d, st, project, link, now):
             if key in st["mirrored"]:
                 continue
             text = f"{project}: {ev.get('text', '')}"
-            if tier == "decision":
+            # a stale_wait (queue-fixes D14) repeats hourly and nothing resolves an `other` approval: it is only posted
+            if tier == "decision" and kind != "stale_wait":
                 _approve(d, st, project, src, "merge" if kind == "merge_approval" else "other", text, link=link,
                          title=str(ev.get("text", ""))[:100], spec=str(ev.get("spec") or ""), now=now,
                          branch=str((ev.get("refs") or {}).get("branch") or ""))
             else:
-                discord_feed.outbox_write(d, {"op": "post", "text": text[:2000], "tier": "critical", "mention_user": True})
+                discord_feed.outbox_write(d, {"op": "post", "text": text[:2000], "tier": tier, "mention_user": True})
             st["mirrored"].append(key)
         except Exception as e:   # noqa: BLE001 -- one malformed event is skipped, the offset has moved past it
             print(f"discord_ops: skipped bad feed event ({project}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
