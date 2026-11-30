@@ -1,6 +1,6 @@
 "use strict";
 // The engine's command line (spec sections 5 and 6): run, status, events, resume, signal, rebuild, the queue's
-// enqueue, start and done, and merge-branch (the improve loop's merge entry).
+// enqueue, start, done and drop, and merge-branch (the improve loop's merge entry).
 // main(argv, io) resolves to the exit code; io = {out, err, cwd} (defaults: stdout, stderr, process.cwd()).
 const fs = require("node:fs");
 const path = require("node:path");
@@ -23,7 +23,7 @@ const locks = lazy("./locks");
 const desk = lazy("../desk");
 const deskLead = lazy("../desk/lead");
 
-const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "schedule", "wake", "merge-branch",
+const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "schedule", "wake", "merge-branch",
   "inbox-add", "ask", "say", "note"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
 const ANSWERS = ["approve", "deny", "fail"];
@@ -399,7 +399,7 @@ function cmdSignal(args, io) {
   return 0;
 }
 
-// ---- the queue: enqueue, start, done (spec section 6) ----------------------------------------------------------
+// ---- the queue: enqueue, start, done, drop (spec section 6) ----------------------------------------------------
 
 const START_RUNNING = 4; // `engine start` when an engine already runs for the project (R5): not a failure for the caller
 const ENQUEUE_USAGE = "usage: engine enqueue <spec> --runner lead|engine --integration merge|mr|keep [--push] --batch <id> [--gate <id>] [--worktree <path>] [--budget-attempts N] [--budget-tokens N] [--project P]";
@@ -502,6 +502,31 @@ function cmdDone(args, io) {
     if (r.rc !== 0) { io.err(`engine: done: ${r.msg}\n`); return r.rc; }
   } finally { d.close(); }
   io.out(`done ${spec}: ${p.flags.outcome}`);
+  if (!engineRunning(project)) io.out("no engine is running: tmux-ctl engine start continues the queue");
+  return 0;
+}
+
+const DROP_USAGE = 'usage: engine drop <spec> --outcome "<text starting with failed, kept, merged or dropped>" [--project P]';
+const DROP_OUTCOME = /^(failed|kept|merged|dropped)\b/;
+
+// Ends a queued, parked or lead-run spec with the user's outcome: one inbox row, which the engine drains. A pending answer
+// of the spec is not applied.
+function cmdDrop(args, io) {
+  const p = parseArgs(args);
+  if (p.error || p.pos.length !== 1 || !DROP_OUTCOME.test(p.flags.outcome || "")) {
+    io.err(`engine: drop: ${p.error ? `${p.error}: ` : ""}${DROP_USAGE}\n`);
+    return 2;
+  }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  const spec = p.pos[0];
+  if (!dbExists(project)) { io.err(`engine: drop: ${spec} is not in the queue\n`); return 1; }
+  const d = db.open(project);
+  try {
+    const r = queue.drop(d, spec, p.flags.outcome, Date.now() / 1000);
+    if (r.rc !== 0) { io.err(`engine: drop: ${r.msg}\n`); return r.rc; }
+  } finally { d.close(); }
+  io.out(`dropped ${spec}: ${p.flags.outcome}`);
   if (!engineRunning(project)) io.out("no engine is running: tmux-ctl engine start continues the queue");
   return 0;
 }
@@ -795,6 +820,7 @@ async function main(argv, io0) {
       case "enqueue": return cmdEnqueue(rest, io);
       case "start": return await cmdStart(rest, io);
       case "done": return cmdDone(rest, io);
+      case "drop": return cmdDrop(rest, io);
       case "schedule": return await cmdSchedule(rest, io);
       case "wake": return await cmdWake(rest, io);
       case "merge-branch": return cmdMergeBranch(rest, io);

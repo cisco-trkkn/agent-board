@@ -1,5 +1,5 @@
 "use strict";
-// The queue runner (spec section 6): the two inbox writers (`enqueue`, `done`), the predicate that says whether a queue
+// The queue runner (spec section 6): the inbox writers (`enqueue`, `done`, `drop`), the predicate that says whether a queue
 // is unfinished, and the loop `engine start` runs. The core owns the turn (core.js startQueued) and every event; this
 // file never writes a table but `inbox`.
 const inbox = require("./inbox");
@@ -14,10 +14,10 @@ const reportHooks = { report: queueReport.write };
 
 // A spec that still needs the engine: not done, and not a parked spec the end of a queue already failed (it keeps its
 // wait and resumes on a signal: spec section 11).
-// One that has an answer waiting (stored on its wait with no new open wait, or a signal still in the inbox) is open:
-// the restore path must apply it.
+// One that has an answer waiting (stored on its wait with no new open wait, or a signal still in the inbox) or a drop
+// still in the inbox is open: the restore path must apply it.
 const OPEN = "state!='done' AND NOT (state='awaiting_you' AND outcome IS NOT NULL" +
-  " AND NOT EXISTS (SELECT 1 FROM inbox i WHERE i.spec=specs.id AND i.kind='signal' AND i.state='new')" +
+  " AND NOT EXISTS (SELECT 1 FROM inbox i WHERE i.spec=specs.id AND i.kind IN ('signal', 'drop') AND i.state='new')" +
   " AND (EXISTS (SELECT 1 FROM waits w WHERE w.spec=specs.id AND w.answered_at IS NULL)" +
   " OR NOT EXISTS (SELECT 1 FROM waits w WHERE w.spec=specs.id AND w.answered_at IS NOT NULL)))";
 const openSpecs = (db) => db.prepare(`SELECT id FROM specs WHERE ${OPEN} ORDER BY position, created_at`).all().map((r) => r.id);
@@ -49,6 +49,31 @@ function done(db, spec, outcome, now) {
   return { rc: 0 };
 }
 
+// Why `engine drop` may not end the spec, or null when it may: a queued or parked spec, or a lead-run spec in `running`,
+// with no job of the engine's running for it. The command and the core's drain ask the same question.
+function dropRefusal(db, spec) {
+  const s = db.prepare("SELECT runner, state FROM specs WHERE id=?").get(spec);
+  if (!s) return `${spec} is not in the queue`;
+  if (s.state === "done") return `${spec} is done`;
+  const lead = s.runner === "lead";
+  const allowed = s.state === "queued" || s.state === "awaiting_you" || (lead && s.state === "running");
+  const job = !lead && db.prepare("SELECT 1 FROM jobs WHERE spec=? AND state='running' LIMIT 1").get(spec);
+  return allowed && !job ? null : `${spec} is ${s.state}: stop its job first`;
+}
+
+// A drop the engine has not drained yet: until it has, no answer of the spec is applied and the spec does not start.
+const dropPending = (db, spec) => !!db.prepare("SELECT 1 FROM inbox WHERE spec=? AND source='user' AND kind='drop' AND state='new' LIMIT 1").get(spec);
+
+// `engine drop`: as `done`, returns the exit code and message and writes only the inbox. A drop the core refused leaves its
+// row behind, so a later drop of the spec takes the next source id: with the same one its row would be ignored.
+function drop(db, spec, outcome, now) {
+  const why = dropRefusal(db, spec) || (dropPending(db, spec) ? `${spec} already has a drop waiting for the engine` : null);
+  if (why) return { rc: 1, msg: why };
+  const n = db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE spec=? AND source='user' AND kind='drop'").get(spec).n;
+  inbox.insert(db, { source: "user", source_id: n ? `drop:${spec}#${n + 1}` : `drop:${spec}`, spec, kind: "drop", payload: { outcome: String(outcome) } }, now);
+  return { rc: 0 };
+}
+
 // One tick, then the lead lines of whatever it wrote. A line that cannot be appended now is appended after a later
 // tick (the cursor is the file itself); each failure is one stderr line.
 async function publish(eng, project, err = (s) => process.stderr.write(s)) {
@@ -76,4 +101,4 @@ async function run(eng, { project }) {
   }
 }
 
-module.exports = { reportHooks, enqueue, done, openSpecs, unfinished, pendingEnqueue, step, run };
+module.exports = { reportHooks, enqueue, done, drop, dropRefusal, dropPending, openSpecs, unfinished, pendingEnqueue, step, run };
