@@ -1,8 +1,10 @@
 #!/usr/bin/env zsh
 # all.zsh — run every test suite of the repo in parallel and print one verdict line.
-#   zsh tools/tests/all.zsh [--suite board|zsh|tools|skills|statusline|hooks|engine]… [--serial] [-j N] [--list]
+#   zsh tools/tests/all.zsh [--suite board|zsh|tools|skills|statusline|hooks|engine]… [--job <name>]… [--serial] [-j N] [--list]
 # One job per test file (board, zsh, tools, hooks), one for engine/ (node), or per suite dir (3 docs skills, statusline).
 # A file whose first 5 lines contain "# serial" runs alone after the parallel phase. Timings: <TC_STATE>/test-timings.tsv.
+# --job <name> (repeatable, names as --list prints them): only those jobs, one at a time, nothing beside them; an unknown name exits 2.
+# A failed job's full log is kept at <TC_STATE>/test-logs/<run>/<job>.log (its FAIL line ends with the path); runs older than 7 days are pruned.
 # Exit: 0 all pass, 1 any failure, 4 all pass but over TC_TEST_BUDGET seconds (default 300).
 emulate -L zsh
 zmodload zsh/datetime zsh/mathfunc
@@ -10,17 +12,20 @@ root="${TC_TEST_ROOT:-${0:A:h:h:h}}"
 tfile="${TC_STATE:-${TMPDIR:-/tmp}/tmux-ctl-$UID}/test-timings.tsv"   # resolved now: jobs get their own TC_STATE
 hfile="${TC_STATE:-$HOME/.local/state/agent-board}/tests/history.jsonl"   # test history, resolved now like tfile
 budget="${TC_TEST_BUDGET:-300}"
+logroot="${TC_STATE:-${${TMPDIR:-/tmp}%/}/tmux-ctl-$UID}/test-logs"   # failed jobs' full logs, one dir per run, resolved now like tfile
 
-suites=(); serial=0; jn=; list=0
+suites=(); jobs_want=(); serial=0; jn=; list=0
 while (( $# )); do
   case $1 in
     --suite)   [[ -n $2 ]] || { print -u2 "all.zsh: --suite needs a value"; exit 2 }; suites+=("$2"); shift 2 ;;
     --suite=*) suites+=("${1#--suite=}"); shift ;;
+    --job)     [[ -n $2 ]] || { print -u2 "all.zsh: --job needs a job name (all.zsh --list names them)"; exit 2 }; jobs_want+=("$2"); shift 2 ;;
+    --job=*)   jobs_want+=("${1#--job=}"); shift ;;
     --serial)  serial=1; shift ;;
     -j)        [[ -n $2 ]] || { print -u2 "all.zsh: -j needs a positive number"; exit 2 }; jn="$2"; shift 2 ;;
     -j*)       jn="${1#-j}"; shift ;;
     --list)    list=1; shift ;;
-    *) print -u2 "usage: all.zsh [--suite board|zsh|tools|skills|statusline|hooks|engine]… [--serial] [-j N] [--list]"; exit 2 ;;
+    *) print -u2 "usage: all.zsh [--suite board|zsh|tools|skills|statusline|hooks|engine]… [--job <name>]… [--serial] [-j N] [--list]"; exit 2 ;;
   esac
 done
 [[ -z $jn || $jn == <1-> ]] || { print -u2 "all.zsh: -j needs a positive number, got '$jn'"; exit 2 }
@@ -43,6 +48,16 @@ if want statusline && [[ -d claude/statusline/tests ]]; then add statusline "pyt
 if want hooks;  then for f in claude/hooks/tests/test-*.sh(N); do add "hooks/${f:t}" "bash $f" $f; done; fi
 if want engine && [[ -f engine/package.json ]]; then add engine "cd engine && node --test test/*.test.js"; fi
 n=${#J_name}
+if (( ${#jobs_want} )); then   # --job: only the named jobs, in the order given, serially and alone (the engine reruns a red job by itself)
+  keep=()
+  for w in $jobs_want; do
+    k=${J_name[(Ie)$w]}
+    (( k )) || { print -u2 "all.zsh: unknown job '$w' (all.zsh --list names them)"; exit 2 }
+    (( ${keep[(Ie)$k]} )) || keep+=$k
+  done
+  kn=(); kc=(); ks=(); for k in $keep; do kn+=("$J_name[$k]"); kc+=("$J_cmd[$k]"); ks+=0; done
+  J_name=("${kn[@]}"); J_cmd=("${kc[@]}"); J_ser=("${ks[@]}"); n=${#J_name}; serial=1
+fi
 
 if (( list )); then
   for (( i=1; i<=n; i++ )); do print -r -- "$J_name[$i]"$'\t'"$J_cmd[$i]"; done
@@ -67,6 +82,9 @@ else
   order=(${${(f)"$(print -rl -- $lines | LC_ALL=C sort -t$'\t' -k1,1gr -k2,2n)"}##*$'\t'})
 fi
 
+# kept logs of runs older than 7 days go first; this run's own go under $logroot/$runts
+[[ -d $logroot ]] && find "$logroot" -mindepth 1 -maxdepth 1 -type d -mtime +7 -exec rm -rf {} + 2>/dev/null
+runts="$(strftime %Y%m%dT%H%M%S $EPOCHSECONDS)-$$"
 rundir="$(mktemp -d "${TMPDIR:-/tmp}/tc-all.XXXXXX")"; rundir="${rundir:A}"
 # scratch tmux servers: tmux ignores TMPDIR (it uses TMUX_TMPDIR), and a socket path is limited to 104 bytes, so each job gets
 # its own TMUX_TMPDIR under one short per-run root; an interrupt sweeps the servers under it, a normal end removes it
@@ -136,7 +154,19 @@ killjobs() {
   done
   rm -rf "$sockroot"
 }
-trap 'killjobs; print -u2 "all.zsh: interrupted, run dir $rundir"; exit 130' INT TERM
+keep_log() {   # keep_log <index>: copy the job's full log to $logroot/$runts/<job>.log and print that path (nothing on failure)
+  local dst="$logroot/$runts/$J_name[$1].log"
+  mkdir -p "${dst:h}" 2>/dev/null && cp "$rundir/$J_name[$1].log" "$dst" 2>/dev/null && print -r -- "$dst"
+}
+keep_failed() {   # the interrupt path: keep the log of every job that already finished red
+  local k rc s
+  for (( k=1; k<=n; k++ )); do
+    [[ -r "$rundir/$J_name[$k].res" ]] || continue
+    read -r rc s < "$rundir/$J_name[$k].res"; [[ $rc != 0 ]] && keep_log $k >/dev/null
+  done
+  return 0
+}
+trap 'keep_failed; killjobs; print -u2 "all.zsh: interrupted, run dir $rundir"; exit 130' INT TERM
 
 for i in $order; do
   while (( ${#running} >= jn )); do sleep 0.05; reap; done
@@ -159,7 +189,8 @@ for (( i=1; i<=n; i++ )); do
   rows+=("$secs"$'\t'"$J_name[$i]")
   if [[ $rc != 0 ]]; then
     failed+=$i
-    print -r -- "FAIL $J_name[$i] ($(( int(secs) ))s)"
+    kept="$(keep_log $i)"
+    print -r -- "FAIL $J_name[$i] ($(( int(secs) ))s)${kept:+ $kept}"
     tail -30 "$rundir/$J_name[$i].log"
   fi
 done
@@ -169,7 +200,7 @@ print "tests: $(cat $logs 2>/dev/null | awk '/^Ran [0-9]+ tests? in /{n+=$2} /^(
 print "slowest:"
 for r in ${(f)"$(print -rl -- $rows | LC_ALL=C sort -t$'\t' -k1,1gr | head -5)"}; do print -r -- "  ${r#*$'\t'} $(( int(${r%%$'\t'*}) ))s"; done
 
-if (( ${#suites} == 0 )); then   # full run: rewrite the timings
+if (( ${#suites} == 0 && ${#jobs_want} == 0 )); then   # full run: rewrite the timings
   mkdir -p "${tfile:h}" && { for r in $rows; do print -r -- "${r#*$'\t'}"$'\t'"${r%%$'\t'*}"; done > "$tfile.tmp" && mv "$tfile.tmp" "$tfile" }
 fi
 
@@ -178,7 +209,7 @@ write_history() {
   local hd hdirty=0 hfull=1 hrows=
   hd="$(git -C "$root" rev-parse HEAD 2>/dev/null)"
   [[ -n "$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null)" ]] && hdirty=1
-  (( ${#suites} )) && hfull=0
+  (( ${#suites} || ${#jobs_want} )) && hfull=0
   for (( i=1; i<=n; i++ )); do read -r rc secs < "$rundir/$J_name[$i].res"; hrows+="$J_name[$i]"$'\t'"$rc"$'\t'"$secs"$'\n'; done
   print -rn -- "$hrows" | python3 -I -c '
 import fcntl, json, os, sys

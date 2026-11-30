@@ -24,8 +24,16 @@ const SITE_RECS = {
   budget_extend: { option: "approve", why: "extend by 50%", confidence: "medium" },
   budget_loop: { option: "fail", why: "the spec is looping", confidence: "medium" },
   refused: { option: "approve", why: "approve sends the case to the architect once more", confidence: "low" },
+  // a PR's watch and merge (queue-fixes D12); integrate puts pr_watch_timeout_min in place of `<n>`
+  pr_red: { option: "approve", why: "approve watches the checks again after a re-run in CI", confidence: "low" },
+  pr_pending: { option: "approve", why: "approve watches the checks for another <n> minutes", confidence: "medium" },
+  pr_refused: { option: "approve", why: "approve tries the merge again once the PR is mergeable", confidence: "low" },
+  pr_noanswer: { option: "approve", why: "fix gh (auth, network, PATH) first; approve watches again", confidence: "medium" },
+  // a merge behind another spec's red merge that waits for the user
+  red_main: { option: "approve", why: "decide that spec first; approve then tries the merge again", confidence: "medium" },
 };
 const DEFAULT_BUDGET = { attempts: 60, tokens: 5000000 };
+const PR_WATCH_TIMEOUT_MIN = 60; // how long a PR's checks may stay pending before the engine asks
 
 function recommendationFor(kind, override) {
   if (override) return override;
@@ -57,16 +65,23 @@ const DEFAULT_RETRY = {
   fix_round: row(5, 0, null, [], "architect"),
 };
 
+// The command that reruns a red project test run's failed jobs alone (queue-fixes D11): engine.json `test_rerun` as
+// given (`null` disables it); without the key, all.zsh's own rerun when `test` is exactly the all.zsh call, else none:
+// after a command that chains more, a green rerun would merge with the rest never run.
+const ALL_ZSH = "zsh tools/tests/all.zsh";
+const testRerun = (j) => (j.test_rerun !== undefined ? j.test_rerun : (String(j.test || "").trim() === ALL_ZSH ? `${ALL_ZSH} {jobs}` : null));
+
 function loadConfig(repo) {
   const file = path.join(repo, "docs/superpowers/engine.json");
   let raw;
   try { raw = fs.readFileSync(file, "utf8"); } catch (e) {
-    if (e.code === "ENOENT") return { test: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, holds: [], raw: "{}" };
+    if (e.code === "ENOENT") return { test: null, test_rerun: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, holds: [], pr_watch_timeout_min: PR_WATCH_TIMEOUT_MIN, raw: "{}" };
     throw e;
   }
   const j = JSON.parse(raw);
   if (j.holds !== undefined && !Array.isArray(j.holds)) throw new Error("engine.json holds must be a list");
-  return { holds: j.holds || [], test: j.test || null, test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) }, raw };
+  return { holds: j.holds || [], test: j.test || null, test_rerun: testRerun(j), test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) },
+    pr_watch_timeout_min: j.pr_watch_timeout_min || PR_WATCH_TIMEOUT_MIN, raw };
 }
 
 function retryFor(config, kind) {

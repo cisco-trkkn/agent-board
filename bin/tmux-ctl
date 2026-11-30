@@ -827,10 +827,13 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
         BG="$FEEDKEY-bg"
       elif [[ -n "$(t show-options -qv -t "=$SESSION:" @tc_bg 2>/dev/null)" ]]; then
         SESSION="${SESSION%-bg}"; MAIN="$SESSION"   # called from a window of <project>-bg: the engine's session is the project's main one
+      elif [[ "$SESSION" == _web-* ]]; then
+        SESSION="$FEEDKEY"; MAIN="$SESSION"   # called from a browser view (a grouped _web-N session): the engine records the project's session
       fi
       [[ "$TC_ENGINE" == 0 ]] && die "engine start: TC_ENGINE=0"
       enode="${commands[node]}"; eis="${0:A:h:h}/engine/bin/engine.js"
-      eout="$(TC_PROJECT="$FEEDKEY" TC_SESSION="$SESSION" "$enode" "$eis" start --preflight "${eargs[@]}" 2>&1)"; erc=$?
+      # env -u: the engine and every job it spawns run without the lead's AGENT_BOARD_LEAD, whatever this pane or the server has
+      eout="$(TC_PROJECT="$FEEDKEY" TC_SESSION="$SESSION" env -u AGENT_BOARD_LEAD "$enode" "$eis" start --preflight "${eargs[@]}" 2>&1)"; erc=$?
       if (( erc != 0 )); then [[ -n "$eout" ]] && print -u2 -r -- "$eout"; exit $erc; fi
       if t list-windows -t "=$BG:" -F '#{window_name}' 2>/dev/null | grep -qx engine; then
         print -u2 "tmux-ctl: engine start: window engine already exists in $BG"; exit 4
@@ -840,7 +843,7 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
       eenv=(TC_PROJECT="$FEEDKEY" TC_SESSION="$SESSION")
       [[ -n "$TC_ENGINE_DIR" ]] && eenv+=(TC_ENGINE_DIR="$TC_ENGINE_DIR")
       [[ -n "$TC_STATE" ]] && eenv+=(TC_STATE="$TC_STATE")
-      ecmd=("$enode" "$eis" start --here "${eargs[@]}")
+      ecmd=(env -u AGENT_BOARD_LEAD "$enode" "$eis" start --here "${eargs[@]}")
       eroot="$(git rev-parse --show-toplevel 2>/dev/null)" || eroot="$PWD"
       elog="$edir/$FEEDKEY.log"
       # sh syntax (the window's shell is the user's): the group's own `echo` records node's status, so tee cannot hide it

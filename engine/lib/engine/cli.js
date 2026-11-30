@@ -19,6 +19,7 @@ const rebuild = lazy("./rebuild");
 const lead = lazy("./lead");
 const queue = lazy("./queue");
 const schedule = lazy("./schedule");
+const locks = lazy("./locks");
 
 const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "schedule", "wake", "merge-branch"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
@@ -231,6 +232,13 @@ async function cmdRun(args, io) {
 
 // ---- status, events --------------------------------------------------------------------------------------------
 
+// `  waiting for the test lock (<spec>)` for a spec whose integrate run waits for a lock (queue-fixes D10), else "".
+function lockWait(d, s) {
+  if (["done", "awaiting_you", "queued"].includes(s.state)) return "";
+  const text = locks.waitingText(d, s.id);
+  return text ? `  ${text}` : "";
+}
+
 function cmdStatus(args, io) {
   const p = parseArgs(args);
   if (p.error || p.pos.length > 1) { io.err(`engine: status: ${p.error || "usage: engine status [<spec>] | status --waiting | status --unfinished"}\n`); return 2; }
@@ -274,12 +282,12 @@ function cmdStatus(args, io) {
     if (p.pos.length === 0) {
       const specs = d.prepare("SELECT * FROM specs ORDER BY position, created_at").all();
       if (!specs.length) { io.out("no specs"); return 0; }
-      for (const s of specs) io.out(`${s.id}  ${s.state}  ${s.outcome || "-"}  ${s.integration}${s.push ? "+push" : ""}`);
+      for (const s of specs) io.out(`${s.id}  ${s.state}  ${s.outcome || "-"}  ${s.integration}${s.push ? "+push" : ""}${lockWait(d, s)}`);
       return 0;
     }
     const s = d.prepare("SELECT * FROM specs WHERE id=?").get(p.pos[0]);
     if (!s) { io.err(`engine: status: no such spec ${p.pos[0]}\n`); return 1; }
-    io.out(`${s.id}  ${s.state}  ${s.outcome || "-"}`);
+    io.out(`${s.id}  ${s.state}  ${s.outcome || "-"}${lockWait(d, s)}`);
     io.out(`  integration ${s.integration}${s.push ? " +push" : ""}  batch ${s.batch || "-"}  branch ${s.branch || "-"}  worktree ${s.worktree || "-"}`);
     const lower = d.prepare("SELECT 1 FROM jobs WHERE spec=? AND ended_at IS NOT NULL AND started_at IS NOT NULL AND tokens IS NULL LIMIT 1").get(s.id);
     io.out(`  attempts ${s.spent_attempts || 0}/${s.budget_attempts == null ? "-" : s.budget_attempts} · tokens ${s.spent_tokens || 0}/${s.budget_tokens == null ? "-" : s.budget_tokens}${lower ? " (lower bound)" : ""}`);

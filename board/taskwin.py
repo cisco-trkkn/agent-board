@@ -901,6 +901,16 @@ def _line(width, color, draw):
     return cv.lines(color)[0]
 
 
+def _stale_min(stale, spec):
+    """The minutes `spec` has been awaiting the user, or None. An entry and a queue item match when their names are equal,
+    or when one of them names no `#part` and the file is the same."""
+    base = spec.split("#")[0]
+    for key, mins in stale.items():
+        if spec and (key == spec or key == base or key.split("#")[0] == spec):
+            return mins
+    return None
+
+
 def _queue_row(t, timing, width, color, ctx, cursor, frame):
     k = ((timing or {}).get("tasks") or {}).get(t["id"]) or {}
     started, done = k.get("started"), k.get("done")
@@ -912,6 +922,9 @@ def _queue_row(t, timing, width, color, ctx, cursor, frame):
     right = [(times, ("grey",))]
     if outcome:
         right += [("  ", ()), (outcome, ("red",) if outcome.startswith("failed") else ())]
+    stale = _stale_min(ctx.get("stale") or {}, taskwin_state.spec_of(t["subject"]))
+    if stale is not None:  # first, so that a narrow window cuts the rest and not this
+        right = [(f"awaiting you {stale} min", ("red",)), ("  ", ())] + right
     glyph = _status_glyph(t, frame)
     label = taskwin_views.queue_label(t["subject"], ctx.get("titles") or {})
     x = 2 + cells(glyph) + 1
@@ -921,7 +934,8 @@ def _queue_row(t, timing, width, color, ctx, cursor, frame):
     def draw(cv):
         cv.put(0, 0, "▸ " if cursor else "  ", ())
         cv.put(2, 0, glyph, (STATUS_STYLE.get(t["status"], "grey"),))
-        end = cv.put(x, 0, label, ("bold",) if t["status"] == "in_progress" else ())
+        style = ("bold",) if t["status"] == "in_progress" else ()
+        end = cv.put(x, 0, label, style + (("red",) if stale is not None else ()))
         cv.put_segs(end + 2, 0, right, max(0, width - end - 2))
         if cursor:
             cv.invert_row(0)
@@ -982,7 +996,21 @@ def _fetch(session, root, home):
     return view, planview.lead_session(session, home, tmux), planview.project_of(session, tmux)
 
 
-def _ctx(root, view, ui, journal):
+def _read_stale(project):
+    """{spec: minutes} from the engine's <project>.stale.json (queue-fixes D14); {} for a missing or bad file."""
+    if not project:
+        return {}
+    import engine_lines
+    try:
+        data = json.loads((engine_lines.engine_dir() / f"{project}.stale.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {spec: e["min"] for spec, e in data.items() if isinstance(e, dict) and type(e.get("min")) is int}
+
+
+def _ctx(root, view, ui, journal, project=None):
     queue, _ = taskwin_views.split(view.get("tasks") or [])
     titles = {}
     for t in queue:
@@ -990,7 +1018,7 @@ def _ctx(root, view, ui, journal):
         title = taskwin_hist.spec_title(root, spec)
         if title:
             titles[spec] = title
-    return {"titles": titles, "report": taskwin_hist.queue_report(root, queue),
+    return {"titles": titles, "report": taskwin_hist.queue_report(root, queue), "stale": _read_stale(project),
             "history": taskwin_hist.entries(root, journal) if ui["view"] == "history" else []}
 
 
@@ -1049,7 +1077,7 @@ def watch(session, root, home, interval=1.0, frames=None, stdin=None):
                     st["ui"] = ui
                 if json.dumps(st, sort_keys=True) != before:
                     taskwin_state.save(spath, st)
-                ctx = _ctx(root, view, ui, journal)
+                ctx = _ctx(root, view, ui, journal, project)
                 cols, rows = shutil.get_terminal_size()
                 last = render(view, st, cols, rows - 1 if rows > 1 else rows, now, tick, color_mode(os.environ),
                               session, tm, ui=ui, ctx=ctx)

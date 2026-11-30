@@ -1,6 +1,6 @@
 #!/usr/bin/env zsh
 # test_queue_engine_rule.zsh — the lead rules (claude/orchestrator.md § Queue mode) hand the queue to the engine:
-# enqueue, start, the five [Engine] lines, engine done, the TC_ENGINE=0 fallback. Reads files only.
+# enqueue, start, the six [Engine] lines, engine done, the TC_ENGINE=0 fallback. Reads files only.
 DOC="${1:-${0:A:h:h:h}/claude/orchestrator.md}"
 HANDOFF="${2:-${0:A:h:h:h}/claude/plugin/skills/handoff/SKILL.md}"
 fail=0; n=0
@@ -26,6 +26,7 @@ has "line: queue finished"                   '[Engine] queue finished: <report p
 has "line: stopped"                          '[Engine] stopped: <reason>'
 has "line: paused"                           '[Engine] paused: usage limit until <time>'
 has "line: awaiting you"                     '[Engine] awaiting you: <spec>: <question>'
+has "line: still awaiting you"               '     - `[Engine] still awaiting you (<n> min): <spec>: <question>`: a reminder of a park already relayed; nothing to do unless remote, then relay the line to the user; never answer it.'
 has "engine done after a lead-run spec"      'tmux-ctl engine done <spec> --outcome'
 has "the lead never answers a parked spec"   'never answer it'
 has "the lead does not write the report"     'does not write the morning report'
@@ -35,6 +36,11 @@ has "R4: the engine path replaces the batch starts" "replaces step 1's seq-sdd \
 has "queue finished ends with awake off"     'then run `tmux-ctl awake off`'
 has "queue finished: no report"              'When the path is `(no report)`, write the report as step 5 says.'
 has "queue finished: report_uncommitted"     'commit the report together with the rulings'
+# the up-front question (step 1, one line): what an `mr` answer means on each runner, and what a push yes covers
+block="$(grep -F '  1. **Ask once, up front**' <<< "$queue")"
+has "step 1: an engine-run mr spec is merged by the engine" 'the engine merges an engine-run `mr` spec into the remote `main` once its checks are green; a lead-run `mr` spec is not merged'
+has "step 1: a push yes is never a direct push to main"     'for those branches only, never a direct push to `main` or `master`'
+has "step 1: a push yes includes the engine-run merge"      'on an engine-run `mr` spec it includes merging that PR'
 block="$(cat "$HANDOFF")"
 has "handoff doc says Engine: running"       'Engine: running'
 has "handoff doc lists engine status"        'tmux-ctl engine status'

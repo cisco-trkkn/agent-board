@@ -8,7 +8,19 @@ import re
 import metrics
 import usage
 
-TASK = re.compile(r"^Task (\d+): (.*)$")
+TASK = re.compile(r"^Tasks? (\d+(?:\s*-\s*\d+)?(?:\s*(?:,|\band\b)\s*\d+(?:\s*-\s*\d+)?)*): (.*)$")
+TASK_SEP = re.compile(r"\s*(?:,|\band\b)\s*")
+
+
+def task_list(text):
+    """`4`, `4-6`, `4, 5`, `7 and 9`, `1-2, 5` -> the task numbers in order, each once."""
+    out = []
+    for part in TASK_SEP.split(text.strip()):
+        lo, _, hi = part.partition("-")
+        for n in range(int(lo), int(hi or lo) + 1):
+            if n not in out:
+                out.append(n)
+    return out
 DISPATCH = re.compile(r"^(?:fix round \d+(?:/\d+)? )?dispatched (?:to )?(?:fresh )?([A-Za-z0-9_-]+)"
                       r"(?: \((?:(?:mechanical|standard|frontier)\s*[,/]\s*)?(haiku|sonnet|opus|fable|inherit)\b)?")
 REVIEW = re.compile(r"review dispatched (?:to )?([A-Za-z0-9_-]+)")
@@ -44,52 +56,56 @@ def parse_ledger(progress):
         m = TASK.match(line.strip().lstrip("-* ").strip())
         if not m:
             continue
-        num = int(m.group(1))
-        t = out.setdefault(num, _blank())
-        rest = m.group(2)
-        if rest.startswith("minor (deferred"):   # free text: no keyword in it is a ledger event
-            t["findings"]["minor"] += 1
-            continue
-        d = DISPATCH.match(rest)
-        if d:
-            if d.group(1) not in t["owners"]:
-                t["owners"].append(d.group(1))
-            if d.group(2):
-                t["dispatch_models"].append(d.group(2))
-        for r in REVIEW.finditer(rest):
-            if r.group(1) not in t["reviewers"]:
-                t["reviewers"].append(r.group(1))
-            rng = RANGE.findall(rest[r.end():])  # the reviewed range: `(A..B)` or `package review-A..B.diff`
-            if rng:
-                t["review_ends"].append(rng[-1][1])
-        if "review dispatched" in rest or "re-review" in rest:
-            t["review_rounds"] += 1
-        for f in FIX.finditer(rest):
-            t["fix_rounds"] = max(t["fix_rounds"], int(f.group(1)))
-        c = COMMITS.search(rest)
-        if c and RANGE.findall(c.group(1)):
-            t["commit_end"] = RANGE.findall(c.group(1))[-1][1]
-        if rest.startswith("complete"):
-            t["complete"] = True
-            t["complete_at"] = i
-        sev = re.match(r"(Critical|Important):", rest)
-        if sev:
-            t["findings"][sev.group(1).lower()] += 1
-        if REVIEW_RESULT.match(rest):
-            seen = {}
-            for f in SEVERITY.finditer(rest):
-                k = f.group(2).lower()
-                seen[k] = max(seen.get(k, 0), int(f.group(1)) if f.group(1) else 1)
-            for k, n in seen.items():
-                t["findings"][k] += n
-                named.setdefault(num, set()).add(k)
-        ff = FIX_FINDING.search(rest)
-        if ff:
-            k = ff.group(1).lower()
-            if k not in named.get(num, ()):   # the review line of this round already counted it
-                t["findings"][k] += 1
-            named.pop(num, None)
+        for num in task_list(m.group(1)):   # `Tasks 4-6: …`: the line's body applies to each listed task
+            _apply(out, named, num, m.group(2), i)
     return out
+
+
+def _apply(out, named, num, rest, i):
+    """One ledger line's body for one task: owners, models, reviews, fix rounds, completion and findings."""
+    t = out.setdefault(num, _blank())
+    if rest.startswith("minor (deferred"):   # free text: no keyword in it is a ledger event
+        t["findings"]["minor"] += 1
+        return
+    d = DISPATCH.match(rest)
+    if d:
+        if d.group(1) not in t["owners"]:
+            t["owners"].append(d.group(1))
+        if d.group(2):
+            t["dispatch_models"].append(d.group(2))
+    for r in REVIEW.finditer(rest):
+        if r.group(1) not in t["reviewers"]:
+            t["reviewers"].append(r.group(1))
+        rng = RANGE.findall(rest[r.end():])  # the reviewed range: `(A..B)` or `package review-A..B.diff`
+        if rng:
+            t["review_ends"].append(rng[-1][1])
+    if "review dispatched" in rest or "re-review" in rest:
+        t["review_rounds"] += 1
+    for f in FIX.finditer(rest):
+        t["fix_rounds"] = max(t["fix_rounds"], int(f.group(1)))
+    c = COMMITS.search(rest)
+    if c and RANGE.findall(c.group(1)):
+        t["commit_end"] = RANGE.findall(c.group(1))[-1][1]
+    if rest.startswith("complete"):
+        t["complete"] = True
+        t["complete_at"] = i
+    sev = re.match(r"(Critical|Important):", rest)
+    if sev:
+        t["findings"][sev.group(1).lower()] += 1
+    if REVIEW_RESULT.match(rest):
+        seen = {}
+        for f in SEVERITY.finditer(rest):
+            k = f.group(2).lower()
+            seen[k] = max(seen.get(k, 0), int(f.group(1)) if f.group(1) else 1)
+        for k, n in seen.items():
+            t["findings"][k] += n
+            named.setdefault(num, set()).add(k)
+    ff = FIX_FINDING.search(rest)
+    if ff:
+        k = ff.group(1).lower()
+        if k not in named.get(num, ()):   # the review line of this round already counted it
+            t["findings"][k] += 1
+        named.pop(num, None)
 
 
 FENCE = re.compile(r"^\s*(`{3,})(.*)$")

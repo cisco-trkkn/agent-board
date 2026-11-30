@@ -61,9 +61,10 @@ tc_bin() {
 # new-session is the call that can start the server, and a tmux server keeps the directory it started in for life. Once that
 # directory is removed (a merged worktree), tmux 3.8 starts every new pane there and ignores -c
 # (docs/superpowers/notes/2026-11-09-relay-gone-cwd.md). So new-session always runs from $HOME (/ if that fails); every
-# caller passes -c with an absolute path.
+# caller passes -c with an absolute path. A server takes the environment of the process that starts it: a lead's shell has
+# AGENT_BOARD_LEAD=1, which every pane of that server would inherit (the engine, teammates, tests), so it is unset here.
 tc_tmux() {
-  if [[ "$1" == new-session ]]; then ( builtin cd -q -- "$HOME" 2>/dev/null || builtin cd -q /; "${TC_TMUX_CMD[@]}" "$@" )
+  if [[ "$1" == new-session ]]; then ( builtin cd -q -- "$HOME" 2>/dev/null || builtin cd -q /; unset AGENT_BOARD_LEAD; "${TC_TMUX_CMD[@]}" "$@" )
   else "${TC_TMUX_CMD[@]}" "$@"; fi
 }
 tc_tmux_args_str() { print -r -- "${(j: :)${(q)TC_TMUX_ARGS[@]}}" }
