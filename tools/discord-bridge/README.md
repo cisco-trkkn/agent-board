@@ -54,7 +54,8 @@ What it does:
   `couldn't take that; try again` (message and tap alike). With no engine running the row is written all the same and the
   home channel gets `engine not running; start it?` with `Start` and `Not now` buttons (once a minute at most; a queue
   reaction prompts too). The bridge runs `tmux-ctl engine start --session <project>`, from the session's checkout, only when
-  an allowlisted user taps `Start`; a failure is written on the prompt. A prompt is answered once, and only the latest one
+  an allowlisted user taps `Start`; a failure is written on the prompt, or posted in the home channel when Discord refused
+  the answer to the tap. A prompt is answered once, and only the latest one
   is live, for 24 h (`bridge-state.json` `desk_start`, so a bridge restart keeps it); an allowlisted user's tap on any
   other prompt gets `this prompt has expired`. The engine's `card` lines in `<base>/feed/<project>.jsonl` are posted oldest first, each once
   (`bridge-state.json` `card_offset`, `desk_msgs` maps a posted message to its card for replies). While the home channel
