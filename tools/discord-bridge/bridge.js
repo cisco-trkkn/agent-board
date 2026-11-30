@@ -869,8 +869,12 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (now() - downAt < 60000) return; // one prompt a minute
     downAt = now();
     const nonce = crypto.randomBytes(6).toString('hex');
+    const prev = st.desk_start;
     st.desk_start = { nonce, at: now() }; save(); // before the send: a tap can arrive before send() resolves
-    try { await sendOwn(await home(), deskLib.startPrompt(nonce)); } catch (e) { say(`desk notice failed: ${snip(e?.message)}`); }
+    try { await sendOwn(await home(), deskLib.startPrompt(nonce)); } catch (e) {
+      say(`desk notice failed: ${snip(e?.message)}`);
+      if (st.desk_start?.nonce === nonce) { st.desk_start = prev; save(); } // the prompt still on screen stays live
+    }
   }
   // A tap on that prompt. The nonce is cleared before any await, so one prompt starts the engine at most once; the tap is
   // answered before desk.start(), which blocks for longer than Discord waits for an answer.

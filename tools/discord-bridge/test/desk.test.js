@@ -205,6 +205,37 @@ test('a Start from anyone else or from outside the home channel starts nothing a
   assert.strictEqual(s.starts.length, 1);
 });
 
+// A channel whose send is replaced: the prompt payload goes to `send`, with the real send at hand.
+const onSend = (s, send) => {
+  const fetch = s.client.channels.fetch;
+  s.client.channels.fetch = async (id) => { const ch = await fetch(id); return { ...ch, send: (p) => send(p, ch.send) }; };
+};
+
+// mutation: keep the new nonce when its send fails -> the prompt on screen is told it has expired
+test('a prompt that fails to post leaves the one on screen live', async () => {
+  const s = setup({ running: false });
+  const shown = await down(s, '2000001');
+  const saved = s.st().desk_start;
+  s.clock.t += 60001;
+  s.client.failNext('send', { status: 500 });
+  await s.bridge.onMessage(msg({ id: '2000002', text: 'queue' }));
+  assert.deepStrictEqual(s.st().desk_start, saved); // with its own time: the 24 h do not start over
+  const i = await press(s.bridge, shown.start);
+  assert.deepStrictEqual([s.starts.length, i.replies], [1, []]);
+});
+
+// mutation: restore without looking at the saved nonce -> the old prompt comes back and starts a second time
+test('a failed prompt send brings nothing back once the new prompt has been tapped', async () => {
+  const s = setup({ running: false });
+  const old = await down(s, '2000001');
+  s.clock.t += 60001;
+  onSend(s, async (p) => { await press(s.bridge, idsOf({ payload: p }).start); throw new Error('socket hang up'); });
+  await s.bridge.onMessage(msg({ id: '2000002', text: 'queue' }));
+  assert.deepStrictEqual([s.starts.length, s.st().desk_start], [1, null]);
+  assert.deepStrictEqual((await press(s.bridge, old.start)).replies, EXPIRED);
+  assert.strictEqual(s.starts.length, 1);
+});
+
 test('a restarted bridge still takes the prompt', async () => {
   const s = setup({ running: false });
   const ids = await down(s);
@@ -253,12 +284,8 @@ test('a second Start tap while the first is still being answered starts nothing 
 // mutation: save the nonce only after the send -> the tap is refused as expired
 test('a Start tap that lands before the prompt send resolves starts the engine', async () => {
   const s = setup({ running: false });
-  const fetch = s.client.channels.fetch;
   let tap;
-  s.client.channels.fetch = async (id) => {
-    const ch = await fetch(id);
-    return { ...ch, send: async (p) => { const m = await ch.send(p); tap = await press(s.bridge, idsOf({ payload: p }).start); return m; } };
-  };
+  onSend(s, async (p, send) => { const m = await send(p); tap = await press(s.bridge, idsOf({ payload: p }).start); return m; });
   await s.bridge.onMessage(msg({ id: '2000001', text: 'status' }));
   assert.deepStrictEqual([s.starts.length, tap.replies], [1, []]);
 });
