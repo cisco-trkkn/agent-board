@@ -188,7 +188,9 @@ class RealStateTest(Base):
                                   check=True).stdout.strip())
         log = self.t / "real.jsonl"
         env = {"USAGE_ROOT": str(self.t / "no-transcripts")}      # read-only on the repo; no transcript scan
-        with mock.patch.dict(os.environ, env):
+        prices = usage.load_prices()   # the appendix was measured before fable-5-2 had a price and before the Haiku long tier
+        del prices["models"]["claude-fable-5-2"], prices["models"]["claude-haiku-5-5"]["long_prompt"]
+        with mock.patch.dict(os.environ, env), mock.patch.object(usage, "load_prices", lambda: prices):
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 rc = metrics.main(["--repo", str(top), "backfill", "--since", "2026-11-04", "--until", UNTIL,

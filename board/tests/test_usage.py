@@ -18,8 +18,10 @@ class PricesTest(unittest.TestCase):
       claude-opus-5-5        opus-lead, opus-teammate, opus-haiku-mixed
       claude-opus-5-5[1m]    opus-1m
       claude-sonnet-5-5      sonnet-lead
-      claude-haiku-5-5       haiku-with-subagent (+ its subagents/ file), opus-haiku-mixed
+      claude-haiku-5-5       haiku-with-subagent (+ its subagents/ file), opus-haiku-mixed,
+                             haiku-long-prompt (has prompts over 100,000 tokens)
       claude-fable-5-1       fable-teammate
+      claude-fable-5-2       fable-5-2
     A fixture with a subagents/ directory is summed with its subagent file before the comparison.
     """
 
@@ -231,6 +233,66 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(usage.context_tokens(r), 37)
         self.assertEqual(usage.context_window("m", self.P), 1000)
         self.assertEqual(usage.context_window("nope", self.P), 200)
+
+
+class ModelPricesTest(unittest.TestCase):
+    """The shipped prices.json against the pricing page's $/Mtok."""
+
+    KEYS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
+
+    def setUp(self):
+        self.prices = usage.load_prices()
+
+    def row(self, model, **kw):
+        r = dict.fromkeys(self.KEYS, 0)
+        r.update(model=model, **kw)
+        return r
+
+    def cost(self, model, **kw):
+        return usage.call_cost(self.row(model, **kw), self.prices)
+
+    def test_fable_5_2_is_priced_and_has_its_window(self):
+        for model in ("claude-fable-5-2", "claude-fable-5-2[1m]", "claude-fable-5-2-20261101"):
+            self.assertEqual(usage.context_window(model, self.prices), 1_000_000, model)
+            got = self.cost(model, **dict.fromkeys(self.KEYS, 1_000_000))
+            self.assertIsNotNone(got, model)
+            self.assertAlmostEqual(got, 8 + 40 + 0.2 + 10 + 16, msg=model)
+
+    def test_haiku_5_5_prompt_of_100000_tokens_pays_the_lower_rates(self):
+        got = self.cost("claude-haiku-5-5", input=10_000, output=1_000_000, cache_read=70_000,
+                        cache_write_5m=15_000, cache_write_1h=5_000)
+        self.assertAlmostEqual(got, (10_000 * 0.1 + 1_000_000 * 0.5 + 70_000 * 0.01 + 15_000 * 0.125 + 5_000 * 0.2) / 1e6)
+
+    def test_haiku_5_5_prompt_over_100000_tokens_pays_the_higher_rates_on_every_token(self):
+        got = self.cost("claude-haiku-5-5", input=10_001, output=1_000_000, cache_read=70_000,
+                        cache_write_5m=15_000, cache_write_1h=5_000)
+        self.assertAlmostEqual(got, (10_001 * 0.5 + 1_000_000 * 2.5 + 70_000 * 0.05 + 15_000 * 0.625 + 5_000 * 1) / 1e6)
+
+    def test_haiku_5_5_every_input_side_column_counts_toward_the_threshold(self):
+        for k, rate in (("input", 0.5), ("cache_read", 0.05), ("cache_write_5m", 0.625), ("cache_write_1h", 1)):
+            self.assertAlmostEqual(self.cost("claude-haiku-5-5", **{k: 100_001}), 100_001 * rate / 1e6, msg=k)
+
+    def test_haiku_5_5_output_does_not_count_toward_the_threshold(self):
+        self.assertAlmostEqual(self.cost("claude-haiku-5-5", input=100, output=200_000), (100 * 0.1 + 200_000 * 0.5) / 1e6)
+
+    def test_uncalibrated_cache_read_rates_are_the_page_rates(self):
+        want = {"claude-fable-5": 1, "claude-opus-5": 0.5, "claude-opus-4-8": 0.5, "claude-opus-4-7": 0.5,
+                "claude-opus-4-6": 0.5, "claude-sonnet-5": 0.2, "claude-sonnet-4-6": 0.3, "claude-haiku-4-5": 0.1}
+        for model, rate in want.items():
+            self.assertFalse(self.prices["models"][model].get("_calibrated"), model)
+            self.assertEqual(self.prices["models"][model]["cache_read"], rate, model)
+
+    def test_spend_since_chooses_the_tier_per_call_not_per_model_total(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        conn = usage.connect(tmp / "u.sqlite")
+        self.addCleanup(conn.close)
+        f = tmp / "s1.jsonl"
+        short = dict(model="claude-haiku-5-5", inp=0, out=0)
+        # two short prompts whose sum is over the threshold, and one long prompt
+        f.write_text(line("a", cr=60_000, **short) + line("b", cr=60_000, **short) + line("c", cr=200_000, **short))
+        usage.ingest(conn, f)
+        self.assertAlmostEqual(usage.spend_since(conn, "/r", 0, self.prices), (120_000 * 0.01 + 200_000 * 0.05) / 1e6)
 
 
 NOW = time.mktime((2026, 10, 19, 12, 0, 0, 0, 0, -1))
