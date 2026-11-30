@@ -62,7 +62,7 @@ Example: tasks 2, 3 and 4 are mechanical and green; task 5 edits `.gitlab-ci.yml
 
 ## 4. Archive the ledger before the workspace is deleted
 
-Overrides: base Finish, "delete this plan's workspace (`rm -rf <workspace>`)". A ledger holds the rulings and fix rounds that `git log` does not, and deleting the workspace deletes them. Archive first, then run the base deletion.
+Overrides: the base skill's `references/final-review.md`, section "Finish", "delete this plan's workspace (`rm -rf <workspace>`)". A ledger holds the rulings and fix rounds that `git log` does not, and deleting the workspace deletes them. Archive first, then run the base deletion.
 
 1. Copy `<workspace>/progress.md` to `docs/superpowers/ledgers/<plan-basename>/progress.md` (`<plan-basename>` is the plan file's name without `.md`; create the directory).
 2. Check the plan's `<plan-basename>.md.tasks.json` sits beside the plan file; if it is missing or untracked, restore or add it.
