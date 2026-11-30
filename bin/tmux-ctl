@@ -46,6 +46,7 @@
 #   tmux-ctl dialog <win> rows [--n N]    print the last N (default 8) rows above the input box, the rows `type --expect` compares
 #   tmux-ctl dialog <win> type --expect <rows> --text <text>  type a reply into an idle prompt; refuses (exit 1, nothing sent) unless
 #                                          those rows are unchanged on two reads, the pane is not in copy mode and the input line is empty
+#   tmux-ctl trust [--remove] <dir>          trust <dir>'s repo root in ~/.claude.json (engine workers)
 #   tmux-ctl wait-gone <name>... [--timeout S]  after shutdown_requests: wait (default 300 s) until every `✦ <name>` window of this
 #                                          session is gone; at the timeout kill the ones left (exit 3)
 #   tmux-ctl teammates                     this lead's teammates: name, window alive yes/no, busy/idle, last stop HH:MM, first line
@@ -121,7 +122,7 @@ except BaseException:
   return 0
 }
 
-[[ -n "$TMUX" || -z "$1" || "$1" == (-h|--help|help) || "$1" == discord || "$1" == project || ( "$1" == context && "$2" == dream* ) || ( "$1" == gauth && "$2" == config ) || "$1" == lead-restart || "$1" == awake || "$1" == discover || "$1" == scout || "$1" == registry || "$1" == engine || "$1" == improve || ( "$1" == metrics && ( "$2" == schedule || "$2" == weekly || "$2" == append || "$2" == has || "$2" == runs || "$2" == gate ) ) ]] || die "not inside tmux"   # discord, context dream*, gauth config, metrics schedule|weekly|append|has|runs|gate (registry calls them; gate is a read-only evaluator), discover, scout, registry, engine, improve, lead-restart and awake work outside tmux (the restore job's launchd run; awake finds the server through tc_tmux)
+[[ -n "$TMUX" || -z "$1" || "$1" == (-h|--help|help) || "$1" == discord || "$1" == project || ( "$1" == context && "$2" == dream* ) || ( "$1" == gauth && "$2" == config ) || "$1" == lead-restart || "$1" == trust || "$1" == awake || "$1" == discover || "$1" == scout || "$1" == registry || "$1" == engine || "$1" == improve || ( "$1" == metrics && ( "$2" == schedule || "$2" == weekly || "$2" == append || "$2" == has || "$2" == runs || "$2" == gate ) ) ]] || die "not inside tmux"   # discord, context dream*, gauth config, metrics schedule|weekly|append|has|runs|gate (registry calls them; gate is a read-only evaluator), discover, scout, registry, engine, improve, lead-restart, trust and awake work outside tmux (the restore job's launchd run; awake finds the server through tc_tmux)
 if [[ -z "$TMUX" ]]; then
   SESSION=; FEEDKEY=
 elif [[ -n "$TC_SESSION" ]]; then
@@ -532,6 +533,9 @@ case "$cmd" in
     source "${0:A:h:h}/tools/lib/dialog.zsh"
     dialog_cmd "$@"; exit $? ;;
 
+  trust)    # Claude Code's folder trust for <dir>'s repo root, in ~/.claude.json (spec 2026-11-25-engine-worker-trust D2)
+    exec python3 -I "${0:A:h:h}/tools/lib/trust.py" "$@" ;;
+
   new)
     [[ -n "$1" ]] || die "usage: tmux-ctl new <win> [dir]"
     t new-window -d -t "=$SESSION:" -n "$1" -c "${2:-$PWD}" ;;
@@ -875,7 +879,7 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     exec python3 -I "${0:A:h:h}/board/metrics.py" "$@" ;;
 
   ""|-h|--help|help)
-    sed -n '2,87p' "$0" | sed 's/^# \{0,1\}//' ;;
+    sed -n '2,88p' "$0" | sed 's/^# \{0,1\}//' ;;
 
   *) die "unknown command '$cmd' (tmux-ctl help)" ;;
 esac
