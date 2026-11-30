@@ -10,9 +10,13 @@ const { createBridge } = require('../bridge');
 const deskLib = require('../lib/desk');
 const { FakeClient, fakeInteraction, fakeMessage, fakeReaction } = require('./fake-client');
 
+const bases = [];
+test.after(() => { for (const b of bases) fs.rmSync(b, { recursive: true, force: true }); });
+
 // <base>/discord/p with its feed file at <base>/feed/p.jsonl, as on disk; a fake desk records the rows.
 function setup({ running = true, desk = true } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dbdesk-'));
+  bases.push(base);
   const dir = path.join(base, 'discord', 'p');
   fs.mkdirSync(path.join(dir, 'outbox'), { recursive: true });
   fs.mkdirSync(path.join(base, 'feed'), { recursive: true });
@@ -227,6 +231,45 @@ test('a Start whose answer Discord refuses still starts the engine', async () =>
   i.update = async () => { throw new Error('Unknown interaction'); };
   await s.bridge.onInteraction(i);
   assert.strictEqual(s.starts.length, 1);
+});
+
+// mutation: clear the nonce after the ack's await -> the second tap starts again
+test('a second Start tap while the first is still being answered starts nothing more', async () => {
+  const s = setup({ running: false });
+  const ids = await down(s);
+  const first = click(ids.start);
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  first.update = async () => { await gate; };
+  const one = s.bridge.onInteraction(first);
+  const two = click(ids.start);
+  const other = s.bridge.onInteraction(two);
+  await new Promise((r) => setImmediate(r)); // both are as far as they get while the first answer is in flight
+  release();
+  await Promise.all([one, other]);
+  assert.deepStrictEqual([s.starts.length, two.replies, two.updates], [1, EXPIRED, []]);
+});
+
+// mutation: save the nonce only after the send -> the tap is refused as expired
+test('a Start tap that lands before the prompt send resolves starts the engine', async () => {
+  const s = setup({ running: false });
+  const fetch = s.client.channels.fetch;
+  let tap;
+  s.client.channels.fetch = async (id) => {
+    const ch = await fetch(id);
+    return { ...ch, send: async (p) => { const m = await ch.send(p); tap = await press(s.bridge, idsOf({ payload: p }).start); return m; } };
+  };
+  await s.bridge.onMessage(msg({ id: '2000001', text: 'status' }));
+  assert.deepStrictEqual([s.starts.length, tap.replies], [1, []]);
+});
+
+// mutation: drop the no-desk guard -> the saved live nonce is taken and the click gets no 'expired' reply
+test('with no desk a click on a prompt whose saved nonce is still live is told it has expired', async () => {
+  const s = setup({ running: false });
+  const ids = await down(s);
+  const off = createBridge({ dir: s.dir, client: s.client, log: () => {}, now: () => s.clock.t, sleep: async () => {}, desk: null });
+  const i = await press(off, ids.start);
+  assert.deepStrictEqual([i.replies, i.updates, i.edits, s.starts.length, fs.existsSync(path.join(s.dir, 'events'))], [EXPIRED, [], [], 0, false]);
 });
 
 test('with no desk a click on a leftover prompt writes no event', async () => {
