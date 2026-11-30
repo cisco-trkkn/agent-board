@@ -111,7 +111,7 @@ class OverviewApiTest(unittest.TestCase):
         (d / "s.json").write_text(json.dumps(rec))
         ov = server.build_overview(1000.0)
         self.assertEqual(ov["projects"][0]["agents"], [{"window": "claude", "pane": "%1", "state": "working", "state_s": 2, "turn_s": 10,
-                                                        "tool": "Bash: zsh tools/tests/run-all.zsh"}])
+                                                        "tool": "Bash: zsh tools/tests/run-all.zsh", "spinner": False, "tokens": None, "tool_child": None, "limit": None}])
 
     def test_tc_overseer_off_never_spawns(self):
         server._last["windows"] = {"proj": {"claude": 1}}     # no overseer running, a project with a claude window

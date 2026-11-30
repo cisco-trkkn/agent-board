@@ -12,6 +12,7 @@ ${TMUX_DASH_STATE:-~/.local/state/tmux-dash}/token, port TMUX_DASH_PORT); withou
 usage data ("source": "local"). `tmux-ctl overview` calls this.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -26,7 +27,7 @@ import activity as activity_mod  # noqa: E402
 import artifacts, planview, tc_env, usage  # noqa: E402
 
 RECORD_KEYS = ("project", "path", "attached", "plan", "needs_you", "last_run", "lead", "artifacts", "epoch", "alerts", "spend_today",
-               "queue", "owned", "awake", "pace", "runs", "agents")
+               "queue", "owned", "awake", "pace", "runs", "agents", "progress")
 PLAN_RUN = "Plan & run:"
 WEEK_S = 7 * 86400
 NOT_TEAMMATES = ("team-lead",)   # an owner the lead gives itself has no ✦ window
@@ -50,8 +51,13 @@ def _tool_text(rec):
     return (f"{t['name']}: {t['arg']}" if t.get("arg") else t.get("name")) if isinstance(t, dict) and t.get("name") else None
 
 
-def agents(s, mods, now):
-    """One entry per claude pane in window order; state_s / turn_s / tool come from the pane's fresh agent-status record, else None."""
+def agents(s, mods, now, procs=None):
+    """One entry per claude pane in window order; state_s / turn_s / tool come from the pane's fresh agent-status record, else None.
+    spinner / tokens: the pane's spinner sample (server.build_state's pane "spinner", paneclass.spinner_sample), else False / None.
+    limit: the reset time of a usage-limit line the pane shows (pane "limit", paneclass.usage_limit), else None (spec D9).
+    tool_child (stall watch spec D1): with a live spinner, True when the pane's claude has a Bash tool shell child, False
+    when it has none, None when unknown (no process sample, no pane pid, no claude process recognised); None without a
+    live spinner. procs() -> parse_ps dict, called only for a live spinner."""
     out = []
     for w in s.get("windows") or []:
         for p in w.get("panes") or []:
@@ -59,9 +65,15 @@ def agents(s, mods, now):
                 continue
             rec = (mods or {}).get(p["id"])
             tool = _tool_text(rec)
+            live, tokens = (list(p.get("spinner") or ()) + [False, None])[:2]
+            child = None
+            if live and procs and isinstance(p.get("pid"), int):
+                child = tool_child(p["pid"], procs())
             out.append({"window": w["name"], "pane": p["id"], "state": p.get("status"),
                         "state_s": _secs(now, rec.get("since")) if rec else None,
-                        "turn_s": _secs(now, rec.get("turnStartedAt")) if rec else None, "tool": tool})
+                        "turn_s": _secs(now, rec.get("turnStartedAt")) if rec else None, "tool": tool,
+                        "spinner": bool(live), "tokens": tokens if live else None, "tool_child": child,
+                        "limit": p.get("limit")})
     return out
 
 
@@ -348,6 +360,40 @@ def run_roots(pid, procs, kids, root=False):
     return [pid]
 
 
+def _kids(procs):
+    kids = {}
+    for pid in sorted(procs):
+        if procs[pid]["ppid"] != pid:
+            kids.setdefault(procs[pid]["ppid"], []).append(pid)
+    return kids
+
+
+def tool_child(pid, procs):
+    """True when the pane's claude process (the pane root, or a claude child of a root shell: a lead's window) has a Bash
+    tool shell child; False when not; None when unknown: the pane pid is not in the sample (an empty or failed ps), or no
+    claude process is recognised there."""
+    if pid not in procs:
+        return None
+    kids = _kids(procs)
+    roots = [pid] if _is_claude(procs[pid]["cmd"]) else [c for c in kids.get(pid, []) if _is_claude(procs[c]["cmd"])]
+    if not roots:
+        return None
+    return any(_is_bash_tool(procs[c]["cmd"]) for r in roots for c in kids.get(r, []))
+
+
+def progress(view, root, heads):
+    """The queue standstill's task and branch fingerprints (stall watch spec D5): {"tasks": digest of every task's
+    (id, status, owner), "heads": digest of heads(root) (local branch heads), None when heads is missing or fails}."""
+    tasks = json.dumps([[t.get("id"), t.get("status"), t.get("owner") or ""] for t in view.get("tasks") or []])
+    h = None
+    if heads and root:
+        try:
+            h = hashlib.sha1(str(heads(root)).encode()).hexdigest()[:12]
+        except Exception:   # noqa: BLE001 - a failing git leaves the field empty
+            h = None
+    return {"tasks": hashlib.sha1(tasks.encode()).hexdigest()[:12], "heads": h}
+
+
 def _subtree(pid, kids):
     out, todo = [], [pid]
     while todo:
@@ -400,10 +446,7 @@ def pane_runs(name, tmux, procs, state_dir=None, now=None):
         rows = tmux("list-panes", "-s", "-t", f"={name}", "-F", "#{window_name}\t#{pane_id}\t#{pane_pid}")
     except Exception:   # noqa: BLE001 - a failing tmux leaves the field empty
         return []
-    kids = {}
-    for pid in sorted(procs):
-        if procs[pid]["ppid"] != pid:
-            kids.setdefault(procs[pid]["ppid"], []).append(pid)
+    kids = _kids(procs)
     def chain(r, top):
         """The commands run_roots collapsed above the run (a shell with one child stands for it), outermost first;
         claude's own Bash tool shell is not one of them."""
@@ -463,7 +506,8 @@ def _once(ps):
     return get
 
 
-def record(s, live, now, *, home, state_dir, tmux, th, spend, activity, mods=None, limits=None, pid_alive=_pid_alive, ps=None):
+def record(s, live, now, *, home, state_dir, tmux, th, spend, activity, mods=None, limits=None, pid_alive=_pid_alive, ps=None,
+           heads=None):
     name = s["name"]
     root = s.get("path")
     try:
@@ -482,15 +526,16 @@ def record(s, live, now, *, home, state_dir, tmux, th, spend, activity, mods=Non
             "alerts": project_alerts(s, live, spent, th) + agent_alerts(s, mods, now, th), "spend_today": spent,
             "queue": queue, "owned": owned_tasks(name, view, tmux, mods, now) if queue else [],
             "awake": awake_live(state_dir, pid_alive), "pace": weekly_pace(limits, now),
-            "runs": pane_runs(name, tmux, ps(), state_dir) if (queue and ps) else [], "agents": agents(s, mods, now)}
+            "runs": pane_runs(name, tmux, ps(), state_dir) if (queue and ps) else [], "agents": agents(s, mods, now, ps),
+            "progress": progress(view, root, heads) if queue else None}
 
 
 def build(sessions, live, now, *, home, state_dir, tmux, th=None, spend=None, activity=None, mods=None, limits=None, pid_alive=_pid_alive,
-          ps=None):
+          ps=None, heads=None):
     th = th if th is not None else usage.DEFAULT_ALERTS
     sample = _once(ps) if ps else None
     projects = [record(s, live or [], now, home=home, state_dir=state_dir, tmux=tmux, th=th, spend=spend, activity=activity, mods=mods,
-                       limits=limits, pid_alive=pid_alive, ps=sample)
+                       limits=limits, pid_alive=pid_alive, ps=sample, heads=heads)
                 for s in sessions if not s["name"].startswith("_web-") and s["name"] != "overseer"]
     return {"generated": now, "projects": projects}
 

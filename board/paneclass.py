@@ -31,7 +31,11 @@ SPINNER_GLYPHS = "·✢✳✶✻✽*"
 SPINNER_FIRST_RE = re.compile(r"^[·✢✳✶✻✽*]\s+\S.*…\s*$")   # first frame of a turn, before the "(elapsed" part appears
 TIP_RE = re.compile(r"^\s*⎿\s+Tip:")   # the tip row a turn starts with, under a first-frame spinner
 TASKLIST_RE = re.compile(r"^\s+(?:⎿\s*\xa0?\s*[◼◻✔☐☒]|[◼◻✔☐☒]|…\s+\+\d)")   # task-list rows under a task-label spinner: `  ⎿  ◼ …`, `     ◻ …`, `      … +13 pending`
-TEAM_ROW_RE = re.compile(r"^busy \d+ · ready \d+")   # the teammate status row, at column 0, above the input rule
+# The teammate status row, at column 0, above the input rule: a line of claude/plugin/mods/team-band.js bandLine, then
+# `[-]` or nothing. It is `Needs you: <window names>` and then `busy N`, `ready N`, `? N` (each only when N > 0, in that
+# order) joined by ` · `. A window name may hold any text, so all that follows `Needs you: ` is taken.
+_BAND_COUNTS = r"(?:busy N(?: · ready N)?(?: · \? N)?|ready N(?: · \? N)?|\? N)".replace("N", r"[1-9]\d*")
+TEAM_ROW_RE = re.compile(rf"^(?:Needs you: \S.*|{_BAND_COUNTS}(?: +\[-\])?\s*$)")
 SEP = "~|~"   # printable: tmux 3.4 on Linux prints control characters as octal escapes (\037) in list output
 
 
@@ -135,12 +139,48 @@ def input_has_text(rows):
 
 
 def spinner_live(rows):
-    """True when the lowest spinner line is in the live area above the input box's rule.
+    """True when the lowest spinner line is in the live area above the input box's rule (see _live_spinner_row)."""
+    return _live_spinner_row(rows) is not None
+
+
+TOKENS_RE = re.compile(r"[↓↑]\s*([\d.,]+\s*[kKmM]?)\s*tokens\b")   # `↓ 21.0k tokens` inside the spinner's bracket
+
+
+def spinner_sample(rows):
+    """(live, tokens) for the stall watch (spec 2026-11-26-stall-watch-design.md D1): live is spinner_live(rows); tokens is
+    the live spinner row's token count as drawn (`21.0k`, `512`), None when the spinner is not live or shows no count."""
+    row = _live_spinner_row(rows)
+    m = TOKENS_RE.search(row) if row is not None else None
+    return row is not None, (m.group(1).replace(" ", "") if m else None)
+
+
+# `  ⎿  You've hit your weekly limit · resets Nov 28 at 1pm`: at the start of its row, bare or after `⎿`, so a row that
+# quotes the sentence (assistant text, an indented continuation row, a file a tool shows) is not a limit
+LIMIT_RE = re.compile(r"^(?:\s*⎿\s+)?You['’]ve hit your (?:\S+ )*?limit\s*·\s*resets\s+(.+?)\s*$")
+
+
+def usage_limit(rows):
+    """The reset time of the lowest usage-limit line (stall watch spec D9), e.g. `Nov 28 at 1pm (America/New_York)` (a
+    wrapped `(<zone>)` row is joined), when no assistant output (a `⏺` row) follows it; else None."""
+    for n in range(len(rows) - 1, -1, -1):
+        m = LIMIT_RE.match(rows[n])
+        if not m:
+            continue
+        if any(r.lstrip().startswith("⏺") for r in rows[n + 1:]):
+            return None   # the lead worked after it: the limit has passed
+        when, nxt = m.group(1), (rows[n + 1].strip() if n + 1 < len(rows) else "")
+        return f"{when} {nxt}" if nxt.startswith("(") and nxt.endswith(")") and "(" not in when else when
+    return None
+
+
+def _live_spinner_row(rows):
+    """The lowest spinner line (joined when the pane width wrapped it) when it is in the live area above the input box's
+    rule, else None.
 
     Rows between the spinner and the rule may be blank or indented (a tip, its wrapped line, a task list); a row at
     column 0 (a finished line, `⏺` output, an open prompt) means the spinner is transcript. The first-frame form
     (`✢ Thinking…`, no parenthesis) is live only when the rows before the rule are blank, `⎿ Tip:` rows, a tip's
-    indented continuation lines directly after it, or task-list rows; the `busy N · ready N` teammate row is skipped for both forms; any other indented row means it is transcript."""
+    indented continuation lines directly after it, or task-list rows; the teammate status row (TEAM_ROW_RE) is skipped for both forms; any other indented row means it is transcript."""
     for n in range(len(rows) - 1, -1, -1):
         row, skip = rows[n], 1
         if row[:1] in SPINNER_GLYPHS and (row.count("(") > row.count(")") or not (SPINNER_FIRST_RE.match(row) or SPINNER_RE.match(row))) \
@@ -155,7 +195,7 @@ def spinner_live(rows):
         in_tip = False   # the previous non-blank row was a tip row or its wrapped continuation
         for below in rows[n + skip:]:
             if RULE_RE.match(below):
-                return True
+                return row
             if not below.strip():
                 in_tip = False
                 continue
@@ -168,11 +208,11 @@ def spinner_live(rows):
                     continue
                 if in_tip and below[0].isspace():
                     continue
-                return False
+                return None
             if not below[0].isspace():
-                return False
-        return not any(r.strip() for r in rows[n + skip:])   # no rule in view (a short capture): spinner at the bottom
-    return False
+                return None
+        return None if any(r.strip() for r in rows[n + skip:]) else row   # no rule in view (a short capture): spinner at the bottom
+    return None
 
 
 def is_claude_cmd(cmd):
