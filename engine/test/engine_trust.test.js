@@ -48,6 +48,16 @@ test("shows: both real captures show the dialog, another screen does not", () =>
   assert.equal(trust.shows(""), false);
 });
 
+// Review of Task 4, minor 1: a brief or a document on the screen can quote the question; the dialog also has its option row.
+// Mutation: match the question alone -> the quoting pane is reported as the dialog.
+test("shows: a pane that quotes the question without the option row is not the dialog", () => {
+  assert.equal(trust.OPTION_LINE, "Yes, I trust this folder");
+  const quote = `> D4 detection line: \`${trust.DIALOG_LINE}\`. It must match every captured fixture.\n`;
+  assert.equal(trust.shows(quote), false);
+  assert.equal(trust.shows(`${trust.OPTION_LINE}\n${quote}`), false, "the option row comes after the question");
+  assert.equal(trust.shows(`${quote}\n ❯ No, exit\n   ${trust.OPTION_LINE}\n`), true);
+});
+
 // Mutation: a plain `text.includes(DIALOG_LINE)` -> the question, cut at column 60, is not found.
 test("shows: the question wrapped at 60 columns still matches", () => {
   for (const text of [DIALOG, DIALOG_HOOKS]) {
@@ -81,6 +91,25 @@ test("rootOf: an inherited GIT_DIR does not answer for the folder", (t) => {
   try { assert.equal(trust.rootOf(repo.dir), fs.realpathSync(repo.dir)); } finally {
     if (old === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = old;
   }
+});
+
+// Review of Task 4, minor 5: tools/lib/trust.py refuses when git cannot tell; the engine names the folder and says why.
+// Mutation: fall back to the folder on any git failure -> rootOf answers the folder and the label hides the failure.
+test("rootOf: a git failure other than 'not a git repository' throws; rootLabel names the folder and the reason (real git)", (t) => {
+  const repo = gitRepo(); t.after(() => repo.cleanup());
+  fs.writeFileSync(path.join(repo.dir, ".git", "config"), "this is not a git config\n");
+  assert.throws(() => trust.rootOf(repo.dir), /bad config/);
+  const label = trust.rootLabel(repo.dir);
+  assert.ok(label.startsWith(`${fs.realpathSync(repo.dir)} (root unknown: fatal: bad config`), label);
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), "etrust-")); t.after(() => fs.rmSync(plain, { recursive: true, force: true }));
+  assert.equal(trust.rootLabel(plain), fs.realpathSync(plain));
+});
+
+test("claude-tmux: a heartbeat-less pane that only quotes the question reports no trust_dialog", async (t) => {
+  const s = stubBackend(t);
+  s.screen(`❯ Read the brief.\n  The detection line is "${trust.DIALOG_LINE}"\n`);
+  await s.backend.start(s.job({}));
+  for (let i = 0; i < 2; i++) assert.deepEqual(trustEvents(s.backend.poll()), []);
 });
 
 test("declaredHooks: the settings files that parse and hold a top-level hooks key", (t) => {

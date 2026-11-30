@@ -476,7 +476,7 @@ function start(opts) {
     const after = [];
     if (reason === "trust_dialog") { // no retry and no architect case: the spec parks (expand), and the answer starts the job again
       const dir = wtOf(spec);
-      const root = trust.rootOf(dir);
+      const root = trust.rootLabel(dir); // the folder with the reason when git cannot tell: such a label declares no hooks
       asked = { dir, root, hooks: trust.declaredHooks(root) };
     } else if (reason === "model_limit") { // rerun once on Opus, outside the count
       next = newJob(spec, { ...proto, model: "opus" }, { ...carry, model_fallback: true });
