@@ -17,8 +17,10 @@ Points of the old patch, in hooks/pre-agent-model-routing's transcript scan:
     the tier; and a modelTier/model set through TaskUpdate.metadata overrides
     the fence, as in the old patch. Without that override, re-tiering a plan
     task (all plan tasks have a fence) through TaskUpdate metadata, which the
-    gate's own block message asks for, has no effect on the gate. A null
-    removes the override and the fence value applies again. Without an
+    gate's own block message asks for, has no effect on the gate. The
+    override also beats a fence rewritten later through TaskUpdate.description:
+    it holds until it is set again or nulled through metadata. A null removes
+    the override and the fence value applies again. Without an
     override, 7.1.2's order stands: fence, then TaskCreate.metadata.
 (c) ported as written: all task state is cleared when an Agent result names a
     different team, when a TaskCreate result repeats an id, or when #1 arrives
@@ -27,11 +29,12 @@ Points of the old patch, in hooks/pre-agent-model-routing's transcript scan:
 
 Nothing was dropped: 7.1.2 covers none of the points. The tests are the old
 patch's 34a-34i, renumbered 36a-36i (7.1.2 has its own Test 34 and 35), plus
-36d2 (null removes the override) and 36d3 (per-key merge).
+36d2 (null removes the override), 36d3 (per-key merge) and 36j-36l (duplicate-id
+reset, the first create of a new list keeps its tier, a reset clears overrides).
 
 --- a/hooks/pre-agent-model-routing	2026-11-21 02:03:09
-+++ b/hooks/pre-agent-model-routing	2026-11-29 22:36:50
-@@ -229,6 +229,24 @@
++++ b/hooks/pre-agent-model-routing	2026-11-29 23:27:26
+@@ -229,6 +229,25 @@
  # frontier task read as standard, blocking a valid dispatch). Result-less
  # transcripts (synthetic fixtures) keep the legacy 1..N order.
  #
@@ -49,14 +52,15 @@ patch's 34a-34i, renumbered 36a-36i (7.1.2 has its own Test 34 and 35), plus
 +# TaskUpdate.metadata (b): merged per key like the native tool (null deletes a
 +# key), not replaced wholesale, so an update that carries other keys keeps the
 +# tier. A modelTier/model set through TaskUpdate.metadata overrides the
-+# description fence: it is the later, explicit statement, and it is what the
-+# block message below tells the caller to do ("update that task metadata via
-+# TaskUpdate"). Without an override the fence still beats TaskCreate.metadata.
++# description fence, including a fence rewritten later, until it is set again
++# or nulled through metadata: it is what the block message below tells the
++# caller to do ("update that task metadata via TaskUpdate"). Without an
++# override the fence still beats TaskCreate.metadata.
 +#
  # The file is streamed in BINARY with a substring pre-filter: only lines with
  # "TaskCreate"/"TaskUpdate"/"created successfully" are parsed, so everything else
  # skips json.loads. This keeps the scan linear-in-bytes, avoids loading hundreds
-@@ -243,9 +261,25 @@
+@@ -243,9 +262,25 @@
  real_id = {}       # tool_use_id -> native id (str), from the create result
  inprogress = []    # native ids, most recent LAST
  upd_desc = {}      # native id -> description carried on a TaskUpdate
@@ -83,7 +87,7 @@ patch's 34a-34i, renumbered 36a-36i (7.1.2 has its own Test 34 and 35), plus
  def clean(s):
      return str(s).replace("\n", " ").replace("\r", " ")
  
-@@ -257,7 +291,9 @@
+@@ -257,7 +292,9 @@
  with f:
      for line in f:
          if (b"TaskCreate" not in line and b"TaskUpdate" not in line
@@ -94,7 +98,7 @@ patch's 34a-34i, renumbered 36a-36i (7.1.2 has its own Test 34 and 35), plus
              continue
          try:
              e = json.loads(line)
-@@ -268,7 +304,10 @@
+@@ -268,7 +305,10 @@
                  continue
              t = c.get("type")
              inp = c.get("input") or {}
@@ -106,7 +110,7 @@ patch's 34a-34i, renumbered 36a-36i (7.1.2 has its own Test 34 and 35), plus
                  creates.append((c.get("id"), {
                      "subject": inp.get("subject", "") or "",
                      "description": inp.get("description", "") or "",
-@@ -278,10 +317,13 @@
+@@ -278,10 +318,13 @@
                  tid = str(inp.get("taskId", ""))
                  if not tid:
                      continue
@@ -121,7 +125,7 @@ patch's 34a-34i, renumbered 36a-36i (7.1.2 has its own Test 34 and 35), plus
                  status = inp.get("status")
                  if status == "in_progress":
                      if tid in inprogress:
-@@ -294,9 +336,37 @@
+@@ -294,9 +337,37 @@
                  content = c.get("content")
                  if isinstance(content, list):
                      content = " ".join(b.get("text", "") for b in content if isinstance(b, dict))
@@ -161,7 +165,7 @@ patch's 34a-34i, renumbered 36a-36i (7.1.2 has its own Test 34 and 35), plus
  
  # Key tasks by native id when results are present, else by 1..N creation order.
  if real_id:
-@@ -305,8 +375,15 @@
+@@ -305,8 +376,15 @@
      tasks = {str(i): meta for i, (t, meta) in enumerate(creates, 1)}
  for tid, desc in upd_desc.items():
      tasks.setdefault(tid, {"subject": "", "description": "", "metadata": None})["description"] = desc
@@ -179,7 +183,7 @@ patch's 34a-34i, renumbered 36a-36i (7.1.2 has its own Test 34 and 35), plus
  
  def fence_meta(desc):
      m = re.search(r"```json:metadata\s*\n(.*?)\n```", desc, re.DOTALL)
-@@ -318,15 +395,18 @@
+@@ -318,15 +396,18 @@
          return {}
  
  def task_meta(tid):
@@ -206,13 +210,11 @@ patch's 34a-34i, renumbered 36a-36i (7.1.2 has its own Test 34 and 35), plus
  most_recent = inprogress[-1] if inprogress else None
  subject = tasks.get(most_recent, {}).get("subject", "") if most_recent else ""
 --- a/tests/claude-code/test-model-routing-hook.sh	2026-11-21 02:03:09
-+++ b/tests/claude-code/test-model-routing-hook.sh	2026-11-29 22:36:10
-@@ -735,7 +735,136 @@
-     "$WORK/tier-mechanical.jsonl" "$WORK/parallelsessionproject")
- rc=$(run_hook "$INPUT")
++++ b/tests/claude-code/test-model-routing-hook.sh	2026-11-29 23:26:01
+@@ -737,5 +737,156 @@
  assert "tier=mechanical, model=opus, parallelSession key present → still block" "2" "$rc"
-+echo ""
-+
+ echo ""
+ 
 +# ---------------------------------------------------------------------------
 +# Task-list resets (stale ids, failed updates, team change, renumbering)
 +# ---------------------------------------------------------------------------
@@ -247,8 +249,8 @@ patch's 34a-34i, renumbered 36a-36i (7.1.2 has its own Test 34 and 35), plus
 +{ mk_create c1 1 standard; mk_update u1 1 in_progress "Updated"; mk_update u2 1 completed "Updated"; mk_update u3 2 in_progress "Task not found"; } > "$WORK/notfound2.jsonl"
 +rc=$(run_hook "$(reset_input "$WORK/notfound2.jsonl" opus)")
 +assert "#1 completed, failed #2 in_progress → opus allowed" "0" "$rc"
- echo ""
- 
++echo ""
++
 +echo "Test 36a2: is_error TaskUpdate result → task dropped"
 +{ mk_create c1 1 standard
 +  printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"u1","name":"TaskUpdate","input":{"taskId":"1","status":"in_progress"}}]}}\n'
@@ -340,6 +342,28 @@ patch's 34a-34i, renumbered 36a-36i (7.1.2 has its own Test 34 and 35), plus
 +  mk_update u1 2 in_progress "Updated"; } > "$WORK/ooo.jsonl"
 +rc=$(run_hook "$(reset_input "$WORK/ooo.jsonl" opus)")
 +assert "results 2,1,3 → standard #2 in progress still blocks opus" "2" "$rc"
++echo ""
++
++echo "Test 36j: a TaskCreate result repeating an id (no #1) is a new list → old in_progress dropped"
++{ mk_create c1 2 standard; mk_create c2 3 standard; mk_update u1 2 in_progress "Updated"
++  mk_create c3 3 frontier; } > "$WORK/dupid.jsonl"
++rc=$(run_hook "$(reset_input "$WORK/dupid.jsonl" opus)")
++assert "duplicate #3 → stale standard #2 dropped → opus allowed" "0" "$rc"
++echo ""
++
++echo "Test 36k: the create that reveals the new list keeps its own tier"
++{ mk_create o1 1 standard; mk_create o2 2 standard; mk_update u1 2 in_progress "Updated"
++  mk_create n1 1 mechanical; mk_update u2 1 in_progress "Updated"; } > "$WORK/keepfirst.jsonl"
++rc=$(run_hook "$(reset_input "$WORK/keepfirst.jsonl" opus)")
++assert "new #1 mechanical in progress → opus blocked" "2" "$rc"
++echo ""
++
++echo "Test 36l: a reset clears TaskUpdate.metadata overrides of the old list"
++{ mk_create o1 1 standard; mk_create o2 2 standard; mk_meta m1 1 '{"modelTier":"frontier"}'
++  mk_update u1 2 in_progress "Updated"
++  mk_create n1 1 standard; mk_update u2 1 in_progress "Updated"; } > "$WORK/staleover.jsonl"
++rc=$(run_hook "$(reset_input "$WORK/staleover.jsonl" opus)")
++assert "old #1 frontier override does not reach new #1 standard → opus blocked" "2" "$rc"
 +echo ""
 +
  echo "=== Summary: $FAILED failure(s) ==="
