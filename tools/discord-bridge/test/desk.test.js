@@ -253,6 +253,7 @@ test('a failed start is told on the prompt in one line', async () => {
   assert.deepStrictEqual(i.edits, [{ content: 'engine start failed: engine start exit 1: engine: start: nothing queued and no unfinished spec second line', allowedMentions: { parse: [] }, components: [] }]);
   assert.ok(log.some((l) => l.startsWith('desk: engine start failed: engine start exit 1')));
   assert.deepStrictEqual((await press(b, ids.start)).replies, EXPIRED);
+  assert.strictEqual(s.sends().length, 1); // the prompt alone: no second line in the channel
 });
 
 test('a Start whose answer Discord refuses still starts the engine', async () => {
@@ -261,7 +262,20 @@ test('a Start whose answer Discord refuses still starts the engine', async () =>
   const i = click(ids.start);
   i.update = async () => { throw new Error('Unknown interaction'); };
   await s.bridge.onInteraction(i);
-  assert.strictEqual(s.starts.length, 1);
+  assert.deepStrictEqual([s.starts.length, s.sends().length], [1, 1]);
+});
+
+// mutation: only edit the reply -> nothing about the failure reaches Discord
+test('a failed start whose answer Discord refused is told in the home channel', async () => {
+  const s = setup({ running: false });
+  const ids = await down(s);
+  const b = rebridge(s, { desk: { start: async () => { throw new Error('no session p\nsecond line'); } } });
+  const i = click(ids.start);
+  i.update = async () => { throw new Error('Unknown interaction'); };
+  i.editReply = async () => { throw new Error('InteractionNotReplied'); }; // discord.js: nothing was acknowledged
+  await b.onInteraction(i);
+  assert.deepStrictEqual(s.sends().slice(1).map((c) => c.payload), [{ content: 'engine start failed: no session p second line', allowedMentions: { parse: [] } }]);
+  assert.strictEqual(s.st().own_sent.length, 2, 'the line is the bridge\'s own message, not a lead\'s answer');
 });
 
 // mutation: clear the nonce after the ack's await -> the second tap starts again
@@ -691,25 +705,43 @@ test('real run: a discord.js client that has not cached the guild keeps the card
   } finally { await client.destroy(); }
 });
 
+// A never-logged-in discord.js client whose network calls all fail until a test replaces one, and a Start click on it.
+function realClick(customId) {
+  const client = new djs.Client({ intents: [djs.GatewayIntentBits.Guilds] });
+  for (const m of ['get', 'post', 'put', 'patch', 'delete']) client.rest[m] = async () => { throw new Error('no network in tests'); };
+  const i = new djs.ButtonInteraction(client, { id: '4000', application_id: '3000', type: 3, token: 'tok', version: 1, channel: { id: 'C1', type: 0 }, channel_id: 'C1',
+    user: { id: 'U1', username: 'u', discriminator: '0' }, data: { custom_id: customId, component_type: 2 }, entitlements: [], authorizing_integration_owners: {}, app_permissions: '0', locale: 'en-US',
+    message: { id: '5000', channel_id: 'C1', content: PROMPT, flags: 0, author: { id: '6000', username: 'bot', discriminator: '0' } } });
+  return { client, i };
+}
+
 // The platform calls Start rests on, unpatched: discord.js's own ButtonInteraction, only its network writes replaced.
 // editReply() after update() must edit the prompt itself.
 test('real run: a discord.js button click is answered by editing the prompt, and a failed start edits it again', { skip: !djs }, async () => {
   const s = setup({ running: false });
   const ids = await down(s);
   const b = rebridge(s, { desk: { start: async () => { throw new Error('no session p'); } } });
-  const client = new djs.Client({ intents: [djs.GatewayIntentBits.Guilds] }); // never logged in
+  const { client, i } = realClick(ids.start);
   const calls = [];
   client.rest.post = async (route, o) => { calls.push(['post', route, o.body]); return {}; };
   client.rest.patch = async (route, o) => { calls.push(['patch', route, o.body]); return { id: '5000', channel_id: 'C1' }; };
-  for (const m of ['get', 'put', 'delete']) client.rest[m] = async () => { throw new Error('no network in tests'); };
-  const i = new djs.ButtonInteraction(client, { id: '4000', application_id: '3000', type: 3, token: 'tok', version: 1, channel: { id: 'C1', type: 0 }, channel_id: 'C1',
-    user: { id: 'U1', username: 'u', discriminator: '0' }, data: { custom_id: ids.start, component_type: 2 }, entitlements: [], authorizing_integration_owners: {}, app_permissions: '0', locale: 'en-US',
-    message: { id: '5000', channel_id: 'C1', content: PROMPT, flags: 0, author: { id: '6000', username: 'bot', discriminator: '0' } } });
   try {
     await b.onInteraction(i);
     assert.deepStrictEqual(calls.map((c) => [c[0], c[1]]), [['post', '/interactions/4000/tok/callback'], ['patch', '/webhooks/3000/tok/messages/%40original']]);
     assert.deepStrictEqual([calls[0][2].type, calls[0][2].data.content, calls[0][2].data.components], [7, 'starting the engine', []]); // 7: update the message
     assert.deepStrictEqual([calls[1][2].content, calls[1][2].components], ['engine start failed: no session p', []]);
+  } finally { await client.destroy(); }
+});
+
+test('real run: a discord.js button click Discord refuses leaves a failed start to the home channel', { skip: !djs }, async () => {
+  const s = setup({ running: false });
+  const ids = await down(s);
+  const b = rebridge(s, { desk: { start: async () => { throw new Error('no session p'); } } });
+  const { client, i } = realClick(ids.start); // every network write fails
+  try {
+    await b.onInteraction(i);
+    assert.strictEqual(i.replied, false);
+    assert.deepStrictEqual(s.sends().slice(1).map((c) => c.payload.content), ['engine start failed: no session p']);
   } finally { await client.destroy(); }
 });
 

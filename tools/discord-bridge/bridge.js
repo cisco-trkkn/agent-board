@@ -883,12 +883,17 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (!desk || p?.nonce !== nonce || now() - p.at >= START_TTL_MS) { await answer(i, 'this prompt has expired'); return; }
     st.desk_start = null; save();
     const edit = (content) => ({ content: cut(content, REPLY_MAX), allowedMentions: NO_MENTIONS, components: [] });
-    try { await i.update(edit(choice === 'start' ? 'starting the engine' : 'left stopped; your message is queued for when it starts')); } catch (e) { say(`ack failed: ${snip(e?.message)}`); }
+    let acked = false; // an unanswered click has no reply to edit: a failed start then goes to the home channel
+    try { await i.update(edit(choice === 'start' ? 'starting the engine' : 'left stopped; your message is queued for when it starts')); acked = true; } catch (e) { say(`ack failed: ${snip(e?.message)}`); }
     say(`desk start prompt: ${choice}`);
     if (choice !== 'start') return;
     try { await desk.start(); say('desk: engine start asked'); } catch (e) {
       say(`desk: engine start failed: ${snip(e?.message)}`);
-      try { await i.editReply(edit(`engine start failed: ${String(e?.message).replace(/\s+/g, ' ')}`)); } catch (err) { say(`reply failed: ${snip(err?.message)}`); }
+      const line = edit(`engine start failed: ${String(e?.message).replace(/\s+/g, ' ')}`);
+      try {
+        if (acked) await i.editReply(line);
+        else await sendOwn(await home(), { content: line.content, allowedMentions: NO_MENTIONS });
+      } catch (err) { say(`reply failed: ${snip(err?.message)}`); }
     }
   }
   // A row that could not be written is gone, so the sender is told in the home channel; failed() runs first.
