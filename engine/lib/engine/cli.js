@@ -404,8 +404,27 @@ function cmdSignal(args, io) {
 const START_RUNNING = 4; // `engine start` when an engine already runs for the project (R5): not a failure for the caller
 const ENQUEUE_USAGE = "usage: engine enqueue <spec> --runner lead|engine --integration merge|mr|keep [--push] --batch <id> [--gate <id>] [--worktree <path>] [--budget-attempts N] [--budget-tokens N] [--project P]";
 
-// Writes one inbox row and nothing else. A spec the engine cannot run is queued for the lead, never refused: a queue
-// is enqueued unattended, and a refused spec would drop out of it.
+// The real path of a file that need not exist yet: symlinks are resolved in the part that does.
+function realPath(file) {
+  try { return fs.realpathSync.native(file); } catch (_) {
+    const up = path.dirname(file);
+    return up === file ? file : path.join(realPath(up), path.basename(file));
+  }
+}
+
+// Why `file` is not a spec of this project, or null. The repo is the main checkout of `dir`; `checkout` is the checkout
+// `dir` is in, which for a linked worktree may lie outside the main checkout's folder. A `dir` outside git owns no spec.
+function foreignSpec(dir, checkout, file) {
+  const inGit = git(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) !== null;
+  const repo = inGit ? mainRoot(dir) : dir;
+  const target = realPath(file);
+  const inside = inGit && [repo, checkout].some((root) => root && target.startsWith(realPath(root) + path.sep));
+  return inside ? null : `${file} is outside ${repo}: enqueue it in its own project`;
+}
+
+// Writes one inbox row and nothing else. A spec of this repo that the engine cannot run is queued for the lead, never
+// refused: a queue is enqueued unattended, and a refused spec would drop out of it. A spec outside the repo is refused:
+// no lead of this project can run it, and it would hold the queue's turn.
 function cmdEnqueue(args, io) {
   const p = parseArgs(args);
   const f = p.flags || {};
@@ -418,8 +437,11 @@ function cmdEnqueue(args, io) {
   const project = resolveProject(f, io);
   if (!project) return 2;
   const spec = p.pos[0];
-  const worktree = git(f.worktree ? path.resolve(io.cwd, f.worktree) : io.cwd, ["rev-parse", "--show-toplevel"]);
+  const from = f.worktree ? path.resolve(io.cwd, f.worktree) : io.cwd;
+  const worktree = git(from, ["rev-parse", "--show-toplevel"]);
   if (f.worktree && !worktree) { io.err(`engine: enqueue: --worktree ${f.worktree} is not a git checkout\n`); return 2; }
+  const foreign = foreignSpec(from, worktree, path.resolve(io.cwd, spec.split("#")[0]));
+  if (foreign) { io.err(`engine: enqueue: ${foreign}\n`); return 2; }
   let runner = f.runner;
   let why = null;
   let plan = null;
