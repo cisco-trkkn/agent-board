@@ -759,6 +759,8 @@ function start(opts) {
   // `engine drop`: the user closes a spec that runs no job. The wait it is parked on, open or answered, is answered
   // `dropped` and that answer is never applied (heldSpecs, onSignal and startQueued leave a spec with a pending drop alone;
   // skipEnded stops an input not pumped yet). A revert that waits for the main lock is not cancelled: it ends the spec.
+  // An open question of the spec's on-demand lead (`lead:<ask>`) is moot and closed too: left open, it keeps the desk
+  // from wrapping that lead up, and no other lead starts.
   function onDrop(row) {
     const why = queue.dropRefusal(db, row.spec) || (reverting.has(row.spec) ? "the revert of its red merge is waiting" : null);
     if (why) return { drop: why };
@@ -769,6 +771,9 @@ function start(opts) {
     const wait = newestWait(spec.id);
     if (wait && (spec.state === "awaiting_you" || wait.answered_at === null)) {
       rows.push(["waits", { ...wait, answered_at: t, answer: "dropped", note: null }]);
+    }
+    for (const w of all("SELECT w.* FROM waits w JOIN lead_asks a ON w.spec='lead:' || a.id WHERE a.spec=? AND w.answered_at IS NULL", spec.id)) {
+      rows.push(["waits", { ...w, answered_at: t, answer: "dropped", note: null }]);
     }
     emit("spec_dropped", { spec: spec.id, rows, outcome, by: "user", text: outcome });
     return undefined;

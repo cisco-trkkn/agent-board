@@ -2,7 +2,8 @@
 // `engine drop <spec> --outcome <text>` (design 2026-11-30, item 2): closes a queued, parked or lead-run spec without
 // applying a pending answer. In-process core + queue.step with an injected clock, the real CLI (cli.main, and the bin
 // once), the fake backend, a scratch git repo and a scratch TC_ENGINE_DIR/TC_STATE. Nothing here opens
-// ~/.local/state/agent-board or a tmux server. TC_DESK=0: the desk's own skip is desk_core.test.js.
+// ~/.local/state/agent-board or a tmux server. TC_DESK=0, but for the one desk-on test (a fake window and model): the
+// desk's own skip is desk_core.test.js.
 process.env.TC_DESK = "0";
 for (const k of ["TMUX", "TMUX_PANE", "TMUX_DASH_TMUX_ARGS", "AGENT_BOARD_LEAD", "TC_SESSION", "TC_PROJECT"]) delete process.env[k];
 const test = require("node:test");
@@ -10,7 +11,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const cp = require("node:child_process");
-const { tmpEnv, gitRepo } = require("./engine_helpers");
+const { tmpEnv, homeChannel, gitRepo } = require("./engine_helpers");
 const core = require("../lib/engine/core");
 const fake = require("../lib/engine/backend/fake");
 const inbox = require("../lib/engine/inbox");
@@ -38,6 +39,8 @@ const GATED = [task({ userGate: true })]; // an engine spec of this plan parks b
 
 function mk(t, o = {}) {
   const env = tmpEnv();
+  if (o.deskLead) homeChannel("demo"); // the desk is on for a project with a home channel only
+  const desk = o.deskLead ? { desk: true, deskModel: { call: () => ({ error: "none" }) }, deskLead: o.deskLead } : {};
   const repo = gitRepo();
   const wt = repo.dir;
   const w = (rel, text) => {
@@ -53,7 +56,7 @@ function mk(t, o = {}) {
   const boot = () => core.start({
     project: "demo", repo: wt, backend: fake.createBackend({ script: o.script || GREEN, now: () => clock.t }), now: () => clock.t, tmuxCtl: ctl,
     integrate: o.integrate || (async () => ({ outcome: "kept spec-demo" })), revert: o.revert || (async () => {}), finalize: async () => {},
-    tell: () => {}, notify: () => {}, transcriptRoot: path.join(env.root, "transcripts"), sleep: async () => { clock.t += 5; },
+    tell: () => {}, notify: () => {}, transcriptRoot: path.join(env.root, "transcripts"), sleep: async () => { clock.t += 5; }, ...desk,
   });
   const h = {
     env, wt, ctl, clock, eng: boot(),
@@ -342,6 +345,62 @@ test("drop does not cancel the revert of a red merge that waits for the main loc
   await h.until(() => h.spec(A).state === "done");
   assert.equal(calls.at(-1), "reverted");
   assert.equal(await h.eng.finish(), true, "the queue ends");
+});
+
+// ---- desk on: the on-demand lead of a lead-run spec --------------------------------------------------------------
+
+// The desk's window seam: one pane, held while a lead is in it; the test sets the lead's status record.
+function fakeLead(now) {
+  const panes = new Set();
+  const f = { starts: [], rec: null };
+  f.occupied = () => (panes.size ? { busy: true, pane: "%9" } : { busy: false });
+  f.start = ({ id }) => { f.starts.push(id); panes.add("%9"); return { window: "claude", pane: "%9", how: "created" }; };
+  f.alive = (p) => panes.has(p);
+  f.atShell = () => false;
+  f.status = () => f.rec && { ...f.rec, updatedAt: now() };
+  f.screen = () => "x";
+  f.close = () => { panes.delete("%9"); };
+  return f;
+}
+
+// An open `lead:<ask>` question keeps its lead from being wrapped up, so the next spec would hold the turn with no lead.
+// Mutations: "drop closes its own spec's waits alone" -> the question stays open; "drop closes every open lead
+// question" -> the drop of M closes L's.
+test("desk on: drop of a lead-run spec closes its lead's open question; that lead wraps and the next spec's lead starts", async (t) => {
+  const before = process.env.TC_DESK;
+  process.env.TC_DESK = "1";
+  t.after(() => { process.env.TC_DESK = before; });
+  const M = "docs/superpowers/specs/2026-01-07-other-design.md";
+  let h;
+  const lead = fakeLead(() => h.clock.t);
+  h = mk(t, { deskLead: lead });
+  const ask = (id) => h.eng.db.prepare("SELECT * FROM lead_asks WHERE id=?").get(id);
+  const question = () => h.waits("lead:L1").map((w) => [w.answer, w.answered_at !== null]);
+  for (const s of [L, Q, M]) h.lead(s);
+  await h.step(3);
+  lead.rec = { state: "busy", since: h.clock.t };
+  await h.step();
+  assert.deepEqual([ask("L1").spec, ask("L1").state], [L, "running"]);
+  lead.rec = { state: "ready", since: h.clock.t }; // it asks and ends its turn
+  inbox.insert(h.eng.db, { source: "lead", source_id: "1", kind: "ask", payload: { question: "merge it?", options: ["yes", "no"] } }, h.clock.t);
+  await h.step();
+  assert.deepEqual(question(), [[null, false]]);
+  assert.equal((await h.drop(M, "dropped: duplicate")).rc, 0);
+  await h.step();
+  assertDropped(h, M, "dropped: duplicate");
+  assert.deepEqual(question(), [[null, false]], "another spec's drop leaves the question open");
+  assert.equal((await h.drop(L, "merged by hand")).rc, 0);
+  await h.step(2);
+  assertDropped(h, L, "merged by hand");
+  assert.deepEqual(question(), [["dropped", true]]);
+  assert.equal(h.spec(Q).state, "running");
+  await h.step(1, 601); // idle since the question closed
+  assert.equal(ask("L1").state, "wrapping");
+  await h.step(1, 601); // no note: closed after NOTE_S
+  await h.step();
+  assert.deepEqual([ask("L1").state, ask("L2").spec, ask("L2").state], ["done", Q, "starting"]);
+  assert.deepEqual(lead.starts, ["L1", "L2"]);
+  assert.equal(rebuild.check("demo").rc, 0);
 });
 
 // ---- after the queue's end ---------------------------------------------------------------------------------------
