@@ -31,7 +31,7 @@ The user watches agent runs in the Agent Board's Activity drawer and plans, spec
 | `tmux-ctl send [-C dir] <win> "<cmd>"` | Type and press Enter without waiting, e.g. a watcher or dev server. Same lane and `-C` rules as `run` |
 | `tmux-ctl keys <win> C-c` | Raw keys, e.g. stop something you started. Not allowed on worker windows |
 | `tmux-ctl new <win> [dir]` | Open another shell window |
-| `tmux-ctl agent <name> [--force] "<task>"` or `--brief FILE` | Start a worker Claude: new window plus `claude -w <name>` (worktree `.claude/worktrees/<name>`, branch `claude/<name>`) |
+| `tmux-ctl agent <name> [--force] "<task>"` or `--brief FILE` | Start a worker Claude: new window plus `claude -w <name>` (worktree `.claude/worktrees/<name>`, branch `claude/<name>`, cut from the default branch, not yours) |
 | `tmux-ctl tell <agent> "<msg>"` | Send a follow-up message to a worker. Refused while it is waiting on the user |
 | `tmux-ctl agents` | Each worker's state (working / WAITING ON USER / exited) and last lines |
 | `tmux-ctl artifact <path>` | Show a file in the board's artifacts panel |
@@ -71,6 +71,11 @@ The user watches agent runs in the Agent Board's Activity drawer and plans, spec
   task names such paths. A worker starts with none of your context, so the brief needs a goal, a scope
   and a done-criterion: `agent` refuses a brief under ~8 words, so pass longer text or `--brief FILE`
   (contents sent verbatim); `--force` skips both checks.
+- **Worker base branch:** `claude -w` cuts the worktree from the repo's default branch (origin HEAD,
+  usually `main`), not from the branch you have checked out. When you work on another branch (an
+  integration branch such as `dev3`), tell the worker in the brief to run `git reset --hard <branch>`
+  (or merge it) before starting, and check its HEAD with `git -C .claude/worktrees/<name> log -1` before
+  trusting its results.
 
 ## Rules
 

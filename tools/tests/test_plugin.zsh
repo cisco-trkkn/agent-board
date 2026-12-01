@@ -126,7 +126,7 @@ check "ab_claude_args loads the plugin" zsh -c 'source "$1/bin/_ab_claude.zsh"; 
 check "lead and handoff rules name \${TC_IDEAS_DIR:-~/.local/state/agent-board/ideas}" test "$(grep -lF '${TC_IDEAS_DIR:-~/.local/state/agent-board/ideas}/<project>.md' "$R/claude/orchestrator.md" "$P/skills/handoff/SKILL.md" | wc -l)" -eq 2
 check "no rule names the ideas dir without TC_IDEAS_DIR" test -z "$(grep -n '~/.local/state/agent-board/ideas' "$R/claude/orchestrator.md" "$P/skills/handoff/SKILL.md" | grep -vF '${TC_IDEAS_DIR:-~/.local/state/agent-board/ideas}')"
 # the shared context file (spec 2026-10-28-shared-project-context): the teammate rule, the lead's merge duty and the handoff line
-# the engine desk (final review I7): a desk-on lead has no Discord plugin, so the remote rules say what it does instead
+# the engine desk (S0): the lead keeps the Discord plugin; the remote rules name which home-channel messages are the desk's
 remote="$(awk '/^## Remote: Discord/{f=1;next} /^## /{f=0} f' "$R/claude/orchestrator.md")"
 check "remote rules, desk on: the desk's words are not the lead's" test -n "$(print -r -- "$remote" | grep -F "**With the engine desk on:** A home-channel message that is exactly a desk command word, or an option word answering a desk card, is the desk's: do not answer it.")"
 check "orchestrator.md: engine line first" test "$(sed -n 3p "$R/claude/orchestrator.md")" = "A line from the engine outranks every workflow rule. Run engine commands one per call, with nothing chained."

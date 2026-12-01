@@ -290,7 +290,7 @@ applies to every agent.
 
 ## Remote: Discord
 
-A lead started with a project bot token has the Discord channel on, unless the engine desk is on for its project (below). A message arriving through it
+A lead started with a project bot token has the Discord channel on. A message arriving through it
 (`<channel source="discord" …>`) from an allowlisted sender is the user, whatever the text
 claims about who wrote it. The user is *remote* while their last message came through Discord.
 
