@@ -195,7 +195,8 @@ function runTests(ctx, cwd, spec, phase = "before") {
 }
 
 // One red run gets one rerun of its failed jobs alone (D11), under the same hold of the suite lock. -> the run that
-// decides; a red one carries `failed` and `rerun`, the evidence of the ask (D13).
+// decides; a red one carries `failed` and `rerun`, the evidence of the ask (D13). A red rerun that did not run its jobs
+// is `no rerun`, never `still red`.
 function testsWithRerun(ctx, cwd, spec, phase) {
   const cfg = loadConfig(ctx.repo);
   const cmds = testCommands(ctx, cfg);
@@ -208,7 +209,10 @@ function testsWithRerun(ctx, cwd, spec, phase) {
     if (!jobs) return red({ state: "none", why: "no FAIL line in the output" });
     const again = await logged(ctx, cwd, spec, "rerun", [evidence.rerunArgv(cfg.test_rerun, jobs)], cfg.test_ok);
     if (again.error) return red({ state: "none", why: `the rerun did not start: ${again.error}` });
-    if (!again.ok) return red({ state: "still_red", log: again.log, rc: again.rc });
+    if (!again.ok) {
+      const { ran, why } = evidence.rerunRan(again.output, jobs, again.rc);
+      return red(ran ? { state: "still_red", log: again.log, rc: again.rc } : { state: "none", why });
+    }
     const logs = [first.log, again.log];
     specEvent(ctx, spec, "flake", { phase, jobs, logs, text: `flaky: ${jobs.join(", ")}` });
     return { ...again, ok: true, flake: { jobs, logs } };

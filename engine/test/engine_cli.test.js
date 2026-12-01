@@ -60,8 +60,7 @@ function project(t, o = {}) {
   const scriptFile = path.join(env.root, "script.json");
   fs.writeFileSync(scriptFile, JSON.stringify(o.script || GOOD));
   const childEnv = { ...process.env, HOME: env.root, TC_ENGINE_DIR: env.engineDir, TC_STATE: env.state, TC_PROJECT: "demo", TC_TMUX_CTL: ctl };
-  delete childEnv.TMUX;
-  delete childEnv.TC_SESSION;
+  for (const k of ["TMUX", "TMUX_PANE", "TMUX_DASH_TMUX_ARGS", "AGENT_BOARD_LEAD", "TC_SESSION"]) delete childEnv[k];
   const p = {
     env, repo, wt, ctl, log, scriptFile, childEnv,
     args: (...a) => a,
@@ -88,7 +87,7 @@ test("no subcommand and a bad subcommand print the usage line and exit 2", (t) =
   for (const args of [[], ["bogus"]]) {
     const r = p.run(args);
     assert.equal(r.code, 2);
-    assert.equal(r.err, "engine: usage: engine <run|status|events|resume|signal|rebuild|enqueue|start|done|schedule|wake|merge-branch|inbox-add|ask|say|note> ...\n");
+    assert.equal(r.err, "engine: usage: engine <run|status|events|resume|signal|rebuild|enqueue|start|done|drop|schedule|wake|merge-branch|inbox-add|ask|say|note> ...\n");
   }
 });
 
@@ -422,6 +421,136 @@ test("rebuild --apply with the engine lock held exits 2; no flag or both flags e
   assert.match(held.err, /engine lock held/);
   assert.equal(p.run(["rebuild"]).code, 2);
   assert.equal(p.run(["rebuild", "--check", "--apply"]).code, 2);
+});
+
+// ---- enqueue: only specs of this repo --------------------------------------------------------------------------
+
+const enqueue = (p, spec, extra = [], opts) => p.run(["enqueue", spec, "--runner", "lead", "--integration", "keep", "--batch", "b1", ...extra], opts);
+const real = (x) => fs.realpathSync(x);
+const hasDb = (p) => fs.existsSync(path.join(p.env.engineDir, "demo.sqlite"));
+const enqueued = (p) => {
+  const d = p.open();
+  try { return d.prepare("SELECT spec FROM inbox WHERE kind='enqueue' ORDER BY id").all().map((r) => r.spec); } finally { d.close(); }
+};
+// The refusal: exit 2, the one line, and no database (so no inbox row either).
+function refused(p, r, shown, repo = real(p.repo.dir)) {
+  assert.equal(r.code, 2, r.err + r.out);
+  assert.equal(r.err, `engine: enqueue: ${shown} is outside ${repo}: enqueue it in its own project\n`);
+  assert.equal(r.out, "");
+  assert.equal(hasDb(p), false, "a refused enqueue makes no database and writes no row");
+}
+
+// Mutation: the check dropped from cmdEnqueue -> each of these exits 0 and writes a row.
+test("enqueue: a spec outside the repo exits 2 with the refusal, for both runners, and writes nothing", (t) => {
+  const p = project(t);
+  for (const runner of ["lead", "engine"]) {
+    refused(p, p.run(["enqueue", "/tmp/x/plan.md", "--runner", runner, "--integration", "keep", "--batch", "b1"]), "/tmp/x/plan.md");
+  }
+  refused(p, enqueue(p, "/tmp/x/plan.md#part-3"), "/tmp/x/plan.md");
+  const other = gitRepo(); // a spec of another project
+  t.after(() => other.cleanup());
+  const foreign = path.join(real(other.dir), "README.md");
+  refused(p, enqueue(p, foreign), foreign);
+  const sibling = `${real(p.repo.dir)}-sibling/plan.md`; // shares the repo's path as a string prefix only
+  refused(p, enqueue(p, sibling), sibling);
+  refused(p, enqueue(p, "../plan.md", [], { cwd: p.repo.dir }), path.join(path.dirname(real(p.repo.dir)), "plan.md"));
+});
+
+// Mutation: path.resolve in place of the real path -> every one of these is accepted.
+test("enqueue: a symlink inside the repo that leads outside is refused, also with a #fragment and for a file that is not there", (t) => {
+  const p = project(t);
+  const away = path.join(p.env.root, "away");
+  fs.mkdirSync(away);
+  fs.writeFileSync(path.join(away, "plan.md"), "# away\n");
+  fs.symlinkSync(away, path.join(p.wt, "docs/linkdir"));
+  fs.symlinkSync(path.join(away, "plan.md"), path.join(p.wt, "docs/link.md"));
+  for (const [spec, file] of [["docs/linkdir/plan.md", "docs/linkdir/plan.md"], ["docs/linkdir/not-yet.md", "docs/linkdir/not-yet.md"],
+    ["docs/link.md", "docs/link.md"], ["docs/link.md#part-3", "docs/link.md"]]) {
+    refused(p, enqueue(p, spec), path.join(real(p.wt), file));
+  }
+});
+
+// Mutation: the spec resolved against the repo's top level instead of the cwd -> `../specs/…` from docs/superpowers/plans
+// lands outside the repo and is refused.
+test("enqueue: a relative path, the same file from a subfolder, a #part and a spec not written yet are accepted", (t) => {
+  const p = project(t);
+  const cases = [
+    [SPEC, p.repo.dir],
+    ["superpowers/specs/2026-01-01-demo-design.md", path.join(p.repo.dir, "docs")],
+    ["../specs/2026-01-01-demo-design.md", path.join(p.repo.dir, "docs/superpowers/plans")],
+    [`${SPEC}#part-3`, p.repo.dir],
+    ["docs/superpowers/specs/not-yet.md", p.repo.dir],
+    [path.join(real(p.repo.dir), SPEC), p.repo.dir],
+  ];
+  for (const [spec, cwd] of cases) {
+    const r = enqueue(p, spec, [], { cwd });
+    assert.equal(r.code, 0, `${spec}: ${r.err}`);
+    assert.equal(r.out, `queued ${spec} (lead)\n`);
+  }
+  assert.deepEqual(enqueued(p), cases.map(([spec]) => spec));
+});
+
+// The scratch worktree lives outside the main checkout's folder, as `git worktree add ../x` makes one.
+// Mutation: only the main checkout counts -> the specs of the linked worktree are refused.
+// Mutation: the repo taken from the cwd although --worktree names a checkout -> the enqueue from outside git is refused.
+test("enqueue --worktree <linked worktree>: its specs and the main checkout's are accepted, from the main checkout or from outside git", (t) => {
+  const p = project(t);
+  const cases = [
+    [path.join(real(p.wt), SPEC), p.repo.dir],
+    [SPEC, p.repo.dir],
+    [path.join(real(p.wt), `${SPEC}#part-3`), p.env.root],
+    [path.join(real(p.repo.dir), SPEC), p.env.root],
+  ];
+  for (const [spec, cwd] of cases) {
+    const r = enqueue(p, spec, ["--worktree", p.wt], { cwd });
+    assert.equal(r.code, 0, `${spec} from ${cwd}: ${r.err}`);
+  }
+  const fromWorktree = enqueue(p, `${SPEC}#part-4`); // no --worktree, cwd = the linked worktree
+  assert.equal(fromWorktree.code, 0, fromWorktree.err);
+  assert.deepEqual(enqueued(p), [...cases.map(([spec]) => spec), `${SPEC}#part-4`]);
+});
+
+// Mutation: every worktree of the repo counts -> the third worktree's spec is accepted.
+test("enqueue: a spec in a third worktree outside the main checkout's folder, named by neither the cwd nor --worktree, is refused", (t) => {
+  const p = project(t);
+  const third = `${p.wt}-third`;
+  p.repo.git("worktree", "add", "-q", "-b", "spec-third", third);
+  t.after(() => fs.rmSync(third, { recursive: true, force: true })); // the repo, and its worktree list, go with the project
+  const spec = path.join(real(third), SPEC);
+  refused(p, enqueue(p, spec, [], { cwd: p.repo.dir }), spec);
+  refused(p, enqueue(p, spec), spec); // cwd = the other linked worktree
+  refused(p, enqueue(p, spec, ["--worktree", p.wt], { cwd: p.repo.dir }), spec);
+  const own = enqueue(p, spec, ["--worktree", third], { cwd: p.repo.dir });
+  assert.equal(own.code, 0, own.err);
+});
+
+test("enqueue --worktree: a spec outside that worktree's repo is refused", (t) => {
+  const p = project(t);
+  refused(p, enqueue(p, "/tmp/x/plan.md", ["--worktree", p.wt], { cwd: p.env.root }), "/tmp/x/plan.md");
+});
+
+// Mutation: a failed git call falls back to the cwd as the repo -> a file under the cwd is accepted.
+test("enqueue from a folder that is not a git checkout is refused, naming that folder as the repo", (t) => {
+  const p = project(t);
+  const cwd = real(p.env.root);
+  refused(p, enqueue(p, "plan.md", [], { cwd }), path.join(cwd, "plan.md"), cwd);
+});
+
+// Mutation: an unresolvable link keeps its own name -> the links that lead out to nothing are accepted.
+test("enqueue: a link to a file or folder that is not there is judged by where it leads", (t) => {
+  const p = project(t);
+  const docs = path.join(real(p.wt), "docs");
+  const away = path.join(real(p.env.root), "away"); // never made
+  fs.symlinkSync(path.join(away, "plan.md"), path.join(docs, "gone.md"));
+  fs.symlinkSync(path.relative(docs, away), path.join(docs, "gonedir"));
+  fs.symlinkSync("gone.md", path.join(docs, "twice.md")); // a link to the dangling link
+  for (const spec of ["docs/gone.md", "docs/gonedir/plan.md", "docs/twice.md"]) refused(p, enqueue(p, spec), path.join(real(p.wt), spec));
+  fs.symlinkSync("not-yet.md", path.join(docs, "later.md"));
+  fs.symlinkSync("loop.md", path.join(docs, "loop.md")); // leads nowhere, and never out of the repo
+  for (const spec of ["docs/later.md", "docs/loop.md"]) {
+    const r = enqueue(p, spec);
+    assert.equal(r.code, 0, `${spec}: ${r.err}`);
+  }
 });
 
 // ---- tmux-ctl engine -------------------------------------------------------------------------------------------
