@@ -13,7 +13,6 @@ export AGENT_BOARD_LEAD=1
 [[ -d "$HOME/.bun/bin" ]] && (( ! ${path[(Ie)$HOME/.bun/bin]} )) && export PATH="$HOME/.bun/bin:$PATH"
 # teammates inherit the tmux session environment, not this shell's exports (see the teammate-config-inheritance spec)
 if [[ -n "$TMUX" ]]; then
-  source "${0:A:h}/_tc_bins.zsh"
   tc_tmux set-environment AGENT_BOARD_REPO "$AB_REPO" 2>/dev/null
   tc_tmux set-environment PATH "$PATH" 2>/dev/null
 fi
