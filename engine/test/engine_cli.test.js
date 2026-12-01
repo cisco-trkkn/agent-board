@@ -536,6 +536,23 @@ test("enqueue from a folder that is not a git checkout is refused, naming that f
   refused(p, enqueue(p, "plan.md", [], { cwd }), path.join(cwd, "plan.md"), cwd);
 });
 
+// Mutation: an unresolvable link keeps its own name -> the links that lead out to nothing are accepted.
+test("enqueue: a link to a file or folder that is not there is judged by where it leads", (t) => {
+  const p = project(t);
+  const docs = path.join(real(p.wt), "docs");
+  const away = path.join(real(p.env.root), "away"); // never made
+  fs.symlinkSync(path.join(away, "plan.md"), path.join(docs, "gone.md"));
+  fs.symlinkSync(path.relative(docs, away), path.join(docs, "gonedir"));
+  fs.symlinkSync("gone.md", path.join(docs, "twice.md")); // a link to the dangling link
+  for (const spec of ["docs/gone.md", "docs/gonedir/plan.md", "docs/twice.md"]) refused(p, enqueue(p, spec), path.join(real(p.wt), spec));
+  fs.symlinkSync("not-yet.md", path.join(docs, "later.md"));
+  fs.symlinkSync("loop.md", path.join(docs, "loop.md")); // leads nowhere, and never out of the repo
+  for (const spec of ["docs/later.md", "docs/loop.md"]) {
+    const r = enqueue(p, spec);
+    assert.equal(r.code, 0, `${spec}: ${r.err}`);
+  }
+});
+
 // ---- tmux-ctl engine -------------------------------------------------------------------------------------------
 
 test("tmux-ctl engine bogus exits 2 with the usage line, outside tmux too", () => {

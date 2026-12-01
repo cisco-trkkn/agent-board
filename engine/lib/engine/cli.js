@@ -404,12 +404,16 @@ function cmdSignal(args, io) {
 const START_RUNNING = 4; // `engine start` when an engine already runs for the project (R5): not a failure for the caller
 const ENQUEUE_USAGE = "usage: engine enqueue <spec> --runner lead|engine --integration merge|mr|keep [--push] --batch <id> [--gate <id>] [--worktree <path>] [--budget-attempts N] [--budget-tokens N] [--project P]";
 
-// The real path of a file that need not exist yet: symlinks are resolved in the part that does.
-function realPath(file) {
-  try { return fs.realpathSync.native(file); } catch (_) {
-    const up = path.dirname(file);
-    return up === file ? file : path.join(realPath(up), path.basename(file));
-  }
+// The real path of a file that need not exist yet: symlinks are resolved in the part that does, and a link to nothing
+// is followed to where it leads. `hops` ends a loop of links.
+function realPath(file, hops = 0) {
+  try { return fs.realpathSync.native(file); } catch (_) { /* something on the way is not there */ }
+  const up = path.dirname(file);
+  if (up === file) return file;
+  let to = null;
+  try { to = fs.readlinkSync(file); } catch (_) { /* not a link */ }
+  if (to !== null && hops < 40) return realPath(path.resolve(realPath(up, hops), to), hops + 1);
+  return path.join(realPath(up, hops), path.basename(file));
 }
 
 // Why `file` is not a spec of this project, or null. The repo is the main checkout of `dir`; `checkout` is the checkout
