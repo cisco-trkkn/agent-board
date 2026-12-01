@@ -64,7 +64,9 @@ class OverseerSettingsTest(unittest.TestCase):
         self.assertNotIn("--plugin-dir", launcher)
         # the user's ~/.claude/settings.json allows (Bash(tmux-ctl:*) …) must not widen the overseer's rules
         self.assertRegex(launcher, r"--setting-sources project,local\b")
-        self.assertIn("unset CLAUDE_CODE_CHILD_SESSION", launcher)
+        # the leak list of tc_clean_env (bin/_tc_bins.zsh), as a command line of its own: a comment naming it does not count
+        self.assertIn("unset -m 'CLAUDE_CODE_*'; unset CLAUDECODE CLAUDE_PID CLAUDE_EFFORT AI_AGENT AGENT_BOARD_LEAD",
+                      launcher.splitlines())
 
     def test_overseer_session_starts_outside_the_repo(self):
         # started in the repo, usage matching by cwd would count its own session toward the agent-board project's alerts
