@@ -40,6 +40,7 @@ const specDriven = require("./strategy/spec_driven");
 const queue = require("./queue");
 const improve = require("../improve");
 const desk = require("../desk");
+const { stopLine } = require("../desk/actions");
 
 const TICK_S = 5;
 const HEARTBEAT_S = 120; // no status for this long fails the attempt
@@ -760,7 +761,8 @@ function start(opts) {
   // `dropped` and that answer is never applied (heldSpecs, onSignal and startQueued leave a spec with a pending drop alone;
   // skipEnded stops an input not pumped yet). A revert that waits for the main lock is not cancelled: it ends the spec.
   // An open question of the spec's on-demand lead (`lead:<ask>`) is moot and closed too: left open, it keeps the desk
-  // from wrapping that lead up, and no other lead starts. The desk closes one asked later (desk/lifecycle.js).
+  // from wrapping that lead up, and no other lead starts. The desk closes one asked later (desk/lifecycle.js). A lead at
+  // work on the spec only learns of the drop from a lead line, as with the desk's skip.
   function onDrop(row) {
     const why = queue.dropRefusal(db, row.spec) || (reverting.has(row.spec) ? "the revert of its red merge is waiting" : null);
     if (why) return { drop: why };
@@ -776,6 +778,9 @@ function start(opts) {
       rows.push(["waits", { ...w, answered_at: t, answer: "dropped", note: null }]);
     }
     emit("spec_dropped", { spec: spec.id, rows, outcome, by: "user", text: outcome });
+    if (spec.runner === "lead" && spec.state === "running") {
+      emit("desk", { step: "drop", spec: spec.id, lead_line: stopLine(`[Engine] drop: ${spec.id} was dropped by the user (${outcome}).`) });
+    }
     return undefined;
   }
 

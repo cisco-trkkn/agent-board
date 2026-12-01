@@ -221,6 +221,33 @@ test("a pending drop of a queued spec outranks its start: the spec never starts"
   assert.equal(rebuild.check("demo").rc, 0);
 });
 
+// A lead at work on a spec learns of its drop from a lead line alone. Mutations: "drop writes no lead line" -> no line;
+// "every drop writes one" -> lines for the parked and the queued spec.
+test("drop of a lead-run running spec tells its lead to stop; the drop of a parked or queued spec writes no lead line", async (t) => {
+  const h = mk(t);
+  h.enqueue(A);
+  h.lead(L);
+  h.lead(Q);
+  await h.until(() => h.spec(L) && h.spec(L).state === "running");
+  assert.deepEqual([h.spec(A).state, h.spec(Q).state], ["awaiting_you", "queued"]);
+  const told = () => h.of("desk").filter((e) => e.detail.lead_line).map((e) => [e.spec, e.detail.lead_line]);
+  const published = () => fs.readFileSync(path.join(h.env.engineDir, "demo.lead.jsonl"), "utf8").split("\n").filter(Boolean)
+    .map((s) => JSON.parse(s).text).filter((s) => s.includes("drop"));
+  assert.equal((await h.drop(A, "dropped: parked")).rc, 0);
+  assert.equal((await h.drop(Q, "dropped: queued")).rc, 0);
+  await h.step();
+  assertDropped(h, A, "dropped: parked");
+  assertDropped(h, Q, "dropped: queued");
+  assert.deepEqual(told(), []);
+  assert.equal((await h.drop(L, "merged by hand")).rc, 0);
+  await h.step(2);
+  assertDropped(h, L, "merged by hand");
+  const line = `[Engine] drop: ${L} was dropped by the user (merged by hand). Stop its work, keep its branch, do not merge or push.`;
+  assert.deepEqual(told(), [[L, line]]);
+  assert.deepEqual(published(), [line]);
+  assert.equal(rebuild.check("demo").rc, 0);
+});
+
 // ---- refusals ----------------------------------------------------------------------------------------------------
 
 async function assertRefused(h, spec, rc, err) {
