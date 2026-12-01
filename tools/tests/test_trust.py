@@ -15,7 +15,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from unittest import mock
 
@@ -65,6 +64,12 @@ class TrustCase(unittest.TestCase):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
             f.write(text)
+
+    def stub_path(self, name, script):
+        bin_dir = self.mkdir(name)
+        self.put(os.path.join(bin_dir, "git"), script)
+        os.chmod(os.path.join(bin_dir, "git"), 0o755)
+        return bin_dir
 
     def raw(self, path=None):
         with open(path or self.file, "rb") as f:
@@ -331,12 +336,6 @@ class GitFailureTest(TrustCase):
             self.assertEqual(r.stderr.count("\n"), 1, r.stderr)
             self.assertEqual(self.raw(), before)
 
-    def stub_path(self, name, script):
-        bin_dir = self.mkdir(name)
-        self.put(os.path.join(bin_dir, "git"), script)
-        os.chmod(os.path.join(bin_dir, "git"), 0o755)
-        return bin_dir
-
     def test_broken_repo_config(self):
         root = self.repo()
         self.put(os.path.join(root, ".git", "config"), "[\n")
@@ -374,25 +373,41 @@ exit 128
 class ReadBackTest(TrustCase):
     def test_concurrent_writer_never_silent(self):
         root = self.repo()
-        stop, writes = threading.Event(), []
+        running, go = os.path.join(self.tmp, "running"), os.path.join(self.tmp, "go")
+        # git is trust's first outside call, before it reads the file: this one holds the run there until the
+        # writer has written twice inside it, however fast the run or slow the writer (it gives up after 10 s+)
+        held_git = self.stub_path("held-git", f"""#!/bin/sh
+: > "{running}"
+n=0
+while [ ! -e "{go}" ]; do
+  n=$((n+1))
+  [ "$n" -le 1000 ] || {{ echo "fatal: no concurrent write arrived" >&2; exit 1; }}
+  sleep 0.01
+done
+exec "{shutil.which("git")}" "$@"
+""")
+        stop, during = threading.Event(), []
 
         def rewrite():   # a session saving its own copy, which never saw the key
             tmp = os.path.join(self.tmp, "session.tmp")
-            while not stop.is_set():
+            while not stop.is_set():   # no pause: it is still writing when trust writes and reads back
+                held = os.path.exists(running) and not os.path.exists(go)   # asked first: a whole write inside the run
                 with open(tmp, "w") as f:
                     json.dump(SEED, f)
                 os.replace(tmp, self.file)
-                writes.append(1)
-                time.sleep(0.02)
+                if held:
+                    during.append(1)
+                    if len(during) == 2:
+                        self.put(go, "")
 
         t = threading.Thread(target=rewrite)
         t.start()
         try:
-            r = self.run_trust(root, TC_TRUST_TRACE="1")
+            r = self.run_trust(root, TC_TRUST_TRACE="1", PATH=held_git + os.pathsep + self.env["PATH"])
         finally:
             stop.set()
             t.join()
-        self.assertGreater(len(writes), 1)
+        self.assertGreater(len(during), 1, r.stderr)
         if r.returncode == 0:
             self.assertTrue(r.stdout.startswith("trusted "), r.stdout)
             self.assertIn("readback ok\n", r.stderr)
