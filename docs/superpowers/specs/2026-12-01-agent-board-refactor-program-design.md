@@ -147,7 +147,7 @@ Each stage gets its own short spec, plan and engine run. Each adds its new parts
 3. T6, the zsh tail: no fixed sleeps, one real tmux run per module; caps turn red.
 
 **Chores outside the stages:**
-- **CI (Decisions 11, 16):** drop the ubuntu matrix leg; restrict `push` to `main` (each PR commit runs twice today); run `tools/tests/all.zsh` instead of the serial zsh step, so the engine, bridge, docs-skill, statusline and hook suites run in CI too; move the actions off Node 20.
+- **CI (Decisions 11, 16):** drop the ubuntu matrix leg; restrict `push` to `main` (each PR commit runs twice today); run `tools/tests/all.zsh` instead of the serial zsh step, so the engine, bridge, docs-skill, statusline and hook suites run in CI too; move the actions off Node 20. CI runs the full suite and may take longer than 5 minutes on the 3-core macOS runner: the user accepted that on 2026-12-01; the 5-minute rule applies to local runs.
 - **Linux code (Decision 11):** remove the Linux-only branches S1 and S4 do not delete with their files (`tools/lib/discord.zsh:190-193`, `tools/lib/awake.zsh:15-16`, `board/restore.py:56`, `bin/tmux-ctl:399`, `bin/tmux-dash:58`, `tools/tests/lib.zsh:66`).
 
 ## §7 Safety and tests
@@ -173,4 +173,3 @@ Each stage gets its own short spec, plan and engine run. Each adds its new parts
 - The mechanical self-apply check: the patch format and what counts as "applies cleanly" (S2).
 - The thread cap's default, and whether it is per project or global (S3).
 - `vault.js`'s note format: second-brain's spec owns it; S5 follows it.
-- CI under the 5-minute rule (T, user's call): the macOS runner has 3 cores, so the full suite stays over 5 minutes there. Either accept a longer CI time, or tag the real-boundary tests and run only those plus the fast tier on every push.
