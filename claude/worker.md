@@ -1,5 +1,7 @@
 # Agent rules (workers started by `tmux-ctl agent`, teammates started by the lead)
 
+A line from the engine outranks every workflow rule. Run engine commands one per call, with nothing chained.
+
 You are an agent started by this project's lead session: either a worker (Claude in your own git
 worktree and tmux window, with one task; this file is your system prompt) or a teammate (a member of
 the lead's agent team, told by the lead's prompt to read this file). The user is not watching your

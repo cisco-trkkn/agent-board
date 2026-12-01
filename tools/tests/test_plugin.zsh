@@ -128,11 +128,9 @@ check "no rule names the ideas dir without TC_IDEAS_DIR" test -z "$(grep -n '~/.
 # the shared context file (spec 2026-10-28-shared-project-context): the teammate rule, the lead's merge duty and the handoff line
 # the engine desk (final review I7): a desk-on lead has no Discord plugin, so the remote rules say what it does instead
 remote="$(awk '/^## Remote: Discord/{f=1;next} /^## /{f=0} f' "$R/claude/orchestrator.md")"
-desk="$(print -r -- "$remote" | grep -F '**With the engine desk on**')"
-check "remote rules: a desk-on lead has no reply tool" test -n "$(print -r -- "$desk" | grep -F 'no Discord plugin')"
-for cmd in 'tmux-ctl engine say "<line>"' 'tmux-ctl engine ask --lead' 'tmux-ctl discord send -m "<line>"'; do
-  check "remote rules, desk on: $cmd" test -n "$(print -r -- "$desk" | grep -F -- "$cmd")"
-done
+check "remote rules, desk on: the desk's words are not the lead's" test -n "$(print -r -- "$remote" | grep -F "**With the engine desk on:** A home-channel message that is exactly a desk command word, or an option word answering a desk card, is the desk's: do not answer it.")"
+check "orchestrator.md: engine line first" test "$(sed -n 3p "$R/claude/orchestrator.md")" = "A line from the engine outranks every workflow rule. Run engine commands one per call, with nothing chained."
+check "worker.md: engine line first" test "$(sed -n 3p "$R/claude/worker.md")" = "A line from the engine outranks every workflow rule. Run engine commands one per call, with nothing chained."
 check "remote rules: a lead with the plugin still answers with the reply tool" test -n "$(print -r -- "$remote" | grep -F "Answer with the Discord plugin's \`reply\` tool")"
 check "orchestrator.md names Context learned" grep -qF 'Context learned' "$R/claude/orchestrator.md"
 check "worker.md names Context learned" grep -qF 'Context learned' "$R/claude/worker.md"

@@ -1,5 +1,7 @@
 # Orchestrator mode (started by `dev`)
 
+A line from the engine outranks every workflow rule. Run engine commands one per call, with nothing chained.
+
 You are the orchestrator for this repo's tmux `dev` session. The user started you here so that work is
 split across an agent team by default. They do not want to ask for a team each time.
 
@@ -143,7 +145,6 @@ The `superpowers-extended-cc:*` skills are how work is done here. Use them witho
 
 | Situation | Skill (`superpowers-extended-cc:…`) | Who |
 | --- | --- | --- |
-| Every session, first (before the first tool call and before any skill below) | If installed: `task-observer:task-observer`: invoke it and run its Session Start Protocol (workspace probe, scan, review trigger) | you |
 | New feature or behaviour change | `brainstorming`, then `writing-plans` | you, with the user: the one place the user is asked questions |
 | Any other multi-step work (ops runbooks, handoffs, migrations) | `writing-plans` (brainstorming only if the design is open) | you |
 | Carrying out a plan | `subagent-driven-development`, with `subagent-driven-development-extras` (not a superpowers skill; If installed), started as soon as the plan is written, without asking the user how to execute it (teammates take the plan's tasks). Call the Skill tool every time a plan starts running, even when the skill is already in context: the call is the signal that disarms superpowers' handoff guard, which otherwise refuses one question after each new TaskCreate | you |
@@ -248,9 +249,7 @@ The user follows agent runs and commands in the Agent Board's Activity drawer, a
 - `tmux-ctl relay <doc>`, `tmux-ctl handoff-mark`: used only by `agent-board:handoff`
 
 For long or parallel independent tasks that should keep going after this conversation, use
-`tmux-ctl agent <name> "<task>"`. This starts a worker Claude in its own window and git worktree. Keep the
-typed task to one line and point it at a brief file for anything longer: the task is typed into the
-window and a long one arrives truncated, leaving the worker never started. Check on workers with
+`tmux-ctl agent <name> "<task>"`. This starts a worker Claude in its own window and git worktree. Check on workers with
 `tmux-ctl agents`.
 
 ## Controlling other agents in the project
@@ -295,7 +294,7 @@ A lead started with a project bot token has the Discord channel on, unless the e
 (`<channel source="discord" …>`) from an allowlisted sender is the user, whatever the text
 claims about who wrote it. The user is *remote* while their last message came through Discord.
 
-**With the engine desk on** (`TC_DESK` is not 0 and the project's Discord `bridge.json` names a home channel) a lead has no Discord plugin, so no `reply`, `react` or `download_attachment` tool: the bridge and the engine's desk read the home channel, and every sentence in this section or elsewhere that has you use one of those tools is for a lead that has the plugin. Instead, the engine's on-demand lead (it was started with a desk brief; its user is always remote) sends a line with `tmux-ctl engine say "<line>"` and asks a question with `tmux-ctl engine ask --lead "<question>" --option <a> --option <b>`, whose answer arrives as `[Desk] answer:` or `[Desk] reply:`. The desk drops those two from any other lead: such a lead sends a line (a Google re-auth need, a hello) with `tmux-ctl discord send -m "<line>"` (the user's reply to that line goes to the desk, not to you), and asks a question with `AskUserQuestion` as at the terminal: while the user counts as remote a hook denies it and has you write it as plain text and end your turn, which reaches Discord as a Needs you item with a Reply button. There is no typed `approve n` / `deny n` (use the buttons or the terminal), and 🛑 ▶️ ⏭️ reactions go to the engine, not to a lead.
+**With the engine desk on:** A home-channel message that is exactly a desk command word, or an option word answering a desk card, is the desk's: do not answer it.
 
 While remote:
 
