@@ -58,13 +58,20 @@ tc_bin() {
   elif (( $+commands[$1] )); then print -r -- "$commands[$1]"
   else print -r -- "$HOME/.local/bin/$1"; fi
 }
+# tc_clean_env: the leaked-session list (spec 2026-12-01-ab-s0 Decision 4): a Claude session's own variables, which a
+# tmux server, a daemon or a pane must not inherit from whoever started it. A launcher calls it before it sets its own.
+tc_clean_env() { unset -m 'CLAUDE_CODE_*'; unset CLAUDECODE CLAUDE_PID CLAUDE_EFFORT AI_AGENT AGENT_BOARD_LEAD }
+# TC_CLEAN_ENV_SH: the same list as text, for a command line that a pane's or window's own shell runs with the tmux
+# server's environment. Written for sh and zsh alike (sh has no `unset -m`).
+TC_CLEAN_ENV_SH='for v in $(env | sed -n "s/^\(CLAUDE_CODE_[A-Za-z0-9_]*\)=.*/\1/p"); do unset "$v"; done; unset CLAUDECODE CLAUDE_PID CLAUDE_EFFORT AI_AGENT AGENT_BOARD_LEAD; '
 # new-session is the call that can start the server, and a tmux server keeps the directory it started in for life. Once that
 # directory is removed (a merged worktree), tmux 3.8 starts every new pane there and ignores -c
 # (docs/superpowers/notes/2026-11-09-relay-gone-cwd.md). So new-session always runs from $HOME (/ if that fails); every
-# caller passes -c with an absolute path. A server takes the environment of the process that starts it: a lead's shell has
-# AGENT_BOARD_LEAD=1, which every pane of that server would inherit (the engine, teammates, tests), so it is unset here.
+# caller passes -c with an absolute path. A server takes the environment of the process that starts it: a Claude session's
+# shell carries its own variables (a lead's AGENT_BOARD_LEAD=1 among them), which every pane of that server would inherit
+# (the engine, teammates, tests), so they are cleared here (tc_clean_env).
 tc_tmux() {
-  if [[ "$1" == new-session ]]; then ( builtin cd -q -- "$HOME" 2>/dev/null || builtin cd -q /; unset AGENT_BOARD_LEAD; "${TC_TMUX_CMD[@]}" "$@" )
+  if [[ "$1" == new-session ]]; then ( builtin cd -q -- "$HOME" 2>/dev/null || builtin cd -q /; tc_clean_env; "${TC_TMUX_CMD[@]}" "$@" )
   else "${TC_TMUX_CMD[@]}" "$@"; fi
 }
 tc_tmux_args_str() { print -r -- "${(j: :)${(q)TC_TMUX_ARGS[@]}}" }

@@ -122,7 +122,7 @@ tt set-environment -g AGENT_BOARD_LEAD 1
 tt_wait 5 zsh -c '[ "$(grep -c "^LEAD " "$1")" -ge 2 ]' _ "$nodelog"
 tt set-environment -g -u AGENT_BOARD_LEAD
 check "lead env: returns 0" test $rc -eq 0
-# mutation: drop env -u AGENT_BOARD_LEAD from the preflight (or from ecmd) → a LEAD 1 line
+# mutation: drop tc_clean_env from the preflight (or TC_CLEAN_ENV_SH from the engine window's command) → a LEAD 1 line
 check "lead env: preflight and engine both print LEAD unset ($(grep -c '^LEAD unset$' "$nodelog") of 2)" test "$(grep -c '^LEAD unset$' "$nodelog")" -eq 2 -a "$(grep -c '^LEAD 1$' "$nodelog")" -eq 0
 
 # TC_DESK: a starter that has it passes it to the engine window; a starter without it (a lead, the restore job) leaves the

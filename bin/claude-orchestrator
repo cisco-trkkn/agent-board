@@ -4,6 +4,8 @@
 # Extra arguments pass through to claude (e.g. claude-orchestrator --continue).
 source "${0:A:h}/_ab_claude.zsh"
 export PATH="$(ab_path)" AGENT_BOARD_REPO="$AB_REPO"
+source "${0:A:h}/_tc_bins.zsh"
+tc_clean_env   # before the lead's own variables: another Claude session's must not reach this lead
 # the dev-lead marker read by the agent-name-guard hook: this process only, never the tmux session environment, so
 # teammates, tmux-ctl agent workers and the overseer do not inherit it
 export AGENT_BOARD_LEAD=1
