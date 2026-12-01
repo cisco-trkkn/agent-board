@@ -2,7 +2,7 @@
 // `engine drop <spec> --outcome <text>` (design 2026-11-30, item 2): closes a queued, parked or lead-run spec without
 // applying a pending answer. In-process core + queue.step with an injected clock, the real CLI (cli.main, and the bin
 // once), the fake backend, a scratch git repo and a scratch TC_ENGINE_DIR/TC_STATE. Nothing here opens
-// ~/.local/state/agent-board or a tmux server. TC_DESK=0, but for the one desk-on test (a fake window and model): the
+// ~/.local/state/agent-board or a tmux server. TC_DESK=0, but for the desk-on tests (a fake window and model): the
 // desk's own skip is desk_core.test.js.
 process.env.TC_DESK = "0";
 for (const k of ["TMUX", "TMUX_PANE", "TMUX_DASH_TMUX_ARGS", "AGENT_BOARD_LEAD", "TC_SESSION", "TC_PROJECT"]) delete process.env[k];
@@ -394,6 +394,38 @@ test("desk on: drop of a lead-run spec closes its lead's open question; that lea
   assertDropped(h, L, "merged by hand");
   assert.deepEqual(question(), [["dropped", true]]);
   assert.equal(h.spec(Q).state, "running");
+  await h.step(1, 601); // idle since the question closed
+  assert.equal(ask("L1").state, "wrapping");
+  await h.step(1, 601); // no note: closed after NOTE_S
+  await h.step();
+  assert.deepEqual([ask("L1").state, ask("L2").spec, ask("L2").state], ["done", Q, "starting"]);
+  assert.deepEqual(lead.starts, ["L1", "L2"]);
+  assert.equal(rebuild.check("demo").rc, 0);
+});
+
+// The lead keeps working until it learns of the drop, and may ask meanwhile. Mutation: "the desk closes a skipped spec's
+// question alone" -> the late question stays open and L1 is never wrapped up.
+test("desk on: a question the dropped spec's lead asks after the drop is closed too; that lead wraps and the next spec's lead starts", async (t) => {
+  const before = process.env.TC_DESK;
+  process.env.TC_DESK = "1";
+  t.after(() => { process.env.TC_DESK = before; });
+  let h;
+  const lead = fakeLead(() => h.clock.t);
+  h = mk(t, { deskLead: lead });
+  const ask = (id) => h.eng.db.prepare("SELECT * FROM lead_asks WHERE id=?").get(id);
+  for (const s of [L, Q]) h.lead(s);
+  await h.step(3);
+  lead.rec = { state: "busy", since: h.clock.t };
+  await h.step();
+  assert.deepEqual([ask("L1").spec, ask("L1").state], [L, "running"]);
+  assert.equal((await h.drop(L, "merged by hand")).rc, 0);
+  await h.step(2);
+  assertDropped(h, L, "merged by hand");
+  assert.deepEqual(h.waits("lead:L1"), [], "no question was open at the drop");
+  lead.rec = { state: "ready", since: h.clock.t }; // it asks and ends its turn
+  inbox.insert(h.eng.db, { source: "lead", source_id: "1", kind: "ask", payload: { question: "merge it?", options: ["yes", "no"] } }, h.clock.t);
+  await h.step(2);
+  assert.deepEqual(h.waits("lead:L1").map((w) => [w.answer, w.answered_at !== null, w.note]), [["closed", true, "dropped by the user"]]);
   await h.step(1, 601); // idle since the question closed
   assert.equal(ask("L1").state, "wrapping");
   await h.step(1, 601); // no note: closed after NOTE_S

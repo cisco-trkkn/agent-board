@@ -78,14 +78,18 @@ function leadCard(dctx, ask, phase, more) {
   require("./index").post(dctx, `lead_${phase}`, (id) => cards.lead(id, phase, ask.ask.slice(0, 200), more), {}, { ask: ask.id });
 }
 
-// A skip ended the lead's spec: its open question is moot, and left open it would keep the lead from ever being wrapped up.
+// A skip or a drop ended the lead's spec: its question, asked before or after, is moot, and left open it would keep the
+// lead from ever being wrapped up.
 function closeSkippedQuestion(dctx, ask) {
   const { db, now, emit } = dctx;
   if (!ask.spec) return;
   const s = db.prepare("SELECT state, outcome FROM specs WHERE id=?").get(ask.spec);
   const w = inbox.openWaitFor(db, `lead:${ask.id}`);
-  if (!w || !s || s.state !== "done" || s.outcome !== SKIPPED) return;
-  dctx.atomic(() => emit("desk", { step: "lead_question_closed", rows: [["waits", { ...w, answered_at: now(), answer: "closed", note: "skipped by the user" }]], ask: ask.id }));
+  if (!w || !s || s.state !== "done") return;
+  const dropped = !!db.prepare("SELECT 1 FROM events WHERE spec=? AND kind='spec_dropped' LIMIT 1").get(ask.spec);
+  if (s.outcome !== SKIPPED && !dropped) return;
+  const note = dropped ? "dropped by the user" : "skipped by the user";
+  dctx.atomic(() => emit("desk", { step: "lead_question_closed", rows: [["waits", { ...w, answered_at: now(), answer: "closed", note }]], ask: ask.id }));
 }
 
 // When the first note of this wrap-up came in, or null. One from before the wrap-up line (written while the ask ran, or

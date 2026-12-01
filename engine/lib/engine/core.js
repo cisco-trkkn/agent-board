@@ -760,7 +760,7 @@ function start(opts) {
   // `dropped` and that answer is never applied (heldSpecs, onSignal and startQueued leave a spec with a pending drop alone;
   // skipEnded stops an input not pumped yet). A revert that waits for the main lock is not cancelled: it ends the spec.
   // An open question of the spec's on-demand lead (`lead:<ask>`) is moot and closed too: left open, it keeps the desk
-  // from wrapping that lead up, and no other lead starts.
+  // from wrapping that lead up, and no other lead starts. The desk closes one asked later (desk/lifecycle.js).
   function onDrop(row) {
     const why = queue.dropRefusal(db, row.spec) || (reverting.has(row.spec) ? "the revert of its red merge is waiting" : null);
     if (why) return { drop: why };
