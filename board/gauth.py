@@ -37,7 +37,7 @@ def _check_name(project):
 
 def _default_tmux():
     import paneclass
-    return paneclass.tmux_runner()
+    return paneclass.tmux_runner(env=tc_env.clean_env())  # start() may create the server, which keeps this env
 
 
 def _window(project):

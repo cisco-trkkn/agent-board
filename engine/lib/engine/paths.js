@@ -26,6 +26,11 @@ function deskOn(project) {
   const base = process.env.TC_STATE || path.join(home(), ".local/state/agent-board");
   try { return !!JSON.parse(fs.readFileSync(path.join(base, "discord", project, "bridge.json"), "utf8")).channel; } catch (_) { return false; }
 }
+// The desk's on-demand leads and the model's reading of free text are off unless TC_DESK_LEADS is 1 (production never
+// sets it): off, the desk acts only on command words, card option words and taps, and the rest is the resident lead's.
+function deskLeads() {
+  return process.env.TC_DESK_LEADS === "1";
+}
 const workspace = (worktree) => path.join(worktree, ".superpowers", "engine");
 
 function specSlug(spec) {
@@ -36,4 +41,4 @@ function specSlug(spec) {
   return s;
 }
 
-module.exports = { engineDir, dbPath, lockPath, stateDir, statusDir, feedPath, deskOn, workspace, specSlug };
+module.exports = { engineDir, dbPath, lockPath, stateDir, statusDir, feedPath, deskOn, deskLeads, workspace, specSlug };

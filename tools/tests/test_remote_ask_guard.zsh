@@ -113,8 +113,8 @@ setmark; run "{\"transcript_path\":\"$tmp/typed2.jsonl\"}"
 check "I1 control: a different typed prompt clears the marker"   silent
 check "  ... marker removed"                               test ! -e "$M"
 unset DISCORD_STATE_DIR
-# --- the engine desk (TC_DESK on unless 0): the lead has no Discord reply tool. Only the engine's on-demand lead (TC_DESK_LEAD
-# set) asks through the engine; a resident lead writes its question as plain text (the peer text).
+# --- the engine desk (TC_DESK on unless 0): a resident lead keeps the Discord plugin, so it gets the reply-tool text whatever the
+# desk says. Only the engine's on-demand lead (TC_DESK_LEAD set) asks through the engine.
 DESK='the user is remote: ask with tmux-ctl engine ask --lead "<question>" --option <a> --option <b>'
 # the desk is on only for a project whose bridge.json names a home channel: without one, today's text
 setmark; unset TC_DESK; run '{}'
@@ -132,46 +132,49 @@ clr; mkum "$TC_STATE/discord/tt" 1; export TC_DESK=1; run "{\"transcript_path\":
 check "desk on, on-demand lead, 2b (no marker, recent Discord message): engine ask text" denies "$DESK"
 unset TC_DESK_LEAD
 setmark; run '{}'
-check "desk on (TC_DESK=1), resident lead + marker: plain-text question text"     denies "$PEER"
+check "desk on (TC_DESK=1), resident lead + marker: reply tool text"     denies "$LEAD"
 unset TC_DESK; setmark; run '{}'
-check "desk on (TC_DESK unset), resident lead + marker: plain-text question text" denies "$PEER"
+check "desk on (TC_DESK unset), resident lead + marker: reply tool text" denies "$LEAD"
 clr; run "{\"transcript_path\":\"$tmp/t_old.jsonl\"}"
-check "desk on, resident lead, 2b: plain-text question text"                      denies "$PEER"
+check "desk on, resident lead, 2b: reply tool text"                      denies "$LEAD"
 setmark; TC_DESK_LEAD= run '{}'
-check "desk on, empty TC_DESK_LEAD counts as resident: plain-text question text"  denies "$PEER"
+check "desk on, empty TC_DESK_LEAD counts as resident: reply tool text"  denies "$LEAD"
+clr; run "{\"transcript_path\":\"$FIX\"}"
+check "desk on, resident lead, channel transcript: reply tool text"      denies "$LEAD"
+check "  ... and the transcript branch writes the marker"                test -f "$M"
 export TC_DESK=0; setmark; run '{}'
 check "TC_DESK=0, lead + marker: today's reply tool text"      denies "$LEAD"
 clr; run "{\"transcript_path\":\"$tmp/t_old.jsonl\"}"
 check "TC_DESK=0, 2b: today's reply tool text"                 denies "$LEAD"
 setmark; TC_DESK_LEAD=L1 run '{}'
 check "TC_DESK=0 with TC_DESK_LEAD set: today's reply tool text" denies "$LEAD"
-# --- a resident desk-on lead has no Discord plugin, so nothing else writes its remote marker: the guard does when it gives
-# the plain-text text, and the board then posts that turn end to Discord (board/discord_dialogs.py reads <state>/remote)
+# --- the guard's marker writes are the same with the desk on as off: only the transcript branch writes one (the lead has the
+# plugin, so it answers with the reply tool; no deny writes or touches a marker)
 fresh() { python3 -c 'import os,sys,time; sys.exit(0 if time.time()-os.path.getmtime(sys.argv[1])<60 else 1)' "$1"; }
 no_markers() { [[ -z "$(ls -A "$TC_STATE/remote" 2>/dev/null)" ]]; }
 OLD="{\"transcript_path\":\"$tmp/t_old.jsonl\"}"   # a typed prompt older than the Discord message: rule 2b applies
 unset TC_DESK_LEAD; mkum "$TC_STATE/discord/tt" 1
 export TC_DESK=1; rm -rf "$TC_STATE/remote"; run "$OLD"
-check "desk on, resident lead, 2b: denies with the plain-text text"        denies "$PEER"
-check "  ... and writes its remote marker (the remote dir did not exist)"  test -f "$M"
+check "desk on, resident lead, 2b: denies with the reply tool text"        denies "$LEAD"
+check "  ... and writes no marker"                                         test ! -e "$M"
 unset TC_DESK; clr; run "$OLD"
-check "desk on (TC_DESK unset), resident lead, 2b: marker written"         test -f "$M"
+check "desk on (TC_DESK unset), resident lead, 2b: no marker written"      test ! -e "$M"
 export TC_DESK=1
 setmark; touch -t "$(date -v-13H +%Y%m%d%H%M 2>/dev/null || date -d '-13 hours' +%Y%m%d%H%M)" "$M"; run '{}'
-check "desk on, resident lead, own marker 13 h old: denies"                denies "$PEER"
-check "  ... and the marker is touched"                                    fresh "$M"
+check "desk on, resident lead, own marker 13 h old: denies"                denies "$LEAD"
+check "  ... and the marker is not touched"                                eval '[[ -f "$M" ]] && ! fresh "$M"'
 setmark; run "{\"transcript_path\":\"$tmp/t_new.jsonl\"}"
 check "desk on, resident lead, newer typed prompt: allowed"                silent
 check "  ... and the marker is removed"                                    test ! -e "$M"
 rm -rf "$TC_STATE/remote"; mkdir -p "$TC_STATE/remote"
 run "{\"session_id\":\"../evil\",\"transcript_path\":\"$tmp/t_old.jsonl\"}"
-check "desk on, resident lead, 2b, session id with a path: denies"         denies "$PEER"
+check "desk on, resident lead, 2b, session id with a path: denies"         denies "$LEAD"
 check "  ... and no marker is written"                                     eval 'no_markers && [[ ! -e "$TC_STATE/evil" ]]'
 run "{\"session_id\":None,\"transcript_path\":\"$tmp/t_old.jsonl\"}"
-check "desk on, resident lead, 2b, no session id: denies"                  denies "$PEER"
+check "desk on, resident lead, 2b, no session id: denies"                  denies "$LEAD"
 check "  ... and no marker is written"                                     no_markers
 rm -rf "$TC_STATE/remote"; : > "$TC_STATE/remote"; run '{}'
-check "desk on, resident lead, marker cannot be written: still denies"     denies "$PEER"
+check "desk on, resident lead, remote dir unusable: still denies"          denies "$LEAD"
 rm -f "$TC_STATE/remote"; mkdir -p "$TC_STATE/remote"
 export TC_ROLE=worker; run "$OLD"; unset TC_ROLE
 check "desk on, worker: teammate text"                                     denies "$TM"

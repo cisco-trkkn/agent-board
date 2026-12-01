@@ -506,7 +506,7 @@ class Repair(unittest.TestCase):
 
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
-        self.env = {"TC_STATE": str(self.d), "TC_DESK": "0"}   # the repair is today's path only: the desk is off
+        self.env = {"TC_STATE": str(self.d), "TC_DESK": "0"}   # baseline: desk off; the desk tests below compare with it
         self.tbl = table((100, 1, 9, "-zsh"), (101, 100, 600, "claude --model opus"))   # a lead started without the channel
         self.restarts, self.posts, self.notes = [], [], []
         self.holder_of, self.idle, self.res = "", True, (True, "restarted")
@@ -538,30 +538,41 @@ class Repair(unittest.TestCase):
         self.assertEqual(recon, ["%1"])
         self.assertTrue(any("repair skipped: UnicodeDecodeError" in l for l in self.log()))
 
-    def test_desk_on_never_restarts_posts_or_notifies_for_a_lead_without_the_channel(self):
-        # with the desk on (TC_DESK unset or not 0) every lead is channel-less by design: mutation: drop the gate -> restart
-        for extra in ({}, {"TC_DESK": "1"}):
-            for res in ((True, "restarted"), (False, "no pane")):
-                with self.subTest(env=extra, restart=res):
-                    self.d = Path(tempfile.mkdtemp())
-                    self.env, self.res = {"TC_STATE": str(self.d), **extra}, res
-                    (self.d / "discord" / "p").mkdir(parents=True)
-                    (self.d / "discord" / "p" / "bridge.json").write_text('{"channel": "100"}')
-                    self.restarts, self.posts, self.notes = [], [], []
-                    for n in range(4):
-                        self.go(5000 + 60 * n)
-                    self.go(5000 + 1000)                              # past the 15 min cap as well
-                    self.assertEqual((self.restarts, self.posts, self.notes, self.log()), ([], [], [], []))
+    def outcome(self, extra, idle=True, holder="", res=(True, "restarted")):
+        """Four idle-interval runs and one past the 15 min cap for a project with a home channel, in a fresh state dir."""
+        self.d = Path(tempfile.mkdtemp())
+        self.env = {"TC_STATE": str(self.d), **extra}
+        (self.d / "discord" / "p").mkdir(parents=True)
+        (self.d / "discord" / "p" / "bridge.json").write_text('{"channel": "100"}')
+        self.idle, self.holder_of, self.res = idle, holder, res
+        self.restarts, self.posts, self.notes = [], [], []
+        for n in range(4):
+            self.go(5000 + 60 * n)
+        self.go(5000 + 1000)
+        return self.restarts, self.posts, self.notes, self.log()
 
-    def test_a_project_with_a_home_channel_has_the_desk_on_and_one_without_has_not(self):
-        # mutation: gate on TC_DESK alone -> the DM-only project (no channel) is never repaired
+    def test_desk_on_repairs_a_lead_without_the_channel_like_desk_off(self):
+        # the resident lead takes the plugin with the desk on too: mutation: skip desk-on projects -> no restart
+        cases = {"restarts": {}, "restart fails": {"res": (False, "no pane")}, "busy": {"idle": False},
+                 "bot held": {"holder": "555 %9"}}
+        for name, kw in cases.items():
+            off = self.outcome({"TC_DESK": "0"}, **kw)
+            self.assertEqual(off[0], [] if name in ("busy", "bot held") else ["p", "p"], name)
+            for extra in ({}, {"TC_DESK": "1"}):
+                with self.subTest(case=name, env=extra):
+                    self.assertEqual(self.outcome(extra, **kw), off)
+
+    def test_a_home_channel_in_bridge_json_makes_no_difference(self):
         d = self.d / "discord" / "p"
         d.mkdir(parents=True)
         self.env = {"TC_STATE": str(self.d)}
-        (d / "bridge.json").write_text('{"user": "1"}')
-        self.go(5000)
-        self.go(5060)
-        self.assertEqual(self.restarts, ["p"])
+        for text, now in (('{"user": "1"}', 5000), ('{"user": "1", "channel": "100"}', 7000)):
+            with self.subTest(bridge=text):
+                (d / "bridge.json").write_text(text)
+                self.restarts = []
+                self.go(now)
+                self.go(now + 60)
+                self.assertEqual(self.restarts, ["p"])
 
     def test_restart_on_the_second_idle_run_not_the_first(self):
         self.go(5000)

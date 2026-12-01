@@ -41,27 +41,30 @@ check "token: no stderr"               test ! -s $S/err
 run TELEGRAM_STATE_DIR=/bogus "$L"
 check "inherited TELEGRAM_STATE_DIR cleared" test "$(<$S/tsd)" = UNSET
 
-# --- the engine desk (TC_DESK on, the default outside the suites): the bridge owns the home channel, no lead takes the plugin
-# The desk is on only for a project whose bridge.json names a home channel: without one, a lead keeps the plugin.
+# --- the engine desk (TC_DESK on, the default outside the suites): the resident lead takes the plugin exactly as with the desk
+# off (the desk acts only on command words and button taps). It is on for a project whose bridge.json names a home channel.
 run env -u TC_DESK "$L"
 check "desk unset, no bridge.json: the plugin stays"        test "$(grep -c -x -- "$DCH" $S/argv)" = 1
 print -r -- '{"user":"1"}' > "$DC/bridge.json"
 run TC_DESK=1 "$L" --channels $DCH "do it"
 check "desk on, no home channel: the plugin stays"          test "$(grep -c -x -- "$DCH" $S/argv)" = 1
 print -r -- '{"channel":"100000000000000001"}' > "$DC/bridge.json"
+run TC_DESK=0 "$L" --continue; cp $S/argv $S/argv.off
 run TC_DESK=1 "$L" --continue
-check "desk on: token, still no --channels"   test "$(nch)" = 0
-check "desk on: DISCORD_STATE_DIR unset"      test "$(<$S/dsd)" = UNSET
-check "desk on: caller args kept"             grep -qx -- '--continue' $S/argv
-run env -u TC_DESK "$L"
-check "TC_DESK unset is on: no --channels"    test "$(nch)" = 0
-# a caller-given Discord entry (board/restore.py re-adds it for a lead that had it) is dropped too; other channels stay
+check "desk on: one --channels, the plugin"              test "$(nch)" = 1 -a "$(grep -A1 -x -- '--channels' $S/argv | tail -1)" = $DCH
+check "desk on: DISCORD_STATE_DIR is the project's"      test "$(<$S/dsd)" = "$DC"
+check "desk on: argv exactly as with the desk off"       test "$(<$S/argv)" = "$(<$S/argv.off)"
+check "desk on: no stderr"                               test ! -s $S/err
+run env -u TC_DESK "$L" --continue
+check "TC_DESK unset is on: argv exactly as with the desk off" test "$(<$S/argv)" = "$(<$S/argv.off)"
+check "TC_DESK unset is on: DISCORD_STATE_DIR"           test "$(<$S/dsd)" = "$DC"
+# a caller-given Discord entry (board/restore.py re-adds it for a lead that had it) is merged, not dropped; other channels stay
 run TC_DESK=1 "$L" --channels $DCH plugin:x "do it"
-check "desk on: --channels X: discord dropped, other channel and prompt kept" test "$(nch)" = 1 -a "$(grep -c -x -- "$DCH" $S/argv)" = 0 -a "$(grep -A1 -x -- '--channels' $S/argv | tail -1)" = plugin:x -a "$(tail -1 $S/argv)" = "do it"
+check "desk on: --channels X: discord once, other channel and prompt kept" test "$(nch)" = 1 -a "$(grep -c -x -- "$DCH" $S/argv)" = 1 -a "$(grep -c -x -- 'plugin:x' $S/argv)" = 1 -a "$(tail -1 $S/argv)" = "do it"
 run TC_DESK=1 "$L" --channels=$DCH --continue
-check "desk on: --channels=X: discord dropped, no --channels left, --continue kept" test "$(nch)" = 0 -a "$(grep -c -- "$DCH" $S/argv)" = 0 -a -n "$(grep -x -- '--continue' $S/argv)"
+check "desk on: --channels=X: discord once, --continue kept" test "$(nch)" = 1 -a "$(grep -c -x -- "$DCH" $S/argv)" = 1 -a -n "$(grep -x -- '--continue' $S/argv)"
 run env -u TC_DESK "$L" --channels=$DCH --channels server:y
-check "TC_DESK unset is on: caller discord dropped, server:y kept" test "$(nch)" = 1 -a "$(grep -c -- "$DCH" $S/argv)" = 0 -a "$(grep -c -x -- 'server:y' $S/argv)" = 1
+check "TC_DESK unset is on: caller discord and server:y in one list" test "$(nch)" = 1 -a "$(grep -c -x -- "$DCH" $S/argv)" = 1 -a "$(grep -c -x -- 'server:y' $S/argv)" = 1
 
 # --- idea 132: one --channels list before AB_ARGS; the trailing prompt stays last
 run "$L" --channels plugin:x "do it"

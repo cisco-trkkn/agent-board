@@ -44,9 +44,11 @@ start() {
     print $! > "$STATE/ttyd.pid"
   fi
   if ! alive server; then
-    TMUX_DASH_TOKEN="$tok" TMUX_DASH_PORT="$PORT" TMUX_DASH_TTYD_PORT="$TTYD_PORT" \
-      nohup python3 "$APP/server.py" > "$STATE/server.log" 2>&1 &
-    print $! > "$STATE/server.pid"
+    # the daemon outlives this shell: it must not carry the variables of a Claude session that typed tmux-dash
+    ( tc_clean_env
+      TMUX_DASH_TOKEN="$tok" TMUX_DASH_PORT="$PORT" TMUX_DASH_TTYD_PORT="$TTYD_PORT" \
+        nohup python3 "$APP/server.py" > "$STATE/server.log" 2>&1 &
+      print $! > "$STATE/server.pid" )
   fi
   sleep 0.7
   alive server && alive ttyd || { print -u2 "tmux-dash: failed to start — see $STATE/*.log"; stop; exit 1 }

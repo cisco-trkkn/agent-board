@@ -10,6 +10,7 @@ const commands = require('./lib/commands');
 const watch = require('./lib/watch');
 const liveness = require('./lib/liveness');
 const deskLib = require('./lib/desk');
+const deskMatch = require('../../engine/lib/desk/match'); // the engine's own command words: the bridge keeps no list
 
 const CARD_MIN_MS = 30000;
 const BACKOFF_START = 1000;
@@ -897,7 +898,8 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     }
   }
   // A row that could not be written is gone, so the sender is told in the home channel; failed() runs first.
-  async function deskAdd(row, failed = () => {}) {
+  // prompt: whether the row is the desk's to act on, so a stopped engine is worth asking about.
+  async function deskAdd(row, { prompt = true, failed = () => {} } = {}) {
     let r;
     try { r = await desk.add(row); } catch (e) {
       say(`desk: inbox-add failed: ${snip(e?.message)}`);
@@ -905,7 +907,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
       try { await sendOwn(await home(), { content: "couldn't take that; try again", allowedMentions: { parse: [] } }); } catch (err) { say(`desk notice failed: ${snip(err?.message)}`); }
       return;
     }
-    if (!r.running) await engineDown();
+    if (prompt && !r.running) await engineDown();
   }
   async function onDeskMessage(msg) {
     const uid = String(msg.author?.id);
@@ -913,10 +915,14 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const text = String(msg.content ?? '').trim().slice(0, 4000);
     if (!text) return;
     const mine = () => L.target?.id === String(msg.id); // a newer message may be the target by the time the add ends
-    if (mine()) { L.target.desk = true; save(); } // before any await: liveTick sees whose it is
     const ref = msg.reference?.messageId;
-    await deskAdd({ source: 'user', source_id: String(msg.id), payload: { text, message_id: String(msg.id), author_id: uid, reply_card: ref && st.desk_msgs[ref] ? st.desk_msgs[ref] : null } },
-      () => { if (mine()) { delete L.target.desk; save(); } }); // not taken: the lead-down mark applies again
+    const card = ref && st.desk_msgs[ref] ? st.desk_msgs[ref] : null;
+    // The desk's: a command word or a reply to a desk card. Any other text is the resident lead's. No spec ids here, so a
+    // match() error (a command word whose argument names no known spec) is still a command word.
+    const isCmd = card !== null || deskMatch.match(text, { specs: [], replyCard: null }) !== null;
+    if (isCmd && mine()) { L.target.desk = true; save(); } // before any await: liveTick sees whose it is
+    await deskAdd({ source: 'user', source_id: String(msg.id), payload: { text, message_id: String(msg.id), author_id: uid, reply_card: card } },
+      { prompt: isCmd, failed: () => { if (mine()) { delete L.target.desk; save(); } } }); // not taken: the lead-down mark applies again
     say(`desk message ${snip(msg.id)}`);
   }
   const isHome = (msg) => !ops && String(msg.channel?.id ?? msg.channelId ?? '') === String(cfg().channel ?? '');
@@ -1013,7 +1019,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (command) { // a desk row, answered by the engine's Confirm card
       let taken = true;
       await deskAdd({ source: 'user', source_id: String(now() * 100 + (reactSeq++ % 100)), payload: { text: command, reaction: true, message_id: String(msg.id), author_id: String(user.id) } },
-        () => { taken = false; });
+        { failed: () => { taken = false; } });
       say(`react ${emoji} desk`);
       if (!taken) return;
     } else {

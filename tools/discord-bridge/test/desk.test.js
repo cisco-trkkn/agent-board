@@ -141,6 +141,41 @@ test('engine not running: one prompt a minute, each with a fresh nonce', async (
   assert.strictEqual(s.starts.length, 0);
 });
 
+// ---- free text is the resident lead's: only a desk command word (engine/lib/desk/match.js) or a reply to a desk card is the desk's.
+const FREE = 'can you look at the plan';
+
+// mutations: call engineDown for every message -> a prompt; let free text use up the minute -> no prompt for the command word
+test('free text with the engine stopped gets no start prompt', async () => {
+  const s = setup({ running: false });
+  await s.bridge.onMessage(msg({ id: '2000001', text: FREE }));
+  await s.bridge.onMessage(msg({ id: '2000002', text: 'status of the build?' })); // starts with a command word, is not one
+  assert.deepStrictEqual([s.rows.length, s.sends(), s.st().desk_start], [2, [], undefined]); // the rows are written all the same
+  await s.bridge.onMessage(msg({ id: '2000003', text: 'status' }));
+  assert.strictEqual(prompts(s).length, 1);
+});
+
+// mutation: ask match() for a result with no error -> no prompt (the bridge knows no spec ids, so each of these is an error)
+test('a command word whose arguments match refuses still gets the start prompt', async () => {
+  for (const text of ['skip alpha', 'enqueue not/a/spec']) {
+    const s = setup({ running: false });
+    await s.bridge.onMessage(msg({ id: '2000001', text }));
+    assert.strictEqual(prompts(s).length, 1, text);
+  }
+});
+
+// mutation: decide by the text alone -> no prompt
+test('a free-text reply to a desk card gets the start prompt; a reply to any other message does not', async () => {
+  const s = setup({ running: false });
+  await s.bridge.tick();
+  s.feed({ id: 'c1', type: 'question', text: 'alpha: tests red', buttons: [] });
+  await s.bridge.tick();
+  const [card] = Object.keys(s.st().desk_msgs);
+  await s.bridge.onMessage(msg({ id: '2000001', text: FREE, ref: 'm999' }));
+  assert.strictEqual(prompts(s).length, 0);
+  await s.bridge.onMessage(msg({ id: '2000002', text: FREE, ref: card }));
+  assert.strictEqual(prompts(s).length, 1);
+});
+
 // mutations: start before the ack -> the ack count is 0; keep the nonce -> the later clicks start again
 test('Start answers the click, then starts the engine once; later clicks on the prompt start nothing', async () => {
   const s = setup({ running: false });
@@ -391,7 +426,7 @@ test('with the desk on a home-channel message still writes last-user-message.jso
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(s.dir, 'last-user-message.json'), 'utf8')), { ts: '2026-11-24T21:00:00.000Z', message_id: '2000001' });
 });
 
-// The desk adds no pairing: pairing codes are the Discord plugin's, and no lead takes it with the desk on.
+// The desk adds no pairing: pairing codes are the lead's Discord plugin's.
 test('a direct message or an unknown user gets no answer, no row and no event', async () => {
   const s = setup();
   await s.bridge.onMessage(msg({ id: '2000001', text: 'hello', user: 'U9', channel: 'DM9' }));
@@ -606,28 +641,42 @@ test('a first run whose feed file cannot be looked at starts at the end once it 
   assert.deepStrictEqual(s.sends().map((c) => c.payload.content), ['fresh']);
 });
 
-// ---- lead liveness on a message the desk takes: no resident lead holds the bot with the desk on, and that is no fault.
+// ---- lead liveness: a command word is the desk's, so no lead holding the bot is no fault for it; free text is the lead's.
 // lead-state.json as board/lead_state.py compute() writes it when no lead holds the bot.
 const NO_HOLDER = { at: '2026-11-24T21:00:00Z', state: 'down', since: '2026-11-24T21:00:00Z', tool: null, queued: 0, last_read_text: null, last_read_message_id: null, holder: false, reason: 'bot not held', window: 'claude' };
 // One home-channel message, then two liveness evaluations (the first tick enqueues the reaction, the next one runs it).
 // -> the reactions the bot added to it
-async function reactions(s, { text = 'status', state = NO_HOLDER, armed = false } = {}) {
+async function reactions(s, { text = 'status', state = NO_HOLDER, armed = false, card = false } = {}) {
   s.clock.t = Date.parse(NO_HOLDER.at);
   fs.writeFileSync(path.join(s.dir, 'lead-state.json'), JSON.stringify(state));
   if (armed) fs.writeFileSync(path.join(s.dir, 'bridge-state.json'), JSON.stringify({ reply_armed: { m77: 'p1-0123456789abcdef' } }));
-  const b = armed ? createBridge({ dir: s.dir, client: s.client, log: () => {}, now: () => s.clock.t, sleep: async () => {}, desk: { feedFile: deskLib.feedFile(s.dir), add: async () => ({ running: true }), start: async () => {} } }) : s.bridge;
+  if (card) fs.writeFileSync(path.join(s.dir, 'bridge-state.json'), JSON.stringify({ desk_msgs: { m88: 'c1' } }));
+  const b = armed || card ? createBridge({ dir: s.dir, client: s.client, log: () => {}, now: () => s.clock.t, sleep: async () => {}, desk: { feedFile: deskLib.feedFile(s.dir), add: async () => ({ running: true }), start: async () => {} } }) : s.bridge;
   const m = fakeMessage({ id: '2000001', authorId: 'U1', content: text, channelId: 'C1', createdTimestamp: s.clock.t });
   if (armed) m.reference = { messageId: 'm77' };
+  if (card) m.reference = { messageId: 'm88' };
   s.client.messages.set(m.id, m);
   await b.onMessage(m);
   for (let i = 0; i < 2; i++) { await b.tick(); await b.tick(); s.clock.t += 10000; }
   return m.reacted;
 }
 
-// mutation: drop the desk check in liveTick -> ⚠️ on every message the desk answers
-test('a message the desk takes gets no lead-down warning, whether no lead holds the bot or the state is stale', async () => {
+const STALE = { ...NO_HOLDER, at: '2026-11-24T20:00:00Z' };
+
+// mutations: drop the desk check in liveTick -> ⚠️ on every message the desk answers; ask match() for a result with no
+// error -> ⚠️ on 'skip alpha'; decide by the text alone -> ⚠️ on the reply to a card
+test('a command word gets no lead-down warning, whether no lead holds the bot or the state is stale', async () => {
   assert.deepStrictEqual(await reactions(setup()), []);
-  assert.deepStrictEqual(await reactions(setup(), { state: { ...NO_HOLDER, at: '2026-11-24T20:00:00Z' } }), []);
+  assert.deepStrictEqual(await reactions(setup(), { state: STALE }), []);
+  assert.deepStrictEqual(await reactions(setup(), { text: 'skip alpha' }), []);
+  assert.deepStrictEqual(await reactions(setup(), { text: FREE, card: true }), []); // a reply to a desk card
+});
+
+// mutation: keep L.target.desk = true for every message -> no ⚠️
+test('free text with no lead gets the lead-down mark with the desk on', async () => {
+  assert.deepStrictEqual(await reactions(setup(), { text: FREE }), ['⚠️']);
+  assert.deepStrictEqual(await reactions(setup(), { text: FREE, state: STALE }), ['⚠️']);
+  assert.deepStrictEqual(await reactions(setup(), { text: 'status of the build?' }), ['⚠️']);
 });
 
 test('with the desk on a lead that holds the bot still shows its state on a desk message', async () => {
@@ -821,6 +870,15 @@ test('with the desk on, 🛑 ▶️ ⏭️ are one desk row each, never a lead l
   assert.strictEqual(new Set(s.rows.map((r) => r.source_id)).size, 3);
   assert.deepStrictEqual(eventFiles(s), []);
   assert.deepStrictEqual(message.reacted, ['👀']);
+});
+
+// mutation: pass deskAdd a bare function instead of { failed } -> 👀 on a request that was not taken
+test('🛑 with a failing add gets no 👀 and one refusal line', async () => {
+  const s = setup();
+  s.bridge = rebridge(s, { desk: { add: failingAdd } });
+  const message = await homeReaction(s, '🛑');
+  assert.deepStrictEqual(message.reacted, []);
+  assert.deepStrictEqual(s.sends().map((c) => c.payload.content), [REFUSED]);
 });
 
 test('✅ stays an event for the board, and with no desk so does 🛑', async () => {

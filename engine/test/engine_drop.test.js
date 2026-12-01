@@ -390,13 +390,18 @@ function fakeLead(now) {
   return f;
 }
 
+// The desk on, with its on-demand leads, for one test.
+function deskLeadsOn(t) {
+  const old = { TC_DESK: process.env.TC_DESK, TC_DESK_LEADS: process.env.TC_DESK_LEADS };
+  Object.assign(process.env, { TC_DESK: "1", TC_DESK_LEADS: "1" });
+  t.after(() => { for (const [k, v] of Object.entries(old)) if (v === undefined) delete process.env[k]; else process.env[k] = v; });
+}
+
 // An open `lead:<ask>` question keeps its lead from being wrapped up, so the next spec would hold the turn with no lead.
 // Mutations: "drop closes its own spec's waits alone" -> the question stays open; "drop closes every open lead
 // question" -> the drop of M closes L's.
 test("desk on: drop of a lead-run spec closes its lead's open question; that lead wraps and the next spec's lead starts", async (t) => {
-  const before = process.env.TC_DESK;
-  process.env.TC_DESK = "1";
-  t.after(() => { process.env.TC_DESK = before; });
+  deskLeadsOn(t);
   const M = "docs/superpowers/specs/2026-01-07-other-design.md";
   let h;
   const lead = fakeLead(() => h.clock.t);
@@ -433,9 +438,7 @@ test("desk on: drop of a lead-run spec closes its lead's open question; that lea
 // The lead keeps working until it learns of the drop, and may ask meanwhile. Mutation: "the desk closes a skipped spec's
 // question alone" -> the late question stays open and L1 is never wrapped up.
 test("desk on: a question the dropped spec's lead asks after the drop is closed too; that lead wraps and the next spec's lead starts", async (t) => {
-  const before = process.env.TC_DESK;
-  process.env.TC_DESK = "1";
-  t.after(() => { process.env.TC_DESK = before; });
+  deskLeadsOn(t);
   let h;
   const lead = fakeLead(() => h.clock.t);
   h = mk(t, { deskLead: lead });

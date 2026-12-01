@@ -4,7 +4,7 @@ description: Per-turn canary line that makes context degradation visible in long
 disable-model-invocation: true
 # Local edits (2026-10-16, vetted upstream juliusbrussee/skills@8470b263d825):
 # user-invoked to drop the ~90-token always-loaded description; checkpoint goes
-# through the handoff skill ($TMPDIR) instead of a HANDOFF.md in the repo.
+# through the handoff skill (~/.local/state/agent-board/handoffs) instead of a HANDOFF.md in the repo.
 ---
 
 # Context Canary
@@ -54,7 +54,7 @@ A trip is: the canary missing, malformed, a counter discontinuity, or an agent-s
 Calibrate before alarming — one missed canary on an otherwise coherent response is a warning (note it, resume the canary, keep going). **Two consecutive misses, a counter discontinuity, or the agent failing its own contract check is a confirmed trip.** Then:
 
 1. **Stop trusting drifted state.** Do not barrel ahead on the current task using context you can no longer vouch for.
-2. **Checkpoint.** Write the durable state somewhere outside the conversation: current goal, decisions made and why, files touched, what's verified vs. in-progress, next step. Use the `handoff` skill, which writes to `$TMPDIR`; never write a checkpoint file into the repo or a worktree.
+2. **Checkpoint.** Write the durable state somewhere outside the conversation: current goal, decisions made and why, files touched, what's verified vs. in-progress, next step. Use the `handoff` skill; never write a checkpoint file into the repo or a worktree.
 3. **Re-anchor.** Re-read the project instructions (`CLAUDE.md`, the original task statement) and the checkpoint. State back to the user, in three or four lines, what you believe the task and constraints are — so they can correct any drift cheaply.
 4. **Reset deliberately.** Recommend the user start a fresh session (or run an explicit compact) seeded with the checkpoint file, rather than limping on. Degraded context doesn't heal; it compounds.
 5. **Re-install the canary** with the counter reset to `t1`, noting the generation: `t1 (gen 2)`.

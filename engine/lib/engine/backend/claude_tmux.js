@@ -5,6 +5,7 @@ const cp = require("node:child_process");
 const report = require("../report.js");
 const paths = require("../paths.js");
 const trust = require("../trust.js");
+const { cleanEnv } = require("../env.js");
 
 // Reads every <dir>/*.json agent-status file. A record needs a string `pane` and `state`; anything else
 // (unparsable, partial, wrong shape) is counted in `skipped`. Read-only.
@@ -72,7 +73,7 @@ function createBackend(opts) {
   const { session, tmuxCtl, statusDir, tmuxArgs = [] } = opts;
   const tmuxBin = opts.tmuxBin || process.env.TC_TMUX_BIN || "tmux";
   const resumeWaitMs = opts.resumeWaitMs == null ? 5000 : opts.resumeWaitMs;
-  const baseEnv = () => ({ ...process.env, ...(opts.env || {}) });
+  const baseEnv = () => ({ ...cleanEnv(), ...(opts.env || {}) });
   const entries = []; // {handle, job, worktree, minMtime, started, reportSent, lastKey, gone}
   let resumes = 0;
 

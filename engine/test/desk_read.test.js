@@ -1,4 +1,6 @@
 "use strict";
+// The model's reading runs only with on-demand leads on (TC_DESK_LEADS=1).
+process.env.TC_DESK_LEADS = "1";
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

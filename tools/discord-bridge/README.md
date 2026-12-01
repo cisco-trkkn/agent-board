@@ -46,14 +46,24 @@ What it does:
   engine inbox row (`pause`, `resume`, `skip`, marked `reaction`), answered by a Confirm card. Messages are ignored except replies to an armed dialog, the
   scout's `source:` messages and, with the engine desk, home-channel messages (below).
 - The engine desk (on unless `TC_DESK=0` in the bridge's environment; project mode only, and only for a project whose
-  `bridge.json` names a home channel, which is also the engine's and the lead launcher's rule): a home-channel message from an
+  `bridge.json` names a home channel, which is also the engine's rule): a home-channel message from an
   allowlisted user becomes one engine inbox row (`tmux-ctl engine inbox-add --source user`, keyed by the message id) and
   an `ab:desk:` button tap one `--source button` row (keyed by the interaction id). Only default messages and replies
   count (a system message such as "thread created" writes nothing), and a tap from any other channel is answered
   `Not authorized.` and writes nothing. A row that cannot be written is not kept for later: the home channel gets
-  `couldn't take that; try again` (message and tap alike). With no engine running the row is written all the same and the
-  home channel gets `engine not running; start it?` with `Start` and `Not now` buttons (once a minute at most; a queue
-  reaction prompts too). The bridge runs `tmux-ctl engine start --session <project>`, from the session's checkout, only when
+  `couldn't take that; try again` (message and tap alike).
+- Free text in the home channel is the resident lead's, which reads it through its own Discord plugin. The command words
+  are `status`, `queue`, `pause`, `resume`, `events <spec>`, `why <spec>`, `skip <spec>`, `reorder <spec> <position>`,
+  `answer <spec> <option>`, `enqueue <spec path>` and `idea <text>`. The bridge decides with the engine's
+  `engine/lib/desk/match.js`, so a command word in any other shape (`status of the build?`) is free text, and a command
+  naming an unknown spec still counts as one. For the ⚠️ reaction and the start prompt the bridge treats a command word,
+  and any reply to a desk card (a desk's answer included, whatever the reply says), as the desk's. Everything else is
+  free text: it is written as an inbox row like any message, but it asks nothing about a stopped engine and it gets the ⚠️
+  lead-down reaction when no lead holds the bot. A message treated as the desk's never gets that reaction (one whose row
+  could not be written is not taken, so it can); a lead that holds the bot shows its state on either kind.
+- With no engine running the row is written all the same, and for a command word, a reply to a desk card, a button tap or
+  a queue reaction the home channel gets `engine not running; start it?` with `Start` and `Not now` buttons (once a minute
+  at most). The bridge runs `tmux-ctl engine start --session <project>`, from the session's checkout, only when
   an allowlisted user taps `Start`; a failure is written on the prompt, or posted in the home channel when Discord refused
   the answer to the tap. A prompt is answered once, and only the latest one
   is live, for 24 h (`bridge-state.json` `desk_start`, so a bridge restart keeps it); an allowlisted user's tap on any
@@ -61,16 +71,14 @@ What it does:
   (`bridge-state.json` `card_offset`, `desk_msgs` maps a posted message to its card for replies). While the home channel
   cannot be resolved (the client is not ready yet, or `bridge.json` names no channel) the cards wait, and the log says
   `desk cards wait: no home channel yet` once. A card that Discord refuses for good is logged and skipped. A `question` card (a
-  parked question, or a failed on-demand lead) pings `bridge.json` `user` and nobody else; no other card pings. The desk
-  does no pairing: an unknown user and a direct message get no answer (add a user with `tmux-ctl discord allow <id>`).
-  A message the desk takes never gets the ⚠️ lead-down reaction (one whose row could not be written is not taken, so it
-  can); a lead that holds the bot still shows its state.
+  parked question) pings `bridge.json` `user` and nobody else; no other card pings. The bridge
+  does no pairing: it answers no unknown user and no direct message (add a user with `tmux-ctl discord allow <id>`).
   Switching the desk off means `TC_DESK=0` for the bridge, then a restart of the bridge and of the engine. The bridge's
   window takes the tmux server's environment (`tmux set-environment -g TC_DESK 0` on its server, then
   `tmux-ctl discord bridge stop` and `start`). `tmux-ctl engine start` gives the engine its caller's `TC_DESK` when the
   caller has it, else the engine keeps the tmux server's; a shell that still has `TC_DESK=1` therefore overrides the
-  server's 0. (The bridge, which starts an engine only with the desk on, passes `TC_DESK=1`.) A lead needs `TC_DESK=0`
-  too: after the change, start it from a new window (a shell that was already open keeps its old environment).
+  server's 0. (The bridge, which starts an engine only with the desk on, passes `TC_DESK=1`.) A lead takes the Discord
+  plugin with the desk on or off.
 - Token comes only from `<dir>/.env` (`DISCORD_BOT_TOKEN=`). The log (`<dir>/bridge.log`) never holds it
   nor more than 80 characters of a message body. `<dir>/bridge.pid` exists while it runs; SIGTERM exits.
 
