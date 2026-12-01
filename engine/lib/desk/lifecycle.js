@@ -88,8 +88,9 @@ function closeSkippedQuestion(dctx, ask) {
   if (!w || !s || s.state !== "done") return;
   const dropped = !!db.prepare("SELECT 1 FROM events WHERE spec=? AND kind='spec_dropped' LIMIT 1").get(ask.spec);
   if (s.outcome !== SKIPPED && !dropped) return;
-  const note = dropped ? "dropped by the user" : "skipped by the user";
-  dctx.atomic(() => emit("desk", { step: "lead_question_closed", rows: [["waits", { ...w, answered_at: now(), answer: "closed", note }]], ask: ask.id }));
+  // a dropped spec's question reads as one that was open at the drop (core.js onDrop): answered `dropped`
+  const [answer, note] = dropped ? ["dropped", "dropped by the user"] : ["closed", "skipped by the user"];
+  dctx.atomic(() => emit("desk", { step: "lead_question_closed", rows: [["waits", { ...w, answered_at: now(), answer, note }]], ask: ask.id }));
 }
 
 // When the first note of this wrap-up came in, or null. One from before the wrap-up line (written while the ask ran, or

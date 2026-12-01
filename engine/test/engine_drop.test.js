@@ -452,7 +452,7 @@ test("desk on: a question the dropped spec's lead asks after the drop is closed 
   lead.rec = { state: "ready", since: h.clock.t }; // it asks and ends its turn
   inbox.insert(h.eng.db, { source: "lead", source_id: "1", kind: "ask", payload: { question: "merge it?", options: ["yes", "no"] } }, h.clock.t);
   await h.step(2);
-  assert.deepEqual(h.waits("lead:L1").map((w) => [w.answer, w.answered_at !== null, w.note]), [["closed", true, "dropped by the user"]]);
+  assert.deepEqual(h.waits("lead:L1").map((w) => [w.answer, w.answered_at !== null, w.note]), [["dropped", true, "dropped by the user"]]);
   await h.step(1, 601); // idle since the question closed
   assert.equal(ask("L1").state, "wrapping");
   await h.step(1, 601); // no note: closed after NOTE_S
