@@ -1,8 +1,8 @@
 # agent-board refactor program: thinking threads, a deterministic engine, a second brain
 
-Date: 2026-12-01 · Status: approved by the user on Discord, 2026-12-01 01:36–02:32Z (Q1–Q9, §1–§7). Program spec: each stage (S0–S5) gets its own short spec, plan and engine run.
+Date: 2026-12-01 · Status: approved by the user on Discord, 2026-12-01 01:36–02:32Z (Q1–Q9, §1–§7). Program spec: each stage (S0–S5) gets its own short spec, plan and engine run. Updated 2026-12-01 with the user's decisions 11–16 and the track T and chores of §6.
 
-Inputs: the two audits of 2026-11-30 (what agents read; what runs), copied to `docs/superpowers/notes/2026-12-01-audit-guidance.md` and `docs/superpowers/notes/2026-12-01-audit-machinery.md`.
+Inputs: the two audits of 2026-11-30 (what agents read; what runs), copied to `docs/superpowers/notes/2026-12-01-audit-guidance.md` and `docs/superpowers/notes/2026-12-01-audit-machinery.md`; the tech-debt notes on CI, tests, worktrees and Discord formatting, `docs/superpowers/notes/2026-12-01-tech-debt-tests-ci-discord.md`.
 
 ## Goal
 
@@ -27,6 +27,15 @@ The engine does the routine work of getting planned work done. One short-lived t
 8. **Principle (§3): deterministic first; efficiency is a top priority.** If code can decide it, code does it. A model is called only for judgment.
 9. **The engine applies mechanical tasks itself (§3 lever 1):** a plan task whose steps hold complete code is applied by the engine when the patch applies cleanly and its verify command passes, with no model call.
 10. **The second brain lives outside agent-board (Q9).** second-brain owns the vault layout and its search. agent-board ships only a client, and keeps working when the vault is down.
+
+Added by the user later on 2026-12-01 (tech-debt notes):
+
+11. **No Linux support.** Nobody will run agent-board on Linux. CI's ubuntu leg and the Linux-only code paths are debt to remove.
+12. **Drop `#command-center`.** The overseer's chat duty needs no new home, so S1 deletes the overseer outright.
+13. **Drop `#approvals`.** Approvals come only as buttons in the idea's own thread (S4). With both channels gone, `board/discord_ops.py` and the bridge's `_ops` side have no job left once S4's question table lands.
+14. **Keep scout posts, in the project's own channel**, through the engine's outbound queue (S4), not the hard-coded `PROJECT = "agent-board"` of `board/scout_post.py:24`.
+15. **Discord text is formatted gracefully.** Cards and buttons are fine; long text blocks are not (S4's formatter, S3's reply line).
+16. **The whole test suite runs in under 5 minutes.** Many tests are cut and rewritten to get there (track T, §6).
 
 ## §1 Who owns what
 
@@ -126,11 +135,20 @@ Each stage gets its own short spec, plan and engine run. Each adds its new parts
 | Stage | Adds | Deletes |
 |---|---|---|
 | **S0 Quick fixes** (small, now) | launchers clear the leaked environment; the desk's on-demand leads are off (the desk keeps command words; free-form text goes to the resident lead as before); a "run engine commands alone" line | the task-observer startup row; stale truncation warnings; the dead `claude/skills/tmux-orchestrator`; context-canary's `$TMPDIR` sentence; the stray fake-backend test engine process |
-| **S1 Engine owns panes + one watchdog** | pane lifecycle in the engine (start, health, verified close with retry then kill by PID, restart, context swap); the watchdog rule table | `relay` and relay.py, `lead-restart`, the desk lifecycle and `lead_tmux.js`, overseer ensure, the night, run and stall watches, the notifier idle alerts, the discord-watch job |
+| **S1 Engine owns panes + one watchdog** | pane lifecycle in the engine (start, health, verified close with retry then kill by PID, restart, context swap); the watchdog rule table | `relay` and relay.py, `lead-restart`, the desk lifecycle and `lead_tmux.js`, the night, run and stall watches, the notifier idle alerts, the discord-watch job; the whole overseer (`bin/claude-overseer`, `bin/tmux-overseer`, overseer ensure), with no replacement (Decision 12); the Linux-only code paths in files S1 touches (Decision 11); the tests of everything it deletes (about 23 files, 7.2K lines, among them `desk_lead.test.js`, `test_relay.py`, `test_discord_watch.py`, the watch, stall, notify, lead_state, liveness and overseer tests, `e2e-overseer.zsh`) |
 | **S2 Lean engine jobs** | job rule files; the engine applies mechanical tasks; reviews only on behaviour change; budgets | `worker.md` for engine jobs; self-requested reviews in jobs |
-| **S3 Thinking threads** | `thinker.md`, `teammate.md`; thread routing in the bridge; `think`, `park`, `resume`; engine-run context swaps | `orchestrator.md`, `worker.md`, the handoff skill, queue mode, the desk's free-form path |
-| **S4 Chores, one question table, fewer hooks** | `engine chore …`; one question table and answer path | about 18 hooks (§4); `tmux-ctl approve`'s separate policy; the bridge `prompt` op; the scattered Discord posters |
+| **S3 Thinking threads** | `thinker.md`, `teammate.md`, with one reply-shape line in `thinker.md`: short answers, numbered lists for choices, detail in a file or in follow-up messages (Decision 15); thread routing in the bridge; `think`, `park`, `resume`; engine-run context swaps | `orchestrator.md`, `worker.md`, the handoff skill, queue mode, the desk's free-form path; their tests (about 9 files, 1.1K lines: the orchestrator, handoff and queue-rule pins, `desk_read.test.js`) |
+| **S4 Chores, one question table, fewer hooks** | `engine chore …`; one question table and answer path, approvals only as buttons in the idea's thread (Decision 13); one Discord formatter in the engine's outbound module that every machine message goes through: a headline line and at most about 8 bullet lines, longer detail split at paragraph boundaries into thread replies or attached as a `.md` file, never a cut inside a code fence, never a whole-message code fence (Decision 15); a short sent-text log so formatting can be measured; scout posts to the project's own channel through the outbound queue (Decision 14); worktree-sweep inside the engine, archiving `.superpowers/*.md` at finish and treating `.superpowers/` as removable (today it keeps every SDD worktree: 9 merged ones are held) | about 18 hooks (§4); `tmux-ctl approve`'s separate policy; the bridge `prompt` op; the scattered Discord posters and their 2,000-character hard cuts (`board/discord_ops.py`, `discord_controls.py:47`, `bridge.js`, the code-fence wrap of `lib/commands.js:73`); `#command-center` and `#approvals` with all of `board/discord_ops.py` and the bridge's `_ops` side (Decisions 12, 13); the tests of what it deletes (about 22 files, 6.8K lines, plus `test_discord_ops.py` and the ops zsh tests); tests for subjects that move rather than go are rewritten to the track T rules |
 | **S5 Vault client** (after second-brain stages 1–2) | `vault.js`, the outbox, read counting, the migration | the ideas inbox; the shared context files and the recall hooks; the memory files |
+
+**Track T: every test in under 5 minutes (Decision 16).** Its own track beside S1–S5, starting after S0 merges; it never edits files a running stage edits, and never rewrites tests a stage is about to delete. Today a full `tools/tests/all.zsh` run takes 8m50s–12m27s on 12 cores, about 6,700 job-seconds; under 5 minutes needs about 2,700 or less, and no job over about 120 s. The stages delete only about 10% of that time. Rules for every rewritten test: one real run per external boundary (git, tmux, gh, node) per module, the rest on canned output; no meta-test that reruns other suites (the leak snapshot moves into `all.zsh`, once per run); table tests over near-copies; no fixed sleeps (poll with a timeout); enforced caps (a job over 60 s fails, `# slow-ok` allows 120 s for at most 5 jobs, the suite over 300 s fails). Steps, one PR each with a before/after `all.zsh` time:
+1. T1, structural: delete the four meta-tests (`test_improve_isolation`, `test_metrics_backfill_privacy`, `test_scout_isolation`, `test_all_runner.zsh`) for a runner-level snapshot; split the engine node job per test file and fix or delete its timer-flaky tests; caps on in report-only mode. About 1,300 s off.
+2. T2–T5, by family: `metrics_*` (1,071 → 250 s), scout/dream/discover (849 → 200), `worktree_*` (686 → 150), `improve_*` (378 → 100).
+3. T6, the zsh tail: no fixed sleeps, one real tmux run per module; caps turn red.
+
+**Chores outside the stages:**
+- **CI (Decisions 11, 16):** drop the ubuntu matrix leg; restrict `push` to `main` (each PR commit runs twice today); run `tools/tests/all.zsh` instead of the serial zsh step, so the engine, bridge, docs-skill, statusline and hook suites run in CI too; move the actions off Node 20.
+- **Linux code (Decision 11):** remove the Linux-only branches S1 and S4 do not delete with their files (`tools/lib/discord.zsh:190-193`, `tools/lib/awake.zsh:15-16`, `board/restore.py:56`, `bin/tmux-ctl:399`, `bin/tmux-dash:58`, `tools/tests/lib.zsh:66`).
 
 ## §7 Safety and tests
 
@@ -143,7 +161,8 @@ Each stage gets its own short spec, plan and engine run. Each adds its new parts
 - **Measured acceptance per stage:**
   - startup tokens (thinker ≤ 40K, job ≤ 20K);
   - model calls per spec;
-  - time to first reply in a thread.
+  - time to first reply in a thread;
+  - full `all.zsh` wall time, which a stage never raises (track T owns bringing it under 5 minutes).
 - **interiors smoke test after each stage:** start a lead, run one engine command, close it cleanly.
 - **Rollback** is reverting the stage's merge.
 
@@ -154,3 +173,4 @@ Each stage gets its own short spec, plan and engine run. Each adds its new parts
 - The mechanical self-apply check: the patch format and what counts as "applies cleanly" (S2).
 - The thread cap's default, and whether it is per project or global (S3).
 - `vault.js`'s note format: second-brain's spec owns it; S5 follows it.
+- CI under the 5-minute rule (T, user's call): the macOS runner has 3 cores, so the full suite stays over 5 minutes there. Either accept a longer CI time, or tag the real-boundary tests and run only those plus the fast tier on every push.
