@@ -72,11 +72,7 @@ _pj_start() {
   if tc_tmux has-session -t "=$name" 2>/dev/null; then print -r -- "project: $name already running"; return 0; fi
   lead="${TC_PROJECT_LEAD_CMD:-${_PJ_BIN}/claude-orchestrator}"
   ch="$(jq -r '.channel // empty' "$(_pj_root)/discord/$name/bridge.json" 2>/dev/null)"
-  if [[ "$ch" =~ '^[0-9]+$' ]] && python3 -I "${_PJ_BIN:h}/board/tc_env.py" desk-on "$name" 2>/dev/null; then
-    # the engine desk is on: this lead has no Discord plugin, so its hello goes out through the bridge
-    prompt="New project $name, set up from Discord. Run tmux-ctl discord send -m \"hello from $name\", then wait for the user."
-    DEV_CLAUDE_CMD="${(q)lead} ${(q)prompt}"
-  elif [[ "$ch" =~ '^[0-9]+$' ]]; then
+  if [[ "$ch" =~ '^[0-9]+$' ]]; then
     prompt="New project $name, set up from Discord. Post exactly \"hello from $name\" in Discord channel $ch with the reply tool, then wait for the user."
     DEV_CLAUDE_CMD="${(q)lead} ${(q)prompt}"
   else
