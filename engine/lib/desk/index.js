@@ -1,9 +1,11 @@
 "use strict";
 // The desk (desk spec §2): drains the user's messages and button taps, one inbox row per transaction with its event.
-// Step 1 matches commands in code (match.js); anything else is left as a pending reading for the model (read.js, after
-// the drain); step 3 answers a read action at once and puts a Confirm card in front of a change. Every message, reading,
+// Step 1 matches commands in code (match.js); anything else is the resident lead's, and only its `message` event is kept.
+// With on-demand leads on (paths.deskLeads) it is instead left as a pending reading for the model (read.js, after the
+// drain). Step 3 answers a read action at once and puts a Confirm card in front of a change. Every message, reading,
 // action, confirm and answer is one `desk` event. The core calls handle() inside its drain and afterDrain() after it.
 const inbox = require("../engine/inbox");
+const paths = require("../engine/paths");
 const cards = require("./cards");
 const pass = require("./pass");
 const { match, optionWord } = require("./match");
@@ -46,22 +48,30 @@ function onMessage(dctx, row, p) {
   const text = String(p.text || "").trim();
   emit("desk", { step: "message", row: row.id, text: text.slice(0, 200) });
   if (!text) return { drop: "empty message" };
-  if (never(text)) { reply(dctx, "action", NEVER_REPLY, { row: row.id, action: "never" }); return undefined; }
+  const leads = paths.deskLeads();
   const replyCard = cardRow(db, p.reply_card);
+  const option = optionWord(replyCard, text);
+  const skip = !!p.reaction && text === "skip"; // a ⏭️ reaction (the bridge marks its row `reaction`)
+  const typed = match(text, { specs: specIds(db), replyCard }); // null: no command word and no unused card's option
+  // leads off: only a command word, a card's option word or a reaction is the desk's; any other text, never-list or not,
+  // is the resident lead's and gets nothing from here
+  if (!leads && !typed && !option && !skip) return undefined;
+  if (never(text)) { reply(dctx, "action", NEVER_REPLY, { row: row.id, action: "never" }); return undefined; }
   // an option word replying to a question card answers that card's own wait, never one asked since (desk spec §5, §6)
-  if (optionWord(replyCard, text)) {
+  if (option) {
     const w = inbox.openWaitFor(db, replyCard.spec);
     if (!w || w.id !== replyCard.wait) { reply(dctx, "answer", "state changed; ask again", { row: row.id }); return undefined; }
   }
-  // a ⏭️ reaction (the bridge marks its row `reaction`) skips the spec that is running; 🛑 and ▶️ are plain commands
+  // a ⏭️ reaction skips the spec that is running; 🛑 and ▶️ are plain commands
   let running = null;
-  if (p.reaction && text === "skip") {
+  if (skip) {
     running = db.prepare("SELECT id FROM specs WHERE state IN ('running','integrating') ORDER BY position, created_at LIMIT 1").get();
     if (!running) { reply(dctx, "action", "no spec is running", { row: row.id }); return undefined; }
   }
-  const m = running ? { action: "skip", args: { spec: running.id } } : match(text, { specs: specIds(db), replyCard });
+  const m = running ? { action: "skip", args: { spec: running.id } } : typed;
   if (m && m.error) { reply(dctx, "action", m.error, { row: row.id }); return undefined; }
   if (m) { respond(dctx, m, row.id); return undefined; }
+  if (!leads) return undefined;
   // a reply to an open on-demand lead question that is not one of its options goes to the lead as text
   if (replyCard && replyCard.type === "question" && String(replyCard.spec).startsWith("lead:")) {
     const w = inbox.openWaitFor(db, replyCard.spec);
@@ -150,8 +160,8 @@ async function skips(dctx, hooks) {
 
 async function afterDrain(dctx, hooks) {
   await skips(dctx, hooks);
-  if (dctx.readPending) await dctx.readPending(dctx, respond); // read.js (the model's reading), wired in context()
-  if (dctx.leadStep) await dctx.leadStep(dctx); // lifecycle.js (the on-demand lead's window), wired in context()
+  if (dctx.readPending) await dctx.readPending(dctx, respond); // read.js (the model's reading), wired by context() with leads on
+  if (dctx.leadStep) await dctx.leadStep(dctx); // lifecycle.js (the on-demand lead's window), wired by context() with leads on
   questionCards(dctx); // last: a wait opened above gets its card in the same tick
 }
 
@@ -161,9 +171,11 @@ const paused = (db) => actions.paused(db);
 // engine lingers LINGER_S after the last desk event and while a Confirm card can still be tapped, so the user's next
 // message or tap does not need a new engine start. A wait with no question card yet is work too: an integrate run parks
 // its spec after the desk's turn in the tick (queue-fixes D10), and the queue must not end before the card is posted.
+// With on-demand leads off no one serves a lead ask or a reading, so a left-over row of either is not work.
 const LINGER_S = () => { const v = process.env.TC_DESK_LINGER_S; return v !== undefined && v !== "" && Number.isFinite(Number(v)) ? Number(v) : 120; };
-const busy = (db, t) => !!(db.prepare("SELECT 1 FROM lead_asks WHERE state IN ('queued','starting','running','wrapping') LIMIT 1").get()
-  || db.prepare("SELECT 1 FROM desk_reads WHERE state='pending' LIMIT 1").get()
+const leadWork = (db) => db.prepare("SELECT 1 FROM lead_asks WHERE state IN ('queued','starting','running','wrapping') LIMIT 1").get()
+  || db.prepare("SELECT 1 FROM desk_reads WHERE state='pending' LIMIT 1").get();
+const busy = (db, t) => !!((paths.deskLeads() && leadWork(db))
   || db.prepare("SELECT 1 FROM desk_state WHERE key LIKE 'skip:%' AND value IS NOT NULL LIMIT 1").get()
   || db.prepare("SELECT 1 FROM desk_cards WHERE type='confirm' AND used_at IS NULL AND expires_at >= ? LIMIT 1").get(t)
   || db.prepare("SELECT 1 FROM waits w WHERE w.answered_at IS NULL AND NOT EXISTS (SELECT 1 FROM desk_cards c WHERE c.type='question' AND c.wait=w.id) LIMIT 1").get()
@@ -174,11 +186,13 @@ const pendingRows = (db) => db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE st
 function leadForSpec(dctx, spec) { return require("./lead").request(dctx, `[Engine] your turn: ${spec.id}`, spec.id, "lead_turn"); }
 
 // The core's handles: {db, now, emit, atomic, get, all, project, repo, tmuxCtl, env, effects, session, tmuxArgs, routing}
-// plus the seams a test passes (model, lead). read.js adds readPending, lifecycle.js leadStep.
+// plus the seams a test passes (model, lead). With on-demand leads on, read.js adds readPending, lifecycle.js leadStep.
 function context(o) {
   const dctx = { ...o };
-  require("./read").wire(dctx);
-  require("./lifecycle").wire(dctx);
+  if (paths.deskLeads()) {
+    require("./read").wire(dctx);
+    require("./lifecycle").wire(dctx);
+  }
   return dctx;
 }
 

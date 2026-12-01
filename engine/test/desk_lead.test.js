@@ -1,6 +1,8 @@
 "use strict";
 // The desk's default path, set explicitly (tools/tests/lib.zsh exports TC_DESK=0): lead.publish reads it.
 process.env.TC_DESK = "1";
+// On-demand leads are off unless TC_DESK_LEADS=1: this file is their suite.
+process.env.TC_DESK_LEADS = "1";
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const cp = require("node:child_process");
@@ -38,8 +40,9 @@ function mk(other) {
   const clock = { t: 1000 };
   const seam = other || fakeLead();
   if (!other) seam.now = () => clock.t;
+  let reading = null; // the model's reply to the next reading; none: the call fails
   const eng = core.start({ project: "demo", repo, backend: fake.createBackend({ now: () => clock.t }), now: () => clock.t, tmuxCtl: "/bin/true",
-    tickMs: 0, sleep: async () => {}, notify: () => {}, desk: true, deskModel: { call: () => ({ error: "none" }) }, deskLead: seam });
+    tickMs: 0, sleep: async () => {}, notify: () => {}, desk: true, deskModel: { call: () => (reading ? { text: reading } : { error: "none" }) }, deskLead: seam });
   const db = eng.db;
   lead.begin("demo", db);
   let n = 0;
@@ -47,9 +50,11 @@ function mk(other) {
   const ask = () => db.prepare("SELECT * FROM lead_asks ORDER BY created_at DESC LIMIT 1").get();
   const cards = () => { try { return fs.readFileSync(paths.feedPath("demo"), "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => l.kind === "card").map((l) => l.card); } catch (_) { return []; } };
   const leadLines = () => { lead.publish("demo", db); try { return fs.readFileSync(lead.leadPath("demo"), "utf8").trim().split("\n").map((l) => JSON.parse(l).text); } catch (_) { return []; } };
-  const request = async (text) => { // a typed `lead <ask>` and its Confirm tap
+  const request = async (text) => { // a message the model reads as a lead ask (`lead <ask>` here), and its Confirm tap
+    reading = JSON.stringify({ action: "lead", args: { ask: text.replace(/^lead /, "") }, reply: "" });
     row("user", "message", { text, message_id: "1", author_id: "1" });
     await eng.tick();
+    reading = null;
     row("button", "tap", { custom_id: cards().at(-1).buttons[0].custom_id, message_id: "m", author_id: "1" });
     await eng.tick();
   };
@@ -1011,6 +1016,22 @@ test("a your-turn line skipped with the desk on is not replayed when TC_DESK is 
     assert.equal(l.publish("0"), 1);
     assert.deepEqual(l.texts(), ["[Desk] answer: a", "[Engine] your turn: c.md"]);
   } finally { l.done(); }
+});
+
+// mutation: skip lead_turn lines whenever the desk is on -> this test fails
+test("with leads off the your-turn line is published with the desk on", () => {
+  const old = process.env.TC_DESK_LEADS;
+  delete process.env.TC_DESK_LEADS;
+  try {
+    for (const v of ["1", undefined]) { // unset is on
+      const l = lines();
+      try {
+        l.turn("a.md"); l.desk("[Desk] answer: a");
+        assert.equal(l.publish(v), 2);
+        assert.deepEqual(l.texts(), ["[Engine] your turn: a.md", "[Desk] answer: a"]);
+      } finally { l.done(); }
+    }
+  } finally { process.env.TC_DESK_LEADS = old; }
 });
 
 test("with TC_DESK=0 the your-turn line is published as before", () => {

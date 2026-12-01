@@ -244,13 +244,19 @@ test("start --preflight counts a new desk row as work", async () => {
 test("start --preflight counts desk work as work, and with TC_DESK=0 neither rows nor work", async () => {
   const e = tmpEnv();
   homeChannel("p");
+  const leads = process.env.TC_DESK_LEADS;
+  process.env.TC_DESK_LEADS = "1"; // a queued lead ask is work only with on-demand leads on
   try {
     seedAsk("L1", "queued");
     assert.equal((await run(["start", "--preflight", "--project", "p"])).rc, 0);
     await run(["inbox-add", "--project", "p", "--source", "user", "--source-id", "1200000010"], JSON.stringify({ text: "status", message_id: "1", author_id: "1" }));
     process.env.TC_DESK = "0";
     assert.equal((await run(["start", "--preflight", "--project", "p"])).rc, 1);
-  } finally { process.env.TC_DESK = "1"; e.restore(); }
+  } finally {
+    process.env.TC_DESK = "1";
+    if (leads === undefined) delete process.env.TC_DESK_LEADS; else process.env.TC_DESK_LEADS = leads;
+    e.restore();
+  }
 });
 
 // final review I6: TC_DESK not 0 is not enough; the project's bridge.json must name a home channel

@@ -1553,7 +1553,7 @@ function start(opts) {
     }
     atomic(() => { // one transaction: a turn without its ask would hold the queue with nobody to take it
       emit("lead_turn", { spec: spec.id, rows: [["specs", { ...spec, state: "running", updated_at: now() }]], text: spec.id });
-      if (deskOn) desk.leadForSpec(dctx, get("specs", spec.id)); // the desk starts an on-demand lead for it (desk spec §4)
+      if (deskOn && paths.deskLeads()) desk.leadForSpec(dctx, get("specs", spec.id)); // the desk starts an on-demand lead for it (desk spec §4)
     });
   }
 

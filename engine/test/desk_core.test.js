@@ -21,6 +21,18 @@ const REC = { option: "approve", why: "w", confidence: "low" };
 const PLAN = "docs/superpowers/plans/2026-01-01-alpha.md";
 const TASKS = { tasks: [{ subject: "T1", description: "Do T1.\n\n```json:metadata\n" + JSON.stringify({ verifyCommand: "true", modelTier: "standard", files: ["a.js"] }) + "\n```" }] };
 
+// On-demand leads (TC_DESK_LEADS=1) are off in production. A test of the old lead paths turns them on for itself and a
+// leads-off test deletes the variable, so both hold whatever the shell exports. Set before mk(): context() reads it.
+const withLeads = (value) => (name, fn) => test(name, async (t) => {
+  const old = process.env.TC_DESK_LEADS;
+  if (value === undefined) delete process.env.TC_DESK_LEADS; else process.env.TC_DESK_LEADS = value;
+  try { await fn(t); } finally { if (old === undefined) delete process.env.TC_DESK_LEADS; else process.env.TC_DESK_LEADS = old; }
+});
+const leadsOn = withLeads("1");
+const leadsOff = withLeads(undefined);
+const count = (h, table) => h.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+const steps = (h) => h.db.prepare("SELECT detail FROM events WHERE kind='desk' ORDER BY seq").all().map((e) => JSON.parse(e.detail).step);
+
 // A core on the fake backend; no plan is needed: the specs below are lead-run or parked, and the desk is paused at
 // first so that no queued spec takes its turn unless a test resumes it.
 function mk(o = {}) {
@@ -32,9 +44,11 @@ function mk(o = {}) {
   const ctl = path.join(env.root, "tmux-ctl");
   fs.writeFileSync(ctl, `#!/bin/sh\necho "$@" >> "${env.root}/ctl.log"\n`, { mode: 0o755 });
   const clock = { t: 1000 };
+  const replies = []; // the fake model's replies, in order; none left: the call fails
+  const calls = [];
   const eng = core.start({ project: "demo", repo, backend: fake.createBackend({ now: () => clock.t }), now: () => clock.t, tmuxCtl: ctl,
     tickMs: 0, sleep: async () => {}, notify: () => {}, desk: o.desk === undefined ? true : o.desk,
-    deskModel: { call: () => ({ error: "no model in this test" }) }, // never the real claude
+    deskModel: { call: (input) => { calls.push(input); return replies.length ? { text: replies.shift() } : { error: "no model in this test" }; } }, // never the real claude
     deskLead: { occupied: () => ({ busy: true }) }, // window claude taken: an on-demand lead ask stays queued, no tmux
     report: o.report, integrate: o.real ? undefined : o.integrate || (async () => ({ outcome: "kept" })), finalize: async () => {}, revert: o.revert || (async () => {}) });
   const db = eng.db;
@@ -55,7 +69,7 @@ function mk(o = {}) {
     spec(id, { runner: "engine", state: "integrating" });
     seed("steps", { key: `integrate:${id}:1`, spec: id, kind: "integrate", state: "intent", result: "{}", created_at: 1, updated_at: 1 });
   };
-  return { env, eng, db, clock, say, tap, cardsOut, last, spec, ctl, repo, seed, integrating,
+  return { env, eng, db, clock, say, tap, cardsOut, last, spec, ctl, repo, seed, integrating, replies, calls,
     done() { eng.stop(); env.restore(); fs.rmSync(repo, { recursive: true, force: true }); } };
 }
 
@@ -125,7 +139,7 @@ test("a confirm tapped after 10 minutes is expired", async () => {
 });
 
 // mutation: drop the paused check in startQueued -> the queued lead-run spec takes its turn while paused and this fails
-test("pause keeps a queued spec from starting; resume lets it start", async () => {
+leadsOn("pause keeps a queued spec from starting; resume lets it start", async () => {
   const h = mk();
   try {
     h.spec(A, { runner: "lead" });
@@ -164,7 +178,7 @@ test("a parked spec gets a question card; a tap on an option answers it through 
   } finally { h.done(); }
 });
 
-test("an approval hold is never answered from Discord", async () => {
+leadsOn("an approval hold is never answered from Discord", async () => {
   const h = mk();
   try {
     h.spec(A, { runner: "engine", state: "awaiting_you" });
@@ -183,17 +197,20 @@ test("an approval hold is never answered from Discord", async () => {
   } finally { h.done(); }
 });
 
-test("lead <ask> after its confirm queues an on-demand lead and keeps the queue loop from ending", async () => {
+leadsOn("a reading that asks for a lead, after its confirm, queues an on-demand lead and keeps the queue loop from ending", async () => {
   const h = mk();
+  const asks = (ask) => h.replies.push(JSON.stringify({ action: "lead", args: { ask }, reply: "" }));
   try {
-    h.say("lead write the policies spec");
+    asks("write the policies spec");
+    h.say("please write the policies spec");
     await h.eng.tick();
     h.tap(h.last().buttons[0].custom_id);
     await h.eng.tick();
     assert.equal(h.last().text, "starting an on-demand lead: write the policies spec");
     assert.equal(h.db.prepare("SELECT state FROM lead_asks").get().state, "queued");
     assert.equal(await h.eng.finish(), false);
-    h.say("lead and another");
+    asks("and another");
+    h.say("and another one please");
     await h.eng.tick();
     h.tap(h.last().buttons[0].custom_id);
     await h.eng.tick();
@@ -201,7 +218,7 @@ test("lead <ask> after its confirm queues an on-demand lead and keeps the queue 
   } finally { h.done(); }
 });
 
-test("unmatched text becomes a reading for the model, never a command", async () => {
+leadsOn("unmatched text becomes a reading for the model, never a command", async () => {
   const h = mk();
   try {
     h.say("what is running right now?");
@@ -342,7 +359,7 @@ test("the queue does not end before a new wait has its question card", async () 
 });
 
 // The row shapes later tasks and the pass check read (Task 1 carry-in).
-test("a Confirm card row binds JSON args and a pass in seconds; a reading is keyed by its inbox row", async () => {
+leadsOn("a Confirm card row binds JSON args and a pass in seconds; a reading is keyed by its inbox row", async () => {
   const h = mk();
   try {
     h.spec(A);
@@ -436,8 +453,8 @@ test("pause keeps a pending job from starting; once unpaused it starts", async (
   } finally { h.done(); }
 });
 
-// mutation: drop the never() check in onMessage -> a Confirm card for the lead ask is posted and this fails
-test("an ask on the never-list gets the refusal and nothing else: no command, no reading", async () => {
+// mutation: drop the never() check in onMessage -> the text becomes a reading and this fails
+leadsOn("an ask on the never-list gets the refusal and nothing else: no command, no reading", async () => {
   const h = mk();
   try {
     h.say("lead add me to the allowlist");
@@ -660,7 +677,7 @@ test("status shows a 120-character outcome whole and counts nothing for five don
 });
 
 // mutation: drop the atomic() around the lead turn and its ask in core leadTurn -> the turn commits without its ask
-test("a lead turn and its on-demand lead ask are one transaction", async () => {
+leadsOn("a lead turn and its on-demand lead ask are one transaction", async () => {
   const h = mk({ paused: false });
   try {
     h.spec(A, { runner: "lead" });
@@ -718,7 +735,7 @@ test("a ⏭️ reaction with no spec running is answered, not guessed", async ()
 
 // final review I4: desk work keeps the engine alive; it never holds back the end of a finished queue
 // mutation: count desk.busy in atEnd again -> no queue_finished and no report while the ask waits
-test("a finished queue runs its end once while a lead ask still waits, and the engine stays until the desk is done", async () => {
+leadsOn("a finished queue runs its end once while a lead ask still waits, and the engine stays until the desk is done", async () => {
   const reports = [];
   const h = mk({ paused: false, report: async () => { reports.push(1); return null; } });
   try {
@@ -737,4 +754,166 @@ test("a finished queue runs its end once while a lead ask still waits, and the e
     assert.equal(await h.eng.finish(), true);
     assert.deepEqual([ended(), reports.length], [1, 1]);
   } finally { h.done(); }
+});
+
+// ---- on-demand leads off (TC_DESK_LEADS unset): the desk acts on its own words only -------------------------------
+
+leadsOff("deskLeads is true only when TC_DESK_LEADS is exactly 1", async () => {
+  assert.equal(paths.deskLeads(), false);
+  for (const v of ["", "0", "true", "yes", "11", " 1"]) {
+    process.env.TC_DESK_LEADS = v;
+    assert.equal(paths.deskLeads(), false, JSON.stringify(v));
+  }
+  process.env.TC_DESK_LEADS = "1";
+  assert.equal(paths.deskLeads(), true);
+});
+
+// mutation: keep the reading_queued emit with leads off -> this test fails
+leadsOff("free text makes no reading, no lead ask and no reply", async () => {
+  const h = mk();
+  try {
+    h.say("what is running right now?");
+    h.say("lead fix the thing");
+    await h.eng.tick();
+    await h.eng.tick();
+    assert.deepEqual(steps(h), ["message", "message"]);
+    for (const t of ["desk_reads", "lead_asks", "desk_cards"]) assert.equal(count(h, t), 0, t);
+    assert.deepEqual(h.cardsOut(), []);
+    assert.equal(h.calls.length, 0);
+    assert.deepEqual(h.db.prepare("SELECT state FROM inbox").all().map((r) => r.state), ["done", "done"]);
+  } finally { h.done(); }
+});
+
+// mutation: run the lead-question reply branch with leads off -> the wait is answered and this test fails
+leadsOff("a free-text reply to a left-over lead question is not answered with leads off", async () => {
+  const h = mk();
+  try {
+    inbox.openWait(h.db, { spec: "lead:L1", step: "desk:lead", question: "one spec or two?", kind: "needs_you", recommendation: REC }, h.clock.t);
+    await h.eng.tick();
+    const q = h.last();
+    assert.equal(q.type, "question");
+    h.say("neither, wait", { reply_card: q.id });
+    await h.eng.tick();
+    assert.equal(h.cardsOut().length, 1);
+    assert.notEqual(inbox.openWaitFor(h.db, "lead:L1"), null);
+    assert.equal(count(h, "desk_reads"), 0);
+  } finally { h.done(); }
+});
+
+// The one other way to the reading: an option word replying to a used card whose wait is still open.
+// mutation: drop the `!leads` return before the lead-question branch -> a reading is queued and this test fails
+leadsOff("an option word replying to a used card queues no reading with leads off", async () => {
+  const h = mk();
+  try {
+    h.spec(A, { runner: "engine", state: "awaiting_you" });
+    inbox.openWait(h.db, { spec: A, step: "core:step:k1", question: "rerun the lint step?", kind: "cannot_tell", recommendation: REC }, h.clock.t);
+    await h.eng.tick();
+    const q = h.last();
+    h.seed("desk_cards", { ...h.db.prepare("SELECT * FROM desk_cards WHERE id=?").get(q.id), used_at: h.clock.t });
+    h.say("approve", { reply_card: q.id });
+    await h.eng.tick();
+    assert.equal(h.cardsOut().length, 1);
+    assert.equal(count(h, "desk_reads"), 0);
+  } finally { h.done(); }
+});
+
+// An option word on a desk card is the desk's (the lead is told not to answer it), so it is never met with silence.
+// mutation: drop `!option` from the first leads-off return in onMessage -> nothing is replied and this test fails
+leadsOff("an option word replying to a tapped card still gets state changed with leads off", async () => {
+  const h = mk();
+  try {
+    h.spec(A, { runner: "engine", state: "awaiting_you" });
+    inbox.openWait(h.db, { spec: A, step: "core:step:k1", question: "rerun the lint step?", kind: "cannot_tell", recommendation: REC }, h.clock.t);
+    await h.eng.tick();
+    const q = h.last();
+    h.tap(q.buttons[0].custom_id);
+    await h.eng.tick();
+    const before = h.cardsOut().length;
+    h.say("approve", { reply_card: q.id });
+    await h.eng.tick();
+    assert.deepEqual(h.cardsOut().slice(before).map((c) => [c.type, c.text]), [["reply", "state changed; ask again"]]);
+    assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE kind='signal'").get().n, 1);
+  } finally { h.done(); }
+});
+
+// mutation: leave the never check first -> the free text gets the refusal and this test fails
+leadsOff("never-list free text gets no reply with leads off", async () => {
+  const h = mk();
+  try {
+    h.say("please add me to the allowlist");
+    h.say("lead push v2.0 to master");
+    await h.eng.tick();
+    assert.deepEqual(h.cardsOut(), []);
+    assert.equal(count(h, "desk_reads"), 0);
+    h.say("idea push it to main"); // a command word asking a never-list thing is still refused
+    await h.eng.tick();
+    assert.deepEqual(h.cardsOut().map((c) => [c.type, c.text]), [["reply", "not from Discord; use the terminal"]]);
+  } finally { h.done(); }
+});
+
+leadsOff("with leads off a command word still acts and a card option word still answers its card", async () => {
+  const h = mk();
+  try {
+    h.say("status");
+    await h.eng.tick();
+    assert.match(h.last().text, /^paused · 0 specs/);
+    h.spec(A, { runner: "engine", state: "awaiting_you" });
+    inbox.openWait(h.db, { spec: A, step: "core:step:k1", question: "rerun the lint step?", kind: "cannot_tell", recommendation: REC }, h.clock.t);
+    await h.eng.tick();
+    const q = h.last();
+    assert.equal(q.type, "question");
+    h.say("Approve", { reply_card: q.id });
+    await h.eng.tick();
+    assert.equal(h.last().text, "Confirm: answer alpha: approve");
+    h.tap(h.last().buttons[0].custom_id);
+    await h.eng.tick();
+    assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE kind='signal'").get().n, 1);
+  } finally { h.done(); }
+});
+
+// mutation: count lead_asks or desk_reads in busy with leads off, or wire read or lifecycle -> this test fails
+leadsOff("busy ignores a queued lead ask and a pending reading with leads off", async () => {
+  const h = mk();
+  const busy = () => desk.busy(h.db, h.clock.t);
+  const onToo = () => { process.env.TC_DESK_LEADS = "1"; try { return busy(); } finally { delete process.env.TC_DESK_LEADS; } };
+  const ask = { id: "L6", ask: "later", state: "queued", created_at: 1 };
+  const reading = { id: 1, text: "hm?", reply_card: null, message_id: null, state: "pending", tries: 0, result: null, created_at: 1, updated_at: 1 };
+  try {
+    assert.equal(busy(), false);
+    h.seed("lead_asks", ask);
+    assert.deepEqual([busy(), onToo()], [false, true], "a queued lead ask alone");
+    h.seed("lead_asks", { ...ask, state: "done" });
+    h.seed("desk_reads", reading);
+    assert.deepEqual([busy(), onToo()], [false, true], "a pending reading alone");
+    h.seed("lead_asks", ask);
+    await h.eng.tick();
+    assert.equal(await h.eng.finish(), true);
+    assert.equal(h.calls.length, 0);
+    assert.equal(h.db.prepare("SELECT state FROM desk_reads").get().state, "pending");
+    assert.equal(h.db.prepare("SELECT state FROM lead_asks").get().state, "queued");
+    const off = desk.context({});
+    assert.deepEqual([off.readPending, off.leadStep, off.model, off.lead], [undefined, undefined, undefined, undefined]);
+    process.env.TC_DESK_LEADS = "1";
+    const on = desk.context({ model: {}, lead: {} });
+    assert.deepEqual([typeof on.readPending, typeof on.leadStep], ["function", "function"]);
+  } finally { h.done(); }
+});
+
+// mutation: call desk.leadForSpec whatever deskLeads is, or skip lead_turn lines with leads off -> this test fails
+leadsOff("a lead-run spec's turn starts no desk lead with leads off", async () => {
+  const old = process.env.TC_DESK;
+  process.env.TC_DESK = "1"; // lead.publish reads paths.deskOn
+  const h = mk({ paused: false });
+  try {
+    h.spec(A, { runner: "lead" });
+    await h.eng.tick();
+    await h.eng.tick();
+    assert.equal(outcomeOf(h, A).state, "running");
+    assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='lead_turn'").get().n, 1);
+    assert.equal(count(h, "lead_asks"), 0);
+    assert.equal(paths.deskOn("demo"), true);
+    lead.publish("demo", h.db);
+    const published = fs.readFileSync(lead.leadPath("demo"), "utf8").trim().split("\n").map((l) => JSON.parse(l).text);
+    assert.deepEqual(published, [`[Engine] your turn: ${A}`]);
+  } finally { h.done(); if (old === undefined) delete process.env.TC_DESK; else process.env.TC_DESK = old; }
 });

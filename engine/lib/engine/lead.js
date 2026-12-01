@@ -2,9 +2,10 @@
 // The lead lines (spec section 6): everything the lead must hear is one JSON line in <engineDir>/<project>.lead.jsonl,
 // derived from the events. The board (board/engine_lines.py) is the only reader and types them into the lead's window;
 // the engine never types there itself. The queue loop calls publish after every tick; `engine run` does not.
-// With the engine desk on (TC_DESK not 0) a `lead_turn` is no line: the desk starts an on-demand lead for that spec, whose
-// brief carries the turn (desk spec §4), and the board would type the line into whatever lead sits in window claude. When
-// a lead the desk did not start holds that window, the desk publishes the turn itself, as a `desk` event (desk/lifecycle.js).
+// With the engine desk on (TC_DESK not 0) and on-demand leads on (TC_DESK_LEADS=1) a `lead_turn` is no line: the desk
+// starts an on-demand lead for that spec, whose brief carries the turn (desk spec §4), and the board would type the line
+// into whatever lead sits in window claude. When a lead the desk did not start holds that window, the desk publishes the
+// turn itself, as a `desk` event (desk/lifecycle.js). With on-demand leads off the turn is the resident lead's line.
 const fs = require("node:fs");
 const path = require("node:path");
 const paths = require("./paths");
@@ -92,7 +93,7 @@ function publish(project, db) {
   // a desk event is a lead line only when it carries one
   const found = db.prepare(`SELECT * FROM events WHERE seq>? AND kind IN (${marks}) AND (kind!='desk' OR json_extract(detail, '$.lead_line') IS NOT NULL) ORDER BY seq`).all(cursor, ...KINDS);
   const desk = paths.deskOn(project);
-  const skipped = desk ? found.filter((e) => e.kind === "lead_turn") : [];
+  const skipped = desk && paths.deskLeads() ? found.filter((e) => e.kind === "lead_turn") : [];
   const rows = found.filter((e) => !skipped.includes(e));
   if (rows.length) {
     fs.mkdirSync(path.dirname(file), { recursive: true });

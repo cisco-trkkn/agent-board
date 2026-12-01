@@ -21,7 +21,18 @@ test("command words map straight to actions", () => {
   assert.deepEqual(match("answer engine-desk Approve", ctx), { action: "answer", args: { spec: A, option: "approve" } });
   assert.deepEqual(match("enqueue 2026-11-26-policies-design", ctx), { action: "enqueue", args: { spec: "docs/superpowers/specs/2026-11-26-policies-design.md" } });
   assert.deepEqual(match("idea  a board tab for desk cards", ctx), { action: "idea", args: { text: "a board tab for desk cards" } });
-  assert.deepEqual(match("lead write the policies spec", ctx), { action: "lead", args: { ask: "write the policies spec" } });
+});
+
+// mutation: restore `case "lead"` in match -> this test fails
+test("lead is not a command word", () => {
+  const old = process.env.TC_DESK_LEADS;
+  try {
+    for (const v of ["0", "1"]) { // off or on
+      process.env.TC_DESK_LEADS = v;
+      assert.equal(match("lead do x", { specs: [] }), null, v);
+      assert.equal(match("lead write the policies spec", ctx), null, v);
+    }
+  } finally { if (old === undefined) delete process.env.TC_DESK_LEADS; else process.env.TC_DESK_LEADS = old; }
 });
 
 test("anything else is not a command: the model reads it", () => {

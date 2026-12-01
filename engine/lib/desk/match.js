@@ -38,7 +38,8 @@ function optionWord(card, text) {
 }
 
 // text: the message; ctx: {specs: [known spec ids], replyCard: the desk_cards row the message replies to, or null}.
-// -> {action, args} | {error: "<reply text>"} | null (not a command: the model reads it).
+// -> {action, args} | {error: "<reply text>"} | null (not a command: the resident lead's, or with on-demand leads on the
+// model reads it).
 function match(text, ctx = {}) {
   const t = String(text === undefined || text === null ? "" : text).trim();
   if (!t) return null;
@@ -69,7 +70,6 @@ function match(text, ctx = {}) {
       return p ? { action: "enqueue", args: { spec: p } } : { error: `not a spec path: ${parts[0]}` };
     }
     case "idea": return rest ? { action: "idea", args: { text: rest.slice(0, 1000) } } : null;
-    case "lead": return rest ? { action: "lead", args: { ask: rest.slice(0, 2000) } } : null;
     default: return null;
   }
 }
