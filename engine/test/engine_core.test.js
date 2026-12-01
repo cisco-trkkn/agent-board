@@ -573,7 +573,7 @@ test("an integrated event without evidence has none of its fields", async (t) =>
 });
 
 // the engine's own integrate on a `keep` spec: the pre-merge run of a stub suite, in the spec's worktree
-const stubConfig = (lines) => ({ test: `${lines}; exit 1`, test_rerun: "echo again {jobs}; exit 1" });
+const stubConfig = (lines) => ({ test: `${lines}; exit 1`, test_rerun: "echo again {jobs}; echo 'FAIL zsh/test_x.zsh (3s) /x.log'; exit 1" });
 
 test("a red run and a red rerun park with a question naming the job, the rerun log and both log paths", async (t) => {
   const h = mk(t, { real: true, script: GREEN_RUN, config: stubConfig("echo 'FAIL zsh/test_x.zsh (3s) /x.log'; echo 'FAIL 1/3: zsh/test_x.zsh'") });
@@ -584,7 +584,7 @@ test("a red run and a red rerun park with a question naming the job, the rerun l
   assert.equal(d.outcome, "tests_red_before");
   assert.match(d.log, /demo-tests-before-\d+\.log$/);
   assert.match(d.rerun.log, /demo-tests-rerun-\d+\.log$/);
-  assert.equal(fs.readFileSync(d.rerun.log, "utf8"), "again --job zsh/test_x.zsh\n");
+  assert.equal(fs.readFileSync(d.rerun.log, "utf8"), "again --job zsh/test_x.zsh\nFAIL zsh/test_x.zsh (3s) /x.log\n");
   assert.ok(q.startsWith("project tests are red before the merge — "), q);
   for (const part of ["failing: zsh/test_x.zsh", `rerun: still red alone (${d.rerun.log})`, `logs: ${d.log}, ${d.rerun.log}`]) assert.ok(q.includes(part), `${part} in ${q}`);
 });

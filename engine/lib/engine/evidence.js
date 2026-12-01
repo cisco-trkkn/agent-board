@@ -27,6 +27,20 @@ function failing(output) {
   return names.length ? { jobs: names } : { tail: lines.filter((l) => l.trim()).slice(-10) };
 }
 
+// all.zsh's line for an argument it does not take: an all.zsh from before `--job` prints it and exits 2.
+const USAGE = /^usage: all\.zsh /m;
+
+// Whether a red rerun of `jobs` ran them, from its output and exit status: -> {ran: true} when one of all.zsh's result
+// lines (`FAIL <job> (<s>s)`, or the final `FAIL <n>/<total>: …`) names one of them, else {ran: false, why}. all.zsh
+// prints those lines only after its jobs end, so a runner that was killed names none. A job line is looked for first: a
+// failed job's own log tail may hold a usage line.
+function rerunRan(output, jobs, rc) {
+  const named = [...(failing(output).jobs || []), ...(summaryJobs(output) || [])];
+  if (named.some((n) => jobs.includes(n))) return { ran: true };
+  if (rc === 2 && USAGE.test(String(output || ""))) return { ran: false, why: "the branch's all.zsh does not take --job (usage, rc 2)" };
+  return { ran: false, why: "its log names none of the failed jobs" };
+}
+
 // The rerun command for the failed jobs: `{jobs}` becomes `--job <name>` per job (names single-quoted for zsh -c).
 const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 const rerunArgv = (template, jobs) => String(template).replace("{jobs}", jobs.map((j) => `--job ${quote(j)}`).join(" "));
@@ -66,4 +80,4 @@ function question(base, d, rec) {
   return out.length > QUESTION_MAX ? `${out.slice(0, QUESTION_MAX - 1)}…` : out;
 }
 
-module.exports = { QUESTION_MAX, summaryJobs, failing, rerunArgv, question };
+module.exports = { QUESTION_MAX, summaryJobs, failing, rerunRan, rerunArgv, question };

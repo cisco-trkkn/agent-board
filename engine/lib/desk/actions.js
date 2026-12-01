@@ -14,6 +14,8 @@ const DONE_SHOWN = 5; // done specs listed in the status card, the newest ones; 
 const slug = (id) => (String(id).startsWith("lead:") ? "on-demand lead" : paths.specSlug(id));
 const min = (s) => Math.max(0, Math.round(s / 60));
 const parse = (s) => { if (s && typeof s === "object") return s; try { return JSON.parse(s); } catch (_) { return null; } };
+// The lead line for a lead at work on a spec the user closed (a skip here, `engine drop` in core.js). what: what happened
+const stopLine = (what) => `${what} Stop its work, keep its branch, do not merge or push.`;
 
 const paused = (db) => { const r = db.prepare("SELECT value FROM desk_state WHERE key='paused'").get(); return !!r && r.value === "1"; };
 const activeAsk = (db) => db.prepare("SELECT * FROM lead_asks WHERE state IN ('starting','running','wrapping') ORDER BY created_at LIMIT 1").get() || null;
@@ -137,7 +139,7 @@ function run(dctx, action, args, src) {
       // a lead at work on it only learns of the skip from a lead line: nothing else of the engine's would stop it
       if (s.runner === "lead" && s.state === "running") {
         emit("desk", { step: "action", action, spec: s.id,
-          lead_line: `[Desk] skip: ${s.id} was skipped from Discord; it ended ${SKIPPED}. Stop its work, keep its branch, do not merge or push.` });
+          lead_line: stopLine(`[Desk] skip: ${s.id} was skipped from Discord; it ended ${SKIPPED}.`) });
       }
     } else { // the tick ends it through the core's own path (finalize, its job's window closed), after this transaction
       emit("desk", { step: "action", action, spec: s.id, rows: [["desk_state", { key: `skip:${s.id}`, value: SKIPPED, updated_at: t }]] });
@@ -178,4 +180,4 @@ function run(dctx, action, args, src) {
   throw new Error(`not a change action: ${action}`);
 }
 
-module.exports = { SKIPPED, mergedAlready, tooLate, paused, activeAsk, readText, statusText, stateKey, summary, run, enqueueCheck };
+module.exports = { SKIPPED, stopLine, mergedAlready, tooLate, paused, activeAsk, readText, statusText, stateKey, summary, run, enqueueCheck };

@@ -35,10 +35,13 @@ const feed = require("./feed");
 const realIntegrate = require("./integrate");
 const architect = require("./architect");
 const hold = require("./hold");
+const trust = require("./trust");
 const schedule = require("./schedule");
 const specDriven = require("./strategy/spec_driven");
+const queue = require("./queue");
 const improve = require("../improve");
 const desk = require("../desk");
+const { stopLine } = require("../desk/actions");
 
 const TICK_S = 5;
 const HEARTBEAT_S = 120; // no status for this long fails the attempt
@@ -471,8 +474,13 @@ function start(opts) {
     const carry = { ...d, deadline: undefined, dl: undefined, nudged_at: undefined, told_at: undefined, parked: undefined, resumed_at: undefined, reserved: undefined };
     let next = null;
     let exhausted = false;
+    let asked = {}; // trust_dialog: what the park asks, kept with the failure so the replay of its commands reads no disk
     const after = [];
-    if (reason === "model_limit") { // rerun once on Opus, outside the count
+    if (reason === "trust_dialog") { // no retry and no architect case: the spec parks (expand), and the answer starts the job again
+      const dir = wtOf(spec);
+      const root = trust.rootLabel(dir); // the folder with the reason when git cannot tell: such a label declares no hooks
+      asked = { dir, root, hooks: trust.declaredHooks(root) };
+    } else if (reason === "model_limit") { // rerun once on Opus, outside the count
       next = newJob(spec, { ...proto, model: "opus" }, { ...carry, model_fallback: true });
       after.push(() => emit("model_fallback", { spec: spec.id, job: next.id, from: job.model, to: "opus", text: `${job.id} hit the model limit: rerun on opus` }));
     } else if (reason === "usage_limit") { // no retry count; dispatch waits for the reset
@@ -490,7 +498,7 @@ function start(opts) {
     if (next) rows.push(["jobs", next]);
     const spend = tokenRows(job, rows);
     emit("job_failed", { spec: spec.id, job: job.id, rows, task: job.task === null ? undefined : job.task, reason, try: tryN,
-      exhausted, on_exhausted: pol.on_exhausted, retry: next ? next.id : null, text: `${label(job)} failed: ${reason}`, ...spend, ...contextTokens(job, opts.transcriptRoot) });
+      exhausted, on_exhausted: pol.on_exhausted, retry: next ? next.id : null, text: `${label(job)} failed: ${reason}`, ...asked, ...spend, ...contextTokens(job, opts.transcriptRoot) });
     for (const f of after) f();
     status.delete(job.id);
   }
@@ -578,6 +586,10 @@ function start(opts) {
       if (st) finishJob(job, st); else failAttempt(job, p.state);
       return undefined;
     }
+    if (p.state === "trust_dialog") { // Claude Code's folder-trust dialog, which nobody answers: no 2-minute wait (engine worker trust D4)
+      failAttempt(job, "trust_dialog");
+      return undefined;
+    }
     let cur = job;
     if (p.state === "needs-you") {
       if (cur.needs_you_since === null) {
@@ -643,11 +655,11 @@ function start(opts) {
 
   const newestWait = (specId) => db.prepare("SELECT * FROM waits WHERE spec=? ORDER BY asked_at DESC, rowid DESC LIMIT 1").get(specId) || null;
   // Parked specs whose wait is answered and not applied yet, oldest answer first: a user answer stored while another
-  // spec held the turn, or a needs-you wait its worker ended.
+  // spec held the turn, or a needs-you wait its worker ended. A pending drop outranks the answer.
   function heldSpecs() {
     const out = [];
     for (const spec of all(`SELECT * FROM specs WHERE state='awaiting_you' AND ${NOT_LEAD}`)) {
-      if (inbox.openWaitFor(db, spec.id)) continue;
+      if (inbox.openWaitFor(db, spec.id) || queue.dropPending(db, spec.id)) continue;
       const wait = newestWait(spec.id);
       if (!wait || wait.answered_at === null) continue;
       if (!ENDED_AT_PROMPT.includes(wait.answer)) { // a user answer whose signal is written has its commands pending, not its turn
@@ -701,6 +713,7 @@ function start(opts) {
     const spec = row.spec ? get("specs", row.spec) : null;
     const wait = spec ? inbox.openWaitFor(db, spec.id) : null;
     if (!spec || spec.state !== "awaiting_you" || !wait) return { drop: "spec is not waiting" };
+    if (queue.dropPending(db, spec.id)) return { drop: "spec is being dropped" }; // a signal queued before the drop
     const p = parse(row.payload) || {};
     if (!String(wait.options || "approve|deny|fail").split("|").includes(p.answer)) return { drop: `unknown answer ${p.answer}` };
     const answered = { ...wait, answered_at: t, answer: p.answer, note: p.note === undefined ? null : p.note };
@@ -754,6 +767,33 @@ function start(opts) {
     return undefined;
   }
 
+  // `engine drop`: the user closes a spec that runs no job. The wait it is parked on, open or answered, is answered
+  // `dropped` and that answer is never applied (heldSpecs, onSignal and startQueued leave a spec with a pending drop alone;
+  // skipEnded stops an input not pumped yet). A revert that waits for the main lock is not cancelled: it ends the spec.
+  // An open question of the spec's on-demand lead (`lead:<ask>`) is moot and closed too: left open, it keeps the desk
+  // from wrapping that lead up, and no other lead starts. The desk closes one asked later (desk/lifecycle.js). A lead at
+  // work on the spec only learns of the drop from a lead line, as with the desk's skip.
+  function onDrop(row) {
+    const why = queue.dropRefusal(db, row.spec) || (reverting.has(row.spec) ? "the revert of its red merge is waiting" : null);
+    if (why) return { drop: why };
+    const spec = get("specs", row.spec);
+    const t = now();
+    const outcome = String((parse(row.payload) || {}).outcome);
+    const rows = [["specs", { ...spec, state: "done", outcome, updated_at: t }]];
+    const wait = newestWait(spec.id);
+    if (wait && (spec.state === "awaiting_you" || wait.answered_at === null)) {
+      rows.push(["waits", { ...wait, answered_at: t, answer: "dropped", note: null }]);
+    }
+    for (const w of all("SELECT w.* FROM waits w JOIN lead_asks a ON w.spec='lead:' || a.id WHERE a.spec=? AND w.answered_at IS NULL", spec.id)) {
+      rows.push(["waits", { ...w, answered_at: t, answer: "dropped", note: null }]);
+    }
+    emit("spec_dropped", { spec: spec.id, rows, outcome, by: "user", text: outcome });
+    if (spec.runner === "lead" && spec.state === "running") {
+      emit("desk", { step: "drop", spec: spec.id, lead_line: stopLine(`[Engine] drop: ${spec.id} was dropped by the user (${outcome}).`) });
+    }
+    return undefined;
+  }
+
   // A drained `approval` row (spec 13): the hook denied a stop-class call of a running job. The job is marked held and
   // the spec parks with the exact call; what the answer needs (the job and the call) is stored with the park.
   function onHold(row) {
@@ -791,6 +831,7 @@ function start(opts) {
       if (row.kind === "signal") return onSignal(row);
       if (row.kind === "enqueue") return onEnqueue(row);
       if (row.kind === "done") return onDone(row);
+      if (row.kind === "drop") return onDrop(row);
       return { drop: `unknown user row kind ${row.kind}` };
     }
     return { drop: `no handler for source ${row.source}` };
@@ -874,6 +915,10 @@ function start(opts) {
       const resume = { type: "hold_resume", hold: id, job: h.job, answer: d.answer, note: d.note };
       return d.answer === "approve" ? [{ type: "hold_pass", hold: id, ...h, answered_at: d.answered_at }, resume] : [resume];
     }
+    if (what === "trust") { // approve|fail: trust the folder and start the job again, or end the spec
+      const s = d.stored || {};
+      return d.answer === "approve" ? [{ type: "trust_retry", job: s.job || id, dir: s.dir, root: s.root }] : [done(`failed — folder not trusted: ${s.root}`)];
+    }
     if (d.answer !== "approve") {
       if (what === "policy") return [done("failed — policy changed")];
       return [done(d.answer === "deny" ? `denied: ${d.short_question || d.question}` : `failed — ${d.note === null || d.note === undefined ? "" : d.note}`)];
@@ -936,6 +981,10 @@ function start(opts) {
       const rec = policy.SITE_RECS.exhausted;
       if (d.on_exhausted === "park") out.push({ type: "park", ...caseAsk(spec.id, detailOf(job).case, what, rec), step: `core:exhausted:${job.id}`, kind: "architect_park", recommendation: rec });
       if (d.on_exhausted === "fail_spec") out.push(done(`failed — ${label(job)}: ${d.reason}`));
+    }
+    if (ev.kind === "job_failed" && d.reason === "trust_dialog" && job) {
+      out.push({ type: "park", question: trust.question(d.root, d.dir, d.hooks), step: `core:trust:${job.id}`, kind: "trust", options: "approve|fail",
+        recommendation: policy.SITE_RECS.trust, stored: { job: job.id, dir: d.dir, root: d.root } });
     }
     // 8b: a finished job whose cost cannot be measured parks the spec (only a finished job; a failed attempt is a lower bound)
     if ((ev.kind === "job_done" || ev.kind === "architect_decision") && d.tokens_missing && !out.some((c) => c.type === "set_state" && c.state === "done")) {
@@ -1032,6 +1081,28 @@ function start(opts) {
         emit("job_created", { ...base, job: job.id, rows: [["jobs", job]], task: old.task === null ? undefined : old.task, tier: job.tier,
           resume_of: old.id, hold: c.hold, hold_answer: c.answer });
       }
+    } else if (c.type === "trust_retry") {
+      // The answer to a trust park (engine worker trust D4): `tmux-ctl trust <dir>`, the stuck pane killed, then the same
+      // job again. Both run before the one event and outside any transaction; run twice after a crash they change
+      // nothing more. `try` and `reserved` are carried: the fresh attempt is outside the retry count and reserves no
+      // attempt. A trust that fails is recorded and the job starts anyway: the dialog shows again and parks again.
+      const old = c.job ? get("jobs", c.job) : null;
+      if (!old) {
+        emit("trust_retry_skipped", { ...base, text: `no job for the trust answer: ${c.job}` });
+      } else {
+        const r = cp.spawnSync(tmuxCtl, ["trust", String(c.dir)], { env, encoding: "utf8", timeout: 60000 });
+        const trusted = !r.error && r.status === 0;
+        const output = `${r.stdout || ""}\n${r.stderr || ""}\n${(r.error && r.error.message) || ""}`.split("\n").map((l) => l.trim()).filter(Boolean).join("; ");
+        let kill = null;
+        if (old.pane && typeof backend.kill === "function") {
+          try { await backend.kill(handleOf(old)); } catch (e) { kill = String((e && e.message) || e); }
+        }
+        const job = newJob(spec, { kind: old.kind, task: old.task === null ? undefined : old.task, tier: old.tier, model: old.model },
+          { ...detailOf(old), deadline: undefined, dl: undefined, nudged_at: undefined, told_at: undefined, parked: undefined, resumed_at: undefined });
+        emit("job_created", { ...base, job: job.id, rows: [["jobs", job]], task: old.task === null ? undefined : old.task, tier: job.tier,
+          trust_retry_of: old.id, trusted, trust_output: output, ...(kill ? { kill_error: kill } : {}),
+          text: trusted ? `${output}: ${job.id}` : `trust failed (${output}): ${job.id}` });
+      }
     } else if (c.type === "needs_you_again") {
       const job = get("jobs", c.job);
       const rows = job && job.state === "running" && job.needs_you_since !== null
@@ -1072,10 +1143,10 @@ function start(opts) {
   // restarted engine answers them the same way. Pending: the skip's mark waits for its tick, and stays while the revert
   // of a red merge waits for the main lock. With the desk off nothing would clear a mark, so it holds nothing back.
   const skipPending = (specId) => deskOn && !!db.prepare("SELECT 1 FROM desk_state WHERE key=? AND value IS NOT NULL").get(`skip:${specId}`);
-  // Ended: a desk `fail_spec` ended the spec. An input it left unpumped (a held spec's finished job, a `done` that waited
-  // for a lock) or one that comes later (its job's end) applies no command.
+  // Ended: a desk `fail_spec` or an `engine drop` ended the spec. An input it left unpumped (a held spec's finished job, a
+  // `done` that waited for a lock) or one that comes later (its job's end) applies no command.
   const skipEnded = (spec) => spec.state === "done"
-    && !!db.prepare("SELECT 1 FROM events WHERE spec=? AND kind='fail_spec' AND json_extract(detail, '$.by')='desk' LIMIT 1").get(spec.id);
+    && !!db.prepare("SELECT 1 FROM events WHERE spec=? AND (kind='spec_dropped' OR (kind='fail_spec' AND json_extract(detail, '$.by')='desk')) LIMIT 1").get(spec.id);
 
   // Applies the commands of the spec's last input event that have no event yet. Returns whether it applied any.
   async function pump(specId) {
@@ -1379,6 +1450,10 @@ function start(opts) {
     const r = deadlineRows(running, d, t + HEARTBEAT_S);
     emit("dispatched", { spec: spec.id, job: job.id, rows: r.rows, task: job.task === null ? "-" : job.task, window: running.window,
       tier: job.tier, model: job.model, how, text: `${running.window} (${job.tier}, ${job.model})` });
+    // what the launch said about the folder's trust (engine worker trust D6): the user saw no dialog, the log names it
+    if (Array.isArray(handle.trust) && handle.trust.length) {
+      emit("worker_trust", { spec: spec.id, job: job.id, lines: handle.trust, text: handle.trust.join("; ") });
+    }
     steps.finish(db, desc, { window: running.window, pane: handle.pane, job: job.id }, { now });
   }
 
@@ -1497,7 +1572,7 @@ function start(opts) {
       }
       return;
     }
-    const spec = db.prepare("SELECT * FROM specs WHERE state='queued' ORDER BY position, created_at LIMIT 1").get();
+    const spec = all("SELECT * FROM specs WHERE state='queued' ORDER BY position, created_at").find((s) => !queue.dropPending(db, s.id));
     if (!spec) return;
     if (spec.runner === "lead") { leadTurn(spec); return; }
     const added = lastEvent(spec.id, "spec_added");

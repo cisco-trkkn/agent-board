@@ -599,10 +599,16 @@ test("a suite that traps SIGTERM is killed 10 s after the stop, even when the en
 //   the post-merge run has no rerun              fails "a red post-merge run whose rerun passes"
 //   no flake event                               fails "a red pre-merge run whose one rerun passes"
 //   a shell that never ran counts as still red    fails "a rerun that cannot start is `no rerun: …`"
+//   every red rerun is still red (no ran check)   fails the three "did not run" tests below
+//   the usage why ignores the rc                  fails "a red rerun whose log names none of the failed jobs did not run"
+//   any mention of a job name counts as a run     fails "a red rerun whose log names none of the failed jobs did not run"
+//   a usage line is judged before the job lines   fails "a rerun that names a failed job ran, whatever else its log says"
+//   the FAIL n/m summary line does not count      fails "a rerun that names a failed job ran, whatever else its log says"
 //   test_rerun null takes the default             fails "test_rerun: used as given, null disables it"
 //   nothing appended to the log                  fails "runTests resolves {ok, command, rc, log, tail, output}"
 //   a tail of 41 lines                           fails "runTests resolves {ok, command, rc, log, tail, output}"
 const policy = require("../lib/engine/policy");
+const evidence = require("../lib/engine/evidence");
 
 const logsDir = (s) => path.join(s.e.engineDir, "logs");
 const read = (f) => fs.readFileSync(f, "utf8");
@@ -632,6 +638,23 @@ function stubSuite(s, { redIn = ["wt"], summary = true, rerunRc = 0, before = ""
   fs.writeFileSync(path.join(s.g.dir, "docs/superpowers/engine.json"), JSON.stringify(cfg));
   s.g.git("commit", "-q", "-am", "stub suite");
   return { suite: `sh ${suite}`, args: () => lines(args) };
+}
+
+// all.zsh's result line for a failed job, which a red rerun that ran prints; and its usage line, which an all.zsh from
+// before `--job` prints on stderr before it exits 2.
+const RED_LINE = `echo "FAIL zsh/test_x.zsh (2s) /y.log"`;
+const USAGE_LINE = `echo "usage: all.zsh [--suite board|zsh|tools|skills|statusline|hooks|engine]… [--serial] [-j N] [--list]" >&2`;
+const NO_JOB_FLAG = "the branch's all.zsh does not take --job (usage, rc 2)";
+const NAMES_NONE = "its log names none of the failed jobs";
+// The pre-merge run of a stub suite whose red rerun does `rerunBody` and exits `rerunRc`.
+async function redRerun(rerunBody, rerunRc) {
+  const s = setup();
+  stubSuite(s, { rerunBody, rerunRc });
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.equal(r.outcome, "tests_red_before");
+  assert.ok(!fs.existsSync(path.join(s.g.dir, "feature.txt")), "nothing merged");
+  assert.deepEqual(flakes(s.db), []);
+  return r;
 }
 
 test("runTests resolves {ok, command, rc, log, tail, output}; the log holds stdout then stderr; tail is the last 40 lines", async () => {
@@ -675,14 +698,15 @@ test("a red pre-merge run whose one rerun passes: merged, one flake event, the r
 
 test("a red pre-merge run whose rerun is red: tests_red_before with command, rc, log, failed and rerun; no output; nothing merged", async () => {
   const s = setup();
-  const stub = stubSuite(s, { rerunRc: 3 });
+  const stub = stubSuite(s, { rerunRc: 3, rerunBody: RED_LINE });
   const r = await integrate.run(s.ctx, s.spec);
   const { log, rerun, ...rest } = r;
   assert.deepEqual(rest, { outcome: "tests_red_before", command: stub.suite, rc: 1, failed: { jobs: ["zsh/test_x.zsh"] } });
   assert.ok(read(log).includes("FAIL 1/3: zsh/test_x.zsh") && read(log).includes("stderr of wt"));
   assert.deepEqual({ state: rerun.state, rc: rerun.rc }, { state: "still_red", rc: 3 });
   assert.match(path.basename(rerun.log), /^s1-tests-rerun-\d+\.log$/);
-  assert.equal(read(rerun.log), "rerun output\nrerun stderr\n");
+  assert.equal(read(rerun.log), "rerun output\nFAIL zsh/test_x.zsh (2s) /y.log\nrerun stderr\n");
+  assert.ok(evidence.question("red", r).includes(`rerun: still red alone (${rerun.log})`), evidence.question("red", r));
   assert.deepEqual(stub.args(), ["--job", "zsh/test_x.zsh"], "one rerun only");
   assert.deepEqual(flakes(s.db), []);
   assert.ok(!fs.existsSync(path.join(s.g.dir, "feature.txt")));
@@ -715,7 +739,7 @@ test("test_rerun null: no rerun, whatever the output says", async () => {
   assert.deepEqual(stub.args(), []);
 });
 
-test("a rerun that cannot start is `no rerun: …`; a rerun that is killed is still red", async () => {
+test("a rerun that cannot start is `no rerun: …`", async () => {
   // the suite removes its own directory, so the rerun has no directory to start in
   const s = setup();
   const stub = stubSuite(s, { before: `[ "$d" = wt ] && rm -rf "$PWD"` });
@@ -724,12 +748,63 @@ test("a rerun that cannot start is `no rerun: …`; a rerun that is killed is st
   assert.equal(r.rerun.state, "none");
   assert.match(r.rerun.why, /^the rerun did not start: .*ENOENT/);
   assert.deepEqual(stub.args(), []);
+});
 
-  const k = setup();
-  stubSuite(k, { rerunBody: "kill -KILL $$" });
-  const killed = await integrate.run(k.ctx, k.spec);
-  assert.equal(killed.rerun.state, "still_red");
-  assert.ok(fs.existsSync(killed.rerun.log));
+// Mutation: no ran check → this test fails (still_red).
+test("a rerun that prints all.zsh's usage line and exits 2 did not run: `no rerun`, never `still red alone`", async () => {
+  const r = await redRerun(USAGE_LINE, 2);
+  assert.deepEqual(r.rerun, { state: "none", why: NO_JOB_FLAG });
+  const q = evidence.question("project tests are red before the merge", r, { option: "fail", why: "w", confidence: "low" });
+  assert.ok(q.includes(`rerun: no rerun: ${NO_JOB_FLAG}`), q);
+  assert.ok(!q.includes("still red alone"), q);
+  assert.ok(q.includes("failing: zsh/test_x.zsh") && q.includes(`logs: ${r.log}`), q);
+});
+
+test("a red rerun whose log names none of the failed jobs did not run", async () => {
+  const cases = {
+    "it says nothing about the jobs": ["", 1],
+    "killed before its summary": ["kill -KILL $$", 0],
+    "an unknown job": [`echo "all.zsh: unknown job 'zsh/test_x.zsh' (all.zsh --list names them)" >&2`, 2],
+    "a usage line with another rc": [USAGE_LINE, 1],
+    "the job's name outside a result line": [`echo "again --job zsh/test_x.zsh"; echo "  zsh/test_x.zsh 3s"`, 1],
+    "result lines of another job": [`echo "FAIL zsh/test_y.zsh (1s) /y.log"; echo "FAIL 1/1: zsh/test_y.zsh"`, 1],
+  };
+  for (const [name, [body, rc]] of Object.entries(cases)) {
+    const r = await redRerun(body, rc);
+    assert.deepEqual(r.rerun, { state: "none", why: NAMES_NONE }, name);
+  }
+});
+
+test("a rerun that names a failed job ran, whatever else its log says", async () => {
+  const cases = {
+    "its FAIL line alone, then the runner is killed": [`${RED_LINE}; kill -KILL $$`, 0],
+    "the summary line alone": [`echo "FAIL 1/1: zsh/test_x.zsh"`, 1],
+    "a usage line in the failed job's log tail": [`${RED_LINE}; ${USAGE_LINE}`, 2],
+  };
+  for (const [name, [body, rc]] of Object.entries(cases)) {
+    const r = await redRerun(body, rc);
+    assert.equal(r.rerun.state, "still_red", name);
+    assert.ok(fs.existsSync(r.rerun.log), name);
+  }
+});
+
+// The real script as a branch from before `--job` has it: today's all.zsh without its two `--job` argument lines.
+test("with an all.zsh that does not take --job: its real usage line and rc 2 give `no rerun`", async () => {
+  const s = setup({ integration: "keep", test: "zsh tools/tests/all.zsh" });
+  const dir = path.join(s.wt, "tools/tests");
+  fs.mkdirSync(dir, { recursive: true });
+  const script = fs.readFileSync(path.resolve(__dirname, "../../tools/tests/all.zsh"), "utf8");
+  const old = script.split("\n").filter((l) => !/^\s*--job(=\*)?\)/.test(l));
+  assert.equal(script.split("\n").length - old.length, 2, "the two --job cases of all.zsh's argument loop");
+  fs.writeFileSync(path.join(dir, "all.zsh"), old.join("\n"));
+  fs.writeFileSync(path.join(dir, "test_red.zsh"), "exit 1\n");
+  Object.assign(s.ctx.env, { TC_TEST_ROOT: s.wt, TMPDIR: s.e.root });
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.equal(r.outcome, "tests_red_before");
+  assert.deepEqual(r.failed, { jobs: ["zsh/test_red.zsh"] });
+  assert.deepEqual(r.rerun, { state: "none", why: NO_JOB_FLAG });
+  const log = fs.readdirSync(logsDir(s)).find((f) => /^s1-tests-rerun-\d+\.log$/.test(f));
+  assert.match(read(path.join(logsDir(s), log)), /^usage: all\.zsh /);
 });
 
 test("a red post-merge run whose rerun passes: the merge stays, outcome merged, a flake with phase after", async () => {
@@ -751,7 +826,7 @@ test("a red post-merge run whose rerun passes: the merge stays, outcome merged, 
 test("a red post-merge run and red rerun: tests_red with the merge, the log and the evidence", async () => {
   const s = setup();
   const dir = path.basename(s.g.dir);
-  const stub = stubSuite(s, { redIn: [dir], rerunRc: 1 });
+  const stub = stubSuite(s, { redIn: [dir], rerunRc: 1, rerunBody: RED_LINE });
   const r = await integrate.run(s.ctx, s.spec);
   const { log, rerun, merge, ...rest } = r;
   assert.deepEqual(rest, { outcome: "tests_red", command: stub.suite, rc: 1, failed: { jobs: ["zsh/test_x.zsh"] } });

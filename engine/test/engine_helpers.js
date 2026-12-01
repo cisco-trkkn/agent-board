@@ -5,7 +5,8 @@ const path = require("node:path");
 const cp = require("node:child_process");
 
 function tmpEnv() {
-  const old = { TC_ENGINE_DIR: process.env.TC_ENGINE_DIR, TC_STATE: process.env.TC_STATE, TC_IMPROVE_TICK: process.env.TC_IMPROVE_TICK };
+  const old = { TC_ENGINE_DIR: process.env.TC_ENGINE_DIR, TC_STATE: process.env.TC_STATE, TC_IMPROVE_TICK: process.env.TC_IMPROVE_TICK,
+    TC_CLAUDE_JSON: process.env.TC_CLAUDE_JSON };
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "eng-"));
   const engineDir = path.join(root, "engine");
   const state = path.join(root, "state");
@@ -15,6 +16,9 @@ function tmpEnv() {
   // No post-report `improve tick` row (queue_report.write): an engine a test restarts after a committed report would drain
   // it and open a window on the default tmux server. engine/test/improve_holds.test.js turns it back on.
   process.env.TC_IMPROVE_TICK = "0";
+  // Folder trust (engine worker trust A5): a worker the claude-tmux backend launches runs `tmux-ctl agent --trust`, which
+  // writes Claude Code's trust file. A scratch one, never the real ~/.claude.json.
+  process.env.TC_CLAUDE_JSON = path.join(root, "claude.json");
   return {
     root, engineDir, state,
     restore() {

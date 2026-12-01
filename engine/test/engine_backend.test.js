@@ -282,7 +282,7 @@ fs.mkdirSync(require("node:path").dirname(r),{recursive:true});fs.writeFileSync(
     assert.equal(h.window, "myspec-p1·implement1");
     assert.match(h.pane, /^%\d+$/);
     const argv = fs.readFileSync(ctx.argvLog, "utf8").trim();
-    assert.equal(argv, `agent myspec-p1·implement1 --dir ${ctx.worktree} --model sonnet --effort low --brief ${path.join(env.root, "brief.md")}`);
+    assert.equal(argv, `agent myspec-p1·implement1 --dir ${ctx.worktree} --trust --model sonnet --effort low --brief ${path.join(env.root, "brief.md")}`);
   });
 
   test("claude-tmux: resume runs agent --resume <session_id> with the text as the brief", async (t) => {
@@ -293,7 +293,7 @@ fs.mkdirSync(require("node:path").dirname(r),{recursive:true});fs.writeFileSync(
     assert.match(next.session_id, /^fake-worker-\d+$/);
     const lines = fs.readFileSync(ctx.argvLog, "utf8").trim().split("\n");
     assert.equal(lines.length, 2);
-    assert.match(lines[1], new RegExp(`^agent \\S+ --dir ${ctx.worktree} --resume ${next.session_id} --model sonnet --effort low --brief \\S+$`));
+    assert.match(lines[1], new RegExp(`^agent \\S+ --dir ${ctx.worktree} --trust --resume ${next.session_id} --model sonnet --effort low --brief \\S+$`));
     const briefArg = lines[1].split(" --brief ")[1];
     assert.equal(fs.readFileSync(briefArg, "utf8"), "fix the findings");
     assert.notEqual(next.window, h.window);
@@ -307,7 +307,7 @@ fs.mkdirSync(require("node:path").dirname(r),{recursive:true});fs.writeFileSync(
     const h2 = await ctx.backend.resume(h, "fix it", ctx.job({ id: "myspec-p1:fix1:1", kind: "fix" }));
     await ctx.backend.resume(h2, "again", ctx.job({ id: "myspec-p1:implement1:2", attempt: 2, env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" } }));
     const lines = fs.readFileSync(ctx.argvLog, "utf8").trim().split("\n");
-    assert.equal(lines[0], `agent myspec-p1·implement1 --dir ${ctx.worktree} --env CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 --env OTHER_VAR=a b --model sonnet --effort low --brief ${path.join(env.root, "brief.md")}`);
+    assert.equal(lines[0], `agent myspec-p1·implement1 --dir ${ctx.worktree} --trust --env CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 --env OTHER_VAR=a b --model sonnet --effort low --brief ${path.join(env.root, "brief.md")}`);
     assert.doesNotMatch(lines[1], /--env/);
     assert.match(lines[2], / --resume \S+ --env CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 --model /);
   });
