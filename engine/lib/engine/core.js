@@ -35,6 +35,7 @@ const feed = require("./feed");
 const realIntegrate = require("./integrate");
 const architect = require("./architect");
 const hold = require("./hold");
+const trust = require("./trust");
 const schedule = require("./schedule");
 const specDriven = require("./strategy/spec_driven");
 const improve = require("../improve");
@@ -471,8 +472,13 @@ function start(opts) {
     const carry = { ...d, deadline: undefined, dl: undefined, nudged_at: undefined, told_at: undefined, parked: undefined, resumed_at: undefined, reserved: undefined };
     let next = null;
     let exhausted = false;
+    let asked = {}; // trust_dialog: what the park asks, kept with the failure so the replay of its commands reads no disk
     const after = [];
-    if (reason === "model_limit") { // rerun once on Opus, outside the count
+    if (reason === "trust_dialog") { // no retry and no architect case: the spec parks (expand), and the answer starts the job again
+      const dir = wtOf(spec);
+      const root = trust.rootLabel(dir); // the folder with the reason when git cannot tell: such a label declares no hooks
+      asked = { dir, root, hooks: trust.declaredHooks(root) };
+    } else if (reason === "model_limit") { // rerun once on Opus, outside the count
       next = newJob(spec, { ...proto, model: "opus" }, { ...carry, model_fallback: true });
       after.push(() => emit("model_fallback", { spec: spec.id, job: next.id, from: job.model, to: "opus", text: `${job.id} hit the model limit: rerun on opus` }));
     } else if (reason === "usage_limit") { // no retry count; dispatch waits for the reset
@@ -490,7 +496,7 @@ function start(opts) {
     if (next) rows.push(["jobs", next]);
     const spend = tokenRows(job, rows);
     emit("job_failed", { spec: spec.id, job: job.id, rows, task: job.task === null ? undefined : job.task, reason, try: tryN,
-      exhausted, on_exhausted: pol.on_exhausted, retry: next ? next.id : null, text: `${label(job)} failed: ${reason}`, ...spend, ...contextTokens(job, opts.transcriptRoot) });
+      exhausted, on_exhausted: pol.on_exhausted, retry: next ? next.id : null, text: `${label(job)} failed: ${reason}`, ...asked, ...spend, ...contextTokens(job, opts.transcriptRoot) });
     for (const f of after) f();
     status.delete(job.id);
   }
@@ -576,6 +582,10 @@ function start(opts) {
     if (p.state === "model_limit" || p.state === "usage_limit") {
       const st = validReport(job); // a finished job whose pane also shows a limit line is done, not a limit failure
       if (st) finishJob(job, st); else failAttempt(job, p.state);
+      return undefined;
+    }
+    if (p.state === "trust_dialog") { // Claude Code's folder-trust dialog, which nobody answers: no 2-minute wait (engine worker trust D4)
+      failAttempt(job, "trust_dialog");
       return undefined;
     }
     let cur = job;
@@ -874,6 +884,10 @@ function start(opts) {
       const resume = { type: "hold_resume", hold: id, job: h.job, answer: d.answer, note: d.note };
       return d.answer === "approve" ? [{ type: "hold_pass", hold: id, ...h, answered_at: d.answered_at }, resume] : [resume];
     }
+    if (what === "trust") { // approve|fail: trust the folder and start the job again, or end the spec
+      const s = d.stored || {};
+      return d.answer === "approve" ? [{ type: "trust_retry", job: s.job || id, dir: s.dir, root: s.root }] : [done(`failed — folder not trusted: ${s.root}`)];
+    }
     if (d.answer !== "approve") {
       if (what === "policy") return [done("failed — policy changed")];
       return [done(d.answer === "deny" ? `denied: ${d.short_question || d.question}` : `failed — ${d.note === null || d.note === undefined ? "" : d.note}`)];
@@ -936,6 +950,10 @@ function start(opts) {
       const rec = policy.SITE_RECS.exhausted;
       if (d.on_exhausted === "park") out.push({ type: "park", ...caseAsk(spec.id, detailOf(job).case, what, rec), step: `core:exhausted:${job.id}`, kind: "architect_park", recommendation: rec });
       if (d.on_exhausted === "fail_spec") out.push(done(`failed — ${label(job)}: ${d.reason}`));
+    }
+    if (ev.kind === "job_failed" && d.reason === "trust_dialog" && job) {
+      out.push({ type: "park", question: trust.question(d.root, d.dir, d.hooks), step: `core:trust:${job.id}`, kind: "trust", options: "approve|fail",
+        recommendation: policy.SITE_RECS.trust, stored: { job: job.id, dir: d.dir, root: d.root } });
     }
     // 8b: a finished job whose cost cannot be measured parks the spec (only a finished job; a failed attempt is a lower bound)
     if ((ev.kind === "job_done" || ev.kind === "architect_decision") && d.tokens_missing && !out.some((c) => c.type === "set_state" && c.state === "done")) {
@@ -1031,6 +1049,28 @@ function start(opts) {
             resumed_at: undefined, held: undefined, resume_of: old.id, hold: c.hold, hold_answer: c.answer, resume_text: text });
         emit("job_created", { ...base, job: job.id, rows: [["jobs", job]], task: old.task === null ? undefined : old.task, tier: job.tier,
           resume_of: old.id, hold: c.hold, hold_answer: c.answer });
+      }
+    } else if (c.type === "trust_retry") {
+      // The answer to a trust park (engine worker trust D4): `tmux-ctl trust <dir>`, the stuck pane killed, then the same
+      // job again. Both run before the one event and outside any transaction; run twice after a crash they change
+      // nothing more. `try` and `reserved` are carried: the fresh attempt is outside the retry count and reserves no
+      // attempt. A trust that fails is recorded and the job starts anyway: the dialog shows again and parks again.
+      const old = c.job ? get("jobs", c.job) : null;
+      if (!old) {
+        emit("trust_retry_skipped", { ...base, text: `no job for the trust answer: ${c.job}` });
+      } else {
+        const r = cp.spawnSync(tmuxCtl, ["trust", String(c.dir)], { env, encoding: "utf8", timeout: 60000 });
+        const trusted = !r.error && r.status === 0;
+        const output = `${r.stdout || ""}\n${r.stderr || ""}\n${(r.error && r.error.message) || ""}`.split("\n").map((l) => l.trim()).filter(Boolean).join("; ");
+        let kill = null;
+        if (old.pane && typeof backend.kill === "function") {
+          try { await backend.kill(handleOf(old)); } catch (e) { kill = String((e && e.message) || e); }
+        }
+        const job = newJob(spec, { kind: old.kind, task: old.task === null ? undefined : old.task, tier: old.tier, model: old.model },
+          { ...detailOf(old), deadline: undefined, dl: undefined, nudged_at: undefined, told_at: undefined, parked: undefined, resumed_at: undefined });
+        emit("job_created", { ...base, job: job.id, rows: [["jobs", job]], task: old.task === null ? undefined : old.task, tier: job.tier,
+          trust_retry_of: old.id, trusted, trust_output: output, ...(kill ? { kill_error: kill } : {}),
+          text: trusted ? `${output}: ${job.id}` : `trust failed (${output}): ${job.id}` });
       }
     } else if (c.type === "needs_you_again") {
       const job = get("jobs", c.job);
@@ -1379,6 +1419,10 @@ function start(opts) {
     const r = deadlineRows(running, d, t + HEARTBEAT_S);
     emit("dispatched", { spec: spec.id, job: job.id, rows: r.rows, task: job.task === null ? "-" : job.task, window: running.window,
       tier: job.tier, model: job.model, how, text: `${running.window} (${job.tier}, ${job.model})` });
+    // what the launch said about the folder's trust (engine worker trust D6): the user saw no dialog, the log names it
+    if (Array.isArray(handle.trust) && handle.trust.length) {
+      emit("worker_trust", { spec: spec.id, job: job.id, lines: handle.trust, text: handle.trust.join("; ") });
+    }
     steps.finish(db, desc, { window: running.window, pane: handle.pane, job: job.id }, { now });
   }
 

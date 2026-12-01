@@ -218,6 +218,7 @@ function onJobFailed(ctx, d, job) {
   const p = policy(ctx, kind);
   const architect = p.on_exhausted === "architect"; // park and fail_spec are applied by the core
   if (d.reason === "model_limit") return []; // retried by the core outside the count
+  if (d.reason === "trust_dialog") return []; // parked by the core; the answer's fresh attempt is outside the count
   if ((p.no_retry_on || []).includes(d.reason)) {
     return d.reason === "blocked" && architect ? [escalate("blocked", job, task)] : [];
   }
