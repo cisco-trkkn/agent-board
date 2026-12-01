@@ -1019,7 +1019,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (command) { // a desk row, answered by the engine's Confirm card
       let taken = true;
       await deskAdd({ source: 'user', source_id: String(now() * 100 + (reactSeq++ % 100)), payload: { text: command, reaction: true, message_id: String(msg.id), author_id: String(user.id) } },
-        () => { taken = false; });
+        { failed: () => { taken = false; } });
       say(`react ${emoji} desk`);
       if (!taken) return;
     } else {

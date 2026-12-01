@@ -872,6 +872,15 @@ test('with the desk on, 🛑 ▶️ ⏭️ are one desk row each, never a lead l
   assert.deepStrictEqual(message.reacted, ['👀']);
 });
 
+// mutation: pass deskAdd a bare function instead of { failed } -> 👀 on a request that was not taken
+test('🛑 with a failing add gets no 👀 and one refusal line', async () => {
+  const s = setup();
+  s.bridge = rebridge(s, { desk: { add: failingAdd } });
+  const message = await homeReaction(s, '🛑');
+  assert.deepStrictEqual(message.reacted, []);
+  assert.deepStrictEqual(s.sends().map((c) => c.payload.content), [REFUSED]);
+});
+
 test('✅ stays an event for the board, and with no desk so does 🛑', async () => {
   const on = setup();
   await homeReaction(on, '✅');
