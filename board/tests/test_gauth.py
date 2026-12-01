@@ -8,9 +8,11 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import gauth  # noqa: E402
+import paneclass  # noqa: E402
 
 TMUX_BIN = os.path.expanduser("~/.local/bin/tmux") if os.access(os.path.expanduser("~/.local/bin/tmux"), os.X_OK) else shutil.which("tmux")
 URL = "https://accounts.google.com/o/oauth2/auth?client_id=abc&scope=x"
@@ -251,6 +253,51 @@ class FlowTest(Base):
     def test_send_code_rejects_newline(self):
         with self.assertRaises(gauth.GauthError):
             gauth.send_code("proj", "a\nb", tmux=self.tmux)
+
+
+class LeakedEnvTest(Base):
+    """The default tmux runner starts no server and no pane with a Claude session's leaked variables (S0)."""
+
+    LEAKED = ("CLAUDECODE", "CLAUDE_CODE_X", "CLAUDE_PID", "CLAUDE_EFFORT", "AI_AGENT", "AGENT_BOARD_LEAD")
+
+    def setUp(self):
+        super().setUp()  # Base puts os.environ back afterwards
+        os.environ.update({k: "leaked" for k in self.LEAKED})
+        os.environ["AGENT_BOARD_REPO"] = "r"
+        self.write_cfg()
+
+    def test_new_session_runs_without_the_leaked_variables(self):
+        calls = []
+
+        def run(argv, **kw):
+            calls.append((argv, kw.get("env")))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with mock.patch.object(paneclass, "tmux_cmd", return_value=["tmux-stub"]), mock.patch.object(subprocess, "run", run):
+            gauth.start("proj")
+        env = next(env for argv, env in calls if "new-session" in argv)
+        self.assertTrue(env, "new-session ran with the caller's own environment")
+        for k in self.LEAKED:
+            self.assertIsNone(env.get(k), k)  # one key: never print an environment
+        self.assertEqual(env.get("AGENT_BOARD_REPO"), "r")
+
+    @unittest.skipUnless(TMUX_BIN, "no tmux")
+    def test_real_new_server_has_no_leaked_variable(self):
+        """Unpatched: a scratch server that gauth.start itself creates keeps none of them in its global environment."""
+        sock = f"gauthenv-{os.getpid()}"
+        sockdir = tempfile.mkdtemp(prefix="ge-", dir="/tmp")  # a socket path must stay short
+        self.addCleanup(shutil.rmtree, sockdir, True)
+        os.environ.pop("TMUX", None)
+        os.environ.update(TC_TMUX=TMUX_BIN, TMUX_TMPDIR=sockdir, TMUX_DASH_TMUX_ARGS=f"-L {sock} -f /dev/null",
+                          HOME=str(self.tmp), SHELL="/bin/sh")
+        self.assertEqual(paneclass.tmux_cmd()[1:], ["-L", sock, "-f", "/dev/null"])  # never the live server
+        base = [TMUX_BIN, "-L", sock, "-f", "/dev/null"]
+        self.addCleanup(lambda: subprocess.run(base + ["kill-server"], capture_output=True))
+        gauth.start("proj")
+        shown = subprocess.run(base + ["show-environment", "-g"], capture_output=True, text=True, check=True).stdout
+        names = {line.split("=", 1)[0] for line in shown.splitlines()}
+        self.assertTrue("AGENT_BOARD_REPO" in names, "the server did not take the caller's environment")
+        self.assertEqual(sorted(names.intersection(self.LEAKED)), [])
 
 
 class TokenCheckTest(Base):

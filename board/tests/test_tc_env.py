@@ -123,5 +123,26 @@ class DeskOnTest(unittest.TestCase):
         self.assertEqual(rc("nonsense"), 2)
 
 
+class CleanEnvTest(unittest.TestCase):
+    """The variables a Claude session leaks: clean_env drops exactly those (S0)."""
+
+    def test_drops_exactly_the_leaked_names_and_leaves_its_input_alone(self):
+        given = {"CLAUDECODE": "1", "CLAUDE_CODE_X": "1", "CLAUDE_PID": "1", "CLAUDE_EFFORT": "1", "AI_AGENT": "1",
+                 "AGENT_BOARD_LEAD": "1", "AGENT_BOARD_REPO": "r", "PATH": "p"}
+        before = dict(given)
+        self.assertEqual(tc_env.clean_env(given), {"AGENT_BOARD_REPO": "r", "PATH": "p"})
+        self.assertEqual(given, before)
+        near = {"CLAUDE_CONFIG_DIR": "c", "CLAUDE_CODE": "c", "CLAUDECODE_X": "x", "MY_CLAUDE_CODE_X": "m",
+                "TC_STATE": "s", "DISCORD_BOT_TOKEN": "d"}
+        self.assertEqual(tc_env.clean_env(near), near)
+
+    def test_the_default_is_a_copy_of_the_process_env(self):
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "AGENT_BOARD_REPO": "r"}):
+            got = tc_env.clean_env()
+            self.assertIsNone(got.get("CLAUDECODE"), "CLAUDECODE")  # one key: never print an environment
+            self.assertEqual(got.get("AGENT_BOARD_REPO"), "r")
+            self.assertEqual(os.environ.get("CLAUDECODE"), "1")
+
+
 if __name__ == "__main__":
     unittest.main()

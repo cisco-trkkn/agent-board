@@ -9,6 +9,7 @@ const rules = require("./schedule_rules");
 const inbox = require("./inbox");
 const steps = require("./steps");
 const paths = require("./paths");
+const { cleanEnv } = require("./env");
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const SAFE_WORD = /^[A-Za-z0-9_./:=@%+-]+$/;
@@ -77,7 +78,7 @@ function tmuxArgsFromEnv(env) {
   return ["-L", env.AGENT_BOARD_TMUX_SOCKET || "agent-board", "-f", conf];
 }
 const tmuxRun = (ctx, args) =>
-  cp.spawnSync("tmux", [...(ctx.tmuxArgs || []), ...args], { encoding: "utf8", timeout: 30000, env: { ...process.env, TMUX: "" } });
+  cp.spawnSync("tmux", [...(ctx.tmuxArgs || []), ...args], { encoding: "utf8", timeout: 30000, env: { ...cleanEnv(), TMUX: "" } });
 
 // Newest statusline tap's seven_day percentage, or null when there is none.
 function weeklyUsage() {

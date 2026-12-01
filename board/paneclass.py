@@ -323,12 +323,13 @@ def tmux_cmd(extra=()):
     return base + shlex.split(os.environ.get("TMUX_DASH_TMUX_ARGS", "")) + list(extra)
 
 
-def tmux_runner(extra=()):
-    """A tmux(*args, check=False) -> stdout callable; extra args (e.g. -S socket) go before the command."""
+def tmux_runner(extra=(), env=None):
+    """A tmux(*args, check=False) -> stdout callable; extra args (e.g. -S socket) go before the command. env: the
+    environment tmux itself runs in (default: this process's), which a server it starts keeps."""
     base = tmux_cmd(extra)
 
     def run(*args, check=False):
-        r = subprocess.run(base + list(args), capture_output=True, text=True)
+        r = subprocess.run(base + list(args), capture_output=True, text=True, env=env)
         if check and r.returncode != 0:
             raise RuntimeError(r.stderr.strip() or f"tmux {args[0]} failed")
         return r.stdout

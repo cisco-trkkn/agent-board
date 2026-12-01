@@ -14,6 +14,7 @@
 const cp = require("node:child_process");
 const path = require("node:path");
 const paths = require("../engine/paths");
+const { cleanEnv } = require("../engine/env");
 const { readStatusFiles } = require("../engine/backend/claude_tmux");
 
 const SHELL = /^-?(zsh|bash|sh|fish|dash)$/;
@@ -32,7 +33,7 @@ const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
 function create({ session, tmuxArgs = [], repo, project }) {
   const bin = process.env.TC_TMUX_BIN || "tmux";
   const psBin = process.env.TC_PS_BIN || "ps";
-  const env = { ...process.env };
+  const env = cleanEnv();
   if (tmuxArgs.length) delete env.TMUX; // -L/-S name the server; without them the engine's own pane's server (its $TMUX) is the project's
   const tmux = (args) => cp.spawnSync(bin, [...tmuxArgs, ...args], { env, encoding: "utf8", timeout: 15000 });
   // -> its output, or null when tmux answers that the target is not there

@@ -27,6 +27,18 @@ DEFAULT_MODEL = re.search(r"^TC_DEFAULT_MODEL=(\S+)", _TEXT, re.M).group(1)
 DEFAULT_EFFORT = re.search(r"^TC_DEFAULT_EFFORT=(\S+)", _TEXT, re.M).group(1)
 
 
+# The variables a Claude session leaks into its children: a tmux server or pane the board starts must not inherit them.
+# The one python copy of the list; the same names as bin/_tc_bins.zsh tc_clean_env and engine/lib/engine/env.js cleanEnv.
+LEAKED = frozenset({"CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "AI_AGENT", "AGENT_BOARD_LEAD"})
+LEAKED_PREFIX = "CLAUDE_CODE_"
+
+
+def clean_env(env=None):
+    """A copy of env (default: os.environ) without them. A launcher sets what its child needs after this."""
+    env = os.environ if env is None else env
+    return {k: v for k, v in env.items() if k not in LEAKED and not k.startswith(LEAKED_PREFIX)}
+
+
 def lineage_dir():
     """Same rule as TC_LINEAGE_DIR in tc-env.zsh: $TC_LINEAGE, else ${XDG_STATE_HOME:-$HOME/.local/state}/agent-board/lineage."""
     env = os.environ
