@@ -151,7 +151,7 @@
 - Discord MCP reconnect is kept as rule 9; awake re-take kept as rule 10 (queue mode only); weekly usage-pace alert and the overseer digest are dropped (user, 2026-12-04).
 - Lead's calls (spec "Settled after the builder check" 1–10 and "Left to the builder"): always-on engine with launchd keep-alive; start leads/workers/jobs, adopt teammates; teammate swap via a line to its lead; jobs keep core deadlines; `watch_waits` for specless asks; hard swap never types into a dialog; rule 7 beside `ci_fix`; chained-command pass condition = rule 1 nudge naming the unclaimed turn; rule 8 progress = any non-watchdog feed row; relay alias until S3; timers in `run-caps.json`.
 
-**Planner assumptions (sent to the lead 2026-12-04; the lead confirmed A1, A2 and A6 on 2026-12-04; A3 awaits its answer):**
+**Planner assumptions (sent to the lead 2026-12-04; the lead confirmed A1, A2, A3 and A6 on 2026-12-04):**
 - A1: `tools/discord-bridge/lib/liveness.js` stays (the bridge itself uses it for the ⚠️ lead-down mark and the ❓ reply); the engine writes `lead-state.json` with the keys `board/lead_state.py` writes today (Task 26), then `lead_state.py` is deleted (Task 33).
 - A2: `tmux-ctl send` writes a run record by wrapping the typed command the way `run` does, so the record closes itself when the command ends; `send` still returns at once (Task 3).
 - A3: in a `✦` pane, the candidates are the processes under the Claude Bash-tool child (today's run-watch rule): the agent started them, the user cannot type there. The spec's "only runs with a run record" applies to bg windows, where a user can type.
