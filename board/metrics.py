@@ -992,17 +992,19 @@ def _commit_time(repo):
     return ct
 
 
-def task_lines_for_run(repo, run, conn):
+def task_lines_for_run(repo, run, conn, expect_plan=None):
     """The task lines of one `run` line, from its plan's .tasks.json, its ledger and the agent rows in its window that
     belong to the spec (cwd under the spec's worktrees or the main root). No plan: no lines. Raises MetricsError when the
     plan has no .tasks.json or the run has no window. A live ledger (.superpowers/sdd/<plan>/progress.md in the spec's worktree) wins over the archived one;
-    with neither, the lines carry no ledger facts."""
+    with neither, the lines carry no ledger facts. With `expect_plan`, a plan found at another path raises."""
     repo = Path(repo)
     spec, batch = run["spec"], run["batch"]
     plan = find_plan(repo, spec)
     if not plan:
         return []   # the run line already names the plan in `missing`
     plan_path, plan_text, plan_ref = plan
+    if expect_plan and plan_path != expect_plan:
+        raise MetricsError(f"plan {plan_path} differs from recorded {expect_plan}")
     tasks_text = _read(repo, plan_ref, plan_path + ".tasks.json")
     if tasks_text is None:
         raise MetricsError("plan has no .tasks.json")
@@ -2413,8 +2415,8 @@ def rederive_updates(olds, news):
 def cmd_backfill_tasks(repo, args):
     """Task lines for every run line whose (batch, spec) has none yet; for one that has lines without `model_source`,
     one re-derived line per such task (model fields only). With --rederive, instead: every run that has lines gets one
-    line per task whose REDERIVE_KEYS changed (see rederive_updates). A run whose lines cannot be built is named on
-    stderr."""
+    line per task whose REDERIVE_KEYS changed (see rederive_updates), and a run whose plan is no longer the recorded one
+    is skipped. A run whose lines cannot be built is named on stderr."""
     global TASKS_OVERRIDE
     TASKS_OVERRIDE = args.tasks_log
     try:
@@ -2427,9 +2429,9 @@ def cmd_backfill_tasks(repo, args):
         conn = usage.connect(args.usage_db or usage.db_path())
         specs = tasks = partial = rspecs = rtasks = 0
 
-        def build(run):
+        def build(run, **kw):
             try:
-                return task_lines_for_run(repo, run, conn)
+                return task_lines_for_run(repo, run, conn, **kw)
             except Exception as e:
                 print(f"metrics: backfill-tasks: skipped {run.get('spec')}: {clean_reason(e, repo)}", file=sys.stderr)
                 return None
@@ -2440,7 +2442,8 @@ def cmd_backfill_tasks(repo, args):
             for key, run in last_runs(read_log(repo)[0]).items():
                 if args.rederive:
                     if key in olds:
-                        updates = rederive_updates(olds[key], build(run) or [])
+                        # lines are matched by task_id, so another plan's tasks must not be built
+                        updates = rederive_updates(olds[key], build(run, expect_plan=run.get("plan")) or [])
                         for upd in updates:
                             append_task(repo, upd)
                         rspecs += bool(updates)

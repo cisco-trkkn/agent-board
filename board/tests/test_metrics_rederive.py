@@ -34,6 +34,74 @@ class RederiveUpdatesTest(unittest.TestCase):
                          [dict(self.OLD, model_used="haiku", model_source="usage")])
 
 
+# Copied verbatim from docs/superpowers/metrics/tasks.jsonl of the main checkout (line 31, read 2026-12-04): a line
+# written before `model_source` existed, the shape of most stored lines.
+REAL_NO_SOURCE = r'''{"active_s": 120, "batch": "backfill", "code_in_steps": false, "ended_at": "2026-11-09T19:24:20Z", "escalated": true, "findings": {"critical": 0, "important": 0, "minor": 3}, "fix_rounds": 0, "model_mapped": "haiku", "model_used": "claude-sonnet-5-5", "outcome": "complete", "owner": "rules9", "partial": false, "review_rounds": 0, "review_tokens": null, "review_usd": null, "spec": "docs/superpowers/specs/2026-11-05-queue-keep-awake-design.md", "started_at": "2026-11-09T19:19:24Z", "subject": "Task 3: rules use `awake`", "task_id": 3, "tier": "mechanical", "tokens": 713384, "usd": 0.26629}'''
+
+
+class RealLineTest(unittest.TestCase):
+    OLD = json.loads(REAL_NO_SOURCE)
+
+    def new(self, **kv):
+        return dict(self.OLD, model_source="usage", escalated=False, **kv)
+
+    def test_a_rederived_source_is_added(self):
+        self.assertNotIn("model_source", self.OLD)
+        self.assertEqual(metrics.rederive_updates([self.OLD], [self.new()]),
+                         [dict(self.OLD, model_source="usage", escalated=False)])
+
+    def test_a_kept_model_leaves_the_missing_source_absent(self):
+        # mutation: keep with `upd[k] = old.get(k)` → the update gains `model_source: null`
+        new = self.new()
+        new.update(model_used=None, model_source="none")
+        [upd] = metrics.rederive_updates([self.OLD], [new])
+        self.assertEqual(upd, dict(self.OLD, escalated=False))
+        self.assertNotIn("model_source", upd)
+
+
+class RederivePlanTest(test_metrics_log.Base):
+    """The real build over two plans of one `#part-2` spec: the run was recorded against the part-1 file."""
+    SPEC = "docs/superpowers/specs/s.md#part-2"
+    RECORDED = "docs/superpowers/plans/2026-01-01-s-part-1.md"
+    FOUND = "docs/superpowers/plans/2026-01-02-s-part2.md"
+
+    def setUp(self):
+        super().setUp()
+        for plan, owner in ((self.RECORDED, "ea-impl"), (self.FOUND, "impl-t1")):
+            f = self.repo / plan
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(f"**Spec:** {self.SPEC}\n")
+            Path(str(f) + ".tasks.json").write_text(json.dumps({"tasks": [{"subject": "Task 1: t", "description": ""}]}))
+            ledger = self.repo / ".superpowers/sdd" / f.stem / "progress.md"
+            ledger.parent.mkdir(parents=True)
+            ledger.write_text(f"Task 1: dispatched {owner} (sonnet)\n")
+        spawns = mock.patch.dict("os.environ", AGENT_BOARD_SPAWNS=str(self.state / "spawns.jsonl"))
+        spawns.start()
+        self.addCleanup(spawns.stop)
+        self.log = Path(self.tmp.name) / "scratch-tasks.jsonl"
+
+    def rederive(self, recorded):
+        old = {"batch": "B", "spec": self.SPEC, "task_id": 1, "model_used": None, "owner": None, "escalated": False}
+        metrics.append(self.repo, {"kind": "run", "batch": "B", "spec": self.SPEC, "plan": recorded,
+                                   "started_at": "2026-01-01T00:00:00Z", "ended_at": "2026-01-01T01:00:00Z"})
+        self.log.write_text(json.dumps(old) + "\n")
+        # `.superpowers/sdd` of the temp repo is the ledger's place only for a listed worktree dir
+        with mock.patch.object(metrics, "worktree_dirs", return_value={str(self.repo)}):
+            return self.run_main("backfill-tasks", "--rederive", "--no-ingest", "--log", str(self.log),
+                                 "--usage-db", str(self.state / "usage.sqlite"))
+
+    def test_a_run_recorded_against_another_plan_is_skipped_and_named(self):
+        rc, out, err = self.rederive(self.RECORDED)
+        self.assertEqual((rc, out), (0, "rederived 0 tasks in 0 specs\n"))
+        self.assertEqual(err, f"metrics: backfill-tasks: skipped {self.SPEC}: "
+                              f"plan {self.FOUND} differs from recorded {self.RECORDED}\n")
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+        # the same fixture does give an update when the recorded plan is the one found
+        rc, out, err = self.rederive(self.FOUND)
+        self.assertEqual((rc, out, err), (0, "rederived 1 tasks in 1 specs\n", ""))
+        self.assertEqual(json.loads(self.log.read_text().splitlines()[-1])["owner"], "impl-t1")
+
+
 class RederiveCliTest(test_metrics_log.Base):
     OLD = dict(RederiveUpdatesTest.OLD)
 
