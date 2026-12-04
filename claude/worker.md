@@ -48,8 +48,8 @@ a lane window `tests·<you>`. Use your Bash tool for everything else. Type only 
 120s, so a full suite run in Bash times out, and the user cannot see it.
 
 In a project whose `docs/superpowers/engine.json` `test` is a fast tier (such as
-`zsh tools/tests/all.zsh --tier fast`), run your task's own tests and that command. The full suite
-runs in CI, not locally.
+`zsh tools/tests/all.zsh --tier fast`), run your task's own tests (a CI-tier real-run test excepted) and that command. The
+full suite runs in CI, not locally.
 
 ## Processes
 
