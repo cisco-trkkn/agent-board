@@ -270,6 +270,9 @@ def build_task_lines(spec, batch, tasks_text, progress, routing, rows, commit_ti
         owner = led["owners"][-1] if led["owners"] else None
         if per_model:
             used, source = max(per_model, key=per_model.get), "usage"
+            ledger_model = _ledger_model(led)
+            if ledger_model and family(used) != family(ledger_model):   # the ledger names what was dispatched
+                used, source = ledger_model, "ledger"
         else:
             used = _spawn_model(spawns, owner, run_start, end_of(n), lead_sessions)
             source = "spawn" if used else None
@@ -277,15 +280,13 @@ def build_task_lines(spec, batch, tasks_text, progress, routing, rows, commit_ti
                 used = _ledger_model(led)
                 source = "ledger" if used else "none"
         mf = family(mapped)
-        fams = {family(m) for m in led["dispatch_models"]} | {family(used)}
-        fams.discard(None)
         mins = {int(r["ts"] // 60) for r in rs}
         main = [r for r in rs if not r["sidechain"] and not r["subagent_file"]]
         ctx = usage.context_tokens(max(main, key=lambda r: r["ts"])) if main else None
         out.append({
             "spec": spec, "batch": batch, "task_id": n, "subject": pt.get("subject"),
             "tier": tier, "model_mapped": mapped, "model_used": used, "model_source": source,
-            "escalated": bool(mf and any(f != mf for f in fams)),
+            "escalated": bool(mf and any(family(d["model"]) not in (None, mf) for d in led["dispatches"][1:])),
             "owner": owner,
             "started_at": metrics.utc(min(r["ts"] for r in rs)) if rs else None,
             "ended_at": metrics.utc(max(r["ts"] for r in rs)) if rs else None,

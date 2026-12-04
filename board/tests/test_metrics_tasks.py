@@ -1,4 +1,4 @@
-import sys, unittest
+import json, sys, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -46,6 +46,52 @@ class ParseLedgerDispatchTest(unittest.TestCase):
                                                 {"owners": ["impl-t8"], "model": "sonnet"},
                                                 {"owners": ["impl-t8"], "model": None}])
         self.assertEqual(led[8]["fix_rounds"], 1)
+
+
+TASKS = json.dumps({"tasks": [{"subject": "Task 1: x", "description": "x\n```json:metadata\n{\"modelTier\": \"mechanical\"}\n```"}]})
+ROUTING = {"mechanical": "haiku", "standard": "sonnet", "frontier": "fable"}
+PRICES = {"models": {}}
+
+
+def row(agent, model, tokens, ts=1000):
+    return {"agent_name": agent, "ts": ts, "model": model, "sidechain": 0, "subagent_file": None,
+            "input": tokens, "output": 0, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0}
+
+
+def build(progress, rows):
+    return mt.build_task_lines("s.md", "B", TASKS, progress, ROUTING, rows, lambda sha: None, 2000, prices=PRICES)[0]
+
+
+class ModelUsedTest(unittest.TestCase):
+    def test_ledger_wins_when_usage_disagrees(self):
+        # mutation: keep `used = max(per_model)` without the ledger check → model_used == "claude-sonnet-4-5"
+        t = build("Task 1: dispatched impl (mechanical, haiku)\n",
+                  [row("impl", "claude-sonnet-4-5", 900), row("impl", "claude-haiku-4-5", 100)])
+        self.assertEqual((t["model_used"], t["model_source"], t["escalated"]), ("haiku", "ledger", False))
+
+    def test_usage_kept_when_family_agrees_or_ledger_silent(self):
+        t = build("Task 1: dispatched impl (mechanical, haiku)\n", [row("impl", "claude-haiku-4-5", 100)])
+        self.assertEqual((t["model_used"], t["model_source"]), ("claude-haiku-4-5", "usage"))
+        t = build("Task 1: dispatched impl\n", [row("impl", "claude-sonnet-4-5", 100)])
+        self.assertEqual((t["model_used"], t["model_source"]), ("claude-sonnet-4-5", "usage"))
+
+
+class EscalatedTest(unittest.TestCase):
+    def test_first_dispatch_on_another_family_is_not_escalation(self):
+        # mutation: keep `{family(m) for m in led["dispatch_models"]}` in the test → escalated True
+        t = build("Task 1: dispatched impl (standard, sonnet)\n", [row("impl", "claude-sonnet-4-5", 100)])
+        self.assertFalse(t["escalated"])
+
+    def test_reviewer_or_usage_family_is_not_escalation(self):
+        # mutation: keep `| {family(used)}` → escalated True (no ledger model, so usage's sonnet is model_used)
+        t = build("Task 1: dispatched impl\nTask 1: review dispatched to rev (sonnet)\n",
+                  [row("impl", "claude-sonnet-4-5", 100), row("rev", "claude-sonnet-4-5", 500)])
+        self.assertEqual((t["model_used"], t["escalated"]), ("claude-sonnet-4-5", False))
+
+    def test_later_dispatch_on_another_family_is_escalation(self):
+        t = build("Task 1: dispatched impl (mechanical, haiku)\nTask 1: re-dispatched impl2 (standard, sonnet)\n",
+                  [row("impl2", "claude-sonnet-4-5", 100)])
+        self.assertTrue(t["escalated"])
 
 
 if __name__ == "__main__":
