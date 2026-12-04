@@ -64,6 +64,10 @@ jobs:
   engine:
     runs-on: macos-latest
     timeout-minutes: 30
+    strategy:   # TEMPORARY sampling of the flaky pane wedge; reverted before the PR is ready
+      fail-fast: false
+      matrix:
+        rep: [1, 2, 3, 4]
     env:
       PYTHONFAULTHANDLER: "1"
       TC_TEST_BUDGET: "100000"
@@ -73,15 +77,37 @@ jobs:
       - *node
       - *tools
       - *git_identity
+      - name: Wedge watch (TEMPORARY)
+        run: |
+          mkdir -p "$RUNNER_TEMP/tc-state/test-logs"
+          cat > "$RUNNER_TEMP/watch.sh" <<'SH'
+          out="$RUNNER_TEMP/tc-state/test-logs/wedge.txt"; sampled=0; prev=
+          while sleep 20; do
+            cur="$(ps -axo pid=,ppid=,pgid=,stat=,wchan=,etime=,command= | awk '$4 ~ /^[UE]/ || $4 ~ /^\?E/')"
+            pids="$(echo "$cur" | awk '/zsh|node|tmux|tee|bash|sh /{print $1}')"
+            stuck="$(for p in $pids; do echo "$prev" | awk -v p="$p" '$1==p{print p}'; done)"
+            prev="$cur"
+            [ -n "$stuck" ] || continue
+            { echo "=== $(date -u +%T)"; echo "$cur" | cut -c1-400; } >> "$out"
+            [ "$sampled" -lt 3 ] || continue
+            for p in $stuck; do
+              [ "$sampled" -lt 3 ] || break
+              sampled=$((sampled+1))
+              { echo "--- tree $p"; ps -axo pid=,ppid=,pgid=,stat=,wchan=,etime=,command= | cut -c1-300 | grep -E 'tmux|engine|zsh|node|tee'
+                echo "--- sample $p"; sudo perl -e 'alarm 40; exec @ARGV' sample "$p" 3 2>&1 | head -150; } >> "$out"
+            done
+          done
+          SH
+          nohup bash "$RUNNER_TEMP/watch.sh" > /dev/null 2>&1 &
       - name: Engine suite
         env:
           TC_STATE: ${{ runner.temp }}/tc-state   # all.zsh keeps failed jobs' full logs under $TC_STATE/test-logs
         run: zsh tools/tests/all.zsh --suite engine
       - name: Upload failed jobs' full logs   # the job output keeps only each log's last 30 lines
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: engine-test-logs
+          name: engine-test-logs-${{ matrix.rep }}
           path: ${{ runner.temp }}/tc-state/test-logs
 
   bridge:
