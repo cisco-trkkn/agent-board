@@ -27,8 +27,10 @@
   {"path": "engine/lib/registry/split.js", "mode": "create"},
   {"path": "engine/lib/registry/validate.js", "mode": "modify"},
   {"path": "engine/test/split_warning.test.js", "mode": "create"},
-  {"path": "docs/superpowers/notes/2026-12-04-plan-quality-gates-recompute.md", "mode": "create"}],
- "reads": ["board/usage.py", "board/tests/test_metrics_log.py", "board/tests/metrics_fixtures.py", "engine/lib/registry/manifest.js", "engine/test/helpers.js", "engine/test/manifest.test.js", "engine/lib/registry/report.js", "docs/superpowers/metrics/runs.jsonl", "docs/superpowers/metrics/tasks.jsonl"],
+  {"path": "docs/superpowers/notes/2026-12-04-plan-quality-gates-recompute.md", "mode": "create"},
+  {"path": "docs/superpowers/metrics/runs.jsonl", "mode": "modify"},
+  {"path": "docs/superpowers/metrics/tasks.jsonl", "mode": "modify"}],
+ "reads": ["board/usage.py", "board/tests/test_metrics_log.py", "board/tests/metrics_fixtures.py", "engine/lib/registry/manifest.js", "engine/test/helpers.js", "engine/test/manifest.test.js", "engine/lib/registry/report.js"],
  "produces": ["metrics backfill --recount-touched", "metrics backfill-tasks --rederive", "registry validate split warning"],
  "consumes": [],
  "tests": ["board/tests/test_metrics_tasks.py", "board/tests/test_metrics_own_files.py", "board/tests/test_metrics_backfill_recount.py", "board/tests/test_metrics_rederive.py", "engine/test/own_files.test.js", "engine/test/split_warning.test.js"]}
@@ -39,7 +41,7 @@
 - `tmux-ctl registry validate` exit codes do not change for any existing plan. A `warn:` or `note:` line never counts as a defect.
 - Warning text, exactly: `warn: standard task joins deliverables: Task N (<clauses joined by " | ">)`. The silencing key is the task's json:metadata `"oneDeliverable": "<why>"`, which prints `note: Task N one deliverable: <why>` instead.
 - Noise limit: across the existing plans that have a `.tasks.json`, the warning fires on at most 1 in 5 standard tasks. Measured at plan time with Task 6's heuristic: **9 warnings over 447 standard tasks (0.020)**.
-- The plan never writes the live `docs/superpowers/metrics/runs.jsonl` or `tasks.jsonl`. Recompute runs use `--log` on scratch copies. Applying the recompute to the live files is a lead step after merge (see "After merge").
+- No worker task writes the live `docs/superpowers/metrics/runs.jsonl` or `tasks.jsonl`. Task 8's recompute runs use `--log` on scratch copies. Applying the recompute to the live files is Task 9, which only the lead runs, after the merge.
 - `docs/superpowers/` paths stay out of touched files, as today (`EXCLUDED`).
 - Commit messages use a conventional scope (`fix(metrics): …`, `feat(registry): …`, `docs(skill): …`) and end with the attribution trailer your harness specifies.
 - Engine node tests do not run in CI. Each task's Verify runs them locally.
@@ -57,7 +59,7 @@
 - The mechanical-tier and forecast-check rules stay in the ideas file. They are already parked there with the reason (ideas lines 232-233, 2026-12-04), so no task touches the ideas file.
 
 **Assumptions (planner; told to the lead):**
-- Goal 4's "commits the rebuilt files on their own" is carried out after the merge by the lead, not on the branch. The live logs sit in the main checkout with uncommitted appends, so a branch commit of rebuilt copies would collide with them at merge. Task 8 does the dry recompute on copies and writes the table.
+- Goal 4's "commits the rebuilt files on their own" is Task 9, which only the lead runs, after the merge (lead approved 2026-12-04). The live logs sit in the main checkout with uncommitted appends, so a branch commit of rebuilt copies would collide with them at merge. Task 8 does the dry recompute on copies and writes the table.
 - The split heuristic reads the task subject only. Measured on existing plans, an acceptance-criteria clause rule (` + ` inside an AC) fired on 34 of 447 standard tasks, almost all lists of checks for one deliverable. The skill rule (Task 5) still tells authors to check the acceptance criteria.
 
 ## Review Focus
@@ -551,7 +553,7 @@ git commit -m "docs(skill): writing-plans-extras splits a standard task that joi
 - [ ] The note has exactly these three `## ` sections: `## Before and after`, `## Runs below 0.5`, `## Apply on main`.
 - [ ] `## Before and after` is a table with rows *mechanical escalation (haiku)*, *mechanical escalation (sonnet)*, *forecast median recall*, *runs below 0.5* and *median fix rounds per spec*, and columns before | after. Each figure is copied from the two stats outputs (Step 3). The section says it covers the last lines of the live logs as copied at `<UTC time>`.
 - [ ] `## Runs below 0.5` lists each such run's spec before and after, with old and new recall. Stall-watch is expected to leave the list (its own files equal its 17 declared files).
-- [ ] `## Apply on main` holds the lead's exact post-merge commands (copied from "After merge" below).
+- [ ] `## Apply on main` holds Task 9's Step 2 commands, copied exactly.
 - [ ] The live files are unchanged by this task: `git -C /Users/francisco.ruiz/agent-board diff --stat -- docs/superpowers/metrics/` shows the same as at the task's start.
 
 **Verify:** `grep -c '^## ' docs/superpowers/notes/2026-12-04-plan-quality-gates-recompute.md` → `3`
@@ -625,22 +627,65 @@ git commit -m "docs(metrics): plan-quality-gates recompute, before and after"
 ```
 
 ```json:metadata
-{"files": ["docs/superpowers/notes/2026-12-04-plan-quality-gates-recompute.md", "docs/superpowers/metrics/runs.jsonl", "docs/superpowers/metrics/tasks.jsonl"], "verifyCommand": "grep -c '^## ' docs/superpowers/notes/2026-12-04-plan-quality-gates-recompute.md", "acceptanceCriteria": ["note has exactly the three sections", "before/after table has the five rows from the stats outputs and states its scope and copy time", "runs below 0.5 listed before and after with recall", "Apply on main holds the post-merge commands", "live metrics files unchanged by the task"], "modelTier": "standard", "blockedBy": [4, 5]}
+{"files": ["docs/superpowers/notes/2026-12-04-plan-quality-gates-recompute.md", "docs/superpowers/metrics/runs.jsonl", "docs/superpowers/metrics/tasks.jsonl"], "verifyCommand": "grep -c '^## ' docs/superpowers/notes/2026-12-04-plan-quality-gates-recompute.md", "acceptanceCriteria": ["note has exactly the three sections", "before/after table has the five rows from the stats outputs and states its scope and copy time", "runs below 0.5 listed before and after with recall", "Apply on main holds Task 9 Step 2 commands", "live metrics files unchanged by the task"], "modelTier": "standard", "blockedBy": [4, 5]}
 ```
 
----
+### Task 9: Lead-only: apply the recompute to main's live metrics logs
 
-## After merge (lead only; not a task)
+**Goal:** After the branch is merged, the lead runs Tasks 4 and 5's flags with `--apply` on main's live `runs.jsonl` and `tasks.jsonl`, re-reading both files right before the apply, and commits those two files alone.
 
-On `main`, after the branch is merged, with the live install running the merged code:
+**Lead-only.** The run must not hand this task to a worker. It writes shared state: the live logs in the main checkout, which the queue appends to during the night.
+
+**Files:**
+- Modify: `docs/superpowers/metrics/runs.jsonl`, `docs/superpowers/metrics/tasks.jsonl` (live, in the main checkout `/Users/francisco.ruiz/agent-board`, on `main` after the merge)
+
+**Acceptance Criteria:**
+- [ ] The apply runs on `main` with the merged code. `git -C /Users/francisco.ruiz/agent-board log -1 --format=%s` names the merge.
+- [ ] Both files are re-read (line count and `shasum`) immediately before `--apply`. If either changed since the dry run, the dry run is repeated first, and its record count is the one the apply must match.
+- [ ] `backfill --recount-touched --apply` prints the same `N records` as the dry run taken right before it. No line count drops: `runs.jsonl` after the apply has at least as many lines as before it.
+- [ ] `backfill-tasks --rederive` prints `rederived N tasks in M specs`, and `tasks.jsonl` grows by at least N lines.
+- [ ] A second `backfill --recount-touched` (dry) prints `0 records to recount`.
+- [ ] One commit, `chore(metrics): recompute touched files and task models (plan-quality-gates)`, contains only those two paths. Any live appends that were pending in them go in with it.
+
+**Verify:** `cd /Users/francisco.ruiz/agent-board && python3 board/metrics.py backfill --recount-touched | tail -1` → `0 records to recount`
+
+**Steps:**
+
+- [ ] **Step 1: Dry run on the live files** (main checkout, after the merge):
 
 ```zsh
 cd /Users/francisco.ruiz/agent-board
-python3 board/metrics.py backfill --recount-touched            # dry: check against the note's table
-python3 board/metrics.py backfill --recount-touched --apply
-python3 board/metrics.py backfill-tasks --rederive
-git add docs/superpowers/metrics/runs.jsonl docs/superpowers/metrics/tasks.jsonl
-git commit -m "chore(metrics): recompute touched files and task models (plan-quality-gates)"
+git log -1 --format=%s
+python3 board/metrics.py backfill --recount-touched | tail -1
 ```
 
-The commit takes only those two files. Pending live appends in them go in with it.
+Compare the record count with the note from Task 8 (`docs/superpowers/notes/2026-12-04-plan-quality-gates-recompute.md`). A large gap means the live log changed a lot since Task 8 copied it. Look at what changed before going on.
+
+- [ ] **Step 2: Re-read both files, then apply at once:**
+
+```zsh
+cd /Users/francisco.ruiz/agent-board; M=docs/superpowers/metrics
+wc -l $M/runs.jsonl $M/tasks.jsonl; shasum $M/runs.jsonl $M/tasks.jsonl
+python3 board/metrics.py backfill --recount-touched | tail -1
+python3 board/metrics.py backfill --recount-touched --apply | tail -1
+python3 board/metrics.py backfill-tasks --rederive
+wc -l $M/runs.jsonl $M/tasks.jsonl
+```
+
+`--apply` replaces a line only when it is still byte-equal to what was resolved, so a line the queue rewrote meanwhile is skipped and named. A skip is fine: rerun Step 2 once.
+
+- [ ] **Step 3: Check idempotence:** run the Verify command. Expected: `0 records to recount`.
+
+- [ ] **Step 4: Commit the two files alone:**
+
+```zsh
+cd /Users/francisco.ruiz/agent-board
+git commit -m "chore(metrics): recompute touched files and task models (plan-quality-gates)" -- docs/superpowers/metrics/runs.jsonl docs/superpowers/metrics/tasks.jsonl
+git show --stat HEAD | tail -3
+```
+
+Expected: `2 files changed`. End the message with the attribution trailer your harness specifies.
+
+```json:metadata
+{"files": ["docs/superpowers/metrics/runs.jsonl", "docs/superpowers/metrics/tasks.jsonl"], "verifyCommand": "cd /Users/francisco.ruiz/agent-board && python3 board/metrics.py backfill --recount-touched | tail -1", "acceptanceCriteria": ["apply runs on main with the merged code", "both files re-read (line count, shasum) right before --apply; dry run repeated if they changed", "apply record count equals the dry run's; runs.jsonl line count does not drop", "rederive prints rederived N tasks in M specs and tasks.jsonl grows by at least N", "second dry recount prints 0 records to recount", "one commit with only the two metrics files"], "modelTier": "standard", "leadOnly": true, "blockedBy": [8]}
+```
