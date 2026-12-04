@@ -1464,6 +1464,7 @@ def _parser():
     bt.add_argument("--log", dest="tasks_log")
     bt.add_argument("--usage-db")
     bt.add_argument("--no-ingest", action="store_true")
+    bt.add_argument("--rederive", action="store_true")
     an = sp.add_parser("analyze", parents=[common])
     an.add_argument("--since", default="7d")
     an.add_argument("--json", action="store_true")
@@ -2378,9 +2379,42 @@ def cmd_runs(repo, args):
     _with_log(args, go)
 
 
+REDERIVE_KEYS = ("model_used", "model_source", "escalated", "owner")
+
+
+def rederive_updates(olds, news):
+    """The old task lines whose REDERIVE_KEYS differ from the re-derived line of the same task_id, each with only those
+    keys replaced. A re-derivation that knows less erases nothing: a null model_used keeps the old model and source, a
+    null owner keeps the old owner, and a line without an owner (no ledger dispatch) keeps the old `escalated`."""
+    by_id = {t["task_id"]: t for t in news}
+    out = []
+    for old in olds:
+        new = by_id.get(old.get("task_id"))
+        if new is None:
+            continue
+        upd = dict(old, **{k: new[k] for k in REDERIVE_KEYS})
+        keep = []
+        if new["model_used"] is None and old.get("model_used") is not None:
+            keep += ["model_used", "model_source"]
+        if new["owner"] is None:
+            keep.append("escalated")
+            if old.get("owner") is not None:
+                keep.append("owner")
+        for k in keep:
+            if k in old:
+                upd[k] = old[k]
+            else:
+                del upd[k]
+        if upd != old:
+            out.append(upd)
+    return out
+
+
 def cmd_backfill_tasks(repo, args):
     """Task lines for every run line whose (batch, spec) has none yet; for one that has lines without `model_source`,
-    one re-derived line per such task (model fields only). A run whose lines cannot be built is named on stderr."""
+    one re-derived line per such task (model fields only). With --rederive, instead: every run that has lines gets one
+    line per task whose REDERIVE_KEYS changed (see rederive_updates). A run whose lines cannot be built is named on
+    stderr."""
     global TASKS_OVERRIDE
     TASKS_OVERRIDE = args.tasks_log
     try:
@@ -2392,17 +2426,31 @@ def cmd_backfill_tasks(repo, args):
             olds.setdefault((b, sp), []).append(d)
         conn = usage.connect(args.usage_db or usage.db_path())
         specs = tasks = partial = rspecs = rtasks = 0
+
+        def build(run):
+            try:
+                return task_lines_for_run(repo, run, conn)
+            except Exception as e:
+                print(f"metrics: backfill-tasks: skipped {run.get('spec')}: {clean_reason(e, repo)}", file=sys.stderr)
+                return None
+
         try:
             if not args.no_ingest:
                 ingest_project(conn, main_root(repo))
             for key, run in last_runs(read_log(repo)[0]).items():
+                if args.rederive:
+                    if key in olds:
+                        updates = rederive_updates(olds[key], build(run) or [])
+                        for upd in updates:
+                            append_task(repo, upd)
+                        rspecs += bool(updates)
+                        rtasks += len(updates)
+                    continue
                 stale = [d for d in olds.get(key, []) if "model_source" not in d]
                 if key in olds and not stale:
                     continue
-                try:
-                    lines = task_lines_for_run(repo, run, conn)
-                except Exception as e:
-                    print(f"metrics: backfill-tasks: skipped {run.get('spec')}: {clean_reason(e, repo)}", file=sys.stderr)
+                lines = build(run)
+                if lines is None:
                     continue
                 if key in olds:   # re-derive: the model fields of the old line change, nothing else
                     by_id = {t["task_id"]: t for t in lines}
@@ -2425,6 +2473,9 @@ def cmd_backfill_tasks(repo, args):
                 partial += sum(1 for t in lines if t["partial"])
         finally:
             conn.close()
+        if args.rederive:
+            print(f"rederived {rtasks} tasks in {rspecs} specs")
+            return
         print(f"backfilled tasks for {specs} specs ({tasks} tasks, {partial} partial)")
         if rspecs:
             print(f"re-derived models for {rspecs} specs ({rtasks} tasks)")
