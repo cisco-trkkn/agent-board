@@ -24,6 +24,8 @@ const GH_URL = "https://github.com/o/r/pull/7";
 const GL_URL = "https://gitlab.com/o/r/-/merge_requests/3";
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const check = (name, bucket) => ({ name, state: bucket.toUpperCase(), bucket });
+// a check of a GitHub Actions run: its link names the run, as `gh pr checks --json link` gives it
+const runCheck = (name, bucket, run) => ({ ...check(name, bucket), link: `https://github.com/o/r/actions/runs/${run}/job/${run}9` });
 const HEAD = "aaaa111122223333444455556666777788889999";
 const OPEN = { state: "OPEN", number: 7, mergeCommit: null, headRefOid: HEAD };
 const MERGED = { state: "MERGED", number: 7, mergeCommit: { oid: SHA }, headRefOid: HEAD };
@@ -31,16 +33,25 @@ const MERGE_ARGV = `gh pr merge ${GH_URL} --merge --match-head-commit ${HEAD}`;
 const VIEW_ARGV = `gh pr view ${GH_URL} --json state,number,mergeCommit,headRefOid`;
 
 // The gh stub: it logs argv and answers from files in `d`. `pr merge` fails with merge_rc/merge_err when they exist,
-// else runs `on_merge` (a test's real merge in the bare origin) or writes merged.json over view.json.
+// else runs `on_merge` (a test's real merge in the bare origin) or writes merged.json over view.json. `run rerun` fails
+// with rerun_rc, else leaves `reran`: from then on `pr checks` answers checks_rerun.json and `run view` log_rerun.txt,
+// when those exist. `run view <id> --json status,attempt` answers run.json (run_rerun.json after that run's rerun), else a
+// completed run at attempt 1 (2 after a rerun); `--log-failed` of a run that is not completed is refused, as is its rerun.
 const ghStub = (d, log) => `#!/bin/sh
 echo "gh $*" >> "${log}"
 d="${d}"
+run_json() { # $1: the run id; a run is past its rerun once the file reran_<id> exists
+  if [ -f "$d/reran_$1" ]; then
+    if [ -f "$d/run_rerun.json" ]; then cat "$d/run_rerun.json"; else echo '{"status":"completed","attempt":2}'; fi
+  elif [ -f "$d/run.json" ]; then cat "$d/run.json"; else echo '{"status":"completed","attempt":1}'; fi
+}
 case "$1 $2" in
   "pr create") echo "${GH_URL}" ;;
   "pr checks")
     [ -f "$d/now" ] && cat "$d/now" >> "$d/checked_at"
     [ -f "$d/checks_err" ] && cat "$d/checks_err" >&2
-    [ -f "$d/checks.json" ] && cat "$d/checks.json"
+    if [ -f "$d/reran" ] && [ -f "$d/checks_rerun.json" ]; then cat "$d/checks_rerun.json"
+    elif [ -f "$d/checks.json" ]; then cat "$d/checks.json"; fi
     [ -f "$d/pushed.json" ] && mv "$d/pushed.json" "$d/view.json" # a push that lands after this answer
     if [ -f "$d/checks_rc" ]; then exit "$(cat "$d/checks_rc")"; fi ;;
   "pr view")
@@ -52,6 +63,17 @@ case "$1 $2" in
   "pr merge")
     if [ -f "$d/merge_rc" ]; then cat "$d/merge_err" >&2; exit "$(cat "$d/merge_rc")"; fi
     if [ -x "$d/on_merge" ]; then "$d/on_merge"; else cp "$d/merged.json" "$d/view.json"; fi ;;
+  "run rerun")
+    if [ -f "$d/rerun_rc" ]; then echo "run $3 cannot be rerun" >&2; exit "$(cat "$d/rerun_rc")"; fi
+    if run_json "$3" | grep -qv '"completed"'; then echo "run $3 cannot be rerun; This workflow is already running" >&2; exit 1; fi
+    : > "$d/reran"; : > "$d/reran_$3" ;;
+  "run view")
+    if [ "$4" = "--json" ]; then
+      [ -f "$d/run_err" ] && { cat "$d/run_err" >&2; exit 1; }
+      run_json "$3"
+    elif run_json "$3" | grep -qv '"completed"'; then echo "run $3 is still in progress; logs will be available when it is complete" >&2; exit 1
+    elif [ -f "$d/reran" ] && [ -f "$d/log_rerun.txt" ]; then cat "$d/log_rerun.txt"
+    elif [ -f "$d/log_failed.txt" ]; then cat "$d/log_failed.txt"; fi ;;
 esac
 `;
 const glabStub = (d, log) => `#!/bin/sh
@@ -124,7 +146,10 @@ function setup({ remoteUrl = "https://github.com/o/r.git", config = {}, tick = 7
   // `gh pr checks` as gh answers when it has no check to show
   const noChecks = () => { drop("checks.json"); put("checks_err", "no checks reported on the 'feat-a' branch\n"); put("checks_rc", "1"); };
   const pending = () => { checks(check("ci/test", "pending")); put("checks_rc", "8"); };
-  return { e, g, db, spec, ctx, bare, wt, d, put, drop, calls, checkedAt, row, head, checks, noChecks, pending, clock,
+  // the spec has started `n` ci_fix jobs: the watch that follows is round `n`
+  const ciFixJobs = (n) => { for (let i = 1; i <= n; i += 1) dbm.put(db, "jobs", { id: `s1:ci_fix:${i}`, spec: "s1", kind: "ci_fix", state: "done", detail: JSON.stringify({ round: i }) }); };
+  const ciLog = (round) => path.join(wt, ".superpowers/engine/logs", `ci-red-${round}.log`);
+  return { e, g, db, spec, ctx, bare, wt, d, put, drop, calls, checkedAt, row, head, checks, noChecks, pending, clock, ciFixJobs, ciLog,
     suiteRuns: () => lines(suiteRuns).length, run: () => integrate.run(ctx, spec) };
 }
 
@@ -138,9 +163,9 @@ test("all checks pass or skipping: gh pr merge once, the outcome names the merge
   const s = setup();
   s.checks(check("ci/test", "pass"), check("ci/docs", "skipping"));
   assert.deepEqual(await s.run(), { outcome: `merged ${SHA} (PR #7)` });
-  assert.deepEqual(s.calls("gh pr checks"), Array(2).fill(`gh pr checks ${GH_URL} --json name,state,bucket`), "a first look never merges");
+  assert.deepEqual(s.calls("gh pr checks"), Array(2).fill(`gh pr checks ${GH_URL} --json name,state,bucket,link`), "a first look never merges");
   assert.deepEqual(s.calls("gh pr merge"), [MERGE_ARGV]);
-  const look = [VIEW_ARGV, `gh pr checks ${GH_URL} --json name,state,bucket`];
+  const look = [VIEW_ARGV, `gh pr checks ${GH_URL} --json name,state,bucket,link`];
   assert.deepEqual(s.calls("gh pr ").slice(1), [...look, ...look, VIEW_ARGV, MERGE_ARGV, VIEW_ARGV],
     "each look reads the head before the checks; the step views before and after the merge");
   assert.equal(s.row("pr_watch:s1").state, "done");
@@ -192,31 +217,250 @@ test("no checks reported merges even when the watch's timeout is as short as one
   assert.deepEqual(await s.run(), { outcome: `merged ${SHA} (PR #7)` });
 });
 
-// Mutations: `fail` not counted as red → merged or pending; the pre-merge suite run again once the PR is open → 2 runs;
-// the pr_watch row left at intent after a park → its state is not done.
-test("a failed check parks naming it, with approve|fail; an approve watches again without rerunning the local suite", async () => {
+// ---- red checks: one rerun, then a ci_red result for the strategy (testing-model spec §3) ---------------------------
+
+const ciRed = (s, mode, checks, round = 0) => ({ outcome: "ci_red", mode, url: GH_URL, logs: s.ciLog(round), round, checks });
+const logOf = (s, round = 0) => fs.readFileSync(s.ciLog(round), "utf8");
+
+// Mutations: the rerun step not keyed → a second `gh run rerun` on the second run; a red look parks as before → outcome
+// parked; the logs read before the rerun only → the file holds the first attempt's text.
+test("red, and red again after the rerun: ci_red in fix mode with the failed logs in a file; exactly one gh run rerun", async () => {
   const s = setup();
-  s.checks(check("ci/test", "fail"), check("ci/docs", "pass"));
-  const r = await s.run();
-  assert.deepEqual(r, { outcome: "parked", options: "approve|fail", recommendation: policy.SITE_RECS.pr_red,
-    question: `checks red on ${GH_URL}: ci/test — I recommend approve (low): approve watches the checks again after a re-run in CI` });
+  s.checks(runCheck("ci/test", "fail", 101), runCheck("ci/docs", "pass", 101));
+  s.put("log_failed.txt", "first attempt: FAIL test_a\n");
+  s.put("log_rerun.txt", "second attempt: FAIL test_a\n");
+  assert.deepEqual(await s.run(), ciRed(s, "fix", ["ci/test"]));
+  assert.equal(logOf(s), "second attempt: FAIL test_a\n");
+  assert.deepEqual(s.calls("gh run rerun"), ["gh run rerun 101 --failed"]);
+  assert.deepEqual([...new Set(s.calls("gh run view"))].sort(), ["gh run view 101 --json status,attempt", "gh run view 101 --log-failed"]);
   assert.deepEqual(s.calls("gh pr merge"), []);
+  assert.deepEqual(s.checkedAt(), [1000, 1063], "the look after the rerun is a poll later");
   assert.equal(s.row("pr_watch:s1").state, "done", "the watch decided");
-  assert.equal(s.row("pr_merge:s1"), undefined);
   assert.equal(s.suiteRuns(), 1);
-  assert.equal((await s.run()).outcome, "parked");
-  assert.equal(s.calls("gh pr checks").length, 2, "a second look");
-  s.checks(check("ci/test", "pass"));
-  assert.deepEqual(await s.run(), { outcome: `merged ${SHA} (PR #7)` });
+  // the same round again (the engine stopped before the result was recorded): the same answer, no second rerun
+  assert.deepEqual(await s.run(), ciRed(s, "fix", ["ci/test"]));
+  assert.equal(s.calls("gh run rerun").length, 1);
   assert.equal(s.suiteRuns(), 1, "the PR exists: the pre-merge suite is not run again");
-  assert.equal(s.calls("gh pr create").length, 1);
 });
+
+// Mutations: a green look after a rerun merges → `gh pr merge` is logged; the names taken from the green look → [].
+test("red, then green after the rerun: ci_red in quarantine mode naming the checks that failed; no gh pr merge", async () => {
+  const s = setup();
+  s.checks(runCheck("ci/test", "fail", 101), runCheck("lint", "cancel", 102), runCheck("ci/docs", "pass", 101));
+  s.put("checks_rerun.json", [runCheck("ci/test", "pass", 101), runCheck("lint", "pass", 102), runCheck("ci/docs", "pass", 101)]);
+  s.put("log_failed.txt", "FAIL test_flaky\n");
+  s.put("log_rerun.txt", "");
+  assert.deepEqual(await s.run(), ciRed(s, "quarantine", ["ci/test", "lint"]));
+  assert.equal(logOf(s), "FAIL test_flaky\nFAIL test_flaky\n", "the failed attempt's logs, one read per run");
+  assert.deepEqual(s.calls("gh run rerun"), ["gh run rerun 101 --failed", "gh run rerun 102 --failed"], "each run once");
+  assert.deepEqual(s.calls("gh pr merge"), []);
+  assert.equal(s.row("pr_merge:s1"), undefined);
+});
+
+// One job of a run fails minutes before the run ends, and gh gives no logs and no rerun of an unfinished run.
+// Mutation: the red look acted on at once → `gh run rerun` (refused) and `--log-failed` are called while the run is in
+// progress, and the result is fix mode with no logs.
+test("a red check whose run is still in progress waits: no logs and no rerun until the run is completed", async () => {
+  const s = setup({ config: { pr_watch_timeout_min: 10 } });
+  s.checks(runCheck("ci/test", "fail", 101), runCheck("ci/slow", "pending", 101));
+  s.put("checks_rc", "8");
+  s.put("run.json", { status: "in_progress", attempt: 1 });
+  s.put("checks_rerun.json", [runCheck("ci/test", "pass", 101), runCheck("ci/slow", "pass", 101)]);
+  s.put("log_failed.txt", "FAIL test_flaky\n");
+  const early = [];
+  s.clock.onSleep = () => {
+    if (s.clock.t < 1200) { early.push(...s.calls("gh run rerun"), ...s.calls("gh run view").filter((c) => c.endsWith("--log-failed"))); return; }
+    s.put("run.json", { status: "completed", attempt: 1 });
+  };
+  assert.deepEqual(await s.run(), ciRed(s, "quarantine", ["ci/test"]));
+  assert.deepEqual(early, [], "nothing but looks while the run was in progress");
+  assert.ok(s.checkedAt().filter((t) => t < 1200).length >= 3, String(s.checkedAt()));
+  assert.deepEqual(s.calls("gh run rerun"), ["gh run rerun 101 --failed"]);
+  assert.equal(logOf(s), "FAIL test_flaky\n");
+});
+
+// After the rerun: a red look is the rerun's answer only once the run is completed at a later attempt. Mutation: the
+// attempt not compared → the first look after the rerun (still attempt 1's red) is fix mode at t=1063.
+test("after the rerun, red is decided only when the run has completed its new attempt", async () => {
+  const s = setup({ config: { pr_watch_timeout_min: 10 } });
+  s.checks(runCheck("ci/test", "fail", 101));
+  s.put("log_failed.txt", "first attempt\n");
+  s.put("log_rerun.txt", "second attempt\n");
+  s.put("run_rerun.json", { status: "completed", attempt: 1 }); // GitHub has not started the new attempt yet
+  s.clock.onSleep = () => {
+    if (s.clock.t >= 1300) s.put("run_rerun.json", { status: "completed", attempt: 2 });
+    else if (s.clock.t >= 1150) s.put("run_rerun.json", { status: "in_progress", attempt: 2 });
+  };
+  assert.deepEqual(await s.run(), ciRed(s, "fix", ["ci/test"]));
+  assert.ok(s.clock.t >= 1300, `decided at ${s.clock.t}`);
+  assert.equal(logOf(s), "second attempt\n");
+  assert.equal(s.calls("gh run rerun").length, 1);
+});
+
+// Mutation: the in-progress wait outside the timeout → the watch never ends.
+test("a run that never completes parks as pending at the watch's timeout", async () => {
+  const s = setup({ config: { pr_watch_timeout_min: 2 } });
+  s.checks(runCheck("ci/test", "fail", 101));
+  s.put("run.json", { status: "in_progress", attempt: 1 });
+  assert.match((await s.run()).question, /^checks still pending after 2 min on /);
+  assert.deepEqual(s.calls("gh run rerun"), []);
+});
+
+// ---- the rerun step across a restart (steps.CHECKS.ci_rerun) ---------------------------------------------------------
+
+// The engine was killed inside the rerun step: the row is at intent with the attempts it saw before `gh run rerun`.
+const killedInRerun = (s, runs = { 101: 1 }) => {
+  steps.begin(s.db, { key: "ci_rerun:s1:0", spec: "s1", kind: "ci_rerun", facts: { checks: ["ci/test"], runs: Object.keys(runs), attempts: runs, at: 1000 } });
+  return () => steps.reconcile(s.db, { repo: s.g.dir, env: s.ctx.env });
+};
+
+// Mutations: no CHECKS.ci_rerun → the row parks as unknown; a bare not_done → a second `gh run rerun`, which GitHub
+// refuses on a run that is rerunning, and fix mode for a flaky test.
+test("killed after gh run rerun: reconcile reads the run's new attempt and finishes the step; the watch does not rerun again", async () => {
+  const s = setup();
+  s.checks(runCheck("ci/test", "fail", 101));
+  await assert.rejects((async () => { s.ctx.signal = AbortSignal.abort(); await s.run(); })(), /engine stopped/);
+  delete s.ctx.signal;
+  const reconcile = killedInRerun(s);
+  s.put("reran", ""); // GitHub took the rerun: the run is at attempt 2
+  s.put("reran_101", "");
+  s.put("checks_rerun.json", [runCheck("ci/test", "pass", 101)]);
+  assert.deepEqual(reconcile(), { rerun: [], park: [] });
+  assert.deepEqual([s.row("ci_rerun:s1:0").state, s.row("ci_rerun:s1:0").result],
+    ["done", { checks: ["ci/test"], runs: ["101"], attempts: { 101: 1 }, at: 1000, reconciled: true }]);
+  assert.deepEqual(await s.run(), ciRed(s, "quarantine", ["ci/test"]));
+  assert.deepEqual(s.calls("gh run rerun"), []);
+});
+
+// Mutations: an unchanged attempt answered done → no rerun is ever made; the resumed step rerunning a run that already
+// has its new attempt → two `gh run rerun` calls for run 101.
+test("killed before gh run rerun: reconcile says not done and the watch reruns only the runs still at their old attempt", async () => {
+  const s = setup();
+  s.checks(runCheck("ci/test", "fail", 101), runCheck("lint", "fail", 102));
+  await assert.rejects((async () => { s.ctx.signal = AbortSignal.abort(); await s.run(); })(), /engine stopped/);
+  delete s.ctx.signal;
+  const reconcile = killedInRerun(s, { 101: 1, 102: 1 });
+  assert.deepEqual(reconcile().rerun.map((r) => r.key), ["ci_rerun:s1:0"]);
+  s.put("reran_101", ""); // run 101 was rerun before the kill (attempt 2), run 102 was not
+  s.put("checks_rerun.json", [runCheck("ci/test", "pass", 101), runCheck("lint", "pass", 102)]);
+  assert.deepEqual(await s.run(), ciRed(s, "quarantine", ["ci/test"]), "the names the killed step recorded");
+  assert.deepEqual(s.calls("gh run rerun"), ["gh run rerun 102 --failed"]);
+});
+
+// Mutation: a gh that cannot answer read as not_done → the row is rerun blind instead of asked about.
+test("reconcile of ci_rerun cannot tell when gh gives no answer", async () => {
+  const s = setup();
+  const reconcile = killedInRerun(s);
+  s.put("run_err", "HTTP 502\n");
+  assert.deepEqual(reconcile(), { rerun: [], park: [{ key: "ci_rerun:s1:0", question: "could not tell whether ci_rerun:s1:0 ran" }] });
+});
+
+// Mutation: a refused rerun thrown out of the integrate → the run rejects instead of answering.
+test("a rerun gh refuses, and red checks that name no Actions run, are fix mode at once", async () => {
+  const refused = setup();
+  refused.checks(runCheck("ci/test", "fail", 101));
+  refused.put("rerun_rc", "1");
+  refused.put("log_failed.txt", "FAIL test_a\n");
+  assert.deepEqual(await refused.run(), ciRed(refused, "fix", ["ci/test"]));
+  assert.equal(logOf(refused), "FAIL test_a\n");
+  assert.equal(refused.checkedAt().length, 1);
+  const external = setup();
+  external.checks(check("external/status", "fail"));
+  assert.deepEqual(await external.run(), ciRed(external, "fix", ["external/status"]));
+  assert.deepEqual(external.calls("gh run"), []);
+});
+
+// Mutation: the whole output kept → the file is 300 KB and starts with the head.
+test("the logs file keeps the last 200 KB of gh's output", async () => {
+  const s = setup();
+  s.checks(runCheck("ci/test", "fail", 101));
+  s.put("rerun_rc", "1");
+  s.put("log_failed.txt", `HEAD${"x".repeat(300 * 1024)}TAIL\n`);
+  await s.run();
+  assert.equal(fs.statSync(s.ciLog(0)).size, 200 * 1024);
+  assert.ok(logOf(s).endsWith("TAIL\n") && !logOf(s).includes("HEAD"));
+});
+
+// Mutation: every refusal read as a conflict → the policy refusal above stops parking; none → this one parks.
+test("gh pr merge refused because the PR conflicts: ci_red in rebase mode, with gh's words in the logs file", async () => {
+  const s = setup();
+  const reason = "X Pull request o/r#7 is not mergeable: the merge commit cannot be cleanly created.";
+  s.put("merge_rc", "1");
+  s.put("merge_err", `${reason}\nTo have the pull request merged after all the requirements have been met, add the \`--auto\` flag.\n`);
+  assert.deepEqual(await s.run(), ciRed(s, "rebase", []));
+  assert.ok(logOf(s).includes(reason), logOf(s));
+  assert.equal(s.calls("gh pr merge").length, 1);
+});
+
+// The watch after a ci_fix job. Mutations: the round left out of the push key → the job's commit is never pushed; out of
+// the watch key → `pr_watch:s1:1` is missing; `tested` not read from mr_create → a second suite run or `gh pr create`.
+test("after a ci_fix job: its commit is pushed under push:<spec>:<branch>:1 and watched under pr_watch:<spec>:1; green merges", async () => {
+  const s = setup();
+  s.checks(runCheck("ci/test", "fail", 101));
+  s.put("rerun_rc", "1");
+  assert.equal((await s.run()).outcome, "ci_red");
+  const pushed = () => cp.execFileSync("git", ["-C", s.bare, "rev-parse", "refs/heads/feat-a"], { encoding: "utf8" }).trim();
+  const before = pushed();
+  s.ciFixJobs(1);
+  fs.writeFileSync(path.join(s.wt, "fix.txt"), "fixed\n");
+  cp.execFileSync("git", ["-C", s.wt, "add", "fix.txt"]);
+  cp.execFileSync("git", ["-C", s.wt, "commit", "-q", "-m", "fix(ci): the red test"]);
+  const fix = cp.execFileSync("git", ["-C", s.wt, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  s.checks(runCheck("ci/test", "pass", 103));
+  assert.deepEqual(await s.run(), { outcome: `merged ${SHA} (PR #7)` });
+  assert.notEqual(before, fix);
+  assert.equal(pushed(), fix, "the job's commit is on the remote branch");
+  assert.equal(s.row("push:s1:feat-a:1").result.sha, fix);
+  assert.equal(s.row("pr_watch:s1:1").state, "done");
+  assert.equal(s.db.prepare("SELECT COUNT(*) AS n FROM steps WHERE kind='push'").get().n, 2, "one push per round");
+  assert.equal(s.calls("gh pr create").length, 1, "the PR is not opened again");
+  assert.equal(s.suiteRuns(), 1, "no before-merge test run");
+  assert.equal(s.calls("gh pr merge").length, 1);
+});
+
+// Mutation: the round counted from the jobs table's rows → a retried job (a second row of round 1) makes it round 2.
+test("a ci_fix job that was retried is still one round", async () => {
+  const s = setup();
+  s.checks(runCheck("ci/test", "fail", 101));
+  s.put("rerun_rc", "1");
+  await s.run();
+  s.ciFixJobs(1);
+  dbm.put(s.db, "jobs", { id: "s1:ci_fix:9", spec: "s1", kind: "ci_fix", state: "done", detail: JSON.stringify({ round: 1 }) });
+  assert.equal((await s.run()).round, 1);
+});
+
+// Mutations: a restart takes a new start for the round's watch → two looks after the restart; the round read from the
+// watch rows → a `pr_watch:s1:2` row appears.
+test("a stopped engine mid-watch of round 1: the restarted one resumes pr_watch:<spec>:1 with its start, and starts no round 2", async () => {
+  const s = setup({ config: { pr_watch_timeout_min: 1 } });
+  s.checks(runCheck("ci/test", "fail", 101));
+  s.put("rerun_rc", "1");
+  await s.run();
+  s.ciFixJobs(1);
+  s.pending();
+  const started = s.clock.t;
+  const stop = new AbortController();
+  s.ctx.signal = stop.signal;
+  s.clock.onSleep = () => { if (s.clock.t >= started + 20) stop.abort(); };
+  await assert.rejects(s.run(), /engine stopped/);
+  assert.deepEqual([s.row("pr_watch:s1:1").state, s.row("pr_watch:s1:1").result], ["intent", { url: GH_URL, since: started }]);
+  delete s.ctx.signal;
+  s.clock.onSleep = null;
+  s.clock.t = started + 100;
+  s.put("now", `${s.clock.t}\n`);
+  const looks = s.checkedAt().length;
+  assert.match((await s.run()).question, /^checks still pending after 1 min on /);
+  assert.equal(s.checkedAt().length, looks + 1, "one look: the watch kept its start, so it is past the timeout");
+  assert.deepEqual(s.db.prepare("SELECT key FROM steps WHERE kind='pr_watch' ORDER BY key").all().map((r) => r.key), ["pr_watch:s1", "pr_watch:s1:1"]);
+  assert.equal(s.db.prepare("SELECT COUNT(*) AS n FROM steps WHERE kind='push'").get().n, 2);
+});
+
 
 // Mutation: only `fail` counted as red → the cancelled check is not named.
 test("a cancelled check is red too, and a red check wins over a pending one", async () => {
   const s = setup();
   s.checks(check("ci/test", "fail"), check("lint", "cancel"), check("e2e", "pending"));
-  assert.match((await s.run()).question, new RegExp(`^checks red on ${GH_URL}: ci/test, lint — `));
+  assert.deepEqual((await s.run()).checks, ["ci/test", "lint"]);
 });
 
 // Mutations: no wait between polls → more than one look per 60 s; no timeout → the watch never ends; the start of a
@@ -312,10 +556,10 @@ test("a stopped engine leaves the watch at intent; the restarted one keeps its s
 test("a refused gh pr merge parks naming its last line; an approve tries the merge again", async () => {
   const s = setup();
   s.put("merge_rc", "1");
-  s.put("merge_err", "X is not mergeable: the merge commit cannot be cleanly created\n");
+  s.put("merge_err", "X is not mergeable: the base branch policy prohibits the merge\n");
   const r = await s.run();
   assert.deepEqual(r, { outcome: "parked", options: "approve|fail", recommendation: policy.SITE_RECS.pr_refused,
-    question: `gh pr merge refused on ${GH_URL}: X is not mergeable: the merge commit cannot be cleanly created — I recommend approve (low): approve tries the merge again once the PR is mergeable` });
+    question: `gh pr merge refused on ${GH_URL}: X is not mergeable: the base branch policy prohibits the merge — I recommend approve (low): approve tries the merge again once the PR is mergeable` });
   assert.equal(s.row("pr_merge:s1").state, "failed");
   s.drop("merge_rc", "merge_err");
   assert.deepEqual(await s.run(), { outcome: `merged ${SHA} (PR #7)` });

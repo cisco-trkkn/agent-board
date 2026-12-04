@@ -1,3 +1,4 @@
+# tier: fast
 """discord_dialogs.gates / gate click: a pending, unblocked user-gate task posts once per project and subject with its acceptance
 criteria and Done / Not yet; Done queues `[Discord] gate done <subject>` for the lead. Scratch TC_STATE; nothing real is touched."""
 import hashlib

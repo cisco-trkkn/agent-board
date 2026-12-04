@@ -1,3 +1,4 @@
+// tier: fast
 "use strict";
 // engine queue fixes D2, D11, D13: the pure evidence helpers (engine/lib/engine/evidence.js).
 const test = require("node:test");

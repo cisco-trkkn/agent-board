@@ -1,3 +1,4 @@
+# tier: fast
 """Overview fields for the stall watch (spec docs/superpowers/specs/2026-11-26-stall-watch-design.md D1, D5): each agent's
 spinner sample and Bash-child flag, and the queue standstill's task and branch fingerprints."""
 import sys

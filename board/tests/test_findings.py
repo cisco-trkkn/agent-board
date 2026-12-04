@@ -1,3 +1,4 @@
+# tier: fast
 """findings: the shared state store, dismissal rule, line rendering and File/Dismiss decision. Scratch TC_STATE."""
 import fcntl
 import json

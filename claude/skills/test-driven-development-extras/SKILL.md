@@ -35,11 +35,13 @@ A leak found means the seam is incomplete. Stop, clean up only what the test cre
 
 A stub removes exactly the behaviour it replaces. When the code's decision rests on an external command's output (git, terraform, gcloud, a SQL query), write at least one test that runs the command for real on a scratch fixture: a temporary repo, a local file, a test database. Stub only the network or cost-bearing parts around it.
 
+In a project whose `docs/superpowers/engine.json` `test` is a fast tier, that real run (of a command or a platform call) is a CI-tier test, a file without the `tier: fast` header: write it, do not run it locally, and report it as left to CI. The reason: local runs there stop at the task's own tests and the fast tier. A project without a fast tier runs it locally.
+
 Example: every test of a release gate stubbed `git diff --name-only` with a hand-picked file list and passed. A test in a temporary repo showed that git's default rename detection lists a moved file only by its destination; the fix was `--no-renames`.
 
 When the command needs real cloud state and tests must not make cloud calls, pin the exact argv in tests, and name one real run as a post-apply gate in the plan or runbook, with its expected output. Say in the report that the real run is still owed.
 
-"External command" means any call into a platform the code does not own: a subprocess, and also an OS or stdlib platform API (`os.confstr`, `sysconf`, locale, keychain) or a network call. At least one test calls it unpatched on the host. A try/except around such a call also needs a test that the real call succeeds, because the except turns a failing call into silent wrong behaviour.
+"External command" means any call into a platform the code does not own: a subprocess, and also an OS or stdlib platform API (`os.confstr`, `sysconf`, locale, keychain) or a network call. At least one test calls it unpatched on the host (in a fast-tier project, on the CI runner). A try/except around such a call also needs a test that the real call succeeds, because the except turns a failing call into silent wrong behaviour.
 
 Example: a launchd fallback called `os.confstr('CS_DARWIN_USER_TEMP_DIR')` inside a try/except, and its unit test patched `os.confstr`. On the host, Python does not know that name and raises ValueError; the except swallowed it and the code silently used `/tmp`. Only a bare-environment e2e run, days later, showed it.
 
@@ -49,7 +51,7 @@ Green output proves only what the command collected. When you add a test file, c
 
 Example: a branch reported `agent-ci check` 15/16 passing; the runner had no check for the new test directory, and a direct run showed 4 of 66 failing.
 
-A test the host cannot run (an old bash, a missing service) is not "covered by CI". Find a runtime that can run it first: a container matching the CI image, or a newer binary from brew. If none works, report it as "never executed". Example: seven tests needing bash 4 were labelled CI-only for two review rounds; a `python:3.11` container ran them in minutes and found three fixture bugs.
+A test the host cannot run (an old bash, a missing service) is not "covered by CI" (the §3 real-run test of a fast-tier project is left to CI by rule, not for this reason). Find a runtime that can run it first: a container matching the CI image, or a newer binary from brew. If none works, report it as "never executed". Example: seven tests needing bash 4 were labelled CI-only for two review rounds; a `python:3.11` container ran them in minutes and found three fixture bugs.
 
 ## 5. House rules before the RED commit
 
@@ -67,4 +69,4 @@ The test's own failure message can leak too. When the container is an environmen
 
 ## Before you finish
 
-Each test of a side-effecting command ran through a seam, and a leak check is on record after the run. Where an external command's flags or a platform API call decide the outcome, one test runs it for real, unpatched. Each new test appears by name or count in the output you cite, and any test you could not run is reported as never executed. Each absence test was run in every output mode, with its hit counts.
+Each test of a side-effecting command ran through a seam, and a leak check is on record after the run. Where an external command's flags or a platform API call decide the outcome, one test runs it for real, unpatched. Each new test appears by name or count in the output you cite, and any test you could not run is reported as never executed (in a fast-tier project, the §3 real-run test is listed as left to CI). Each absence test was run in every output mode, with its hit counts.
