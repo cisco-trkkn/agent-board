@@ -1,6 +1,6 @@
 # S1: the engine owns panes, one watchdog
 
-Date: 2026-12-04 · Status: draft for the user's approval · Stage S1 of `docs/superpowers/specs/2026-12-01-agent-board-refactor-program-design.md` (§3 watchdog, §6 S1 row). It replaces the dropped run-watch spec (`2026-12-04-run-watch-bg-windows-design.md`, plan on branch `run-watch-bg-windows` `ac906ed`) and takes its rules in.
+Date: 2026-12-04 · Status: approved by the user, 2026-12-04 · Stage S1 of `docs/superpowers/specs/2026-12-01-agent-board-refactor-program-design.md` (§3 watchdog, §6 S1 row). It replaces the dropped run-watch spec (`2026-12-04-run-watch-bg-windows-design.md`, plan on branch `run-watch-bg-windows` `ac906ed`) and takes its rules in.
 
 ## Intent
 
