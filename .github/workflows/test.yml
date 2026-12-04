@@ -62,21 +62,24 @@ jobs:
         run: zsh tools/tests/all.zsh --suite board --suite zsh --suite tools --suite skills --suite statusline --suite hooks
 
   engine:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 30
     strategy:   # TEMPORARY sampling of the flaky pane wedge; reverted before the PR is ready
       fail-fast: false
       matrix:
-        rep: [1, 2, 3, 4, 5, 6]
+        rep: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     env:
       PYTHONFAULTHANDLER: "1"
       TC_TEST_BUDGET: "100000"
+      SHELL: /bin/zsh   # tmux panes: the runner's bash wedges the macOS kernel when a pane is killed
     steps:
       - *checkout
       - *python
       - *node
       - *tools
       - *git_identity
+      - name: An empty zshrc (no new-user prompt in a pane)
+        run: touch "$HOME/.zshrc"
       - name: Wedge watch (TEMPORARY)
         run: |
           mkdir -p "$RUNNER_TEMP/tc-state/test-logs"
