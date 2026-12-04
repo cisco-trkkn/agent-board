@@ -287,6 +287,40 @@ function ownOperation(ctx, { head, sha, pre }) {
   const mine = new Set(changed);
   return staged.every((p) => mine.has(p));
 }
+// The second proof for a merge found after a restart, when the user has had time to work in it: the index and the
+// merge's files are still what `git merge <sha>` on HEAD leaves, conflicts included. false when git cannot say.
+function untouchedMerge(ctx, sha) {
+  // `HEAD` and the full sha are the names `git merge <sha>` writes on its conflict markers
+  const m = git(ctx, ctx.repo, ["merge-tree", "--write-tree", "--no-messages", "-z", "HEAD", sha]);
+  if (m.error || (m.status !== 0 && m.status !== 1)) return false; // 1: with conflicts
+  const [tree, ...conflicts] = m.stdout.split("\0").filter(Boolean); // each conflict as `ls-files -s` prints it
+  const nameOf = (entry) => entry.slice(entry.indexOf("\t") + 1);
+  const unmerged = new Set(conflicts.map(nameOf));
+  const listed = git(ctx, ctx.repo, ["ls-tree", "-r", "-z", "--full-tree", tree]);
+  const index = git(ctx, ctx.repo, ["ls-files", "-s", "-z"]);
+  if (listed.status !== 0 || index.status !== 0) return false;
+  const merged = listed.stdout.split("\0").filter(Boolean).filter((e) => !unmerged.has(nameOf(e)))
+    .map((e) => { const [mode, , oid] = e.slice(0, e.indexOf("\t")).split(" "); return `${mode} ${oid} 0\t${nameOf(e)}`; });
+  const lines = (entries) => entries.sort().join("\0");
+  if (lines([...merged, ...conflicts]) !== lines(index.stdout.split("\0").filter(Boolean))) return false;
+  return workTreeHolds(ctx, tree, [diffPaths(ctx, ["HEAD", sha]), diffPaths(ctx, ["HEAD", tree]), [...unmerged]]);
+}
+// Whether the files named in `lists` are in the main checkout's work tree as `tree` has them, read through a throwaway
+// index so git applies its own filters, modes and links. A file the user wrote where the merge deleted one is untracked:
+// `git merge --abort` itself refuses to overwrite it.
+function workTreeHolds(ctx, tree, lists) {
+  if (lists.includes(null)) return false;
+  const mine = new Set(lists.flat());
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "engine-merge-"));
+  try {
+    const own = (args) => spawn(ctx, "git", ["-C", ctx.repo, ...args], { env: { ...envOf(ctx), GIT_INDEX_FILE: path.join(tmp, "index") } });
+    if (own(["read-tree", tree]).status !== 0 || own(["update-index", "-q", "--refresh"]).error) return false;
+    const differs = own(["diff-files", "--name-only", "--ignore-submodules=all", "-z"]);
+    return differs.status === 0 && !differs.stdout.split("\0").some((p) => mine.has(p));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
 // Why the engine may not start an operation in the main checkout, or null: one under way, a dirty or busy checkout.
 function checkoutRefusal(ctx) {
   const ops = underWay(ctx);
@@ -312,9 +346,9 @@ function doMerge(ctx, spec) {
   const row = steps.getRow(ctx.db, key);
   const done = !!row && row.state === "done";
   if (!done) {
-    // an engine killed during its own merge left it half done: aborted under the proof, then merged again
+    // an engine killed during its own merge left it half done: aborted under both proofs, then merged again
     const was = row && row.state === "intent" ? row.result || {} : {};
-    if (ownOperation(ctx, { head: "MERGE_HEAD", sha: was.sha, pre: was.pre })) git(ctx, ctx.repo, ["merge", "--abort"]);
+    if (ownOperation(ctx, { head: "MERGE_HEAD", sha: was.sha, pre: was.pre }) && untouchedMerge(ctx, was.sha)) git(ctx, ctx.repo, ["merge", "--abort"]);
     const why = checkoutRefusal(ctx);
     if (why) return parked(`live checkout is mid-change: ${why}`, SITE_RECS.live_checkout);
     const cur = must(git(ctx, ctx.repo, ["rev-parse", "--abbrev-ref", "HEAD"]), "rev-parse");

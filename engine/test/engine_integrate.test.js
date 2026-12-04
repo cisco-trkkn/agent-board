@@ -1379,3 +1379,98 @@ for (const [how, arrange, facts] of [
     assert.deepEqual(userState(s), before);
   });
 }
+
+// An engine killed after its merge conflicted and before its abort: main changed the branch's file too.
+function killedConflict(s, { style = null } = {}) {
+  if (style) s.g.git("config", "merge.conflictStyle", style);
+  fs.writeFileSync(path.join(s.g.dir, "feature.txt"), "main's\n");
+  s.g.git("add", "feature.txt"); s.g.git("commit", "-q", "-m", "main's feature");
+  const key = `merge:feat-a@${s.base}`;
+  const pre = s.g.git("rev-parse", "HEAD").trim();
+  const sha = s.g.git("rev-parse", "feat-a").trim();
+  steps.begin(s.db, { key, spec: "s1", kind: "merge", facts: { branch: "feat-a", target: "main", pre, sha } }, { now: 1 });
+  assert.throws(() => s.g.git("merge", "--no-ff", "-m", "m", sha), /Command failed/);
+  return { pre, sha };
+}
+
+// Mutation: the expected merge computed with other labels than git merge's (`pre` for `HEAD`) → the untouched markers
+// read as the user's and the spec parks on MERGE_HEAD.
+for (const style of [null, "diff3"]) {
+  test(`killed during its own conflicted merge, untouched (${style || "default"} markers): aborted and merged again, which conflicts`, async () => {
+    const s = setup();
+    killedConflict(s, { style });
+    const r = await integrate.run(s.ctx, s.spec);
+    assert.match(r.question, /^merge failed: merge conflict: /);
+    assert.deepEqual(inProgress(s), []);
+    assert.equal(status(s), "");
+  });
+}
+
+// main deleted the file the branch changed: unmerged, with no markers. Mutation: conflicted paths expected at stage 0.
+test("killed during its own modify/delete conflict, untouched: aborted and merged again", async () => {
+  const s = setup();
+  const write = (dir, file, text) => fs.writeFileSync(path.join(dir, file), text);
+  write(s.g.dir, "old.txt", "base\n");
+  s.g.git("add", "old.txt"); s.g.git("commit", "-q", "-m", "old");
+  cp.execFileSync("git", ["-C", s.wt, "merge", "-q", "--no-edit", "main"], { stdio: "ignore" });
+  write(s.wt, "old.txt", "branch\n");
+  cp.execFileSync("git", ["-C", s.wt, "commit", "-q", "-am", "change old"]);
+  s.g.git("rm", "-q", "old.txt"); s.g.git("commit", "-q", "-m", "delete old");
+  const key = `merge:feat-a@${s.base}`;
+  const pre = s.g.git("rev-parse", "HEAD").trim();
+  const sha = s.g.git("rev-parse", "feat-a").trim();
+  steps.begin(s.db, { key, spec: "s1", kind: "merge", facts: { branch: "feat-a", target: "main", pre, sha } }, { now: 1 });
+  assert.throws(() => s.g.git("merge", "--no-ff", "-m", "m", sha), /Command failed/);
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.match(r.question, /^merge failed: merge conflict: /);
+  assert.deepEqual(inProgress(s), []);
+  assert.equal(status(s), "");
+});
+
+// The user's work on a file inside the engine's half-done merge: every staged path is still one of the merge's.
+// Mutation: restart abort on the staged path names alone → `git merge --abort` throws the work away.
+const edit = (s) => fs.writeFileSync(path.join(s.g.dir, "feature.txt"), "the user's resolution\n");
+const editAndAdd = (s) => { edit(s); s.g.git("add", "feature.txt"); };
+for (const [how, kill, work] of [
+  ["a conflict the user resolved and did not stage", killedConflict, edit],
+  ["a conflict the user resolved and staged", killedConflict, editAndAdd],
+  ["a conflict the user staged as it was, markers and all", killedConflict, (s) => s.g.git("add", "feature.txt")],
+  ["a merged file the user edited and did not stage", killedMerge, edit],
+  ["a merged file the user edited and staged", killedMerge, editAndAdd],
+  ["a merged file the user staged and then put back in the work tree", killedMerge, (s) => {
+    const merged = fs.readFileSync(path.join(s.g.dir, "feature.txt"));
+    editAndAdd(s);
+    fs.writeFileSync(path.join(s.g.dir, "feature.txt"), merged);
+  }],
+  ["a merged file the user deleted", killedMerge, (s) => fs.unlinkSync(path.join(s.g.dir, "feature.txt"))],
+]) {
+  test(`killed during its own merge, ${how}: parked naming MERGE_HEAD, the work kept`, async () => {
+    const s = setup();
+    const { sha } = kill(s);
+    work(s);
+    const before = userState(s);
+    const r = await integrate.run(s.ctx, s.spec);
+    assert.equal(r.outcome, "parked");
+    assert.equal(r.question, `live checkout is mid-change: MERGE_HEAD ${sha12(sha)} in progress`);
+    assert.deepEqual(userState(s), before);
+  });
+}
+
+// The branch deleted a file, and the user has written one at that path since: untracked, so the proofs pass it and git's
+// own refusal to abort over it keeps it.
+test("killed during its own merge, a file written where the merge deleted one: parked naming MERGE_HEAD, the file kept", async () => {
+  const s = setup();
+  const file = path.join(s.g.dir, "gone.txt");
+  fs.writeFileSync(file, "base\n");
+  s.g.git("add", "gone.txt"); s.g.git("commit", "-q", "-m", "gone");
+  cp.execFileSync("git", ["-C", s.wt, "merge", "-q", "--no-edit", "main"], { stdio: "ignore" });
+  cp.execFileSync("git", ["-C", s.wt, "rm", "-q", "gone.txt"]);
+  cp.execFileSync("git", ["-C", s.wt, "commit", "-q", "-m", "delete it"]);
+  const { sha } = killedMerge(s);
+  fs.writeFileSync(file, "the user's new file\n");
+  const before = userState(s);
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.equal(r.question, `live checkout is mid-change: MERGE_HEAD ${sha12(sha)} in progress`);
+  assert.deepEqual(userState(s), before);
+  assert.equal(fs.readFileSync(file, "utf8"), "the user's new file\n");
+});
