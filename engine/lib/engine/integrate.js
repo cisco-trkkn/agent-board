@@ -379,23 +379,47 @@ function checksOf(ctx, url, settled) {
   return head ? { head } : { noAnswer: view.why || "gh pr view named no head commit" };
 }
 
+// Whether the red checks' runs can be acted on: every run `completed` (one job of a run fails minutes before the run
+// ends, and gh gives no logs and no rerun of an unfinished run), and, after the round's rerun, past the attempt the
+// rerun was made at (until then the red is the old attempt's). -> {attempts: {<run id>: n}}, or null: look again later.
+function runsReady(ctx, runs, reran) {
+  const attempts = {};
+  for (const id of runs) {
+    const { run: r } = steps.askRun(ctx, id);
+    if (!r || r.status !== "completed") return null;
+    const was = reran && reran.attempts ? reran.attempts[id] : undefined;
+    if (was !== undefined && !(r.attempt > was)) return null;
+    attempts[id] = r.attempt;
+  }
+  return { attempts };
+}
+
 // The one rerun of a round's red checks: `gh run rerun <run id> --failed` for each run, as one step row, so a restarted
-// engine does not rerun again. The failed logs are read first, as a green rerun leaves none. -> the row's result
-// {checks, runs, at}, or null when there is nothing to rerun or gh refused: the red is then taken as it is.
-function rerunFailed(ctx, spec, round, red) {
+// engine does not rerun again. The row's facts are the red check names, the runs and each run's attempt before the
+// rerun: steps.CHECKS.ci_rerun reads a restart from them, and a step that runs again (killed midway, or reset after an
+// ask) keeps them and reruns only the runs still at that attempt. The failed logs are read first, as a green rerun
+// leaves none. -> the row's result {checks, runs, attempts, at}, or null when there is nothing to rerun or gh
+// refused: the red is then taken as it is.
+function rerunFailed(ctx, spec, round, red, attempts) {
   const key = `ci_rerun:${spec.id}:${round}`;
   const have = steps.getRow(ctx.db, key);
   if (have && have.state === "done") return have.result;
+  const kept = have && have.result && have.result.attempts ? have.result : null; // an unfinished rerun's facts
   const runs = runsOf(red);
-  writeCiLog(ctx, spec, round, runs.length ? failedLogs(ctx, runs) : `no GitHub Actions run among the red checks: ${red.map((c) => `${c.name} ${c.link || ""}`.trim()).join(", ")}\n`);
-  if (!runs.length || (have && have.state === "failed")) return null;
+  if (!kept) writeCiLog(ctx, spec, round, runs.length ? failedLogs(ctx, runs) : `no GitHub Actions run among the red checks: ${red.map((c) => `${c.name} ${c.link || ""}`.trim()).join(", ")}\n`);
+  if (!kept && (!runs.length || (have && have.state === "failed"))) return null;
+  const facts = kept ? { checks: kept.checks, runs: kept.runs, attempts: kept.attempts, at: kept.at }
+    : { checks: red.map((c) => c.name), runs, attempts, at: nowOf(ctx) };
   try {
-    return run(ctx, spec, "ci_rerun", key, { runs }, () => {
-      for (const id of runs) {
+    return run(ctx, spec, "ci_rerun", key, facts, () => {
+      for (const id of facts.runs) {
+        const { run: now, why } = steps.askRun(ctx, id);
+        if (!now) throw new Error(`gh run view ${id}: ${why}`);
+        if (now.attempt > facts.attempts[id]) continue; // rerun before the engine stopped
         const r = spawn(ctx, "gh", ["run", "rerun", id, "--failed"], { cwd: ctx.repo });
         if (r.error || r.status !== 0) throw new Error(`gh run rerun ${id}: ${steps.ghWhy(r)}`);
       }
-      return { checks: red.map((c) => c.name), runs, at: nowOf(ctx) };
+      return facts;
     }).result;
   } catch (_) { return null; } // steps.run wrote the failed row
 }
@@ -405,7 +429,8 @@ function rerunFailed(ctx, spec, round, red) {
 // and holds the watch's start, so a restarted engine keeps the timeout; it is done once the watch has decided, and an
 // approve starts a new watch. No lock is held: the spec holds no turn while it waits (core's integrateOnly).
 // Red checks get one rerun of their failed jobs per round, and the watch goes on: red again is a real failure (`fix`),
-// green is a flaky test (`quarantine`), which is not merged. A red look within a poll of the rerun is CI's old answer.
+// green is a flaky test (`quarantine`), which is not merged. Red is acted on only when its runs are ready (runsReady):
+// until then the watch looks again, under the same timeout.
 async function prWatch(ctx, spec, url, round = 0) {
   const minutes = loadConfig(ctx.repo).pr_watch_timeout_min;
   const desc = { key: roundKey(`pr_watch:${spec.id}`, round), spec: spec.id, kind: "pr_watch" };
@@ -426,14 +451,15 @@ async function prWatch(ctx, spec, url, round = 0) {
     const reran = rerunOf();
     if (seen.head && reran) return decided("flaky", { ciRed: ciRed(ctx, spec, url, round, "quarantine", reran.checks) });
     if (seen.head) return decided("merge", { head: seen.head });
-    if (seen.red && !(reran && at - reran.at < PR_POLL_S)) {
+    const ready = seen.red ? runsReady(ctx, runsOf(seen.red), reran) : null;
+    if (ready) {
       const names = seen.red.map((c) => c.name);
       if (reran) { // red again: the logs of this attempt replace the first one's
         const runs = runsOf(seen.red);
         if (runs.length) writeCiLog(ctx, spec, round, failedLogs(ctx, runs));
         return decided("red", { ciRed: ciRed(ctx, spec, url, round, "fix", names) });
       }
-      if (!rerunFailed(ctx, spec, round, seen.red)) return decided("red", { ciRed: ciRed(ctx, spec, url, round, "fix", names) });
+      if (!rerunFailed(ctx, spec, round, seen.red, ready.attempts)) return decided("red", { ciRed: ciRed(ctx, spec, url, round, "fix", names) });
     } else if (at - since >= minutes * 60) {
       const what = `checks still pending after ${minutes} min on ${url}`;
       // gh was silent on this look: the ask carries why, as waiting longer will not help (D13)
