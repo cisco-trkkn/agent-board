@@ -242,6 +242,61 @@ function liveCheckoutBusy(ctx) {
   return null;
 }
 
+// ---- git state of the main checkout (engine git safety) --------------------------------------------------------
+
+const OP_HEADS = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
+const ignoredPath = (p) => p.startsWith(".claude/") || p.startsWith("docs/superpowers/metrics/");
+const sha12 = (s) => String(s).slice(0, 12);
+// The sha `name` (a head file or ref) resolves to in the main checkout, or null.
+function headOf(ctx, name) {
+  const r = git(ctx, ctx.repo, ["rev-parse", "-q", "--verify", `${name}^{commit}`]);
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+// The operations under way: [{head, sha}] for each head file present.
+const underWay = (ctx) => OP_HEADS.map((head) => ({ head, sha: headOf(ctx, head) })).filter((o) => o.sha);
+const named = (ops) => ops.map((o) => `${o.head} ${sha12(o.sha)}`).join(", ");
+// The paths a `git diff` names, a rename as both of its paths; null when git cannot say.
+function diffPaths(ctx, args) {
+  const r = git(ctx, ctx.repo, ["diff", "--name-only", "--no-renames", "-z", ...args]);
+  return r.status === 0 ? [...new Set(r.stdout.split("\0").filter(Boolean))] : null;
+}
+// Staged paths, unmerged ones included; null when git cannot say.
+const stagedPaths = (ctx) => diffPaths(ctx, ["--cached"]);
+// Unstaged and untracked paths (porcelain Y column not blank), the engine's own folders left out.
+function dirtyPaths(ctx) {
+  const r = git(ctx, ctx.repo, ["status", "--porcelain"]);
+  if (r.status !== 0) return [];
+  return r.stdout.split("\n").filter((l) => l.length > 3 && l[1] !== " ").map((l) => l.slice(3).replace(/^"|"$/g, "")).filter((p) => !ignoredPath(p));
+}
+// What the main checkout holds besides HEAD: "MERGE_HEAD <sha12>; staged: a, b; dirty: c", or "nothing".
+function leftState(ctx) {
+  const ops = underWay(ctx);
+  const staged = stagedPaths(ctx) || [];
+  const dirty = dirtyPaths(ctx);
+  const parts = [ops.length ? named(ops) : null, staged.length ? `staged: ${staged.join(", ")}` : null, dirty.length ? `dirty: ${dirty.join(", ")}` : null];
+  return parts.filter(Boolean).join("; ") || "nothing";
+}
+// The proof that the operation under way is the engine's own: `head` names `sha`, ORIG_HEAD and HEAD are `pre`, no
+// other head file exists, and nothing is staged outside what differs between `pre` and `sha`.
+function ownOperation(ctx, { head, sha, pre }) {
+  if (!sha || !pre || headOf(ctx, head) !== sha || headOf(ctx, "ORIG_HEAD") !== pre || headOf(ctx, "HEAD") !== pre) return false;
+  if (underWay(ctx).some((o) => o.head !== head)) return false;
+  const changed = diffPaths(ctx, [pre, sha]);
+  const staged = stagedPaths(ctx);
+  if (changed === null || staged === null) return false;
+  const mine = new Set(changed);
+  return staged.every((p) => mine.has(p));
+}
+// Why the engine may not start an operation in the main checkout, or null: one under way, a dirty or busy checkout.
+function checkoutRefusal(ctx) {
+  const ops = underWay(ctx);
+  if (ops.length) return `${named(ops)} in progress`;
+  const busy = liveCheckoutBusy(ctx);
+  if (busy === "dirty") return leftState(ctx);
+  if (busy === "busy") return "a git process is running in it";
+  return busy;
+}
+
 // ---- steps --------------------------------------------------------------------------------------------------
 
 function mergeKey(ctx, spec) {
@@ -254,19 +309,34 @@ function mergeKey(ctx, spec) {
 
 function doMerge(ctx, spec) {
   const key = mergeKey(ctx, spec);
-  const done = steps.getRow(ctx.db, key);
-  if (!(done && done.state === "done")) {
-    const busy = liveCheckoutBusy(ctx);
-    if (busy) return parked("live checkout is mid-change", SITE_RECS.live_checkout);
+  const row = steps.getRow(ctx.db, key);
+  const done = !!row && row.state === "done";
+  if (!done) {
+    // an engine killed during its own merge left it half done: aborted under the proof, then merged again
+    const was = row && row.state === "intent" ? row.result || {} : {};
+    if (ownOperation(ctx, { head: "MERGE_HEAD", sha: was.sha, pre: was.pre })) git(ctx, ctx.repo, ["merge", "--abort"]);
+    const why = checkoutRefusal(ctx);
+    if (why) return parked(`live checkout is mid-change: ${why}`, SITE_RECS.live_checkout);
     const cur = must(git(ctx, ctx.repo, ["rev-parse", "--abbrev-ref", "HEAD"]), "rev-parse");
     if (cur !== target(ctx)) return parked(`live checkout is on ${cur}, not ${target(ctx)}`, SITE_RECS.live_checkout);
   }
   try {
-    const r = run(ctx, spec, "merge", key, { branch: spec.branch, target: target(ctx) }, () => {
-      const m = git(ctx, ctx.repo, ["merge", "--no-ff", "-m", `Merge branch '${spec.branch}'\n\nEngine-Step: ${key}`, spec.branch]);
+    const facts = { branch: spec.branch, target: target(ctx) };
+    // what the proof needs: HEAD before the merge, and the commit merged
+    if (!done) {
+      facts.pre = must(git(ctx, ctx.repo, ["rev-parse", "HEAD"]), "rev-parse");
+      facts.sha = must(git(ctx, ctx.repo, ["rev-parse", "--verify", `${spec.branch}^{commit}`]), "rev-parse");
+    }
+    const r = run(ctx, spec, "merge", key, facts, () => {
+      const { pre, sha } = facts;
+      if (typeof ctx.beforeMerge === "function") ctx.beforeMerge(); // test seam: what the user does between the checks and the merge
+      const m = git(ctx, ctx.repo, ["merge", "--no-ff", "-m", `Merge branch '${spec.branch}'\n\nEngine-Step: ${key}`, sha]);
       if (m.status !== 0) {
+        const first = (m.stdout || m.stderr || "").trim().split("\n")[0];
+        // a merge git refused to start, or one the user started since the checks, is not the engine's to abort
+        if (!ownOperation(ctx, { head: "MERGE_HEAD", sha, pre })) throw new Error(`merge refused, left as found: ${leftState(ctx)}: ${first}`);
         git(ctx, ctx.repo, ["merge", "--abort"]);
-        throw new Error(`merge conflict: ${(m.stdout || m.stderr || "").trim().split("\n")[0]}`);
+        throw new Error(`merge conflict: ${first}`);
       }
       return { branch: spec.branch, target: target(ctx), merge: must(git(ctx, ctx.repo, ["rev-parse", "HEAD"]), "rev-parse") };
     });
@@ -707,4 +777,4 @@ function revert(ctx, spec) {
   }
 }
 
-module.exports = { isFailure, run: runIntegrate, revert, finalize, metricsRecordArgv, runTests, withLock, liveCheckoutBusy, mergeBranch, TEST_TIMEOUT };
+module.exports = { isFailure, run: runIntegrate, revert, finalize, metricsRecordArgv, runTests, withLock, liveCheckoutBusy, underWay, leftState, ownOperation, checkoutRefusal, mergeBranch, TEST_TIMEOUT };

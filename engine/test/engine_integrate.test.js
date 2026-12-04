@@ -109,7 +109,7 @@ test("live checkout dirty: parked, nothing changed; .claude/ and metrics lines d
   const s = setup();
   fs.writeFileSync(path.join(s.g.dir, "scratch.txt"), "x");
   const r = await integrate.run(s.ctx, s.spec);
-  assert.deepEqual(r, { outcome: "parked", question: "live checkout is mid-change", recommendation: { option: "approve", why: "approve retries once the live checkout is clean", confidence: "low" } });
+  assert.deepEqual(r, { outcome: "parked", question: "live checkout is mid-change: dirty: scratch.txt", recommendation: { option: "approve", why: "approve retries once the live checkout is clean", confidence: "low" } });
   assert.deepEqual(s.keys(), []);
   assert.ok(!fs.existsSync(path.join(s.g.dir, "feature.txt")));
   fs.unlinkSync(path.join(s.g.dir, "scratch.txt"));
@@ -1107,7 +1107,7 @@ test("the engine's own half-done revert (killed before the commit) is finished",
 function userState(s) {
   const bytes = (f) => (fs.existsSync(path.join(s.g.dir, f)) ? fs.readFileSync(path.join(s.g.dir, f), "latin1") : null);
   return { head: s.g.git("rev-parse", "HEAD"), status: s.g.git("status", "--porcelain"), index: s.g.git("ls-files", "-s"),
-    ...Object.fromEntries(["feature.txt", "other.txt", ".git/REVERT_HEAD", ".git/CHERRY_PICK_HEAD", ".git/MERGE_MSG"].map((f) => [f, bytes(f)])) };
+    ...Object.fromEntries(["feature.txt", "other.txt", ".git/MERGE_HEAD", ".git/REVERT_HEAD", ".git/CHERRY_PICK_HEAD", ".git/MERGE_MSG"].map((f) => [f, bytes(f)])) };
 }
 
 // The user reverts the red merge by hand: it leaves the REVERT_HEAD the engine's own revert would. Mutations: a
@@ -1258,3 +1258,124 @@ test("a merge waits while the red spec's answer is being applied, and parks when
   locks.take(s.db, locks.MAIN, "other", 1);
   assert.equal(locks.waitingText(s.db, "s2"), null);
 });
+
+// ---- engine git safety: the merge ---------------------------------------------------------------------------
+
+const sha12 = (s) => s.slice(0, 12);
+// The user's own operation under way in the main checkout, as git leaves it. -> the sha its head file names.
+function userOp(s, kind) {
+  const commit = (file, text, msg) => { fs.writeFileSync(path.join(s.g.dir, file), text); s.g.git("add", file); s.g.git("commit", "-q", "-m", msg); return s.g.git("rev-parse", "HEAD").trim(); };
+  if (kind === "MERGE_HEAD") { // an empty side commit merged --no-commit: a clean status, a merge under way
+    s.g.git("branch", "side"); s.g.git("checkout", "-q", "side");
+    s.g.git("commit", "-q", "--allow-empty", "-m", "side"); const side = s.g.git("rev-parse", "HEAD").trim();
+    s.g.git("checkout", "-q", "main"); s.g.git("merge", "-q", "--no-ff", "--no-commit", "side");
+    return side;
+  }
+  commit("other.txt", "base\n", "base");
+  if (kind === "CHERRY_PICK_HEAD") {
+    s.g.git("checkout", "-q", "-b", "side"); const side = commit("other.txt", "side\n", "side");
+    s.g.git("checkout", "-q", "main"); commit("other.txt", "main\n", "main");
+    assert.throws(() => s.g.git("cherry-pick", "side"), /Command failed/);
+    return side;
+  }
+  const first = commit("other.txt", "one\n", "one"); // REVERT_HEAD: a revert that conflicts with a later change
+  commit("other.txt", "two\n", "two");
+  assert.throws(() => s.g.git("revert", "--no-edit", first), /Command failed/);
+  return first;
+}
+// the facts a step's newest intent row stored (the row's `result` is JSON text)
+const intentFacts = (s, key) => JSON.parse(JSON.parse(s.db.prepare("SELECT detail FROM events WHERE kind='step_intent' AND json_extract(detail, '$.key')=? ORDER BY seq DESC LIMIT 1").get(key).detail).rows[0].row.result);
+
+// Mutation: drop the underWay check before the merge → the engine's merge runs; for MERGE_HEAD the old abort ends the user's merge.
+for (const kind of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]) {
+  test(`a ${kind} under way before the merge: parked naming it, nothing written, the user's state byte for byte`, async () => {
+    const s = setup();
+    const theirs = userOp(s, kind);
+    const before = userState(s);
+    assert.ok(before[`.git/${kind}`]);
+    const r = await integrate.run(s.ctx, s.spec);
+    assert.deepEqual(r, { outcome: "parked", question: `live checkout is mid-change: ${kind} ${sha12(theirs)} in progress`, recommendation: policy.SITE_RECS.live_checkout });
+    assert.deepEqual(userState(s), before);
+    assert.deepEqual(s.keys(), []);
+  });
+}
+
+// Mutation: `git merge --abort` after every failed merge (the code before this task) → the user's MERGE_HEAD is gone.
+test("a merge the user starts after the checks: the engine's merge is refused and the user's merge is left alone", async () => {
+  const s = setup();
+  let side = null;
+  let theirs = null;
+  s.ctx.beforeMerge = () => { side = userOp(s, "MERGE_HEAD"); theirs = userState(s); };
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.equal(r.outcome, "parked");
+  assert.equal(r.question, `merge failed: merge refused, left as found: MERGE_HEAD ${sha12(side)}: fatal: You have not concluded your merge (MERGE_HEAD exists).`);
+  assert.equal(s.g.git("rev-parse", "MERGE_HEAD").trim(), side);
+  assert.deepEqual(userState(s), theirs);
+});
+
+// Mutation: ownOperation always false → MERGE_HEAD and an unmerged feature.txt are left.
+test("the engine's own conflicted merge is aborted, and its intent facts hold pre and sha", async () => {
+  const s = setup();
+  fs.writeFileSync(path.join(s.g.dir, "feature.txt"), "main's\n");
+  s.g.git("add", "feature.txt"); s.g.git("commit", "-q", "-m", "main's feature");
+  const pre = s.g.git("rev-parse", "HEAD").trim();
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.equal(r.outcome, "parked");
+  assert.match(r.question, /^merge failed: merge conflict: /);
+  assert.deepEqual(inProgress(s), []);
+  assert.equal(status(s), "");
+  assert.deepEqual(intentFacts(s, `merge:feat-a@${s.base}`), { branch: "feat-a", target: "main", pre, sha: s.g.git("rev-parse", "feat-a").trim() });
+});
+
+// An engine killed after `git merge` and before its commit: the intent row and the half-done merge.
+function killedMerge(s, { facts = (f) => f } = {}) {
+  const key = `merge:feat-a@${s.base}`;
+  const pre = s.g.git("rev-parse", "HEAD").trim();
+  const sha = s.g.git("rev-parse", "feat-a").trim();
+  steps.begin(s.db, { key, spec: "s1", kind: "merge", facts: facts({ branch: "feat-a", target: "main", pre, sha }) }, { now: 1 });
+  s.g.git("merge", "-q", "--no-ff", "--no-commit", sha);
+  return { pre, sha };
+}
+const mergeParents = (s) => s.g.git("log", "-1", "--merges", "--format=%P", "main").trim().split(" ");
+
+// Mutation: no own-merge abort on restart → parked `live checkout is mid-change: MERGE_HEAD … in progress`.
+test("killed during its own merge: the restarted engine aborts it under the proof and merges again", async () => {
+  const s = setup();
+  const { pre, sha } = killedMerge(s);
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "merged");
+  assert.deepEqual(mergeParents(s), [pre, sha]);
+});
+
+// main renamed a file the branch changed: the merge stages the new name, which `git diff pre sha` with rename detection
+// does not list. Mutation: the diffs of the proof without --no-renames → its own merge reads as the user's and parks.
+test("killed during its own merge across a rename on main: still proven its own, aborted and merged again", async () => {
+  const s = setup();
+  const lines = Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n");
+  const write = (dir, file, text) => fs.writeFileSync(path.join(dir, file), text);
+  write(s.g.dir, "old.txt", `${lines}\n`);
+  s.g.git("add", "old.txt"); s.g.git("commit", "-q", "-m", "old");
+  cp.execFileSync("git", ["-C", s.wt, "merge", "-q", "--no-edit", "main"], { stdio: "ignore" });
+  write(s.wt, "old.txt", `${lines}\nbranch\n`);
+  cp.execFileSync("git", ["-C", s.wt, "commit", "-q", "-am", "change old"]);
+  s.g.git("mv", "old.txt", "new.txt"); s.g.git("commit", "-q", "-m", "rename");
+  const { pre, sha } = killedMerge(s);
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "merged");
+  assert.deepEqual(mergeParents(s), [pre, sha]);
+});
+
+// Mutation: no staged-path check in ownOperation → the merge is aborted and redone, outcome merged.
+// Mutation: a row whose facts lack pre taken as own → merged.
+for (const [how, arrange, facts] of [
+  ["one more path staged by the user", (s) => { fs.writeFileSync(path.join(s.g.dir, "mine.txt"), "m\n"); s.g.git("add", "mine.txt"); }, (f) => f],
+  ["an intent row with no recorded pre", () => {}, ({ pre, ...f }) => f],
+]) {
+  test(`killed during its own merge, ${how}: parked naming MERGE_HEAD, nothing aborted`, async () => {
+    const s = setup();
+    const { sha } = killedMerge(s, { facts });
+    arrange(s);
+    const before = userState(s);
+    const r = await integrate.run(s.ctx, s.spec);
+    assert.equal(r.question, `live checkout is mid-change: MERGE_HEAD ${sha12(sha)} in progress`);
+    assert.deepEqual(userState(s), before);
+  });
+}
