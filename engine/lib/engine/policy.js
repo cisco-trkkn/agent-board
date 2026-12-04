@@ -29,6 +29,8 @@ const SITE_RECS = {
   pr_pending: { option: "approve", why: "approve watches the checks for another <n> minutes", confidence: "medium" },
   pr_refused: { option: "approve", why: "approve tries the merge again once the PR is mergeable", confidence: "low" },
   pr_noanswer: { option: "approve", why: "fix gh (auth, network, PATH) first; approve watches again", confidence: "medium" },
+  // a PR still red after the spec's CI-fix jobs (testing-model spec §3)
+  ci_exhausted: { option: "approve", why: "approve runs one more CI-fix job", confidence: "low" },
   // a worker stopped at Claude Code's folder-trust dialog (engine worker trust D4)
   trust: { option: "approve", why: "approve trusts the folder and starts the job again", confidence: "low" },
   // a merge behind another spec's red merge that waits for the user
@@ -59,7 +61,7 @@ const row = (max_attempts, backoff, timeout_min, no_retry_on, on_exhausted) =>
 const impl = () => row(2, 30, 90, ["blocked", "usage_limit"], "architect");
 
 const DEFAULT_RETRY = {
-  implement: impl(), fix: impl(), refresh: impl(),
+  implement: impl(), fix: impl(), refresh: impl(), ci_fix: impl(),
   review: row(2, 30, 45, ["usage_limit"], "architect"),
   final_review: row(2, 60, 90, ["usage_limit"], "architect"),
   architect: row(2, 60, 30, ["usage_limit"], "park"),

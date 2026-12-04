@@ -62,7 +62,7 @@ const PK = { specs: "id", jobs: "id", steps: "key", timers: "id", waits: "id", r
 const PASS_S = 3600; // an approval's pass is good for one hour from the answer (spec 13)
 const MY_STEPS = ["check", "stale_check", "integrate"];
 const NEVER_PARK = ["metrics_start", "metrics_record", "metrics_ask", "artifact", "awake_off", "registry_report", "commit_report", "metrics_record_parked", "queue_report", "schedule_run", "plist_remove"]; // measurement and notices
-const WORKER_KINDS = ["refresh", "implement", "fix", "fix_wave"];
+const WORKER_KINDS = ["refresh", "implement", "fix", "fix_wave", "ci_fix"];
 const RETRY_ALIAS = { fix_wave: "fix", re_review: "final_review" };
 const BLOCKING = ["critical", "important"];
 const DEFAULT_MODELS = { mechanical: "haiku", standard: "sonnet", frontier: "fable" };
@@ -74,6 +74,7 @@ const STATUS_SHAPES = {
 const STOP = Symbol("stop drain");
 const ENDED_AT_PROMPT = ["worker_busy", "job_ended"]; // how a needs-you wait closes without the user
 const RED_RUN_FIELDS = ["command", "rc", "log", "failed", "rerun"]; // of an integrate result whose tests are red
+const CI_RED_FIELDS = ["mode", "url", "logs", "round", "checks"]; // of an integrate result whose PR is red (`ci_red`)
 const TEST_LOG_DAYS = 14; // how long a merge test run's log is kept (queue-fixes D2)
 const STALE_S = 1800; // a wait or a held answer this old is posted again (queue-fixes D14)
 const STALE_REPEAT_S = 3600; // and again this long after the last post, while it stays
@@ -87,6 +88,49 @@ const parse = (s) => {
 const fileName = (id) => String(id).replace(/[:/]/g, "_");
 const short = (sha) => (sha ? String(sha).slice(0, 12) : "-");
 const readOr = (p, or = "") => { try { return fs.readFileSync(p, "utf8"); } catch (_) { return or; } };
+
+// ---- the ci_fix brief (testing-model spec §3) -----------------------------------------------------------------------
+
+// The report contract of one job: the fresh brief and every resume text of that job say it in these words.
+function reportSection(reportPath, reviewer) {
+  return ["## Report", "", `Report file: ${reportPath}`, "", "Write your report there. Its last fenced block must be:", "",
+    "```json:status", reviewer ? STATUS_SHAPES.reviewer : STATUS_SHAPES.worker, "```", ""].join("\n");
+}
+
+const CI_BRIEF_CHECKS = 6; // red checks a ci_fix brief names; the rest are counted
+const CI_FIX_MODES = {
+  fix: ({ logs }) => ["## The PR's checks are red", "",
+    "They are still red after one rerun of the failed jobs, so this is a real failure.", "",
+    `Failed-step logs (their last 200 KB): ${logs}`, "",
+    "Read the logs from their end, find the failing test or step, and fix its cause. Run that test's own file here when you can;",
+    "do not run the whole suite (CI does). Do not quarantine, skip or delete a test to get green."],
+  quarantine: ({ logs, today }) => ["## Flaky tests: quarantine them", "",
+    "These checks failed and then passed on a rerun of the same commit.", "",
+    `Logs of the failed attempt (their last 200 KB): ${logs}`, "",
+    `In each test file the logs show failing, add \`# quarantine: ${today} <why>\` (\`// quarantine: ${today} <why>\` in JS) within its`,
+    "first 5 lines: all.zsh then runs it without gating on it. Change nothing else in those files.",
+    "A file run inside a directory job (claude/skills/*/tests, claude/statusline/tests) is not covered by the header: fix that test instead."],
+  rebase: ({ logs }) => ["## The PR conflicts with its base branch", "",
+    `\`gh pr merge\` refused it; what gh said: ${logs}`, "",
+    "Run `git fetch origin`, then `git merge origin/main` in this worktree, resolve the conflicts and commit the merge.",
+    "Do not rebase or amend pushed commits: the engine's push is not forced. Run the tests of the files you resolved."],
+};
+
+// The brief of a ci_fix job, at most 2 KB (program §3 lever 3): what is red, where the logs are, and what the mode asks.
+// The logs are a file, never inlined. f = {job, spec, plan, worktree, branch, url, mode, round, checks, logs, today, reportPath}.
+function ciFixBrief(f) {
+  const checks = Array.isArray(f.checks) ? f.checks.map((c) => String(c).slice(0, 60)) : [];
+  const more = checks.length - CI_BRIEF_CHECKS;
+  const named = checks.slice(0, CI_BRIEF_CHECKS).join(", ") + (more > 0 ? `, … and ${more} more` : "");
+  const mode = CI_FIX_MODES[f.mode] || CI_FIX_MODES.fix;
+  return [`# ci_fix job ${f.job}`, "",
+    `Spec: ${f.spec}`, `Plan: ${f.plan}`, `Worktree: ${f.worktree}`, `Branch: ${f.branch}`, `PR: ${f.url}`, `CI-fix job: ${f.round}`,
+    ...(named ? [`Red checks: ${named}`] : []), "",
+    "You are an engine worker: claude/worker.md applies. Commit your work on this branch; do not push, merge or delete branches.",
+    "The engine pushes your commits and watches the PR's checks again.", "",
+    ...mode(f), "",
+    reportSection(f.reportPath, false)].join("\n");
+}
 
 // ---- the lock (spec section 9) -------------------------------------------------------------------------------
 
@@ -999,7 +1043,8 @@ function start(opts) {
     const t = now();
     const base = { spec: spec.id, ...tag };
     if (c.type === "start_job") {
-      const job = newJob(spec, c, { try: 1, findings: c.findings, resume_of: c.resume_of, bounce: c.bounce, round: c.round, tasks: c.tasks });
+      const job = newJob(spec, c, { try: 1, findings: c.findings, resume_of: c.resume_of, bounce: c.bounce, round: c.round, tasks: c.tasks,
+        mode: c.mode, logs: c.logs, url: c.url, checks: c.checks }); // the last four: a ci_fix job's
       emit("job_created", { ...base, job: job.id, rows: [["jobs", job]], task: c.task, tier: job.tier });
     } else if (c.type === "run_check") {
       const stale = c.check === "stale";
@@ -1231,7 +1276,7 @@ function start(opts) {
         return true;
       }
       // a red test run's evidence goes with the result, for the ask and the architect (queue-fixes D13)
-      const proof = Object.fromEntries(RED_RUN_FIELDS.filter((k) => res[k] !== undefined).map((k) => [k, res[k]]));
+      const proof = Object.fromEntries([...RED_RUN_FIELDS, ...CI_RED_FIELDS].filter((k) => res[k] !== undefined).map((k) => [k, res[k]]));
       emit("integrated", { spec: spec.id, rows: [finished(res)], outcome: res.outcome, merge: res.merge, ...proof, text: String(res.outcome) });
     }
     return true;
@@ -1300,6 +1345,10 @@ function start(opts) {
   function briefFor(spec, job, reportPath) {
     const d = detailOf(job);
     if (job.kind === "architect") return architectBrief(spec, job, d, reportPath);
+    if (job.kind === "ci_fix") {
+      return ciFixBrief({ job: job.id, spec: spec.id, plan: spec.plan, worktree: wtOf(spec), branch: spec.branch, url: d.url, mode: d.mode,
+        round: d.round, checks: d.checks, logs: d.logs, today: new Date(now() * 1000).toISOString().slice(0, 10), reportPath });
+    }
     const reviewer = ["review", "re_review", "final_review"].includes(job.kind);
     const tasks = d.tasks || (job.task === null ? [] : [job.task]);
     const out = [`# ${job.kind} job ${job.id}`, "",
@@ -1339,12 +1388,6 @@ function start(opts) {
     }
     out.push(reportSection(reportPath, reviewer));
     return out.join("\n");
-  }
-
-  // The report contract of one job: the fresh brief and every resume text of that job say it in these words.
-  function reportSection(reportPath, reviewer) {
-    return ["## Report", "", `Report file: ${reportPath}`, "", "Write your report there. Its last fenced block must be:", "",
-      "```json:status", reviewer ? STATUS_SHAPES.reviewer : STATUS_SHAPES.worker, "```", ""].join("\n");
   }
 
   function architectBrief(spec, job, d, reportPath) {
@@ -1850,4 +1893,4 @@ function start(opts) {
   return E;
 }
 
-module.exports = { start, takeLock, contextTokens, fixStats, tapReset, TICK_S, HEARTBEAT_S, NO_PROGRESS_S, NUDGE_GRACE_S, TOOL_LIMIT_S, NEEDS_YOU_PARK_S };
+module.exports = { start, takeLock, contextTokens, fixStats, tapReset, ciFixBrief, TICK_S, HEARTBEAT_S, NO_PROGRESS_S, NUDGE_GRACE_S, TOOL_LIMIT_S, NEEDS_YOU_PARK_S };

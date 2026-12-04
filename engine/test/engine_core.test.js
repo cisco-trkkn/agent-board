@@ -1690,7 +1690,9 @@ case "$1 $2" in
   "pr create") echo "${url}" ;;
   "pr checks") cat "$d/checks.json"; exit "$(cat "$d/checks_rc")" ;;
   "pr view") cat "$d/view.json" ;;
-  "pr merge") echo '{"state":"MERGED","number":7,"mergeCommit":{"oid":"abc123"}}' > "$d/view.json" ;;
+  "pr merge")
+    if [ -f "$d/merge_refused" ]; then echo "X is not mergeable: the base branch policy prohibits the merge" >&2; exit 1; fi
+    echo '{"state":"MERGED","number":7,"mergeCommit":{"oid":"abc123"}}' > "$d/view.json" ;;
 esac
 `, { mode: 0o755 });
   const script = GOOD2();
@@ -1724,14 +1726,16 @@ esac
   assert.equal(specOf(SPEC_B).state, "integrating");
   assert.equal(watch().state, "intent", "B is still watching");
 
-  answer("fail", 1);
+  // the park is a refused merge: red checks no longer park, they start a ci_fix job (testing-model spec §3)
+  fs.writeFileSync(path.join(forge, "merge_refused"), "");
+  answer("pass", 0);
   await r.until(() => specOf(SPEC_B).state === "awaiting_you");
   const wait = inbox.openWaitFor(db(), SPEC_B);
   assert.deepEqual([wait.step, wait.options], ["core:integrate", "approve|fail"]);
-  assert.ok(wait.question.startsWith(`checks red on ${url}: ci/test`), wait.question);
+  assert.ok(wait.question.startsWith(`gh pr merge refused on ${url}: `), wait.question);
   assert.equal(specOf(SPEC).state, "running", "A holds the turn");
 
-  answer("pass", 0);
+  fs.rmSync(path.join(forge, "merge_refused"));
   assert.equal(inbox.signal(db(), SPEC_B, "approve", undefined, r.clock.t).rc, 0);
   r.clock.t += 5;
   await r.eng.tick();
@@ -1942,3 +1946,25 @@ for (const restart of [false, true]) {
     assert.equal(p.engine.halted, null);
   });
 }
+
+// ---- the CI-fix loop (testing-model spec §3) ------------------------------------------------------------------------
+
+// Mutations: the ci_red fields left out of the `integrated` event → the strategy's job has no mode; out of the job's
+// detail → the brief names no logs file; ci_fix without a report shape → the job never ends and the run times out.
+test("a red PR: the ci_red result starts one ci_fix job with the mode and the logs in its brief; its end integrates again", async (t) => {
+  const red = { outcome: "ci_red", mode: "quarantine", url: "https://github.com/o/r/pull/7", logs: "/e/logs/ci-red-0.log", round: 0, checks: ["test"] };
+  let n = 0;
+  const h = mk(t, { script: { ...GREEN_RUN, ci_fix: worker(DONE) }, integrate: async () => (++n === 1 ? red : { outcome: "merged abc (PR #7)" }) });
+  h.add();
+  await h.until(h.done);
+  assert.equal(n, 2, "one integrate per round");
+  assert.equal(h.spec().outcome, "merged abc (PR #7)");
+  const jobs = h.jobs().filter((j) => j.kind === "ci_fix");
+  assert.deepEqual(jobs.map((j) => [j.tier, j.state]), [["standard", "done"]]);
+  const d = JSON.parse(jobs[0].detail);
+  assert.deepEqual([d.round, d.mode, d.logs, d.url, d.checks], [1, "quarantine", red.logs, red.url, ["test"]]);
+  const brief = fs.readFileSync(jobs[0].brief, "utf8");
+  assert.ok(brief.includes(red.logs) && brief.includes(red.url), brief);
+  assert.ok(Buffer.byteLength(brief) <= 2048, `${Buffer.byteLength(brief)} bytes`);
+  assert.equal(h.spec().spent_attempts, 4, "the ci_fix job reserves an attempt like any job");
+});
