@@ -21,7 +21,9 @@ def task_list(text):
             if n not in out:
                 out.append(n)
     return out
-DISPATCH = re.compile(r"^(?:fix round \d+(?:/\d+)? )?dispatched (?:to )?(?:fresh )?([A-Za-z0-9_-]+)"
+# group 1 is a comma list of owners; a following name starts lowercase or with a digit and is never `base`/`fix_base`
+DISPATCH = re.compile(r"(?:^|;\s*)(?:fix round \d+(?:/\d+)? )?(?:re-)?dispatched (?:to )?(?:fresh )?"
+                      r"([A-Za-z0-9_-]+(?:\s*,\s*(?!(?i:base|fix_base)\b)[a-z0-9][A-Za-z0-9_-]*)*)"
                       r"(?: \((?:(?:mechanical|standard|frontier)\s*[,/]\s*)?(haiku|sonnet|opus|fable|inherit)\b)?")
 REVIEW = re.compile(r"review dispatched (?:to )?([A-Za-z0-9_-]+)")
 FIX = re.compile(r"fix round (\d+)")
@@ -43,7 +45,7 @@ def family(model):
 
 
 def _blank():
-    return {"owners": [], "dispatch_models": [], "reviewers": [], "review_ends": [], "fix_rounds": 0,
+    return {"owners": [], "dispatch_models": [], "dispatches": [], "reviewers": [], "review_ends": [], "fix_rounds": 0,
             "findings": {"critical": 0, "important": 0, "minor": 0},
             "review_rounds": 0, "complete": False, "commit_end": None, "complete_at": None}
 
@@ -56,23 +58,28 @@ def parse_ledger(progress):
         m = TASK.match(line.strip().lstrip("-* ").strip())
         if not m:
             continue
-        for num in task_list(m.group(1)):   # `Tasks 4-6: …`: the line's body applies to each listed task
-            _apply(out, named, num, m.group(2), i)
+        nums = task_list(m.group(1))
+        for k, num in enumerate(nums):   # `Tasks 4-6: …`: the line's body applies to each listed task
+            _apply(out, named, num, m.group(2), i, k, len(nums))
     return out
 
 
-def _apply(out, named, num, rest, i):
-    """One ledger line's body for one task: owners, models, reviews, fix rounds, completion and findings."""
+def _apply(out, named, num, rest, i, k, count):
+    """One ledger line's body for one task (the `k`th of `count` the line lists): owners, models, dispatches,
+    reviews, fix rounds, completion and findings."""
     t = out.setdefault(num, _blank())
     if rest.startswith("minor (deferred"):   # free text: no keyword in it is a ledger event
         t["findings"]["minor"] += 1
         return
-    d = DISPATCH.match(rest)
+    d = DISPATCH.search(rest)
     if d:
-        if d.group(1) not in t["owners"]:
-            t["owners"].append(d.group(1))
-        if d.group(2):
-            t["dispatch_models"].append(d.group(2))
+        names = [n.strip() for n in d.group(1).split(",")]
+        if names[0] not in ("review", "reviewer"):   # `…; dispatched review <name>` sends a reviewer
+            owners = [names[k]] if len(names) == count > 1 else names   # one name per listed task: pair in order
+            t["owners"] += [o for o in dict.fromkeys(owners) if o not in t["owners"]]
+            if d.group(2):
+                t["dispatch_models"].append(d.group(2))
+            t["dispatches"].append({"owners": owners, "model": d.group(2)})
     for r in REVIEW.finditer(rest):
         if r.group(1) not in t["reviewers"]:
             t["reviewers"].append(r.group(1))
