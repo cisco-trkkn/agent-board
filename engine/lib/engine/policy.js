@@ -73,17 +73,27 @@ const DEFAULT_RETRY = {
 const ALL_ZSH = "zsh tools/tests/all.zsh";
 const testRerun = (j) => (j.test_rerun !== undefined ? j.test_rerun : (String(j.test || "").trim() === ALL_ZSH ? `${ALL_ZSH} {jobs}` : null));
 
+// The integrations a project may use: engine.json `integrations`, all three without the key. `integrationAllowed` is the
+// one question `run`, `enqueue` and the integrate step ask.
+const INTEGRATIONS = ["merge", "mr", "keep"];
+function integrationsOf(list) {
+  if (list === undefined) return [...INTEGRATIONS];
+  if (!Array.isArray(list) || !list.every((x) => INTEGRATIONS.includes(x))) throw new Error(`engine.json integrations must be a list of ${INTEGRATIONS.join("|")}`);
+  return list;
+}
+const integrationAllowed = (config, integration) => config.integrations.includes(integration);
+
 function loadConfig(repo) {
   const file = path.join(repo, "docs/superpowers/engine.json");
   let raw;
   try { raw = fs.readFileSync(file, "utf8"); } catch (e) {
-    if (e.code === "ENOENT") return { test: null, test_rerun: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, holds: [], pr_watch_timeout_min: PR_WATCH_TIMEOUT_MIN, raw: "{}" };
+    if (e.code === "ENOENT") return { test: null, test_rerun: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, holds: [], pr_watch_timeout_min: PR_WATCH_TIMEOUT_MIN, integrations: integrationsOf(undefined), raw: "{}" };
     throw e;
   }
   const j = JSON.parse(raw);
   if (j.holds !== undefined && !Array.isArray(j.holds)) throw new Error("engine.json holds must be a list");
   return { holds: j.holds || [], test: j.test || null, test_rerun: testRerun(j), test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) },
-    pr_watch_timeout_min: j.pr_watch_timeout_min || PR_WATCH_TIMEOUT_MIN, raw };
+    pr_watch_timeout_min: j.pr_watch_timeout_min || PR_WATCH_TIMEOUT_MIN, integrations: integrationsOf(j.integrations), raw };
 }
 
 function retryFor(config, kind) {
@@ -94,4 +104,4 @@ const policyHash = (config) =>
   crypto.createHash("sha256")
     .update((config && config.raw !== undefined ? config.raw : "{}") + "\n" + JSON.stringify({ ASK_DEFAULTS, SITE_RECS })).digest("hex");
 
-module.exports = { POLICY_VERSION, ASK_KINDS, ASK_DEFAULTS, SITE_RECS, DEFAULT_BUDGET, recommendationFor, waitProblem, DEFAULT_RETRY, loadConfig, retryFor, policyHash };
+module.exports = { POLICY_VERSION, ASK_KINDS, ASK_DEFAULTS, SITE_RECS, DEFAULT_BUDGET, recommendationFor, waitProblem, DEFAULT_RETRY, loadConfig, integrationAllowed, retryFor, policyHash };

@@ -14,7 +14,7 @@ const ledger = require("./ledger");
 const improve = require("../improve");
 const evidence = require("./evidence");
 const paths = require("./paths");
-const { loadConfig, SITE_RECS } = require("./policy");
+const { loadConfig, integrationAllowed, SITE_RECS } = require("./policy");
 
 const TEST_TIMEOUT = 30 * 60 * 1000;
 const TAIL_LINES = 40; // the `tail` of a test run's result
@@ -622,6 +622,7 @@ function mergeBranch(ctx, { branch, key, proposal }) {
 // ---- entry points -------------------------------------------------------------------------------------------
 
 async function runIntegrate(ctx, spec) {
+  if (!integrationAllowed(loadConfig(ctx.repo), spec.integration)) return parked(`integration ${spec.integration} is not allowed by engine.json integrations`);
   const wt = spec.worktree || ctx.worktree;
   const merged = spec.integration === "merge";
   const stepDone = (key) => (steps.getRow(ctx.db, key) || {}).state === "done";

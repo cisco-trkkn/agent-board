@@ -912,6 +912,36 @@ test("test_rerun: used as given, null disables it, and the all.zsh default appli
   assert.equal(policy.loadConfig(s.g.dir).test_rerun, null);
 });
 
+// ---- integrations (engine.json) --------------------------------------------------------------------------------
+
+// Mutation: the check dropped from runIntegrate -> the test command writes its marker and the merge happens.
+test("runIntegrate parks a disallowed integration before any test, merge or push", async () => {
+  const s = setup();
+  const mark = path.join(s.e.root, "tested");
+  fs.writeFileSync(path.join(s.g.dir, "docs/superpowers/engine.json"), JSON.stringify({ test: `touch "${mark}"`, integrations: ["mr", "keep"] }));
+  s.g.git("commit", "-q", "-am", "integrations");
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.equal(r.outcome, "parked");
+  assert.match(r.question, /not allowed by engine\.json/);
+  assert.ok(!fs.existsSync(mark), "no test ran");
+  assert.ok(!fs.existsSync(path.join(s.g.dir, "feature.txt")), "nothing merged");
+  assert.deepEqual(s.keys(), []);
+  assert.deepEqual(s.calls(), []);
+});
+
+test("loadConfig integrations: all three by default, the file's list as given, anything else throws", () => {
+  const s = setup();
+  const file = path.join(s.g.dir, "docs/superpowers/engine.json");
+  const load = (cfg) => { fs.writeFileSync(file, JSON.stringify(cfg)); return policy.loadConfig(s.g.dir).integrations; };
+  assert.deepEqual(load({}), ["merge", "mr", "keep"]);
+  assert.deepEqual(load({ integrations: ["mr", "keep"] }), ["mr", "keep"]);
+  for (const bad of [["merge", "push"], "mr", null]) {
+    assert.throws(() => load({ integrations: bad }), /engine\.json integrations must be a list of merge\|mr\|keep/, JSON.stringify(bad));
+  }
+  fs.unlinkSync(file);
+  assert.deepEqual(policy.loadConfig(s.g.dir).integrations, ["merge", "mr", "keep"]);
+});
+
 // ---- queue-fixes final wave: a red post-merge merge is isolated, and reverted under the main lock ------------------
 // Mutations run for these guards (each made the named test fail) are listed above each test.
 const paths = require("../lib/engine/paths");
