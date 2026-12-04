@@ -22,7 +22,7 @@ function architect(o) {
 }
 
 const SHAPES = {
-  implement: implementer, fix: implementer, refresh: implementer, fix_wave: implementer,
+  implement: implementer, fix: implementer, refresh: implementer, fix_wave: implementer, ci_fix: implementer,
   review: reviewer, re_review: reviewer, final_review: reviewer,
   architect,
 };

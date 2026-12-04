@@ -1,40 +1,119 @@
 name: test
 on:
-  push:
   pull_request:
+  push:
+    branches: [main]
 
+# Every suite runs on macOS, in parallel jobs. Branch protection requires only the last job, `test`.
+# The shared setup steps are anchored in the `fast` job; the other jobs repeat them by alias.
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-24.04]   # ubuntu-latest (26.04) has no Python 3.9 for setup-python
-    runs-on: ${{ matrix.os }}
+  fast:
+    runs-on: macos-latest
     env:
       PYTHONFAULTHANDLER: "1"   # a crash prints the Python stack
     steps:
-      - uses: actions/checkout@v4
+      - &checkout
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0   # tests read old commits (git show a773c48:...); a depth-1 clone lacks them
-      - uses: actions/setup-python@v5
+      - &python
+        uses: actions/setup-python@v7
         with:
           python-version: "3.9"
-      - uses: actions/setup-node@v4
+      - &node
+        uses: actions/setup-node@v7
         with:
-          node-version: "22"   # install.sh --check and the engine need node >= 22.13; ubuntu-24.04 ships 20
-      - name: Install tools (macOS)
-        if: runner.os == 'macOS'
+          node-version: "22"   # install.sh --check and the engine need node >= 22.13
+      - &tools
+        name: Install tools
         run: brew install tmux ttyd fzf jq zsh
-      - name: Install tools (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y tmux ttyd fzf jq zsh
-      - name: Git identity
+      - &git_identity
+        name: Git identity
         run: |
           git config --global user.name ci
           git config --global user.email ci@example.invalid
           git config --global init.defaultBranch main
+      - name: Fast tier (strict time limits)
+        run: TC_FAST_STRICT=1 zsh tools/tests/all.zsh --tier fast
+
+  suites:
+    runs-on: macos-latest
+    env:
+      PYTHONFAULTHANDLER: "1"
+      TC_TEST_BUDGET: "100000"   # a slow runner must not turn a pass into exit 4
+    steps:
+      - *checkout
+      - *python
+      - *node
+      - *tools
+      - *git_identity
+      # the hooks suite runs the superpowers-extended-cc plugin's real guard scripts; a fresh runner has no plugin installed
+      - name: Superpowers plugin (public, pinned)
+        uses: actions/checkout@v7
+        with:
+          repository: pcvelz/superpowers
+          ref: v7.1.2
+          path: .superpowers/ci-plugin   # git-ignored, so the repo under test stays clean
+      - name: Every suite but the engine
+        env:
+          SUPERPOWERS_PLUGIN_ROOT: ${{ github.workspace }}/.superpowers/ci-plugin
+        run: zsh tools/tests/all.zsh --suite board --suite zsh --suite tools --suite skills --suite statusline --suite hooks
+
+  engine:
+    runs-on: macos-latest
+    env:
+      PYTHONFAULTHANDLER: "1"
+      TC_TEST_BUDGET: "100000"
+    steps:
+      - *checkout
+      - *python
+      - *node
+      - *tools
+      - *git_identity
+      - name: Engine suite
+        run: zsh tools/tests/all.zsh --suite engine
+
+  bridge:
+    runs-on: macos-latest
+    env:
+      PYTHONFAULTHANDLER: "1"
+    steps:
+      - *checkout
+      - *python
+      - *node
+      - *tools
+      - *git_identity
+      - name: Bridge dependencies
+        working-directory: tools/discord-bridge
+        run: npm ci
+      - name: Bridge suite
+        working-directory: tools/discord-bridge
+        run: node --test test/*.test.js
+
+  mods:
+    runs-on: macos-latest
+    env:
+      PYTHONFAULTHANDLER: "1"
+    steps:
+      - *checkout
+      - *python
+      - *node
+      - *tools
+      - *git_identity
+      # node alone cannot run these: they import 'claude-code/testing', which only the claude binary provides. No login needed.
+      - name: Install Claude Code
+        run: npm install -g @anthropic-ai/claude-code@2.1.336
+      - name: Mod tests (claude/plugin/mods/*.test.ts)
+        run: claude plugin test claude/plugin
+
+  install-check:
+    runs-on: macos-latest
+    steps:
+      - *checkout
+      - *python
+      - *node
+      - *tools
+      - *git_identity
       - name: install.sh --check (may fail only on MISSING claude)
         shell: bash
         run: |
@@ -43,11 +122,17 @@ jobs:
           other="$(grep '^MISSING' check.out | grep -v '^MISSING claude' || true)"
           if [ -n "$other" ]; then echo "unexpected: $other"; exit 1; fi
           if [ "$rc" -ne 0 ] && ! grep -q '^MISSING claude' check.out; then exit "$rc"; fi
-      - name: Board tests
-        run: python3 -m unittest discover -s board/tests
-      - name: install_lib tests
-        if: ${{ !cancelled() }}
-        run: python3 -m unittest discover -s tools/tests -p 'test_*.py'
-      - name: tmux / hook tests
-        if: ${{ !cancelled() }}
-        run: zsh tools/tests/run-all.zsh
+
+  # The one required check: green only when every job above succeeded (a failed, cancelled or skipped one fails it).
+  test:
+    runs-on: macos-latest
+    needs: [fast, suites, engine, bridge, mods, install-check]
+    if: always()
+    steps:
+      - name: Every needed job succeeded
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS"
+          exit 1

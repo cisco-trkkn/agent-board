@@ -1,3 +1,4 @@
+# tier: fast
 """claude/dream-settings.json is the permission gate of the nightly dream run (plan G7).
 
 The file is asserted by equality: a wider rule (Edit(**), a Bash entry, a path that leaves the run

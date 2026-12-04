@@ -1,3 +1,4 @@
+# tier: fast
 """notify: the night watch kinds (teammate_gone, teammate_silent, awake_dropped, weekly_pace), queue mode only.
 Spec docs/superpowers/specs/2026-11-23-night-watch-design.md §2. Records are shape-exact overview records (RECORD_KEYS).
 awake_dropped also needs queue mode in the PREVIOUS overview (pre-flight ruling: one-overview grace after queue start);

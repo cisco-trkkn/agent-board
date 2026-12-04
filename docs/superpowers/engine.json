@@ -1,1 +1,1 @@
-{"test": "zsh tools/tests/all.zsh", "test_ok": [0, 4]}
+{"test": "zsh tools/tests/all.zsh --tier fast", "test_ok": [0], "test_rerun": null, "integrations": ["mr", "keep"]}

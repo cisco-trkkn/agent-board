@@ -1,3 +1,4 @@
+# tier: fast
 """scout_post: the weekly digest, drafts.json / findings.json state, clicks and replies. Scratch TC_STATE, TC_SCOUT_DIR, TC_IDEAS_DIR, HOME."""
 import json
 import os

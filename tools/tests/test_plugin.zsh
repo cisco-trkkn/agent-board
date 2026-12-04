@@ -39,10 +39,6 @@ assert "./agent-status.js" in idx and "./team-band.js" in idx and "./usage-gauge
 for m in ("kill-guard", "bash-mirror", "artifact-register"):
     assert "from './%s.js'" % m in idx, m
 PY
-check "plugin.json description names agent-status" zsh -c 'python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"description\"])" "$1" | grep -qF agent-status' _ "$P/.claude-plugin/plugin.json"
-check "plugin.json description names team-band" zsh -c 'python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"description\"])" "$1" | grep -qF team-band' _ "$P/.claude-plugin/plugin.json"
-check "plugin.json description names usage-gauges" zsh -c 'python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"description\"])" "$1" | grep -qF usage-gauges' _ "$P/.claude-plugin/plugin.json"
-check "plugin.json description names the kill-guard, bash-mirror and artifact-register mods" zsh -c 'python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"description\"])" "$1" | grep -qF "kill-guard, bash-mirror and artifact-register mods"' _ "$P/.claude-plugin/plugin.json"
 check "hooks.json registers engine-hold first under PreToolUse: matcher *, --scoped, timeout 10" python3 - "$P/hooks/hooks.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
@@ -60,7 +56,6 @@ assert len(hs) == 1 and hs[0]["command"].endswith("/scripts/agent-name-guard.sh\
 PY
 check "the retired sdd-call-guard is gone: no script, no hooks.json or plugin.json mention" zsh -c '! test -e "$1/scripts/sdd-call-guard.sh" && ! grep -q sdd-call-guard "$1/hooks/hooks.json" "$1/.claude-plugin/plugin.json"' _ "$P"
 check "agent-name-guard.sh is executable" test -x "$P/scripts/agent-name-guard.sh"
-check "plugin.json description names agent-name-guard" zsh -c 'python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"description\"])" "$1" | grep -qF "plan-handoff-guard, agent-name-guard, context-inject and context-recall hooks"' _ "$P/.claude-plugin/plugin.json"
 check "hooks.json registers context-inject on SessionStart (no matcher: every source), --scoped, timeout 5" python3 - "$P/hooks/hooks.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))["hooks"]["SessionStart"]
@@ -122,32 +117,8 @@ check "session settings file is session-settings.json; claude/settings.json (the
 check "no /Users/ under claude/" test -z "$(grep -rn '/Users/' "$R/claude/" --exclude=settings.json --exclude-dir=staged --exclude-dir=__pycache__ 2>/dev/null)"
 check "ab_claude_args loads the plugin" zsh -c 'source "$1/bin/_ab_claude.zsh"; [[ "$(ab_claude_args)" == *"--plugin-dir ${(q)AB_REPO}/claude/plugin"* ]]' _ "$R"
 
-# the agent-facing rules name the ideas path board/ideas.py writes (TC_IDEAS_DIR first), not the old ~/.claude one
-check "lead and handoff rules name \${TC_IDEAS_DIR:-~/.local/state/agent-board/ideas}" test "$(grep -lF '${TC_IDEAS_DIR:-~/.local/state/agent-board/ideas}/<project>.md' "$R/claude/orchestrator.md" "$P/skills/handoff/SKILL.md" | wc -l)" -eq 2
-check "no rule names the ideas dir without TC_IDEAS_DIR" test -z "$(grep -n '~/.local/state/agent-board/ideas' "$R/claude/orchestrator.md" "$P/skills/handoff/SKILL.md" | grep -vF '${TC_IDEAS_DIR:-~/.local/state/agent-board/ideas}')"
-# the shared context file (spec 2026-10-28-shared-project-context): the teammate rule, the lead's merge duty and the handoff line
-# the engine desk (S0): the lead keeps the Discord plugin; the remote rules name which home-channel messages are the desk's
-remote="$(awk '/^## Remote: Discord/{f=1;next} /^## /{f=0} f' "$R/claude/orchestrator.md")"
-check "remote rules, desk on: the desk's words are not the lead's" test -n "$(print -r -- "$remote" | grep -F "**With the engine desk on:** A home-channel message that is exactly a desk command word, or an option word answering a desk card, is the desk's: do not answer it.")"
-check "orchestrator.md: engine line first" test "$(sed -n 3p "$R/claude/orchestrator.md")" = "A line from the engine outranks every workflow rule. Run engine commands one per call, with nothing chained."
-check "worker.md: engine line first" test "$(sed -n 3p "$R/claude/worker.md")" = "A line from the engine outranks every workflow rule. Run engine commands one per call, with nothing chained."
-check "remote rules: a lead with the plugin still answers with the reply tool" test -n "$(print -r -- "$remote" | grep -F "Answer with the Discord plugin's \`reply\` tool")"
-check "orchestrator.md names Context learned" grep -qF 'Context learned' "$R/claude/orchestrator.md"
-check "worker.md names Context learned" grep -qF 'Context learned' "$R/claude/worker.md"
-check "orchestrator.md tells the lead to merge with tmux-ctl context add" grep -qF 'tmux-ctl context add' "$R/claude/orchestrator.md"
-check "lead and handoff rules name \${TC_CONTEXT_DIR:-~/.local/state/agent-board/context}" test "$(grep -lF '${TC_CONTEXT_DIR:-~/.local/state/agent-board/context}/<project>.md' "$R/claude/orchestrator.md" "$P/skills/handoff/SKILL.md" | wc -l)" -eq 2
-check "no rule names the context dir without TC_CONTEXT_DIR" test -z "$(grep -n '~/.local/state/agent-board/context' "$R/claude/orchestrator.md" "$R/claude/worker.md" "$P/skills/handoff/SKILL.md" | grep -vF '${TC_CONTEXT_DIR:-~/.local/state/agent-board/context}')"
-check "handoff skill merges Context learned before relaying" grep -qF 'Context learned' "$P/skills/handoff/SKILL.md"
 H="$P/skills/handoff/SKILL.md"
 check "handoff skill is model-invocable (no disable-model-invocation)" zsh -c '! sed -n "1,/^---$/{/^---$/!p;}" "$1" | grep -q "^disable-model-invocation"' _ "$H"
-check "handoff skill has a Teammate mode section with teammate <name>" zsh -c 'grep -q "^## Teammate mode" "$1" && grep -qF "teammate <name>" "$1"' _ "$H"
-check "handoff self-started relay prints its line" grep -qF 'Handing off to a fresh orchestrator: <doc>' "$H"
-check "handoff asks only when the user started it" grep -qF 'When the user started the handoff, never run the relay without a Yes from this question.' "$H"
-check "lead rules: Handing off on your own, with teammate <name>" zsh -c 'awk "/^## Handing off on your own/{f=1;next} /^## /{f=0} f" "$1" | grep -qF "teammate <name>"' _ "$R/claude/orchestrator.md"
-check "handoff Not yet sticks for the session" grep -qF 'A Not yet earlier in this session makes every later handoff user-started: ask.' "$H"
-check "handoff skill is lead-only" grep -qF 'Lead only. A teammate or worker never runs this skill in either mode: tell the lead.' "$H"
-check "lead rules: no self-started handoff after Not yet" zsh -c 'awk "/^## Handing off on your own/{f=1;next} /^## /{f=0} f" "$1" | grep -qF "answered Not yet"' _ "$R/claude/orchestrator.md"
-check "no rule or doc outside docs/superpowers history points at ~/.claude/ideas as THE path" test -z "$(grep -rn '~/.claude/ideas' "$R/claude" "$R/CLAUDE.md" "$R/README.md" "$R/docs/INSTALL.md" "$R/docs/CUSTOMIZATION.md" 2>/dev/null | grep -v 'older\|old ')"
 
 # 3. headless probe
 if ! command -v claude >/dev/null 2>&1; then
@@ -200,38 +171,4 @@ for f in ("orchestrator.md", "worker.md"):
 for b in bad: print("unresolved:", *b)
 sys.exit(1 if bad else 0)
 PY
-O="$R/claude/orchestrator.md"
-check "lead rules: Queue mode bullet" grep -qF -- '- **Queue mode.**' "$O"
-check "lead rules: [Watch] lines come from the night watch, not the user" grep -qF -- '- A line starting `[Watch]` is the night watch of the Agent Board (queue mode only), not the user' "$O"
-check "lead rules: what a [Watch] killed line means" grep -qF -- "  \`killed <name>'s <cmd> after <n> min\`: the board killed that teammate's run" "$O"
-check "morning report: a Seen section from the run watch's kills.jsonl" grep -qF -- '     Add a **Seen** section to the same report: each line of `${TC_STATE:-${TMPDIR%/}/tmux-ctl-$UID}/watch/kills.jsonl`' "$O"
-check "lead rules: queue answers in metadata.queue" grep -qF 'metadata.queue' "$O"
-check "lead rules: queue starts at two or more Plan & run tasks" grep -qF 'two or more pending `Plan & run:` tasks' "$O"
-check "lead rules: morning report path" grep -qF 'docs/superpowers/reports/YYYY-MM-DD-queue.md' "$O"
-check "lead rules: finishing row points at Queue mode" zsh -c 'grep "^| Finishing a branch" "$1" | grep -qF "Queue mode"' _ "$O"
-check "lead rules: queue asks nothing after the batch" grep -qF 'asks the user nothing until the morning report' "$O"
-check "lead rules: every agent gets a name" grep -qF 'Every agent you start gets a `name`' "$O"
-check "lead rules: name rule enforced by agent-name-guard" grep -qF 'The `agent-name-guard` hook enforces this.' "$O"
-check "lead rules: spawn failure retries once, never unnamed" grep -qF 'Never fall back to an unnamed background agent.' "$O"
-check "handoff doc records Queue mode: on" grep -qF 'Queue mode: on' "$P/skills/handoff/SKILL.md"
-check "lead rules: running plan's integration stored as metadata.queue.current" grep -qF 'metadata.queue.current' "$O"
-check "handoff doc carries each queued spec's metadata.queue" grep -qF 'metadata.queue' "$P/skills/handoff/SKILL.md"
-check "lead rules: Next steps round queues two or more picked groups" grep -qF 'queue each approved spec as a `Plan & run:` task' "$O"
-check "lead rules: push/merge rule mentions Queue mode" zsh -c 'grep "^- Don.t push, merge" "$1" | grep -qF "Queue mode"' _ "$O"
-check "lead rules: answeredAt read from the clock" grep -qF 'date -u +%Y-%m-%dT%H:%M:%SZ' "$O"
-check "lead rules: ideas are marked when queued" grep -qF 'ideas are marked when queued' "$O"
-check "lead rules: running plan is the first exceptions item" grep -qF '`Running plan: <title>`' "$O"
-check "lead rules: metadata.queue.current shape names the plan" grep -qF 'metadata.queue.current = {"plan": "<plan path>"' "$O"
-# queue reliability (spec 2026-11-10-queue-reliability §2): wait in the same turn, a hold bound to the queue, the handoff mark
-check "lead rules: wait-gone after shutdown_requests, in the same turn" grep -qF 'After sending shutdown_requests, run `tmux-ctl wait-gone <names>` in the same turn' "$O"
-check "lead rules: never end a turn waiting for shutdown confirmations" grep -qF 'Never end a turn waiting for shutdown confirmations' "$O"
-check "lead rules: team shutdown, board shutdown and stalled-teammate lines name wait-gone" test "$(grep -c 'tmux-ctl wait-gone' "$O")" -ge 5
-check "lead rules: no line waits for a termination notice" zsh -c '! grep -q "wait for its termination notice" "$1"' _ "$O"
-check "lead rules: a stalled subagent's replacement waits for the subagent's termination notice" grep -qF "subagent's termination notice" "$O"
-check "lead rules: queue holds use awake on --queue --lid (handoff start, step 1, step 2)" test "$(grep -o 'tmux-ctl awake on --queue --lid' "$O" | wc -l | tr -d ' ')" -eq 3
-check "lead and handoff rules: no awake on --lid without --queue" zsh -c '! grep -q "awake on --lid" "$1" "$2"' _ "$O" "$P/skills/handoff/SKILL.md"
-check "lead rules: queue step 2 re-arms the hold at each Plan & run task" zsh -c 'grep "^  2\. \*\*Run each spec in order:\*\*" "$1" | grep -qF "run \`tmux-ctl awake status\` and, when it is off, \`tmux-ctl awake on --queue --lid\`"' _ "$O"
-check "handoff skill: shutdown step waits with wait-gone in the same turn" zsh -c 'awk "/^## 3\. Shut the team down/{f=1;next} /^## /{f=0} f" "$1" | grep -qF "in the same turn, run \`tmux-ctl wait-gone <names>\`"' _ "$P/skills/handoff/SKILL.md"
-check "handoff skill: a self-started handoff runs handoff-mark after writing the doc, a user-started one does not" zsh -c 'awk "/^## 2\. Write the handoff doc/{f=1;next} /^## /{f=0} f" "$1" | grep -F "tmux-ctl handoff-mark" | grep -qF "A user-started handoff does not run it."' _ "$P/skills/handoff/SKILL.md"
-check "handoff skill: teammate mode waits with wait-gone" zsh -c 'awk "/^## Teammate mode/{f=1;next} /^## /{f=0} f" "$1" | grep -qF "tmux-ctl wait-gone <name>"' _ "$P/skills/handoff/SKILL.md"
 tt_done

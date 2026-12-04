@@ -1,3 +1,4 @@
+# tier: fast
 """engine_lines: the board delivers the engine's lead-lines file, one line in flight, cursor after delivery."""
 import json
 import os

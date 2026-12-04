@@ -1,3 +1,4 @@
+# tier: fast
 """Run watch: overdue runs in queue-mode `✦` panes (spec docs/superpowers/specs/2026-11-24-run-watch-design.md §b).
 Fixed `ps` outputs go through overview.parse_ps / pane_runs into shape-exact overview records; board/watch.py acts on
 them with a fake clock and recorder seams (alert, nudge, tell, kill). Every test runs in a temp state dir (TC_STATE too)."""

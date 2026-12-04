@@ -1,3 +1,4 @@
+# tier: fast
 """newproject._http verifies TLS against a CA bundle even when Python ships none (python.org builds)."""
 import io
 import os
