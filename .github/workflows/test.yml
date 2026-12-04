@@ -47,7 +47,16 @@ jobs:
       - *node
       - *tools
       - *git_identity
+      # the hooks suite runs the superpowers-extended-cc plugin's real guard scripts; a fresh runner has no plugin installed
+      - name: Superpowers plugin (public, pinned)
+        uses: actions/checkout@v7
+        with:
+          repository: pcvelz/superpowers
+          ref: v7.1.2
+          path: .superpowers/ci-plugin   # git-ignored, so the repo under test stays clean
       - name: Every suite but the engine
+        env:
+          SUPERPOWERS_PLUGIN_ROOT: ${{ github.workspace }}/.superpowers/ci-plugin
         run: zsh tools/tests/all.zsh --suite board --suite zsh --suite tools --suite skills --suite statusline --suite hooks
 
   engine:
