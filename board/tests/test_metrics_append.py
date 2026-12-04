@@ -1,4 +1,4 @@
-import fcntl, json, os, time, subprocess, sys, tempfile, unittest
+import fcntl, json, os, re, time, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
@@ -128,6 +128,22 @@ class TestHasRuns(AppendBase):
     def test_log_override_restored(self):
         self.run_main("has", "x", "--log", self.log)
         self.assertIsNone(metrics.LOG_OVERRIDE)
+
+
+class TestCommittedRunLogPrivacy(unittest.TestCase):
+    """The committed run log is public: no home or temp path, session id or other absolute path value in any line."""
+    log = HERE.parent / "docs/superpowers/metrics/runs.jsonl"
+
+    def test_committed_run_log(self):
+        if not self.log.exists():
+            self.skipTest("docs/superpowers/metrics/runs.jsonl is not committed yet")
+        lines = self.log.read_text().splitlines()
+        self.assertGreater(len(lines), 0)
+        temp = {tempfile.gettempdir(), os.path.realpath(tempfile.gettempdir())} - {"/"}
+        bad = re.compile("|".join(['/Users/', r"[0-9a-f]{8}-[0-9a-f]{4}-", r'"/[A-Za-z]',
+                                   *map(re.escape, sorted(temp | {os.path.expanduser("~")}))]))
+        for line in lines:
+            self.assertIsNone(bad.search(line), line[:200])
 
 
 if __name__ == "__main__":

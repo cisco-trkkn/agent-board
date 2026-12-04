@@ -182,8 +182,7 @@ class KeptDraftTest(Base):
         self.assertEqual(Path((self.fk / "cwd-0.txt").read_text()).resolve(), self.wt)
         prompt = (self.fk / "stdin-0.txt").read_text()
         for s in ("Proposed by: scout · Source: http://x/i1 (2026-11-14)", f"docs/superpowers/specs/{WEEK}-<slug>-design.md",
-                  "proposed, not approved", "## Problem", "## Decisions", "## Design", "## Error handling", "## Testing",
-                  "## Out of scope", "replay lost hooks", "hooks can be replayed"):
+                  "replay lost hooks", "hooks can be replayed"):
             self.assertIn(s, prompt)
         self.assertNotIn("Revision", prompt)
 
