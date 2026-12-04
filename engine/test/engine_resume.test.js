@@ -104,7 +104,12 @@ function project(t, o = {}) {
 const run = steps.run;
 steps.run = (d, desc, ...rest) => { if (String(desc.key).startsWith("metrics_start:")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${o.preDelayMs}); return run(d, desc, ...rest); };
 ` : "";
-  fs.writeFileSync(preload, ADOPT_PRELOAD + delayPre);
+  // o.finishDelayMs: a start_worker step's result is written that long after its `dispatched` event, so a kill lands between
+  const delayFinish = o.finishDelayMs ? `const st = require(${JSON.stringify(path.resolve(__dirname, "../lib/engine/steps.js"))});
+const finish = st.finish;
+st.finish = (d, desc, ...rest) => { if (String(desc.key).startsWith("start_worker:")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${o.finishDelayMs}); return finish(d, desc, ...rest); };
+` : "";
+  fs.writeFileSync(preload, ADOPT_PRELOAD + delayPre + delayFinish);
   childEnv.NODE_OPTIONS = `--require=${preload}`;
   if (o.adopt) childEnv.ENGINE_TEST_ADOPT = "1";
   const runArgs = ["run", SPEC, "--integration", "keep", "--batch", "b1", "--backend", "fake"];
@@ -248,6 +253,25 @@ test("kill at each distinct event kind of a run, then resume: same final state a
   const text = fs.readFileSync(tally, "utf8");
   if (failures.length) console.log(`kill-point tally:\n${text}`);
   assert.deepEqual(failures, [], `kill points that failed:\n${text}`);
+});
+
+// A loaded runner reaches this window by chance in the matrix above; here the kill is held in it.
+test("kill between dispatched and step_done of a start_worker: resume finishes the step, same event-kind sequence", async (t) => {
+  const ref = project(t, { adopt: true });
+  const full = ref.run(["run", SPEC, "--integration", "keep", "--batch", "b1", "--backend", "fake", "--script", ref.scriptFile]);
+  assert.equal(full.code, 0, full.err + full.out);
+  const p = project(t, { adopt: true, finishDelayMs: 2000 });
+  const child = p.spawnRun();
+  await until(() => p.kinds().includes("dispatched"), "dispatched");
+  child.kill("SIGKILL");
+  await child.exited;
+  const intents = () => p.peek((d) => plain(d.prepare("SELECT kind FROM steps WHERE state='intent'").all()));
+  assert.deepEqual(intents(), [{ kind: "start_worker" }], "killed with the start_worker step at intent");
+  const r = p.resume();
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.deepEqual(intents(), [], "no step is left at intent");
+  assert.deepEqual(sequence(p.kinds()), sequence(ref.kinds()), "same event-kind sequence, resume-only kinds excluded");
+  assert.equal(p.check().code, 0);
 });
 
 // ---- the metrics start window (run by the core's first tick, after spec_added) --------------------------------------

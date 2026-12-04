@@ -1826,6 +1826,12 @@ function start(opts) {
     // every job marked running. The ticks that follow fire due timers, drain the inbox and compare the policy.
     async resume() {
       try {
+        // a kill between a job's `dispatched` and its step's result: the job's row is the proof the start ran, so the
+        // step is finished from it, not left to a window check that cannot answer once the window is gone
+        for (const s of all("SELECT * FROM steps WHERE kind='start_worker' AND state='intent'")) {
+          const job = get("jobs", (parse(s.result) || {}).job);
+          if (job && job.state !== "pending") steps.finish(db, s, { window: job.window, pane: job.pane, job: job.id }, { now });
+        }
         const rec = steps.reconcile(db, opts.stepsCtx || { repo, mainRepo: repo, tmuxCtl, session: opts.session, tmuxArgs: opts.tmuxArgs, project, env: opts.env }, { now });
         for (const r of rec.rerun) {
           const sp = r.kind === "metrics_start" && r.spec ? get("specs", r.spec) : null;
