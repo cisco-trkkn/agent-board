@@ -437,8 +437,14 @@ def _own_target(repo, head):
     """The rev arguments that exclude the target's work from head's commits, by how head reached main:
     on main's first-parent line (fast-forwarded): none; merged into main: `^M^1`, M the oldest first-parent commit
     of main that contains head (the recorded `merge` field is not trusted: a run merged later has null there);
-    not in main (unmerged, rebased, squashed): `^main`. No `main` branch: none."""
-    rc, fp = _git_try(repo, "rev-list", "--first-parent", "main")
+    not in main (unmerged, rebased, squashed): `^main`. `main` is refs/heads/main, else refs/remotes/origin/main
+    (a PR checkout on CI has no local branch); always the full ref, so a tag or a path named `main` cannot stand in."""
+    for main in ("refs/heads/main", "refs/remotes/origin/main"):
+        if _git_try(repo, "rev-parse", "--verify", "-q", main + "^{commit}")[0] == 0:
+            break
+    else:
+        return []                                        # deliberate: with neither ref there is no target, so no exclusion
+    rc, fp = _git_try(repo, "rev-list", "--first-parent", main, "--")
     if rc != 0:
         return []
     chain = fp.split()                                   # newest first
@@ -446,7 +452,7 @@ def _own_target(repo, head):
         return []
     contains = lambda c: _git_try(repo, "merge-base", "--is-ancestor", head, c)[0] == 0
     if not chain or not contains(chain[0]):
-        return ["^main"]
+        return [f"^{main}"]
     lo, hi = 0, len(chain)                               # chain[lo] contains head; nothing from hi on does:
     while hi - lo > 1:                                   # containment only grows along the first-parent line
         mid = (lo + hi) // 2

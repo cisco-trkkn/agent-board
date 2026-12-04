@@ -117,6 +117,56 @@ class OwnFilesTest(unittest.TestCase):
         head = r.commit("a.txt")
         self.assertEqual(self.both(self.fork, head), {"a.txt"})
 
+    def drop_local_branches(self, origin):
+        """The PR-checkout shape: a detached HEAD and no local branch; `origin` keeps main as refs/remotes/origin/main."""
+        r = self.r
+        if origin:
+            r.git("update-ref", "refs/remotes/origin/main", "refs/heads/main")
+        r.git("checkout", "-q", "--detach")
+        for b in r.git("for-each-ref", "--format=%(refname:short)", "refs/heads").split():
+            r.git("branch", "-q", "-D", b)
+
+    def test_origin_main_stands_in_for_a_missing_local_main_merged(self):
+        # mutation: resolve only the local `main` -> nothing is excluded and m1.txt joins the set
+        head = self.midway()
+        with_main = self.both(self.fork, head)
+        self.drop_local_branches(origin=True)
+        self.assertEqual(self.both(self.fork, head), with_main)
+        self.assertEqual(with_main, {"a.txt", "b.txt"})
+
+    def test_origin_main_stands_in_for_a_missing_local_main_unmerged(self):
+        # mutation: case (c) excludes a bare `^main` -> git log fails (None), or with no exclusion m1.txt joins
+        r = self.r
+        r.git("checkout", "-q", "-b", "b")
+        r.commit("a.txt")
+        r.git("checkout", "-q", "main")
+        r.commit("m1.txt")
+        r.git("checkout", "-q", "b")
+        r.git("rebase", "-q", "main")
+        head = r.commit("b.txt")
+        with_main = self.both(self.fork, head)
+        self.drop_local_branches(origin=True)
+        self.assertEqual(self.both(self.fork, head), with_main)
+        self.assertEqual(with_main, {"a.txt", "b.txt"})
+
+    def test_neither_main_nor_origin_main_excludes_nothing(self):
+        # the lead's ruling, pinned: no target ref -> no exclusion (not None, not an error)
+        head = self.midway()
+        self.drop_local_branches(origin=False)
+        self.assertEqual(self.both(self.fork, head), {"a.txt", "b.txt", "m1.txt"})
+
+    def test_a_tag_named_main_does_not_replace_the_branch(self):
+        # mutation: a bare `main` -> git resolves the tag (the fork point), so m1.txt joins the set
+        head = self.midway()
+        self.r.git("tag", "main", self.fork)
+        self.assertEqual(self.both(self.fork, head), {"a.txt", "b.txt"})
+
+    def test_a_file_named_main_does_not_hide_the_branch(self):
+        # mutation: a bare `main` -> "ambiguous argument: both revision and filename", so nothing is excluded
+        head = self.midway()
+        (self.r.dir / "main").write_text("x\n")
+        self.assertEqual(self.both(self.fork, head), {"a.txt", "b.txt"})
+
     def test_unknown_commit_gives_none(self):
         self.assertIsNone(metrics._own_files(self.r.dir, self.fork, "0" * 40))
         self.assertIsNone(metrics._numstat(self.r.dir, self.fork, "0" * 40))

@@ -36,8 +36,8 @@ function both(r, base, head) {
   return own;
 }
 
-test("ownFiles: merged mid-way excludes the target's files", (t) => {
-  const r = repo(t);
+// Merged mid-way: b commits a.txt, merges main (m1.txt), commits b.txt, and is merged into main. Returns b's head.
+function midway(r) {
   r.git("checkout", "-q", "-b", "b");
   r.one("a.txt");
   r.git("checkout", "-q", "main");
@@ -48,6 +48,69 @@ test("ownFiles: merged mid-way excludes the target's files", (t) => {
   r.git("checkout", "-q", "main");
   r.one("m2.txt");
   r.merge("b");
+  return head;
+}
+
+// The PR-checkout shape: a detached HEAD and no local branch; `origin` keeps main as refs/remotes/origin/main.
+function dropLocalBranches(r, origin) {
+  if (origin) r.git("update-ref", "refs/remotes/origin/main", "refs/heads/main");
+  r.git("checkout", "-q", "--detach");
+  for (const b of r.git("for-each-ref", "--format=%(refname:short)", "refs/heads").split(/\s+/).filter(Boolean)) r.git("branch", "-q", "-D", b);
+}
+
+test("ownFiles: merged mid-way excludes the target's files", (t) => {
+  const r = repo(t);
+  const head = midway(r);
+  assert.deepStrictEqual(both(r, r.fork, head), ["a.txt", "b.txt"]);
+});
+
+test("ownFiles: origin/main stands in for a missing local main (merged)", (t) => {
+  // mutation: resolve only the local `main` -> nothing is excluded and m1.txt joins the set
+  const r = repo(t);
+  const head = midway(r);
+  const withMain = both(r, r.fork, head);
+  dropLocalBranches(r, true);
+  assert.deepStrictEqual(both(r, r.fork, head), withMain);
+  assert.deepStrictEqual(withMain, ["a.txt", "b.txt"]);
+});
+
+test("ownFiles: origin/main stands in for a missing local main (unmerged)", (t) => {
+  // mutation: case (c) excludes a bare `^main` -> git log fails (null), or with no exclusion m1.txt joins
+  const r = repo(t);
+  r.git("checkout", "-q", "-b", "b");
+  r.one("a.txt");
+  r.git("checkout", "-q", "main");
+  r.one("m1.txt");
+  r.git("checkout", "-q", "b");
+  r.git("rebase", "-q", "main");
+  const head = r.one("b.txt");
+  const withMain = both(r, r.fork, head);
+  dropLocalBranches(r, true);
+  assert.deepStrictEqual(both(r, r.fork, head), withMain);
+  assert.deepStrictEqual(withMain, ["a.txt", "b.txt"]);
+});
+
+test("ownFiles: neither main nor origin/main excludes nothing", (t) => {
+  // the lead's ruling, pinned: no target ref -> no exclusion (not null, not an error)
+  const r = repo(t);
+  const head = midway(r);
+  dropLocalBranches(r, false);
+  assert.deepStrictEqual(both(r, r.fork, head), ["a.txt", "b.txt", "m1.txt"]);
+});
+
+test("ownFiles: a tag named main does not replace the branch", (t) => {
+  // mutation: a bare `main` -> git resolves the tag (the fork point), so m1.txt joins the set
+  const r = repo(t);
+  const head = midway(r);
+  r.git("tag", "main", r.fork);
+  assert.deepStrictEqual(both(r, r.fork, head), ["a.txt", "b.txt"]);
+});
+
+test("ownFiles: a file named main does not hide the branch", (t) => {
+  // mutation: a bare `main` -> "ambiguous argument: both revision and filename", so nothing is excluded
+  const r = repo(t);
+  const head = midway(r);
+  r.write("main", "x\n");
   assert.deepStrictEqual(both(r, r.fork, head), ["a.txt", "b.txt"]);
 });
 

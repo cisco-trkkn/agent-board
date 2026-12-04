@@ -62,14 +62,19 @@ const EXCLUDED = "docs/superpowers/";
 
 // The rev arguments that exclude the target's work from head's commits, by how head reached main:
 // on main's first-parent line (fast-forwarded): none; merged into main: `^M^1`, M the oldest first-parent
-// commit of main that contains head; not in main (unmerged, rebased, squashed): `^main`. No `main`: none.
+// commit of main that contains head; not in main (unmerged, rebased, squashed): `^main`. `main` is
+// refs/heads/main, else refs/remotes/origin/main (a PR checkout on CI has no local branch); always the full
+// ref, so a tag or a path named `main` cannot stand in.
 function ownTarget(repo, head) {
-  const fp = git(repo, ["rev-list", "--first-parent", "main"]);
+  const main = ["refs/heads/main", "refs/remotes/origin/main"]
+    .find((ref) => git(repo, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]).rc === 0);
+  if (!main) return []; // deliberate: with neither ref there is no target, so no exclusion
+  const fp = git(repo, ["rev-list", "--first-parent", main, "--"]);
   if (fp.rc !== 0) return [];
   const chain = fp.out.split(/\s+/).filter(Boolean); // newest first
   if (chain.includes(head)) return [];
   const contains = (c) => git(repo, ["merge-base", "--is-ancestor", head, c]).rc === 0;
-  if (!chain.length || !contains(chain[0])) return ["^main"];
+  if (!chain.length || !contains(chain[0])) return [`^${main}`];
   let lo = 0, hi = chain.length; // chain[lo] contains head; nothing from hi on does:
   while (hi - lo > 1) { // containment only grows along the first-parent line
     const mid = (lo + hi) >> 1;
