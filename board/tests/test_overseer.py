@@ -1,3 +1,4 @@
+# tier: fast
 """The overseer's permission settings (claude/overseer-settings.json) are read-only by rule, not by prompt; its prompt exists."""
 import json
 import unittest

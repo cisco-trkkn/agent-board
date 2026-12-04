@@ -1,3 +1,4 @@
+# tier: fast
 """Task 12: improve_discord (the loop's only Discord poster) and its click handler. Every test uses a temp discord dir, engine dir
 and TC_STATE; nothing is posted for real and no engine or git is run (improve_apply is patched where a click reaches it)."""
 import json, os, re, shutil, sys, tempfile, time, unittest
