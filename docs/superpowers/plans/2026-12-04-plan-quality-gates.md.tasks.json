@@ -4,7 +4,7 @@
     {
       "id": 1,
       "subject": "Task 1: parse_ledger reads multi-owner and re-dispatch lines",
-      "status": "pending",
+      "status": "completed",
       "description": "**Goal:** `parse_ledger` gives each task of a multi-task dispatch line its own owner, and records every implementer dispatch (re-dispatches included) in order.\n\n**Files:**\n- Modify: `board/metrics_tasks.py:24-25` (DISPATCH), `:45-108` (`_blank`, `parse_ledger`, `_apply`)\n- Create: `board/tests/test_metrics_tasks.py`\n\n**Acceptance Criteria:**\n- [ ] `Tasks 1, 5, 8: BASE 5de77af; dispatched c-t1, c-t5, c-t8 (sonnet) in parallel (disjoint files)` gives task 1 owner `c-t1`, task 5 `c-t5` and task 8 `c-t8`, each with `dispatch_models == [\"sonnet\"]`.\n- [ ] When the owner count differs from the task count, every listed task gets every owner (never none).\n- [ ] `Task 2: dispatched ctx-impl, BASE a0b258b` gives owners `[\"ctx-impl\"]`.\n- [ ] `Tasks 11,1: review dispatched to reviewer (sonnet)` adds no owner and no dispatch. The reviewer is recorded as before.\n- [ ] `Task 8: re-dispatched impl-t8 (standard, sonnet) after handoff` counts as a dispatch: owner `impl-t8`, model `sonnet`.\n- [ ] Each task's new `dispatches` list holds one `{\"owners\": [...], \"model\": m or None}` per implementer dispatch line, in ledger order. Fix-round dispatches are included.\n\n**Verify:** `python3 -m unittest discover -s board/tests -p 'test_metrics_tasks.py' 2>&1 | tail -3` \u2192 `OK`\n\n```json:metadata\n{\"files\": [\"board/metrics_tasks.py\", \"board/tests/test_metrics_tasks.py\"], \"verifyCommand\": \"python3 -m unittest discover -s board/tests -p 'test_metrics_tasks.py' 2>&1 | tail -3\", \"acceptanceCriteria\": [\"Tasks 1, 5, 8 BASE-prefixed line gives owners c-t1/c-t5/c-t8 with sonnet\", \"owner/task count mismatch gives every task every owner\", \"owner list stops at BASE\", \"review dispatched adds no owner or dispatch\", \"re-dispatched counts as a dispatch\", \"dispatches list in ledger order including fix rounds\"], \"modelTier\": \"standard\"}\n```"
     },
     {
@@ -76,5 +76,5 @@
       ]
     }
   ],
-  "lastUpdated": "2026-12-04T19:44:55Z"
+  "lastUpdated": "2026-12-04T21:31:02.848914+00:00"
 }
