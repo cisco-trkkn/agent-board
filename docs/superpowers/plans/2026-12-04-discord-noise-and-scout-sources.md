@@ -42,6 +42,7 @@
 - Remove asks no second confirm; the edited message shows the removed row in place as `<n>. <name> · removed · re-add: /source <url>`, with no button.
 - Only allowlisted users (the agent-board bot's `access.json` `allowFrom`) can list or remove: the bridge answers a stranger's click or command `Not authorized.` and writes no event for it; the board also checks `allowFrom` on every event (audit result `rejected`).
 - Discovery: a File click records on the item `{"project", "at", "idea"}` (`idea` is the line `ideas.add` returned). The adapter's proposal target is `idea:<project>:<kid>` (one per item, whatever night's post holds it). Items with `path`/`spec_path` keep today's handling.
+- Discovery (lead, 2026-12-04): the adapter drafts a proposal only while the filed idea is still open in the project's ideas file (`${TC_IDEAS_DIR:-~/.local/state/agent-board/ideas}/<project>.md`): an open idea (`- [ ]`) with the same stamp and text, a ` · gl#N` token ignored. A dropped (`- [-]`), taken-up (`- [x]`), reworded or missing idea makes no proposal.
 - Python tests use temp `TC_STATE`, `TC_SCOUT_DIR`, `TC_IDEAS_DIR`, `TC_ENGINE_DIR` dirs; nothing writes to `~/.local/state`. The real-state checks in Tasks 2 and 3 only read.
 - A fresh worktree needs `cd tools/discord-bridge && npm ci` before `npm test`.
 - Commits: conventional with scope (`fix(notify): …`, `feat(scout): …`, `feat(bridge): …`, `feat(improve): …`), ending with the attribution trailer your harness specifies. Stage only the task's files (`git add <paths>`).
@@ -49,11 +50,12 @@
 **User decisions (already made):**
 - "lead_idle posts once, then not again until something moves: a task completes or the open-task set changes" (spec goal 1, user 2026-12-04).
 - Approaches chosen in the spec: idle once per state (A); `/sources` slash command with per-row buttons (A); the adapter reads filed ideas (A).
+- Lead, 2026-12-04: keep the fallback for discovery items filed before this change, and skip any filed item whose idea line is no longer open in the project's ideas file.
 
 **Planner assumptions (made without the lead; each is reversible):**
 - The night watch (`board/watch.py`) posts `lead_idle` itself in queue mode; the 165 duplicates came from that path (`watch.py` latches on the record and re-alerts each time the condition reappears). The once-per-state rule therefore goes into both the notifier and the watch. The watch's one 15-minute re-alert ("— lead did not react") still fires during the *first* continuous hold of a state; a later hold of the same state is silent, re-alert included.
 - The watch's posted states persist in `watch.json` (`"posted"`), so a board restart does not re-post. The notifier keeps them in memory and seeds them from its first overview, as it already seeds its latch.
-- Discovery items filed before this change carry no item record. The adapter falls back to the post state's own `filed[<key>].idea_line` for an item whose decision is `filed`, so the 6 items the user already filed (real state, 2026-12-04) become proposals too.
+- Discovery items filed before this change carry no item record. The adapter falls back to the post state's own `filed[<key>].idea_line` for an item whose decision is `filed` (kept by the lead, 2026-12-04), subject to the same still-open filter. On 2026-12-04 all 6 items the user filed are dropped (`- [-]`) in the ideas file, so none becomes a proposal today.
 - The `/sources` paging and Remove logic lives on the board side (Python), like `/source`'s detect and add; the bridge tests cover registration, the `sources` event, the click events from an allowlisted and a non-allowlisted user, and the edit op landing on the `/sources` reply. Paging itself is tested in `board/tests/test_scout_list.py`.
 
 ## Review Focus
@@ -509,7 +511,7 @@ git commit -m "fix(notify): post lead_idle and teammate_silent once per state"  
 
 ### Task 2: Discovery's filed ideas become improve proposals
 
-**Goal:** A discovery File click records the filed idea on its item, and `improve_adapters.discovery` drafts one proposal per filed item, without duplicates on a re-run.
+**Goal:** A discovery File click records the filed idea on its item, and `improve_adapters.discovery` drafts one proposal per filed item whose idea is still open, without duplicates on a re-run.
 
 **Files:**
 - Modify: `board/discover_post.py`
@@ -521,7 +523,8 @@ git commit -m "fix(notify): post lead_idle and teammate_silent once per state"  
 - [ ] `run_all("proj", only="discovery")` on a filed item inserts one row `("adapter", "spec", "drafted", "idea:proj:<kid>", "adapter draft", <title>)` with evidence `[report discover state#<night>/<kid>, note <idea line>]`.
 - [ ] A re-run, and the same item in a later night's post, add no row.
 - [ ] An item with decision `filed` but no item record uses the state's `filed[<key>].idea_line`; undecided and dismissed items make no proposal; `path`/`spec_path` items keep today's row.
-- [ ] Real state, read-only: `TC_IMPROVE_PROJECT=agent-board python3 -I board/improve.py adapters --dry-run --source discovery` prints `discovery: N item(s) read` with N ≥ 6 (6 filed items on 2026-12-04; it printed `discovery: 0 item(s) read` before this change) and one `adapter spec idea:agent-board:<kid> … drafted` line per filed item.
+- [ ] A filed item whose idea is dropped (`- [-]`), taken up (`- [x] … → spec`), reworded, or absent from the ideas file makes no proposal; an open idea carrying ` · gl#N` still counts.
+- [ ] Real state, read-only: `TC_IMPROVE_PROJECT=agent-board python3 -I board/improve.py adapters --dry-run --source discovery` prints `discovery: N item(s) read`, N equal to the number of the user's filed discovery ideas still open (0 on 2026-12-04: all 6 filed ideas are `- [-]` after the regroup), and one `adapter spec idea:agent-board:<kid> … drafted` line per counted item.
 
 **Verify:** `python3 -m unittest board/tests/test_discover_filed.py board/tests/test_improve_adapters.py` → `OK`
 
@@ -597,6 +600,13 @@ class FileRecordsTheIdeaTest(Base):
 class AdapterDraftsFiledItemsTest(Base):
     FILED = {"project": "proj", "at": "2026-12-01T10:00:00Z", "idea": "- [ ] 2026-12-01 10:00 · title k1: why k1"}
 
+    def setUp(self):
+        super().setUp()
+        self.ideas(self.FILED["idea"])
+
+    def ideas(self, *lines):
+        (Path(self.d["ideas"]) / "proj.md").write_text("".join(l + "\n" for l in lines))
+
     def rows(self):
         return [(r["source"], r["kind"], r["state"], r["target"], r["reason"], r["title"]) for r in self.s.list()]
 
@@ -623,6 +633,7 @@ class AdapterDraftsFiledItemsTest(Base):
 
     def test_an_item_filed_before_the_record_uses_the_states_idea_line(self):
         # mutation: drop the fallback to st["filed"][key]["idea_line"] -> no row, this fails
+        self.ideas("- [ ] 2026-11-20 10:00 · old idea")
         self.post(item("k1", decision="filed"))
         st = discover_post.load_state("proj")
         st["filed"]["k1"] = {"at": "2026-11-20T10:00:00Z", "idea_line": "- [ ] 2026-11-20 10:00 · old idea"}
@@ -630,6 +641,27 @@ class AdapterDraftsFiledItemsTest(Base):
         A.run_all("proj", only="discovery")
         self.assertEqual([r[3] for r in self.rows()], [f"idea:proj:{findings.kid('k1')}"])
         self.assertIn({"type": "note", "ref": "- [ ] 2026-11-20 10:00 · old idea"}, self.evidence())
+
+    def test_a_filed_idea_no_longer_open_is_no_proposal(self):
+        # mutation: drop the _still_open check in improve_adapters.discovery -> dropped / taken ideas become rows, this fails
+        for line in ("- [-] 2026-12-01 10:00 · title k1: why k1",
+                     "- [x] 2026-12-01 10:00 · title k1: why k1 → docs/superpowers/specs/x.md",
+                     "- [ ] 2026-12-01 10:00 · title k1: reworded",
+                     "- [ ] 2026-12-01 10:01 · something else"):
+            with self.subTest(line=line):
+                self.ideas(line)
+                self.post(item("k1", decision="filed", filed=self.FILED))
+                A.run_all("proj", only="discovery")
+                self.assertEqual(self.rows(), [])
+        self.ideas()   # an empty ideas file: nothing open
+        A.run_all("proj", only="discovery")
+        self.assertEqual(self.rows(), [])
+
+    def test_a_still_open_idea_pushed_to_gitlab_counts(self):
+        self.ideas("- [ ] 2026-12-01 10:00 · title k1: why k1 · gl#12")
+        self.post(item("k1", decision="filed", filed=self.FILED))
+        A.run_all("proj", only="discovery")
+        self.assertEqual(len(self.rows()), 1)
 
     def test_an_undecided_or_dismissed_item_is_no_proposal(self):
         self.post(item("k1"), item("k2", n=2, decision="dismissed"))
@@ -655,7 +687,7 @@ if __name__ == "__main__":
 - [ ] **Step 2: Run it to verify it fails**
 
 Run: `python3 -m unittest board/tests/test_discover_filed.py`
-Expected: `FAILED (failures=4, errors=1)` (no `filed` record on the item, no proposal rows).
+Expected: `FAILED (failures=5, errors=1)` (no `filed` record on the item, no proposal rows).
 
 - [ ] **Step 3: Record the filed idea in `board/discover_post.py`** — replace (occurs once):
 
@@ -680,7 +712,20 @@ new:
 
 - [ ] **Step 4: Draft proposals in `board/improve_adapters.py`** — make these replacements (each occurs once):
 
-Edit 1 of 2 in `board/improve_adapters.py` — old:
+Edit 1 of 3 in `board/improve_adapters.py` — old:
+
+```python
+import dream_paths  # noqa: E402
+```
+
+new:
+
+```python
+import dream_paths  # noqa: E402
+import ideas  # noqa: E402
+```
+
+Edit 2 of 3 in `board/improve_adapters.py` — old:
 
 ```python
 def _draft(store, target, ref, outcome=None, title=None):
@@ -696,9 +741,13 @@ def _draft(store, target, ref, outcome=None, title=None, notes=()):
     return store.insert("adapter", "spec", target, None, ev, outcome=outcome, title=title, state="drafted", reason=DRAFT_REASON)
 ```
 
-Edit 2 of 2 in `board/improve_adapters.py` — old:
+Edit 3 of 3 in `board/improve_adapters.py` — old:
 
 ```python
+def discovery(store, project, errors):
+    p = discover_post._store(project).path
+    if p.exists():
+        json.loads(p.read_text())
     n = 0
     for night, post in sorted(discover_post.load_state(project)["posts"].items()):
         for it in post.get("items") or []:
@@ -712,7 +761,27 @@ Edit 2 of 2 in `board/improve_adapters.py` — old:
 new:
 
 ```python
+def _open_ideas(project):
+    """{(stamp, text)} of the project's open ideas (text without its ` · gl#N` token): a filed idea that was since dropped,
+    taken up or reworded is no longer in it."""
+    return {(i["ts"], i["text"]) for i in ideas.load(project) if i["status"] == "open"}
+
+
+def _still_open(line, open_by_project, project):
+    m = ideas.LINE_RE.match(str(line or ""))
+    if not m:
+        return False
+    if project not in open_by_project:
+        open_by_project[project] = _open_ideas(project)
+    return (m[2], ideas._split_issue(m[3])[0]) in open_by_project[project]
+
+
+def discovery(store, project, errors):
+    p = discover_post._store(project).path
+    if p.exists():
+        json.loads(p.read_text())
     st = discover_post.load_state(project)
+    open_by_project = {}
     n = 0
     for night, post in sorted(st["posts"].items()):
         for it in post.get("items") or []:
@@ -725,8 +794,10 @@ new:
             if path:
                 _draft(store, path, ref, _o1(it.get("title"), it.get("why")), it.get("title"))
                 n += 1
-            elif isinstance(filed, dict) and filed.get("idea") and it.get("kid"):
-                # a filed item: keyed on the item's kid, so a re-run (or the same item in a later night's post) adds nothing
+            elif (isinstance(filed, dict) and filed.get("idea") and it.get("kid")
+                  and _still_open(filed["idea"], open_by_project, filed.get("project") or project)):
+                # a filed item whose idea is still open: keyed on the item's kid, so a re-run (or the same item in a later
+                # night's post) adds nothing
                 _draft(store, f"idea:{filed.get('project') or project}:{it['kid']}", ref, _o1(it.get("title"), it.get("why")),
                        it.get("title"), notes=[filed["idea"]])
                 n += 1
@@ -736,12 +807,12 @@ new:
 
 - [ ] **Step 5: Run the tests, then the mutations**
 
-Run: `python3 -m unittest board/tests/test_discover_filed.py` → `OK` (9 tests).
-Mutations (revert each after): delete the `it["filed"] = …` line → `test_file_click_records_project_time_and_idea_line_on_the_item` fails; delete the two `if filed is None and …` fallback lines → `test_an_item_filed_before_the_record_uses_the_states_idea_line` fails.
+Run: `python3 -m unittest board/tests/test_discover_filed.py` → `OK` (11 tests).
+Mutations (revert each after): delete the `it["filed"] = …` line → `test_file_click_records_project_time_and_idea_line_on_the_item` fails; delete the two `if filed is None and …` fallback lines → `test_an_item_filed_before_the_record_uses_the_states_idea_line` fails; delete the `and _still_open(…)` line (closing the condition with `):`) → `test_a_filed_idea_no_longer_open_is_no_proposal` fails in all 4 subtests.
 
 - [ ] **Step 6: Run the Verify command, then the real-state dry run**
 
-Run the Verify command → `OK`. Then (read-only; `--dry-run` writes nothing): `TC_IMPROVE_PROJECT=agent-board python3 -I board/improve.py adapters --dry-run --source discovery` → `discovery: N item(s) read`, N ≥ 6. Put its output in your report.
+Run the Verify command → `OK`. Then (read-only; `--dry-run` writes nothing): `TC_IMPROVE_PROJECT=agent-board python3 -I board/improve.py adapters --dry-run --source discovery` → `discovery: N item(s) read`, N = the filed discovery ideas still open (0 on 2026-12-04). Put its output in your report.
 
 - [ ] **Step 7: Commit**
 
@@ -751,7 +822,7 @@ git commit -m "feat(improve): draft proposals from discovery's filed ideas"   # 
 ```
 
 ```json:metadata
-{"files": ["board/discover_post.py", "board/improve_adapters.py", "board/tests/test_discover_filed.py"], "verifyCommand": "python3 -m unittest board/tests/test_discover_filed.py board/tests/test_improve_adapters.py", "acceptanceCriteria": ["File click stores filed {project, at, idea} on the item; Dismiss stores nothing", "filed item -> one drafted adapter spec row idea:proj:<kid> with report + note evidence", "re-run and a later post of the same item add no row", "legacy filed item uses state filed[key].idea_line; undecided/dismissed none; path items unchanged", "real-state dry run prints discovery: N item(s) read with N >= 6"], "modelTier": "mechanical"}
+{"files": ["board/discover_post.py", "board/improve_adapters.py", "board/tests/test_discover_filed.py"], "verifyCommand": "python3 -m unittest board/tests/test_discover_filed.py board/tests/test_improve_adapters.py", "acceptanceCriteria": ["File click stores filed {project, at, idea} on the item; Dismiss stores nothing", "filed item -> one drafted adapter spec row idea:proj:<kid> with report + note evidence", "re-run and a later post of the same item add no row", "legacy filed item uses state filed[key].idea_line; undecided/dismissed none; path items unchanged", "dropped, taken, reworded or missing idea -> no proposal; open idea with gl#N counts", "real-state dry run prints discovery: N item(s) read, N = filed ideas still open (0 on 2026-12-04)"], "modelTier": "mechanical"}
 ```
 
 ---
