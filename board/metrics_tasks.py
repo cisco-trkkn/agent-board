@@ -22,9 +22,10 @@ def task_list(text):
                 out.append(n)
     return out
 # group 1 is a comma list of owners; a following name starts lowercase or with a digit and is never `base`/`fix_base`
+# group 2 is the model, written `(<tier>, <model>)`, `(<model>)` or ` at <tier>/<model>`
 DISPATCH = re.compile(r"(?:^|;\s*)(?:fix round \d+(?:/\d+)? )?(?:re-)?dispatched (?:to )?(?:fresh )?"
                       r"([A-Za-z0-9_-]+(?:\s*,\s*(?!(?i:base|fix_base)\b)[a-z0-9][A-Za-z0-9_-]*)*)"
-                      r"(?: \((?:(?:mechanical|standard|frontier)\s*[,/]\s*)?(haiku|sonnet|opus|fable|inherit)\b)?")
+                      r"(?: (?:\(|at )(?:(?:mechanical|standard|frontier)\s*[,/]\s*)?(haiku|sonnet|opus|fable|inherit)\b)?")
 REVIEW = re.compile(r"review dispatched (?:to )?([A-Za-z0-9_-]+)")
 FIX = re.compile(r"fix round (\d+)")
 COMMITS = re.compile(r"commits (.*)")

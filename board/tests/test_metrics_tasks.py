@@ -58,8 +58,9 @@ def row(agent, model, tokens, ts=1000):
             "input": tokens, "output": 0, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0}
 
 
-def build(progress, rows):
-    return mt.build_task_lines("s.md", "B", TASKS, progress, ROUTING, rows, lambda sha: None, 2000, prices=PRICES)[0]
+def build(progress, rows, task=1):
+    tasks = TASKS.replace("Task 1:", f"Task {task}:")
+    return mt.build_task_lines("s.md", "B", tasks, progress, ROUTING, rows, lambda sha: None, 2000, prices=PRICES)[0]
 
 
 class ModelUsedTest(unittest.TestCase):
@@ -92,6 +93,24 @@ class EscalatedTest(unittest.TestCase):
         t = build("Task 1: dispatched impl (mechanical, haiku)\nTask 1: re-dispatched impl2 (standard, sonnet)\n",
                   [row("impl2", "claude-sonnet-4-5", 100)])
         self.assertTrue(t["escalated"])
+
+
+class RealLedgerLinesTest(unittest.TestCase):
+    def test_redispatch_written_as_at_tier_model(self):
+        # verbatim from docs/superpowers/ledgers/2026-11-05-queue-keep-awake/progress.md, lines 13-14
+        # mutation: take the model only from `(…)`, not ` at <tier>/<model>` → model_used "haiku", escalated False
+        progress = ("Task 3: dispatched rules9 (mechanical/haiku) base eaf781b (parallel, disjoint files)\n"
+                    "Task 3: re-dispatched rules9 at standard/sonnet (routing gate blocked haiku while T1 standard in progress)\n")
+        t = build(progress, [row("rules9", "claude-sonnet-5-5", 100)], task=3)
+        self.assertEqual((t["model_used"], t["model_source"], t["escalated"]), ("claude-sonnet-5-5", "usage", True))
+
+    def test_resume_line_without_a_model_is_not_escalation(self):
+        # verbatim from docs/superpowers/ledgers/2026-11-16-queue-reliability/progress.md, lines 15 and 34
+        # mutation: `family(d["model"]) != mf` instead of `not in (None, mf)` → escalated True
+        progress = ("Task 1: dispatched qr-wait (haiku, BASE c02bf42)\n"
+                    "Task 1: fix round 1/5 dispatched to qr-wait (tmux error read as gone)\n")
+        t = build(progress, [row("qr-wait", "claude-haiku-4-5", 100)])
+        self.assertEqual((t["owner"], t["fix_rounds"], t["escalated"]), ("qr-wait", 1, False))
 
 
 if __name__ == "__main__":
