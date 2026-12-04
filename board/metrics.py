@@ -433,18 +433,53 @@ def _fast_forward_range(repo, plan_path, plan_commit, start, why=None):
     return None
 
 
-def _numstat(repo, base, head):
-    rc, out = _git_try(repo, "diff", "--numstat", "--no-renames", f"{base}..{head}")
+def _own_target(repo, head):
+    """The rev arguments that exclude the target's work from head's commits, by how head reached main:
+    on main's first-parent line (fast-forwarded): none; merged into main: `^M^1`, M the oldest first-parent commit
+    of main that contains head (the recorded `merge` field is not trusted: a run merged later has null there);
+    not in main (unmerged, rebased, squashed): `^main`. No `main` branch: none."""
+    rc, fp = _git_try(repo, "rev-list", "--first-parent", "main")
+    if rc != 0:
+        return []
+    chain = fp.split()                                   # newest first
+    if head in chain:
+        return []
+    contains = lambda c: _git_try(repo, "merge-base", "--is-ancestor", head, c)[0] == 0
+    if not chain or not contains(chain[0]):
+        return ["^main"]
+    lo, hi = 0, len(chain)                               # chain[lo] contains head; nothing from hi on does:
+    while hi - lo > 1:                                   # containment only grows along the first-parent line
+        mid = (lo + hi) // 2
+        lo, hi = (mid, hi) if contains(chain[mid]) else (lo, mid)
+    return [f"^{chain[lo]}^1"]
+
+
+def _own_files(repo, base, head):
+    """Own files: the paths changed by the non-merge commits of base..head that the target did not bring in
+    (see _own_target), without docs/superpowers/. None when git fails. engine/lib/registry/git.js ownFiles is
+    the same rule."""
+    rc, full = _git_try(repo, "rev-parse", "--verify", "-q", f"{head}^{{commit}}")
+    if rc != 0 or not full.strip():
+        return None
+    rc, out = _git_try(repo, "-c", "core.quotePath=false", "log", "--no-merges", "--no-renames", "--name-only",
+                       "--format=", f"{base}..{head}", *_own_target(repo, full.strip()))
     if rc != 0:
         return None
-    touched, lines = set(), 0
+    return {p for p in out.splitlines() if p and not p.startswith(EXCLUDED)}
+
+
+def _numstat(repo, base, head):
+    """(own files, changed lines of those files over base..head), or None when git fails."""
+    own = _own_files(repo, base, head)
+    rc, out = _git_try(repo, "-c", "core.quotePath=false", "diff", "--numstat", "--no-renames", f"{base}..{head}")
+    if own is None or rc != 0:
+        return None
+    lines = 0
     for l in out.splitlines():
         a, b, path = l.split("\t", 2)
-        if path.startswith(EXCLUDED):
-            continue
-        touched.add(path)
-        lines += (int(a) if a.isdigit() else 0) + (int(b) if b.isdigit() else 0)
-    return touched, lines
+        if path in own:
+            lines += (int(a) if a.isdigit() else 0) + (int(b) if b.isdigit() else 0)
+    return own, lines
 
 
 def stale_base(repo, base, batch_base, head):
