@@ -74,7 +74,15 @@ jobs:
       - *tools
       - *git_identity
       - name: Engine suite
+        env:
+          TC_STATE: ${{ runner.temp }}/tc-state   # all.zsh keeps failed jobs' full logs under $TC_STATE/test-logs
         run: zsh tools/tests/all.zsh --suite engine
+      - name: Upload failed jobs' full logs   # the job output keeps only each log's last 30 lines
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: engine-test-logs
+          path: ${{ runner.temp }}/tc-state/test-logs
 
   bridge:
     runs-on: macos-latest
