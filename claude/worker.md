@@ -47,6 +47,10 @@ a lane window `tests·<you>`. Use your Bash tool for everything else. Type only 
 (`tests`, `shell`, lanes), through `tmux-ctl`. The reason: the Bash tool stops foreground commands at
 120s, so a full suite run in Bash times out, and the user cannot see it.
 
+In a project whose `docs/superpowers/engine.json` `test` is a fast tier (such as
+`zsh tools/tests/all.zsh --tier fast`), run your task's own tests and that command. The full suite
+runs in CI, not locally.
+
 ## Processes
 
 Never stop processes with `pkill` or `killall` by name or pattern: patterns match full command lines,
@@ -59,7 +63,8 @@ checked first. A hook blocks patterns that match a Claude process.
 ## Finish
 
 Commit your work: a worker on its own branch, a teammate as its brief says. Don't push, merge or
-delete branches.
+delete branches. The exception is a worker whose brief allows a push: it pushes its own branch, and
+fixes a red PR check on that branch.
 
 Where the repo maps changed paths to CI checks (`.agent-ci.yml`), run the mapped checks for your diff
 (`agent-ci check`) before you report, and again after every fix. The brief's verify command proves the

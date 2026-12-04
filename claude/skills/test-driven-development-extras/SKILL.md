@@ -35,6 +35,8 @@ A leak found means the seam is incomplete. Stop, clean up only what the test cre
 
 A stub removes exactly the behaviour it replaces. When the code's decision rests on an external command's output (git, terraform, gcloud, a SQL query), write at least one test that runs the command for real on a scratch fixture: a temporary repo, a local file, a test database. Stub only the network or cost-bearing parts around it.
 
+In a project whose `docs/superpowers/engine.json` `test` is a fast tier, that real run (of a command or a platform call) is a CI-tier test, a file without the `tier: fast` header: write it, do not run it locally, and report it as left to CI. The reason: local runs there stop at the task's own tests and the fast tier. A project without a fast tier runs it locally.
+
 Example: every test of a release gate stubbed `git diff --name-only` with a hand-picked file list and passed. A test in a temporary repo showed that git's default rename detection lists a moved file only by its destination; the fix was `--no-renames`.
 
 When the command needs real cloud state and tests must not make cloud calls, pin the exact argv in tests, and name one real run as a post-apply gate in the plan or runbook, with its expected output. Say in the report that the real run is still owed.
