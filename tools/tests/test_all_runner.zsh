@@ -519,4 +519,121 @@ check "history: interrupted run writes no history" [ ! -e $HF ]
 check "history: default path is \$HOME/.local/state/agent-board/tests/history.jsonl" [ -s "$SCR/home/.local/state/agent-board/tests/history.jsonl" ]
 rm -rf $SCR/tc-all.*(N)
 
+# --- --tier fast: only files with a "tier: fast" header; quarantine: files run but never gate
+ROOT2="$SCR/root2"
+stub $ROOT2 board/tests/test_f1.py 0.1 0 'tier: fast'
+stub $ROOT2 tools/tests/test_f2.zsh 0.1 0 'tier: fast'
+stub $ROOT2 tools/tests/test_heavy.zsh 0.1 0
+stub $ROOT2 tools/tests/test_q.zsh 0.1 1 'quarantine: 2026-12-04 flaky'
+run2() { local r=$1; shift; local ROOT=$r; run "$@" }   # run2 <root> <command…>: run on another root
+names() { slog | tr ' ' '\n' | grep -v '^$' | LC_ALL=C sort | tr '\n' ' ' }   # started jobs, sorted
+run2 $ROOT2 zsh $ALL --tier fast
+# mutation: ignore --tier → test_heavy.zsh and test_q.zsh start
+check "tier fast: only the tier: fast files ran" [ "$(names)" = "test_f1.py test_f2.zsh " ]
+check "tier fast: verdict ALL PASS 2 jobs is the last line" grep -Eq '^ALL PASS 2 jobs in ' <(tail -1 <<<"$out")
+check "tier fast: exit 0, no SLOW and no QUARANTINED line" [ $rc -eq 0 -a -z "$(grep -E '^(SLOW|QUARANTINED)' <<<"$out")" ]
+run2 $ROOT2 zsh $ALL
+# mutation: count the quarantined rc in failed → rc 1, verdict FAIL
+check "quarantine, full run: QUARANTINED zsh/test_q.zsh rc=1" grep -qx 'QUARANTINED zsh/test_q.zsh rc=1' <<<"$out"
+check "quarantine, full run: verdict ALL PASS 4 jobs, exit 0" [ $rc -eq 0 -a "$(tail -1 <<<"$out" | cut -c1-15)" = "ALL PASS 4 jobs" ]
+check "quarantine, full run: no FAIL line" [ -z "$(grep '^FAIL' <<<"$out")" ]
+run2 $ROOT2 zsh $ALL --list --tier fast
+# mutation: --list ignores --tier → 4 lines
+check "--list --tier fast: exactly the 2 fast jobs, nothing ran" [ "$(cut -f1 <<<"$out" | tr '\n' ' ')" = "board/test_f1 zsh/test_f2.zsh " -a ! -s "$STUB_LOG" ]
+run2 $ROOT2 zsh $ALL --tier=fast --job zsh/test_f2.zsh
+check "--tier=fast --job: a job in the fast set runs alone" [ $rc -eq 0 -a "$(slog)" = "test_f2.zsh " ]
+run2 $ROOT2 zsh $ALL --tier fast --job zsh/test_heavy.zsh
+check "--tier fast --job outside the fast set: exit 2 as unknown, nothing ran" [ $rc -eq 2 -a ! -s "$STUB_LOG" -a -n "$(grep "unknown job 'zsh/test_heavy.zsh'" <<<"$out")" ]
+tierbad() { [ $rc -eq 2 -a ! -s "$STUB_LOG" -a "$(wc -l <<<"$out" | tr -d ' ')" = 1 ] && grep -q -- '--tier' <<<"$out" && ! grep -q '^usage' <<<"$out" }
+run2 $ROOT2 zsh $ALL --tier bogus
+# mutation: accept any value → the jobs run
+check "--tier bogus: exit 2, one line, nothing ran" tierbad
+run2 $ROOT2 zsh $ALL --tier=
+check "--tier= (empty): exit 2, one line, nothing ran" tierbad
+run2 $ROOT2 zsh $ALL --tier
+check "bare --tier: exit 2, one line, nothing ran" tierbad
+# fast mode: timings untouched, history line written with full false
+mkdir -p $SCR/st; printf 'bogus\t99\n' > $SCR/st/test-timings.tsv; cp $SCR/st/test-timings.tsv $SCR/st/before
+rm -rf $SCR/st/tests
+run2 $ROOT2 zsh $ALL --tier fast
+# mutation: treat a fast run as a full run → timings rewritten, full true
+check "tier fast: timings not rewritten" cmp -s $SCR/st/test-timings.tsv $SCR/st/before
+check "tier fast: one history line, full false" [ "$(wc -l < $SCR/st/tests/history.jsonl | tr -d ' ')" = 1 -a "$(grep -c '"full": false' $SCR/st/tests/history.jsonl)" = 1 ]
+rm -rf $SCR/tc-all.*(N)
+
+# a header past line 5 does not count; skills and statusline are never fast, tagged or not
+LROOT="$SCR/lroot"; stub $LROOT tools/tests/test_late.zsh 0.1 0 $'a\n#\n#\n#\n#\n# tier: fast'
+stub $LROOT claude/skills/docs-compose/tests/test_s.py 0.1 0 'tier: fast'
+stub $LROOT claude/statusline/tests/test_st.py 0.1 0 'tier: fast'
+stub $LROOT tools/tests/test_heavy.zsh 0.1 0
+run2 $LROOT zsh $ALL --tier fast
+# mutation: keep the "no jobs" exit 2 → rc 2; grep the whole file → test_late runs
+check "empty fast tier: ALL PASS 0 jobs in 0m0s, exit 0, nothing ran" [ $rc -eq 0 -a "$out" = "ALL PASS 0 jobs in 0m0s" -a ! -s "$STUB_LOG" ]
+check "empty fast tier: no run dir and no socket root left" [ -z "$(print -l $SCR/tc-all.*(N))" ]
+
+# a quarantined job: passing prints nothing extra; a real failure beside a quarantined one still gates; hooks too
+QROOT="$SCR/qroot"
+stub $QROOT tools/tests/test_qok.zsh 0.1 0 'quarantine: 2026-12-04 flaky'
+stub $QROOT claude/hooks/tests/test-q.sh 0.1 7 $'tier: fast\n# quarantine: 2026-12-04 flaky'
+run2 $QROOT zsh $ALL
+check "quarantine pass: nothing extra printed for it" [ $rc -eq 0 -a -z "$(grep 'QUARANTINED zsh/test_qok' <<<"$out")" ]
+run2 $QROOT zsh $ALL --tier fast
+# mutation: apply quarantine only without --tier → FAIL, rc 1
+check "quarantine under --tier fast: QUARANTINED hooks/test-q.sh rc=7, exit 0" [ $rc -eq 0 -a -n "$(grep -x 'QUARANTINED hooks/test-q.sh rc=7' <<<"$out")" ]
+stub $QROOT tools/tests/test_bad.zsh 0.1 1
+run2 $QROOT zsh $ALL
+check "quarantine beside a real failure: FAIL 1/3 names only the real one" [ $rc -eq 1 -a "$(tail -1 <<<"$out")" = "FAIL 1/3: zsh/test_bad.zsh" ]
+rm -rf $SCR/tc-all.*(N)
+
+# --- fast-tier time limits: 2 s per job, SLOW lines before the verdict, exit 1 only with TC_FAST_STRICT=1
+WSROOT="$SCR/wsroot"; stub $WSROOT tools/tests/test_slow_f.zsh 2.5 0 'tier: fast'
+run2 $WSROOT env -u TC_FAST_STRICT TC_TEST_BUDGET=0 zsh $ALL --tier fast
+# mutation: drop the per-job check → no SLOW line; keep the budget block in fast mode → rc 4
+check "slow: SLOW: zsh/test_slow_f.zsh <n>s over 2s" grep -Eq '^SLOW: zsh/test_slow_f\.zsh [0-9.]+s over 2s$' <<<"$out"
+check "slow: exit 0 without strict, never 4 (budget 0)" [ $rc -eq 0 ]
+check "slow: verdict stays the last line" grep -Eq '^ALL PASS 1 jobs in ' <(tail -1 <<<"$out")
+run2 $WSROOT env TC_FAST_STRICT=1 TC_TEST_BUDGET=0 zsh $ALL --tier fast
+# mutation: drop the strict branch → rc 0
+check "slow strict: exit 1, SLOW line, verdict last" [ $rc -eq 1 -a -n "$(grep '^SLOW: zsh/test_slow_f' <<<"$out")" -a "$(tail -1 <<<"$out" | cut -c1-8)" = "ALL PASS" ]
+run2 $WSROOT env TC_FAST_STRICT=1 zsh $ALL
+check "slow: no SLOW line and no strict exit without --tier" [ $rc -eq 0 -a -z "$(grep '^SLOW' <<<"$out")" ]
+stub $WSROOT tools/tests/test_slow_f.zsh 2.5 0 $'tier: fast\n# quarantine: 2026-12-04 slow'
+run2 $WSROOT env TC_FAST_STRICT=1 zsh $ALL --tier fast
+# mutation: let a quarantined job's time gate → rc 1
+check "slow quarantined job: SLOW line, but it does not gate even under strict" [ $rc -eq 0 -a -n "$(grep '^SLOW: zsh/test_slow_f' <<<"$out")" ]
+rm -rf $SCR/tc-all.*(N)
+
+# --- engine files, run by the real node: // headers; engine-fast over the fast files; quarantined files as their own jobs
+ENGROOT="$SCR/engroot"; mkdir -p $ENGROOT/engine/test; print -r -- '{}' > $ENGROOT/engine/package.json
+jstub() {   # jstub <root> <file> <sleep ms> <ok 0|1> [header lines]
+  { [[ -n $5 ]] && print -r -- "$5"
+    print -r -- "const test = require('node:test'), fs = require('fs')"
+    print -r -- "test('t', async () => { fs.appendFileSync(process.env.STUB_LOG, 'S $2\\n'); await new Promise(r => setTimeout(r, $3)); if (!$4) throw new Error('red') })"
+  } > "$1/engine/test/$2"
+}
+jstub $ENGROOT a.test.js 10 1 '// tier: fast'
+jstub $ENGROOT b.test.js 10 0 $'// tier: fast\n// quarantine: 2026-12-04 flaky'
+jstub $ENGROOT c.test.js 10 1
+jstub $ENGROOT d.test.js 10 0 '// quarantine: 2026-12-04 flaky'
+run2 $ENGROOT zsh $ALL
+# mutation: leave the quarantined files in the engine job → FAIL engine
+check "engine full: engine + one job per quarantined file, exit 0" [ $rc -eq 0 -a "$(tail -1 <<<"$out" | cut -c1-15)" = "ALL PASS 3 jobs" ]
+check "engine full: QUARANTINED engine/b.test.js and engine/d.test.js" [ "$(grep '^QUARANTINED' <<<"$out" | tr '\n' ' ')" = "QUARANTINED engine/b.test.js rc=1 QUARANTINED engine/d.test.js rc=1 " ]
+check "engine full: each file ran exactly once" [ "$(names)" = "a.test.js b.test.js c.test.js d.test.js " ]
+run2 $ENGROOT zsh $ALL --tier fast
+check "engine fast: engine-fast + the quarantined fast file; c and d not run" [ $rc -eq 0 -a "$(names)" = "a.test.js b.test.js " -a "$(tail -1 <<<"$out" | cut -c1-15)" = "ALL PASS 2 jobs" ]
+run2 $ENGROOT zsh $ALL --list --tier fast
+check "engine fast --list: engine-fast runs only a.test.js" grep -qx "engine-fast	cd engine && node --test test/a.test.js" <<<"$out"
+# engine-fast limit is 2 s per file: one 2.5 s file among two (limit 4 s) is not slow; alone (limit 2 s) it is
+E2ROOT="$SCR/e2root"; mkdir -p $E2ROOT/engine/test; print -r -- '{}' > $E2ROOT/engine/package.json
+jstub $E2ROOT a.test.js 2500 1 '// tier: fast'
+jstub $E2ROOT b.test.js 10 1 '// tier: fast'
+run2 $E2ROOT env TC_FAST_STRICT=1 zsh $ALL --tier fast
+# mutation: a flat 2 s limit for engine-fast → SLOW, rc 1
+check "engine-fast limit: 2 files, 2.5 s is within 4 s" [ $rc -eq 0 -a -z "$(grep '^SLOW' <<<"$out")" ]
+rm $E2ROOT/engine/test/b.test.js
+run2 $E2ROOT env TC_FAST_STRICT=1 zsh $ALL --tier fast
+check "engine-fast limit: 1 file, 2.5 s is over 2 s" [ $rc -eq 1 -a -n "$(grep -E '^SLOW: engine-fast [0-9.]+s over 2s$' <<<"$out")" ]
+rm -rf $SCR/tc-all.*(N)
+
 tt_done
