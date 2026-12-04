@@ -38,14 +38,14 @@ const task = (verifyCommand = "true") => ({
 
 // The fake backend has no adopt (a fresh process has no memory of a worker started by a dead one), so the matrix
 // preloads one into the child engines: adopt replays the job's scripted steps from now, the way the real backend finds
-// a still-running pane and keeps watching it. Without it a job that was running at the kill is a gone window: a new attempt.
+// a still-running pane (same pane, same session) and keeps watching it. Without it a job that was running at the kill is a gone window: a new attempt.
 const ADOPT_PRELOAD = `"use strict";
 const fake = require(${JSON.stringify(path.resolve(__dirname, "../lib/engine/backend/fake.js"))});
 const create = fake.createBackend;
 fake.createBackend = (opts) => {
   const b = create(opts);
   const adopted = new Set();
-  if (process.env.ENGINE_TEST_ADOPT) b.adopt = async (job, handle) => { adopted.add(job.id); const h = await b.start(job); h.pane = handle.pane; return true; };
+  if (process.env.ENGINE_TEST_ADOPT) b.adopt = async (job, handle) => { adopted.add(job.id); const h = await b.start(job); h.pane = handle.pane; h.session_id = handle.session_id; return true; };
   const poll = b.poll;
   // an adopted pane's statuses the dead engine already took in are not sent again; the rest, and the report, are
   b.poll = () => {
@@ -256,13 +256,15 @@ test("kill at each distinct event kind of a run, then resume: same final state a
 });
 
 // A loaded runner reaches this window by chance in the matrix above; here the kill is held in it.
+// Killed at the second job's start: its session id differs from the first one a fresh fake backend would hand out.
 test("kill between dispatched and step_done of a start_worker: resume finishes the step, same event-kind sequence", async (t) => {
   const ref = project(t, { adopt: true });
   const full = ref.run(["run", SPEC, "--integration", "keep", "--batch", "b1", "--backend", "fake", "--script", ref.scriptFile]);
   assert.equal(full.code, 0, full.err + full.out);
+  const want = sequence(ref.kinds()); // read before the next project: peek opens the latest project's database
   const p = project(t, { adopt: true, finishDelayMs: 2000 });
   const child = p.spawnRun();
-  await until(() => p.kinds().includes("dispatched"), "dispatched");
+  await until(() => p.kinds().filter((k) => k === "dispatched").length === 2, "the second dispatched");
   child.kill("SIGKILL");
   await child.exited;
   const intents = () => p.peek((d) => plain(d.prepare("SELECT kind FROM steps WHERE state='intent'").all()));
@@ -270,7 +272,7 @@ test("kill between dispatched and step_done of a start_worker: resume finishes t
   const r = p.resume();
   assert.equal(r.code, 0, r.err + r.out);
   assert.deepEqual(intents(), [], "no step is left at intent");
-  assert.deepEqual(sequence(p.kinds()), sequence(ref.kinds()), "same event-kind sequence, resume-only kinds excluded");
+  assert.deepEqual(sequence(p.kinds()), want, "same event-kind sequence, resume-only kinds excluded");
   assert.equal(p.check().code, 0);
 });
 
