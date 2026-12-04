@@ -52,7 +52,7 @@
     {
       "id": 6,
       "subject": "Task 7: Tag the tests that already meet the fast-tier rules",
-      "status": "pending",
+      "status": "completed",
       "description": "**Goal:** Every existing test file that already meets the fast-tier rules carries the `tier: fast` header, and the fast tier runs under its limits on this machine.\n\n**Files:**\n- Modify: test files under `board/tests/`, `tools/tests/`, `engine/test/`, `claude/hooks/tests/` (header line only)\n\n**Acceptance Criteria:**\n- [ ] A file is tagged only if it: starts no subprocess, git repo, tmux server, network call, `gh`, child Claude, sleep or timer (grep for `subprocess`, `spawn`, `execFile`, `tmux`, `git `, `sleep`, `setTimeout`, `time.sleep`, `tt_` helpers that start servers, and read what the hits do), and runs alone in under 2 s (time it: `/usr/bin/time` of its job command).\n- [ ] The report lists each tagged file with its measured time, and each candidate rejected with the rule it breaks (at least the top 20 candidates by the triage's time column).\n- [ ] `env -u TMUX -u TMUX_PANE TC_FAST_STRICT=1 zsh tools/tests/all.zsh --tier fast` exits 0 with no `SLOW:` line; its job count equals the number of tagged non-engine files plus 1 if any engine file is tagged.\n- [ ] Only header lines are added (`git diff` shows one added line per file, no removals).\n\n**Verify:** `env -u TMUX -u TMUX_PANE TC_FAST_STRICT=1 zsh tools/tests/all.zsh --tier fast; echo rc=$?` \u2192 last verdict line `ALL PASS N jobs in 0m\u2026s` with N \u2265 1, no `SLOW:` line, `rc=0`\n\n**Steps:**\n\n- [ ] **Step 1:** Build the candidate list from `docs/superpowers/notes/2026-12-01-test-triage.md` (small time, no subprocess noted) and a grep for the excluded calls; time each candidate alone.\n- [ ] **Step 2:** Add the header as a new line 2 (after a shebang) or line 1 (no shebang); a Python file keeps its docstring working (a comment line before it is fine).\n- [ ] **Step 3:** Run the Verify command; untag any file that shows in a `SLOW:` line.\n- [ ] **Step 4: Commit** only the tagged files: `test: tag the tests that meet the fast-tier rules`.\n\n```json:metadata\n{\"files\": [\"board/tests\", \"tools/tests\", \"engine/test\"], \"verifyCommand\": \"env -u TMUX -u TMUX_PANE TC_FAST_STRICT=1 zsh tools/tests/all.zsh --tier fast; echo rc=$?\", \"acceptanceCriteria\": [\"tagged files meet the no-subprocess/no-timer rules and run alone < 2 s\", \"report lists tagged files with times and rejected top-20 candidates with the rule broken\", \"fast tier strict run exits 0, no SLOW line, job count matches\", \"diff adds one header line per file, removes nothing\"], \"modelTier\": \"standard\"}\n```",
       "blockedBy": [
         0,
@@ -75,5 +75,5 @@
       ]
     }
   ],
-  "lastUpdated": "2026-12-04T19:22:07Z"
+  "lastUpdated": "2026-12-04T19:23:54Z"
 }
