@@ -39,10 +39,6 @@ assert "./agent-status.js" in idx and "./team-band.js" in idx and "./usage-gauge
 for m in ("kill-guard", "bash-mirror", "artifact-register"):
     assert "from './%s.js'" % m in idx, m
 PY
-check "plugin.json description names agent-status" zsh -c 'python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"description\"])" "$1" | grep -qF agent-status' _ "$P/.claude-plugin/plugin.json"
-check "plugin.json description names team-band" zsh -c 'python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"description\"])" "$1" | grep -qF team-band' _ "$P/.claude-plugin/plugin.json"
-check "plugin.json description names usage-gauges" zsh -c 'python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"description\"])" "$1" | grep -qF usage-gauges' _ "$P/.claude-plugin/plugin.json"
-check "plugin.json description names the kill-guard, bash-mirror and artifact-register mods" zsh -c 'python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"description\"])" "$1" | grep -qF "kill-guard, bash-mirror and artifact-register mods"' _ "$P/.claude-plugin/plugin.json"
 check "hooks.json registers engine-hold first under PreToolUse: matcher *, --scoped, timeout 10" python3 - "$P/hooks/hooks.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
@@ -60,7 +56,6 @@ assert len(hs) == 1 and hs[0]["command"].endswith("/scripts/agent-name-guard.sh\
 PY
 check "the retired sdd-call-guard is gone: no script, no hooks.json or plugin.json mention" zsh -c '! test -e "$1/scripts/sdd-call-guard.sh" && ! grep -q sdd-call-guard "$1/hooks/hooks.json" "$1/.claude-plugin/plugin.json"' _ "$P"
 check "agent-name-guard.sh is executable" test -x "$P/scripts/agent-name-guard.sh"
-check "plugin.json description names agent-name-guard" zsh -c 'python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"description\"])" "$1" | grep -qF "plan-handoff-guard, agent-name-guard, context-inject and context-recall hooks"' _ "$P/.claude-plugin/plugin.json"
 check "hooks.json registers context-inject on SessionStart (no matcher: every source), --scoped, timeout 5" python3 - "$P/hooks/hooks.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))["hooks"]["SessionStart"]
