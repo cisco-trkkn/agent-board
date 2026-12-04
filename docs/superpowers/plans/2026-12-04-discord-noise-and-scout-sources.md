@@ -1,10 +1,10 @@
-# Discord noise, Scout source list, discovery proposals Implementation Plan
+# Scout source list, discovery proposals Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers-extended-cc:subagent-driven-development (recommended) or superpowers-extended-cc:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Idle alerts post once per state, `/sources` lists and removes scout sources from Discord, and discovery's filed ideas become improve-loop proposals.
+**Goal:** `/sources` lists and removes scout sources from Discord, and discovery's filed ideas become improve-loop proposals.
 
-**Architecture:** Three independent changes. (1) `board/notify.py` gives the `lead_idle` and `teammate_silent` conditions a `state` string (plan name and done/total, plus the task for a teammate); the notifier and the night watch (`board/watch.py`, which posts `lead_idle` itself in queue mode) remember the state they last posted and stay silent when the same state comes back. (2) A new `board/scout_list.py` renders the followed sources in pages with Remove / Prev / Next buttons and handles their clicks; the bridge registers `/sources` on the agent-board bot and hands the board a `sources` event, exactly as `/source` does. (3) `board/discover_post.py` records the idea line on the item it files, and `board/improve_adapters.discovery` drafts a proposal from it.
+**Architecture:** Two independent changes. (1) A new `board/scout_list.py` renders the followed sources in pages with Remove / Prev / Next buttons and handles their clicks; the bridge registers `/sources` on the agent-board bot and hands the board a `sources` event, exactly as `/source` does. (2) `board/discover_post.py` records the idea line on the item it files, and `board/improve_adapters.discovery` drafts a proposal from it.
 
 **Tech Stack:** Python 3 stdlib (`unittest`), Node `node:test` (discord-bridge), discord.js 14 (unchanged).
 
@@ -14,502 +14,52 @@
 {"spec": "docs/superpowers/specs/2026-12-04-discord-noise-and-scout-sources-design.md", "base": "f5574e1c3b7998ede9abbf83aadfdde78ba854b2",
  "depends_on": [],
  "writes": [
-  {"path": "board/notify.py", "mode": "modify"}, {"path": "board/watch.py", "mode": "modify"},
-  {"path": "board/tests/test_idle_once.py", "mode": "create"},
   {"path": "board/discover_post.py", "mode": "modify"}, {"path": "board/improve_adapters.py", "mode": "modify"},
   {"path": "board/tests/test_discover_filed.py", "mode": "create"},
   {"path": "board/scout_list.py", "mode": "create"}, {"path": "board/scout_sources.py", "mode": "modify"},
   {"path": "board/discord_controls.py", "mode": "modify"}, {"path": "board/tests/test_scout_list.py", "mode": "create"},
   {"path": "tools/discord-bridge/lib/commands.js", "mode": "modify"}, {"path": "tools/discord-bridge/test/commands.test.js", "mode": "modify"},
   {"path": "tools/discord-bridge/test/sources.test.js", "mode": "create"}],
- "reads": ["board/overview.py", "board/findings.py", "board/ideas.py", "board/improve_store.py", "board/discord_feed.py", "tools/discord-bridge/bridge.js",
-  "tools/discord-bridge/test/fake-client.js", "board/tests/test_watch.py", "board/tests/test_notify_watch.py", "board/tests/test_improve_adapters.py",
+ "reads": ["board/findings.py", "board/ideas.py", "board/improve_store.py", "board/discord_feed.py", "tools/discord-bridge/bridge.js",
+  "tools/discord-bridge/test/fake-client.js", "board/tests/test_improve_adapters.py",
   "board/tests/test_discord_controls.py", "board/tests/test_scout_sources.py", "board/tests/improve_fixtures.py"],
- "produces": ["notify.STATE_KINDS", "notify.plan_state", "scout_list.render", "scout_list.list_event", "scout_list.click", "scout_list.is_list_click",
+ "produces": ["scout_list.render", "scout_list.list_event", "scout_list.click", "scout_list.is_list_click",
   "sources event", "ab:scout:src-pg", "ab:scout:src-rm"],
  "consumes": ["scout_sources.remove_source", "discord_feed.outbox_write", "ctx.notePrompt"],
- "tests": ["board/tests/test_idle_once.py", "board/tests/test_discover_filed.py", "board/tests/test_scout_list.py",
+ "tests": ["board/tests/test_discover_filed.py", "board/tests/test_scout_list.py",
   "tools/discord-bridge/test/sources.test.js", "tools/discord-bridge/test/commands.test.js"]}
 ```
 
 ## Global Constraints
 
-- Idle rule (spec goal 1, user 2026-12-04): `lead_idle` posts once, then not again until a task completes or the open-task set changes. A lead going busy and idle again with the same open tasks does not re-arm it. Same rule for `teammate_silent`, keyed on its task. Every other condition keeps today's edge trigger and `RATE_S` rate limit.
-- "The open-task set" is identified by the plan's name plus its `done/total` pair (`notify.plan_state`: `"<name>|<done>/<total>"`); a teammate's state adds its task id (`"<task>|<name>|<done>/<total>"`). The spec leaves this choice to the builder.
-- Anti-goal: suppressing a repeated idle alert never hides a stalled queue: `teammate_gone`, `awake_dropped`, `needs_you`, `stuck`, `standstill` and the rest post as today, and the night watch still nudges the lead on every idle stall (a nudge is a line typed to the lead, not a Discord post).
 - `/sources` is served by the agent-board project bot only (the bot that serves `/source`), in any channel it serves; registration goes through the same `commands.payload` skip rule as `/source`.
 - Rows read `name · kind · url · added` (url cut to 120 characters, `added` to its date). Pages of 5 sources: one row of up to 5 Remove buttons (style 4), then one row with Prev / Next when there is more than one page. Button ids: `ab:scout:src-pg:<page>` and `ab:scout:src-rm:<page>:<name>` (page is 0-based; a name matches `scout_sources.NAME_RE`, so every id stays under Discord's 100 characters).
 - Remove asks no second confirm; the edited message shows the removed row in place as `<n>. <name> · removed · re-add: /source <url>`, with no button.
 - Only allowlisted users (the agent-board bot's `access.json` `allowFrom`) can list or remove: the bridge answers a stranger's click or command `Not authorized.` and writes no event for it; the board also checks `allowFrom` on every event (audit result `rejected`).
 - Discovery: a File click records on the item `{"project", "at", "idea"}` (`idea` is the line `ideas.add` returned). The adapter's proposal target is `idea:<project>:<kid>` (one per item, whatever night's post holds it). Items with `path`/`spec_path` keep today's handling.
 - Discovery (lead, 2026-12-04): the adapter drafts a proposal only while the filed idea is still open in the project's ideas file (`${TC_IDEAS_DIR:-~/.local/state/agent-board/ideas}/<project>.md`): an open idea (`- [ ]`) with the same stamp and text, a ` · gl#N` token ignored. A dropped (`- [-]`), taken-up (`- [x]`), reworded or missing idea makes no proposal.
-- Python tests use temp `TC_STATE`, `TC_SCOUT_DIR`, `TC_IDEAS_DIR`, `TC_ENGINE_DIR` dirs; nothing writes to `~/.local/state`. The real-state checks in Tasks 2 and 3 only read.
+- Python tests use temp `TC_STATE`, `TC_SCOUT_DIR`, `TC_IDEAS_DIR`, `TC_ENGINE_DIR` dirs; nothing writes to `~/.local/state`. The real-state checks in Tasks 1 and 2 only read.
 - A fresh worktree needs `cd tools/discord-bridge && npm ci` before `npm test`.
-- Commits: conventional with scope (`fix(notify): …`, `feat(scout): …`, `feat(bridge): …`, `feat(improve): …`), ending with the attribution trailer your harness specifies. Stage only the task's files (`git add <paths>`).
+- Commits: conventional with scope (`feat(scout): …`, `feat(bridge): …`, `feat(improve): …`), ending with the attribution trailer your harness specifies. Stage only the task's files (`git add <paths>`).
 
 **User decisions (already made):**
-- "lead_idle posts once, then not again until something moves: a task completes or the open-task set changes" (spec goal 1, user 2026-12-04).
-- Approaches chosen in the spec: idle once per state (A); `/sources` slash command with per-row buttons (A); the adapter reads filed ideas (A).
+- The idle-post work (spec goal 1) is out of this plan: S1 of the refactor program deletes the code it would change (user, 2026-12-04).
+- Approaches chosen in the spec: `/sources` slash command with per-row buttons (A); the adapter reads filed ideas (A).
 - Lead, 2026-12-04: keep the fallback for discovery items filed before this change, and skip any filed item whose idea line is no longer open in the project's ideas file.
 
 **Planner assumptions (made without the lead; each is reversible):**
-- The night watch (`board/watch.py`) posts `lead_idle` itself in queue mode; the 165 duplicates came from that path (`watch.py` latches on the record and re-alerts each time the condition reappears). The once-per-state rule therefore goes into both the notifier and the watch. The watch's one 15-minute re-alert ("— lead did not react") still fires during the *first* continuous hold of a state; a later hold of the same state is silent, re-alert included.
-- The watch's posted states persist in `watch.json` (`"posted"`), so a board restart does not re-post. The notifier keeps them in memory and seeds them from its first overview, as it already seeds its latch.
 - Discovery items filed before this change carry no item record. The adapter falls back to the post state's own `filed[<key>].idea_line` for an item whose decision is `filed` (kept by the lead, 2026-12-04), subject to the same still-open filter. On 2026-12-04 all 6 items the user filed are dropped (`- [-]`) in the ideas file, so none becomes a proposal today.
 - The `/sources` paging and Remove logic lives on the board side (Python), like `/source`'s detect and add; the bridge tests cover registration, the `sources` event, the click events from an allowlisted and a non-allowlisted user, and the edit op landing on the `/sources` reply. Paging itself is tested in `board/tests/test_scout_list.py`.
 
 ## Review Focus
 
-1. A lead that goes busy for one turn and back to idle with the same open tasks: no second Discord post, while the nudge to the lead still happens (Task 1: `test_busy_blip_with_the_same_tasks_posts_nothing`, `test_lead_idle_alert_once_per_state`, `test_a_quiet_stall_still_nudges_the_lead`).
-2. A board restart while the lead idles: neither the notifier (seeded) nor the watch (`watch.json` `posted`) re-posts the same state (Task 1: `test_a_state_seen_at_startup_counts_as_posted`, `test_posted_states_survive_a_restart`).
-3. A non-allowlisted member pressing Remove or running `/sources`: nothing removed, no list posted (Task 3: `test_a_stranger_removes_nothing_and_lists_nothing`; Task 4: the `Not authorized` tests).
-4. Remove pressed twice, or while the daily poll holds the sources lock: the second press says `gone` and removes nothing; a busy press is kept and retried (Task 3: `test_remove_by_an_allowlisted_user`, `test_busy_lock_keeps_the_click_for_the_next_tick`).
-5. A long source list with long names and URLs: every page stays within Discord's 2,000 characters, 5 rows and 5 buttons a row (Task 3: `test_every_page_fits_discord`; real-state render of the user's 13 sources in Task 3's acceptance criteria).
+1. A non-allowlisted member pressing Remove or running `/sources`: nothing removed, no list posted (Task 2: `test_a_stranger_removes_nothing_and_lists_nothing`; Task 3: the `Not authorized` tests).
+2. Remove pressed twice, or while the daily poll holds the sources lock: the second press says `gone` and removes nothing; a busy press is kept and retried (Task 2: `test_remove_by_an_allowlisted_user`, `test_busy_lock_keeps_the_click_for_the_next_tick`).
+3. A long source list with long names and URLs: every page stays within Discord's 2,000 characters, 5 rows and 5 buttons a row (Task 2: `test_every_page_fits_discord`; real-state render of the user's 13 sources in Task 2's acceptance criteria).
 
 ---
 
-### Task 1: Idle alerts post once per state
-
-**Goal:** `lead_idle` and `teammate_silent` post once per state in both the notifier and the night watch; a busy blip with the same open tasks does not re-arm them.
-
-**Files:**
-- Modify: `board/notify.py`
-- Modify: `board/watch.py`
-- Create: `board/tests/test_idle_once.py`
-
-**Acceptance Criteria:**
-- [ ] `notify.conditions` gives `lead_idle` the state `"plan-a|1/3"` and `teammate_silent` the state `"7|plan-a|1/3"` for the fixtures below; other kinds carry no `state` key.
-- [ ] Notifier: idle → busy → idle with the same plan state emits one `lead_idle`; a task completing (`done` +1) or a task added (`total` +1) emits again; a state seen in the first overview counts as posted.
-- [ ] Notifier: `teammate_silent` for task 7 posts once across a blip; task 8 posts again. `teammate_gone` still re-posts after clearing (edge trigger unchanged).
-- [ ] Watch: one `lead_idle` alert per state across blips; a quiet stall still nudges the lead and has no re-alert; the first hold of a state still re-alerts once at 15 min; `watch.json` holds `"posted": {"p\tlead_idle\tlead": "plan-a|1/3"}` and a restarted watch stays silent for that state.
-- [ ] The existing notify / watch suites stay green.
-
-**Verify:** `python3 -m unittest board/tests/test_idle_once.py board/tests/test_notify_watch.py board/tests/test_watch.py board/tests/test_watch_limit.py board/tests/test_watch_stall.py board/tests/test_watch_runs.py board/tests/test_watch_runs_fixes.py board/tests/test_discord_wiring.py` → `OK`
-
-**Steps:**
-
-- [ ] **Step 1: Write the failing test** — create `board/tests/test_idle_once.py` with exactly this content:
-
-```python
-"""lead_idle and teammate_silent post once per state (spec docs/superpowers/specs/2026-12-04-discord-noise-and-scout-sources-design.md,
-goal 1): a busy blip with the same open tasks does not re-arm them; a task completing, a task added or a new task does.
-Both posters are covered: the notifier (its events) and the night watch (its lead_idle alert and re-alert)."""
-import json
-import os
-import sys
-import tempfile
-import unittest
-from pathlib import Path
-
-HERE = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(HERE))
-import notify, watch  # noqa: E402
-
-IDLE = {"status": "ready", "last_active": 1.0, "idle_s": 960}
-BUSY = {"status": "working", "last_active": 100.0, "idle_s": 0}
-
-
-def project(lead=None, done=1, total=3, owned=(), queue=True, lead_ready=None):
-    lead = dict(lead or BUSY)
-    ready = lead["status"] == "ready" if lead_ready is None else lead_ready
-    return {"project": "p", "path": "/p", "needs_you": [], "last_run": None, "alerts": [],
-            "plan": {"name": "plan-a", "active": True, "done": done, "total": total, "in_progress": []},
-            "lead": lead, "artifacts": [], "epoch": 0, "spend_today": 0.0,
-            "queue": queue, "owned": list(owned), "awake": True, "pace": None,
-            "agents": [{"window": "claude", "pane": "%1", "state": "ready" if ready else "working", "state_s": None,
-                        "turn_s": None, "tool": None}]}
-
-
-def silent(task="7"):
-    return [{"owner": "fake", "task": task, "window": True, "dead": False, "ready_s": 1860}]
-
-
-def ov(*projects):
-    return {"generated": 0, "projects": list(projects)}
-
-
-class Clock:
-    def __init__(self, t=1_800_000_000.0):
-        self.t = t
-
-    def __call__(self):
-        return self.t
-
-
-def cond(rec, kind):
-    return [c for c in notify.conditions(ov(rec), queue_before={"p"}) if c["kind"] == kind]
-
-
-class ConditionStateTest(unittest.TestCase):
-    def test_lead_idle_state_is_plan_name_and_done_total(self):
-        self.assertEqual([c["state"] for c in cond(project(lead=IDLE), "lead_idle")], ["plan-a|1/3"])
-
-    def test_teammate_silent_state_names_its_task(self):
-        self.assertEqual([c["state"] for c in cond(project(owned=silent()), "teammate_silent")], ["7|plan-a|1/3"])
-
-    def test_other_kinds_carry_no_state(self):
-        gone = [{"owner": "fake", "task": "7", "window": False, "dead": False, "ready_s": None}]
-        self.assertNotIn("state", cond(project(owned=gone), "teammate_gone")[0])
-
-
-class NotifierTest(unittest.TestCase):
-    def setUp(self):
-        self.clock = Clock()
-        self.n = notify.Notifier(runner=lambda a: None, enabled=False, now=self.clock, sinks=[])
-        self.n.observe(ov(project()))   # seed: a quiet project
-
-    def step(self, rec):
-        self.clock.t += notify.RATE_S + 1   # past the rate limit: only the state rule can hold a post back
-        return [e["kind"] for e in self.n.observe(ov(rec))]
-
-    def test_busy_blip_with_the_same_tasks_posts_nothing(self):
-        # mutation: drop the `self._posted.get(k) == state` check in Notifier.observe -> a second lead_idle, this fails
-        self.assertEqual(self.step(project(lead=IDLE)), ["lead_idle"])
-        self.assertEqual(self.step(project()), [])
-        self.assertEqual(self.step(project(lead=IDLE)), [])
-
-    def test_a_task_completing_rearms_it(self):
-        self.step(project(lead=IDLE))
-        self.step(project())
-        self.assertEqual(self.step(project(lead=IDLE, done=2)), ["lead_idle"])
-
-    def test_a_task_added_rearms_it(self):
-        self.step(project(lead=IDLE))
-        self.step(project())
-        self.assertEqual(self.step(project(lead=IDLE, total=4)), ["lead_idle"])
-
-    def test_a_state_seen_at_startup_counts_as_posted(self):
-        # mutation: do not record the state when seeding -> the blip after a restart posts, this fails
-        n = notify.Notifier(runner=lambda a: None, enabled=False, now=self.clock, sinks=[])
-        n.observe(ov(project(lead=IDLE)))
-        self.clock.t += notify.RATE_S + 1
-        n.observe(ov(project()))
-        self.clock.t += notify.RATE_S + 1
-        self.assertEqual(n.observe(ov(project(lead=IDLE))), [])
-
-    def test_teammate_silent_once_per_task(self):
-        self.assertEqual(self.step(project(owned=silent("7"))), ["teammate_silent"])
-        self.step(project())
-        self.assertEqual(self.step(project(owned=silent("7"))), [])
-        self.step(project())
-        self.assertEqual(self.step(project(owned=silent("8"))), ["teammate_silent"])
-
-    def test_other_kinds_keep_the_edge_trigger(self):
-        gone = [{"owner": "fake", "task": "7", "window": False, "dead": False, "ready_s": None}]
-        self.assertEqual(self.step(project(owned=gone)), ["teammate_gone"])
-        self.step(project())
-        self.assertEqual(self.step(project(owned=gone)), ["teammate_gone"])
-
-
-class WatchTest(unittest.TestCase):
-    def setUp(self):
-        self.td = tempfile.TemporaryDirectory()
-        self.addCleanup(self.td.cleanup)
-        self.dir = Path(self.td.name)
-        os.environ["TC_STATE"] = str(self.dir)
-        self.addCleanup(os.environ.pop, "TC_STATE", None)
-        self.clock = Clock()
-        self.nudges, self.alerts = [], []
-        self.restart()
-        self.step(project())
-
-    def restart(self):
-        self.n = notify.Notifier(runner=lambda a: None, enabled=False, now=self.clock, sinks=[])
-        self.w = watch.Watch(now=self.clock, run=lambda argv: "ok", nudge=lambda p, line: self.nudges.append(line),
-                             alert=self.alerts.append, state_dir=self.dir)
-
-    def step(self, rec, dt=60):
-        self.clock.t += dt
-        o = ov(rec)
-        return self.w.observe(o, self.n.observe(o))
-
-    def texts(self):
-        return [a["text"] for a in self.alerts]
-
-    def test_lead_idle_alert_once_per_state(self):
-        # mutation: drop the quiet branch in Watch.observe -> a second "idle 16 min" alert, this fails
-        self.step(project(lead=IDLE))
-        self.step(project())
-        self.step(project(lead=IDLE), dt=960)
-        self.assertEqual(self.texts(), ["idle 16 min with 2 open tasks"])
-        self.step(project())
-        self.step(project(lead=IDLE, done=2), dt=960)
-        self.assertEqual(self.texts(), ["idle 16 min with 2 open tasks", "idle 16 min with 1 open task"])
-
-    def test_a_quiet_stall_still_nudges_the_lead(self):
-        self.step(project(lead=IDLE))
-        self.step(project())
-        self.step(project(lead=IDLE), dt=960)
-        self.assertEqual(len(self.nudges), 2)
-
-    def test_a_quiet_stall_has_no_realert(self):
-        # mutation: drop `not st.get("quiet")` from the re-alert test -> "— lead did not react" posts, this fails
-        self.step(project(lead=IDLE))
-        self.step(project())
-        self.step(project(lead=IDLE), dt=960)
-        self.step(project(lead=IDLE), dt=watch.REALERT_S)
-        self.assertEqual(self.texts(), ["idle 16 min with 2 open tasks"])
-
-    def test_the_first_hold_of_a_state_still_realerts_once(self):
-        self.step(project(lead=IDLE))
-        self.step(project(lead=IDLE), dt=watch.REALERT_S)
-        self.assertEqual(self.texts(), ["idle 16 min with 2 open tasks", "idle 16 min with 2 open tasks — lead did not react (15 min)"])
-
-    def test_posted_states_survive_a_restart(self):
-        # mutation: leave "posted" out of _save -> the alert repeats after the restart, this fails
-        self.step(project(lead=IDLE))
-        self.step(project())
-        self.assertEqual(json.loads((self.dir / "watch.json").read_text())["posted"], {"p\tlead_idle\tlead": "plan-a|1/3"})
-        self.restart()
-        self.step(project())
-        self.step(project(lead=IDLE), dt=960)
-        self.assertEqual(self.texts(), ["idle 16 min with 2 open tasks"])
-
-
-if __name__ == "__main__":
-    unittest.main()
-```
-
-- [ ] **Step 2: Run it to verify it fails**
-
-Run: `python3 -m unittest board/tests/test_idle_once.py`
-Expected: `FAILED (failures=5, errors=3)` (KeyError `'state'` and second alerts: no state rule yet).
-
-- [ ] **Step 3: Implement the state in `board/notify.py`** — make these replacements (each `old` occurs once):
-
-Edit 1 of 6 in `board/notify.py` — old:
-
-```python
-PACE_MARGIN = 15  # weekly usage this many points above the elapsed share of the week (night watch, queue mode only)
-```
-
-new:
-
-```python
-PACE_MARGIN = 15  # weekly usage this many points above the elapsed share of the week (night watch, queue mode only)
-# Posted once per state (spec 2026-12-04-discord-noise-and-scout-sources-design.md goal 1): these conditions carry a
-# "state" string; a condition that comes back with the state it was last posted (or seeded) with posts nothing.
-STATE_KINDS = ("lead_idle", "teammate_silent")
-
-
-def plan_state(plan):
-    """What has to move for an idle alert to post again: the plan's name and its done/total pair. A task completing
-    raises done; a task added or removed changes total."""
-    plan = plan or {}
-    return f"{plan.get('name') or ''}|{plan.get('done') or 0}/{plan.get('total') or 0}"
-```
-
-Edit 2 of 6 in `board/notify.py` — old:
-
-```python
-    def add(project, kind, key, title, text):
-        out.append({"project": project, "kind": kind, "key": str(key), "title": title, "text": text})
-```
-
-new:
-
-```python
-    def add(project, kind, key, title, text, state=None):
-        c = {"project": project, "kind": kind, "key": str(key), "title": title, "text": text}
-        if state is not None:
-            c["state"] = state
-        out.append(c)
-```
-
-Edit 3 of 6 in `board/notify.py` — old:
-
-```python
-            add(name, "lead_idle", "lead", f"{name}: lead idle", f"idle {idle // 60} min with {total - done} open task{'s' if total - done != 1 else ''}")
-```
-
-new:
-
-```python
-            add(name, "lead_idle", "lead", f"{name}: lead idle", f"idle {idle // 60} min with {total - done} open task{'s' if total - done != 1 else ''}",
-                state=plan_state(plan))
-```
-
-Edit 4 of 6 in `board/notify.py` — old:
-
-```python
-            add(name, "teammate_silent", owner, f"{name}: teammate silent",
-                f"teammate {owner} has been idle {o['ready_s'] // 60} min with task #{tid} in progress")
-```
-
-new:
-
-```python
-            add(name, "teammate_silent", owner, f"{name}: teammate silent",
-                f"teammate {owner} has been idle {o['ready_s'] // 60} min with task #{tid} in progress",
-                state=f"{tid}|{plan_state(p.get('plan'))}")
-```
-
-Edit 5 of 6 in `board/notify.py` — old:
-
-```python
-        self._last = {}             # (project, kind) -> ts of the last event emitted
-```
-
-new:
-
-```python
-        self._last = {}             # (project, kind) -> ts of the last event emitted
-        self._posted = {}           # (project, kind, key) -> state of a STATE_KINDS condition when last emitted or seeded
-```
-
-Edit 6 of 6 in `board/notify.py` — old:
-
-```python
-            c = cur[k]
-            if self._projects is None or c["project"] not in self._projects:
-                continue   # first overview, or a project that just appeared: seed only
-            last = self._last.get((c["project"], c["kind"]))
-            if last is not None and now - last < self.rate_s:
-                continue
-            self._last[(c["project"], c["kind"])] = now
-```
-
-new:
-
-```python
-            c = cur[k]
-            state = c.get("state")
-            if self._projects is None or c["project"] not in self._projects:
-                if state is not None:
-                    self._posted[k] = state
-                continue   # first overview, or a project that just appeared: seed only
-            if state is not None and self._posted.get(k) == state:
-                continue   # back with the state already posted: nothing moved since (a busy blip does not re-arm it)
-            last = self._last.get((c["project"], c["kind"]))
-            if last is not None and now - last < self.rate_s:
-                continue
-            self._last[(c["project"], c["kind"])] = now
-            if state is not None:
-                self._posted[k] = state
-```
-
-
-- [ ] **Step 4: Implement the watch side in `board/watch.py`** — make these replacements (each `old` occurs once):
-
-Edit 1 of 6 in `board/watch.py` — old:
-
-```python
-        self.moved = {}      # queue standstill, project -> {sig, moved_at, posted_at}; memory only (a restart restarts the hour)
-```
-
-new:
-
-```python
-        self.moved = {}      # queue standstill, project -> {sig, moved_at, posted_at}; memory only (a restart restarts the hour)
-        self.posted = None   # notify.STATE_KINDS stalls, "<project>\t<kind>\t<key>" -> the state last alerted, from the same file
-```
-
-Edit 2 of 6 in `board/watch.py` — old:
-
-```python
-    @property
-    def kills_file(self):
-```
-
-new:
-
-```python
-    def _load_posted(self):
-        try:
-            d = json.loads(self.file.read_text()).get("posted") or {}
-            return {k: v for k, v in d.items() if isinstance(v, str)}
-        except (OSError, ValueError, AttributeError):
-            return {}
-
-    @property
-    def kills_file(self):
-```
-
-Edit 3 of 6 in `board/watch.py` — old:
-
-```python
-            _write_json(self.file, {"stalls": self.stalls, "runs": self.runs or {}, "stall": self.stall or {}, "hold": self.hold or {}})
-```
-
-new:
-
-```python
-            _write_json(self.file, {"stalls": self.stalls, "runs": self.runs or {}, "stall": self.stall or {}, "hold": self.hold or {},
-                                    "posted": self.posted or {}})
-```
-
-Edit 4 of 6 in `board/watch.py` — old:
-
-```python
-        if self.hold is None:
-            self.hold = self._load("hold")
-```
-
-new:
-
-```python
-        if self.hold is None:
-            self.hold = self._load("hold")
-        if self.posted is None:
-            self.posted = self._load_posted()
-```
-
-Edit 5 of 6 in `board/watch.py` — old:
-
-```python
-            self.stalls[k] = {"first_at": now, "nudged_at": None, "fixed_at": None, "realerted_at": None}
-            changed = True
-            if c["kind"] == "lead_idle":   # the notifier's lead_idle is card-only (routine tier): post it in queue mode
-```
-
-new:
-
-```python
-            self.stalls[k] = {"first_at": now, "nudged_at": None, "fixed_at": None, "realerted_at": None}
-            changed = True
-            state = c.get("state")
-            if state is not None:   # notify.STATE_KINDS: a stall back with the state already alerted posts nothing, not even its re-alert
-                if self.posted.get(k) == state:
-                    self.stalls[k]["quiet"] = True
-                    continue
-                self.posted[k] = state
-            if c["kind"] == "lead_idle":   # the notifier's lead_idle is card-only (routine tier): post it in queue mode
-```
-
-Edit 6 of 6 in `board/watch.py` — old:
-
-```python
-            if kind in STALL_KINDS and st.get("realerted_at") is None and now - st["first_at"] >= REALERT_S:
-```
-
-new:
-
-```python
-            if kind in STALL_KINDS and st.get("realerted_at") is None and not st.get("quiet") and now - st["first_at"] >= REALERT_S:
-```
-
-
-- [ ] **Step 5: Run the tests to verify they pass, then the mutations**
-
-Run: `python3 -m unittest board/tests/test_idle_once.py` → `OK` (14 tests).
-Mutations (revert each after): replace `if state is not None and self._posted.get(k) == state:` with `if False:` in `notify.py` → 3 notifier tests fail; replace `and not st.get("quiet") and` with `and` in `watch.py` → `test_a_quiet_stall_has_no_realert` fails; drop `"posted": self.posted or {}` from `_save` → `test_posted_states_survive_a_restart` fails.
-
-- [ ] **Step 6: Run the Verify command** → `OK`.
-
-- [ ] **Step 7: Commit**
-
-```bash
-git add board/notify.py board/watch.py board/tests/test_idle_once.py
-git commit -m "fix(notify): post lead_idle and teammate_silent once per state"   # end the message with your harness's attribution trailer
-```
-
-```json:metadata
-{"files": ["board/notify.py", "board/watch.py", "board/tests/test_idle_once.py"], "verifyCommand": "python3 -m unittest board/tests/test_idle_once.py board/tests/test_notify_watch.py board/tests/test_watch.py board/tests/test_watch_limit.py board/tests/test_watch_stall.py board/tests/test_watch_runs.py board/tests/test_watch_runs_fixes.py board/tests/test_discord_wiring.py", "acceptanceCriteria": ["lead_idle state plan-a|1/3, teammate_silent state 7|plan-a|1/3, no state on other kinds", "notifier: one lead_idle across a busy blip; done+1 or total+1 re-arms; seeded state counts as posted", "notifier: teammate_silent once per task; teammate_gone edge trigger unchanged", "watch: one alert per state, quiet stall nudges with no re-alert, first hold re-alerts once, posted persisted in watch.json", "existing notify/watch suites green"], "modelTier": "standard"}
-```
-
----
-
-### Task 2: Discovery's filed ideas become improve proposals
+### Task 1: Discovery's filed ideas become improve proposals
 
 **Goal:** A discovery File click records the filed idea on its item, and `improve_adapters.discovery` drafts one proposal per filed item whose idea is still open, without duplicates on a re-run.
 
@@ -827,7 +377,7 @@ git commit -m "feat(improve): draft proposals from discovery's filed ideas"   # 
 
 ---
 
-### Task 3: `/sources` on the board: pages, Remove, routing
+### Task 2: `/sources` on the board: pages, Remove, routing
 
 **Goal:** The board answers a `sources` event with page 1 of the followed sources and handles the page and Remove buttons, for allowlisted users only.
 
@@ -837,7 +387,7 @@ git commit -m "feat(improve): draft proposals from discovery's filed ideas"   # 
 - Modify: `board/discord_controls.py`
 - Create: `board/tests/test_scout_list.py`
 
-**Event and op contract (Task 4 produces the events):**
+**Event and op contract (Task 3 produces the events):**
 - `{"type": "sources", "iid", "channel_id", "message_id", "user", "ts"}` — `/sources`; `message_id` is its public reply, which the bridge noted under the edit key `scout-src:<message_id>`.
 - `{"type": "click", "custom_id": "ab:scout:src-pg:<page>" | "ab:scout:src-rm:<page>:<name>", "user", "message_id", "channel_id", "ts"}` — the bridge's generic click event (allowlisted users only).
 - Answers: `{"op": "ireply", "iid", "content", "components": rows}` for the list; `{"op": "edit", "key": "scout-src:<message_id>", "text", "rows"}` for a click.
@@ -1248,7 +798,7 @@ git commit -m "feat(scout): /sources lists the followed sources with Remove butt
 
 ---
 
-### Task 4: `/sources` in the bridge
+### Task 3: `/sources` in the bridge
 
 **Goal:** The agent-board project bot registers `/sources` and turns it into one `sources` event with its reply noted for edits; the list buttons pass through for allowlisted users only.
 
@@ -1484,9 +1034,9 @@ git commit -m "feat(bridge): register /sources on the agent-board bot"   # end t
 
 ## After all tasks
 
-Tasks 1–4 touch disjoint files and can run in any order. When all four are done, run the Python suites the plan touched together, then the bridge suite:
+Tasks 1–3 touch disjoint files and can run in any order. When all three are done, run the Python suites the plan touched together, then the bridge suite:
 
-- `python3 -m unittest board/tests/test_idle_once.py board/tests/test_discover_filed.py board/tests/test_scout_list.py board/tests/test_notify_watch.py board/tests/test_watch.py board/tests/test_discord_controls.py board/tests/test_improve_adapters.py board/tests/test_scout_sources.py` → `OK`
+- `python3 -m unittest board/tests/test_discover_filed.py board/tests/test_scout_list.py board/tests/test_discord_controls.py board/tests/test_improve_adapters.py board/tests/test_scout_sources.py` → `OK`
 - `cd tools/discord-bridge && npm test` → `# fail 0`
 
 The full board suite (`python3 -m unittest discover -s board/tests`) takes over 30 minutes under load: run it through `tmux-ctl run -t 2400 tests "…; echo rc=$?"` if the final review asks for it. The running board and bridges keep the code they started with: the change reaches Discord after the board server and the agent-board bridge restart, and `/sources` appears once the bridge re-registers its commands on connect.
