@@ -6,6 +6,7 @@ const cp = require("node:child_process");
 const paths = require("../engine/paths");
 const inbox = require("../engine/inbox");
 const queue = require("../engine/queue");
+const { loadConfig, integrationRefusal } = require("../engine/policy");
 const { NEVER_REPLY } = require("./schema");
 
 const SKIPPED = "failed — skipped by the user";
@@ -165,8 +166,11 @@ function run(dctx, action, args, src) {
     const newest = db.prepare("SELECT payload FROM inbox WHERE kind='enqueue' ORDER BY id DESC LIMIT 1").get();
     const p = (newest && parse(newest.payload)) || {};
     const batch = p.batch || `desk-${new Date(t * 1000).toISOString().slice(0, 10)}`;
+    const integration = p.integration || "keep";
+    const refusal = integrationRefusal(loadConfig(dctx.repo), integration); // a lead-run spec has no later check
+    if (refusal) return { text: refusal };
     // runner lead: the on-demand lead picks the worktree; the engine never runs a spec from the main checkout
-    queue.enqueue(db, args.spec, { runner: "lead", integration: p.integration || "keep", push: p.push ? 1 : 0, batch, gate: null,
+    queue.enqueue(db, args.spec, { runner: "lead", integration, push: p.push || integration === "mr" ? 1 : 0, batch, gate: null,
       worktree: null, branch: null, plan: null, reason: "enqueued from Discord: the on-demand lead runs it" }, t);
     return { text: `queued ${slug(args.spec)} for the on-demand lead (batch ${batch})` };
   }

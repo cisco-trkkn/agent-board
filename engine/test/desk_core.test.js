@@ -11,6 +11,7 @@ const dbm = require("../lib/engine/db");
 const fake = require("../lib/engine/backend/fake");
 const inbox = require("../lib/engine/inbox");
 const paths = require("../lib/engine/paths");
+const queue = require("../lib/engine/queue");
 const rebuild = require("../lib/engine/rebuild");
 const desk = require("../lib/desk");
 const lead = require("../lib/engine/lead");
@@ -404,6 +405,27 @@ test("enqueue takes only a spec committed on main with Status: approved, and que
     assert.match(await enqueue(), /^queued gamma for the on-demand lead \(batch desk-1970-01-01\)$/);
     await h.eng.tick();
     assert.deepEqual({ ...h.db.prepare("SELECT runner, integration, push, worktree FROM specs WHERE id=?").get(C) }, { runner: "lead", integration: "keep", push: 0, worktree: null });
+  } finally { h.done(); }
+});
+
+// mutation: drop the integrations check in actions.run -> the spec is queued with `keep` and this fails
+test("enqueue from the desk obeys engine.json integrations: a disallowed one queues nothing; mr queues with push", async () => {
+  const h = mk();
+  const C = "docs/superpowers/specs/2026-01-03-gamma-design.md";
+  const git = (...a) => cp.execFileSync("git", ["-C", h.repo, "-c", "user.email=t@example.com", "-c", "user.name=T", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" });
+  const enqueues = () => h.db.prepare("SELECT payload FROM inbox WHERE kind='enqueue' ORDER BY id").all().map((r) => JSON.parse(r.payload));
+  try {
+    git("init", "-q", "-b", "main");
+    fs.mkdirSync(path.join(h.repo, "docs/superpowers/specs"), { recursive: true });
+    fs.writeFileSync(path.join(h.repo, C), "# Gamma\n\nStatus: approved\n");
+    git("add", C); git("commit", "-q", "-m", "spec");
+    fs.writeFileSync(path.join(h.repo, "docs/superpowers/engine.json"), JSON.stringify({ integrations: ["mr"] }));
+    await confirmSaid(h, `enqueue ${C}`); // no earlier batch: the desk's integration is `keep`
+    assert.equal(h.last().text, "integration keep is not allowed in this project (engine.json integrations: mr)");
+    assert.deepEqual(enqueues(), []);
+    queue.enqueue(h.db, A, { runner: "lead", integration: "mr", push: 0, batch: "b0" }, h.clock.t); // the batch's defaults
+    await confirmSaid(h, `enqueue ${C}`);
+    assert.deepEqual(enqueues().map((p) => [p.integration, p.push]), [["mr", 0], ["mr", 1]]);
   } finally { h.done(); }
 });
 

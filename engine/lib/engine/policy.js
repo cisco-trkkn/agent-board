@@ -74,7 +74,7 @@ const ALL_ZSH = "zsh tools/tests/all.zsh";
 const testRerun = (j) => (j.test_rerun !== undefined ? j.test_rerun : (String(j.test || "").trim() === ALL_ZSH ? `${ALL_ZSH} {jobs}` : null));
 
 // The integrations a project may use: engine.json `integrations`, all three without the key. `integrationAllowed` is the
-// one question `run`, `enqueue` and the integrate step ask.
+// one question `run`, `enqueue` (the CLI's and the desk's) and the integrate step ask.
 const INTEGRATIONS = ["merge", "mr", "keep"];
 function integrationsOf(list) {
   if (list === undefined) return [...INTEGRATIONS];
@@ -82,6 +82,9 @@ function integrationsOf(list) {
   return list;
 }
 const integrationAllowed = (config, integration) => config.integrations.includes(integration);
+// Why the config does not take this integration, as one line for whoever asked, or null.
+const integrationRefusal = (config, integration) => (integrationAllowed(config, integration) ? null
+  : `integration ${integration} is not allowed in this project (engine.json integrations: ${config.integrations.join(", ")})`);
 
 function loadConfig(repo) {
   const file = path.join(repo, "docs/superpowers/engine.json");
@@ -104,4 +107,4 @@ const policyHash = (config) =>
   crypto.createHash("sha256")
     .update((config && config.raw !== undefined ? config.raw : "{}") + "\n" + JSON.stringify({ ASK_DEFAULTS, SITE_RECS })).digest("hex");
 
-module.exports = { POLICY_VERSION, ASK_KINDS, ASK_DEFAULTS, SITE_RECS, DEFAULT_BUDGET, recommendationFor, waitProblem, DEFAULT_RETRY, loadConfig, integrationAllowed, retryFor, policyHash };
+module.exports = { POLICY_VERSION, ASK_KINDS, ASK_DEFAULTS, SITE_RECS, DEFAULT_BUDGET, recommendationFor, waitProblem, DEFAULT_RETRY, loadConfig, integrationAllowed, integrationRefusal, retryFor, policyHash };

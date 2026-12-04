@@ -9,7 +9,7 @@ const paths = require("./paths");
 const feed = require("./feed");
 const { compile } = require("./compile");
 const { findPlan, mainRoot } = require("../registry/git");
-const { loadConfig, integrationAllowed } = require("./policy");
+const { loadConfig, integrationRefusal } = require("./policy");
 
 // node:sqlite prints an experimental warning on load: these load only when a subcommand needs the database, so a
 // usage error stays one clean line.
@@ -189,13 +189,6 @@ async function runSpec(eng, specId, io) {
   }
 }
 
-// Why the project at `repo` does not take this integration (engine.json `integrations`), or null.
-function integrationRefusal(repo, integration) {
-  const config = loadConfig(repo);
-  return integrationAllowed(config, integration) ? null
-    : `integration ${integration} is not allowed in this project (engine.json integrations: ${config.integrations.join(", ")})`;
-}
-
 // `mr` pushes the branch by what it is: asking for it is the consent.
 const pushConsent = (flags) => (flags.push || flags.integration === "mr" ? 1 : 0);
 
@@ -218,7 +211,7 @@ async function cmdRun(args, io) {
   if (!fs.existsSync(path.resolve(worktree, specFile))) { io.err(`engine: run: no such spec file: ${specFile}\n`); return 2; }
 
   const repo = mainRoot(worktree);
-  const refusal = integrationRefusal(repo, p.flags.integration);
+  const refusal = integrationRefusal(loadConfig(repo), p.flags.integration);
   if (refusal) { io.err(`engine: run: ${refusal}\n`); return 2; }
 
   const found = planCheck(worktree, spec);
@@ -460,7 +453,7 @@ function cmdEnqueue(args, io) {
   if (f.worktree && !worktree) { io.err(`engine: enqueue: --worktree ${f.worktree} is not a git checkout\n`); return 2; }
   const foreign = foreignSpec(from, worktree, path.resolve(io.cwd, spec.split("#")[0]));
   if (foreign) { io.err(`engine: enqueue: ${foreign}\n`); return 2; }
-  const refusal = worktree && integrationRefusal(mainRoot(worktree), f.integration); // no checkout: no engine.json to read
+  const refusal = worktree && integrationRefusal(loadConfig(mainRoot(worktree)), f.integration); // no checkout: no engine.json to read
   if (refusal) { io.err(`engine: enqueue: ${refusal}\n`); return 2; }
   let runner = f.runner;
   let why = null;
