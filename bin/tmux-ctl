@@ -12,7 +12,8 @@
 #                                          runs in -C dir (default: your git top level)
 #                                          the command runs in a subshell: cd/export/source do not persist (use send)
 #                                          tests/shell (and lanes) live in the hidden session <project>-bg; runs are recorded for the board's Activity drawer
-#   tmux-ctl send  [-C dir] <win> <text>   type text + Enter into an IDLE shell window, don't wait
+#   tmux-ctl send  [-C dir] <win> <text>   type text + Enter into an IDLE shell window, don't wait; it runs in the window's
+#                                          own shell and its run record (kind send) closes when it ends
 #   tmux-ctl keys  <win> <key>...          raw keys, e.g. C-c to stop something you started
 #   tmux-ctl new   <win> [dir]             open a new shell window
 #   tmux-ctl agent <name> [--force] [--dir WT [--resume ID]] [--model M] [--effort E] <task> | --brief FILE
@@ -230,12 +231,15 @@ lock_file() {
   done
   print -r -- "$$" > "$d/pid"; RLOCKD="$d"
 }
-# run_record <exit|null> <duration> <summary>: append one record for the current run
+# run_record <exit|null> <duration> <summary>: append one record for the current run (kind $rkind, default run).
+# cmd is redacted here, so no record ever holds the typed text; a redaction that fails writes *** instead of it.
 run_record() {
-  local f="$STATE/runs-$FEEDKEY.jsonl" rec
+  local f="$STATE/runs-$FEEDKEY.jsonl" rec cmdtext_r
+  cmdtext_r="$(print -rn -- "$cmdtext" | python3 -I "${TC_SELF:h:h}/board/redact.py")" || cmdtext_r='***'
   rec="$(jq -nc --arg id "$id" --argjson ts "$t0" --arg agent "$(caller)" --arg win "$win" --arg session "$SESSION" \
-    --arg cmd "$cmdtext" --arg cwd "$cdir" --argjson exit "$1" --argjson duration "$2" --arg log "$logf" --arg summary "$3" \
-    '{id:$id,ts:$ts,agent:$agent,win:$win,session:$session,cmd:$cmd,cwd:$cwd,exit:$exit,duration:$duration,log:$log,summary:$summary}')" || return
+    --arg cmd "$cmdtext_r" --arg cwd "$cdir" --argjson exit "$1" --argjson duration "$2" --arg log "$logf" --arg summary "$3" \
+    --arg pane "${TMUX_PANE:-}" --arg kind "${rkind:-run}" \
+    '{id:$id,ts:$ts,agent:$agent,win:$win,session:$session,pane:$pane,kind:$kind,cmd:$cmd,cwd:$cwd,exit:$exit,duration:$duration,log:$log,summary:$summary}')" || return
   append_capped "$f" "$rec"
 }
 # append_capped <file> <json>: locked append, then keep the newest 500 records
@@ -372,8 +376,8 @@ if [[ "$cmd" == context && ( "$1" == dream || "$1" == dream-report || "$1" == dr
   [[ -n "${1:-$FEEDKEY}" ]] || die 'usage: tmux-ctl context dream-report [project]'
   python3 -I "${0:A:h:h}/board/dream.py" report "${1:-$FEEDKEY}"; exit $?
 fi
-# _done runs when a lane's command ends (the lane looks idle then); help needs no tmux; trust must not touch one (outside tmux it makes no tmux call)
-if [[ "$cmd" != (_done|_append|help|-h|--help|trust|"") ]]; then
+# _done and _send_done run when a lane's command ends (the lane looks idle then); help needs no tmux; trust must not touch one (outside tmux it makes no tmux call)
+if [[ "$cmd" != (_done|_send_done|_append|help|-h|--help|trust|"") ]]; then
   for SESSION in "$MAIN" "$BG"; do t has-session -t "=$SESSION" 2>/dev/null && reap_lanes; done
   reap_cmds
   SESSION="$MAIN"
@@ -436,7 +440,7 @@ case "$cmd" in
     use_win "$win"; exists "$win"
     trap 'unlock_win; exit 143' INT TERM HUP; trap unlock_win EXIT
     lock_win "$win"; pick_win "$win"
-    id="$$-$RANDOM"; rm -f "$STATE/$id.rc"
+    rkind=run; id="$$-$RANDOM"; rm -f "$STATE/$id.rc"
     # before the start record: a failed write must not leave a record that never finishes
     typed="$(long_line "$id" "printf '@@TC%s\\n' START-$id; ( set -o pipefail; $(wrap_cd "$win" "$*") ) ; ${(q)TC_SELF} _done $id \$? ; printf '@@TC%s\\n' END-$id")" || exit 2
     cmdtext="$*"; t0=$EPOCHSECONDS; logf="$STATE/logs/$FEEDKEY/$id.log"; mkdir -p "${logf:h}"
@@ -502,6 +506,13 @@ case "$cmd" in
     [[ -e "$STATE/$1.gone" ]] && { rm -f "$STATE/$1.gone"; exit 0 }   # the run gave up (timeout/interrupt): nobody will read this
     print -r -- "$2" > "$STATE/$1.rc.tmp.$$" && mv "$STATE/$1.rc.tmp.$$" "$STATE/$1.rc" ;;   # atomic: run never reads a half-written file
 
+  _send_done)   # _send_done <id> <rc> <start>: called by the target shell when a `send` command ends; closes its record
+    f="$STATE/runs-$FEEDKEY.jsonl"
+    rec="$(grep -F -- "\"id\":\"$1\"" "$f" 2>/dev/null | head -n 1)"
+    [[ -n "$rec" && "$2" == <-> && "$3" == <-> ]] || exit 0   # trimmed out of the newest 500: nothing left to close
+    rec="$(print -r -- "$rec" | jq -c --argjson exit "$2" --argjson duration $(( EPOCHSECONDS - $3 )) '.exit=$exit | .duration=$duration')" || exit 1
+    append_capped "$f" "$rec" ;;
+
   send)
     parse_opts "$@"; set -- "${rest[@]}"
     win="$1"; shift
@@ -513,7 +524,14 @@ case "$cmd" in
     stgt="$(target "$win")"
     shs="$(t display -p -t "$stgt" '#{history_size}')"; scy="$(t display -p -t "$stgt" '#{cursor_y}')"
     sbase=$(( ${${shs:-0}//[^0-9]/} + ${${scy:-0}//[^0-9]/} ))
-    typed="$(long_line "send-$$-$RANDOM" "$(wrap_cd "$win" "$*")")" || exit 2
+    rkind=send; id="send-$$-$RANDOM"; cmdtext="$*"; t0=$EPOCHSECONDS; logf=
+    # The command runs in the pane's own shell (cd/export persist), and the record must close however it ends: an open
+    # one would claim whatever is typed there next. eval keeps a syntax error or a # inside the command from taking the
+    # close with it; the always block still runs after a C-c. pipefail is on for the command only.
+    line="{ _tcpf=\$options[pipefail]; setopt pipefail; eval ${(qq)$(wrap_cd "$win" "$*")} } always { _tcrc=\$?; options[pipefail]=\$_tcpf; ${(q)TC_SELF} _send_done $id \$_tcrc $t0 }"
+    # before the record: a command file that cannot be written must not leave a record that never closes
+    typed="$(long_line "$id" "$line")" || exit 2
+    run_record null 0 ""      # before Enter, so the closing line can never come first
     t send-keys -t "$stgt" -l -- "$typed"
     t send-keys -t "$stgt" Enter
     settle_win "$stgt" "" "$sbase"; unlock_win ;;
