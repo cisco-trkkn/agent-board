@@ -129,8 +129,16 @@ After the plan's header, add one fenced block tagged `json:manifest`:
 - `append` means the plan only adds lines or entries and changes none (a registry, a test list, a rules file); when unsure between `modify` and `append`, write `modify`.
 - `tmux-ctl registry validate <plan>` passes before the plan is committed.
 
+## 15. Split a standard task that joins deliverables
+
+A `standard` task delivers one thing: one command, one module change, one rule. When its subject or acceptance criteria join two deliverables (`Layout opens the window; teammates land after it`, `` `record` writes tasks.jsonl; `backfill-tasks` ``), write one task per deliverable, each with its own Verify command. The executor then finishes, reviews and commits each one on its own, and a fix round touches only the deliverable that failed.
+
+Support work stays in its deliverable's task: the tests, fixtures, wiring and docs that one change needs are not a second deliverable.
+
+`tmux-ctl registry validate` prints `warn: standard task joins deliverables: Task N (…)` for a standard subject with two top-level clauses joined by `;` or ` + `. When the task is one deliverable after all, add `"oneDeliverable": "<why>"` to its json:metadata, and the warning becomes a `note:` line with your reason.
+
 ## Before you finish
 
-Re-read the plan's tasks: every shared metric is defined once and every verdict states its scope, every security gate is stated as an accepted shape with its tried bypasses, every repeat-count task sizes its cap from a timed iteration and records each iteration, every `frontier` task has no Steps block, every e2e task names a real-state or aged-fixture check, no commit step hardcodes a model attribution line, every "copy X" step names its differences, every consumer task answers the three delivery questions, every plan-authored guard test names its mutation, every snippet and external-tool value was run once, the plan carries a `json:manifest` that `registry validate` accepts, and the plan ends by invoking subagent-driven-development (or, with context nearly exhausted, a printed prompt), never a question.
+Re-read the plan's tasks: every shared metric is defined once and every verdict states its scope, every security gate is stated as an accepted shape with its tried bypasses, every repeat-count task sizes its cap from a timed iteration and records each iteration, every `frontier` task has no Steps block, every e2e task names a real-state or aged-fixture check, no commit step hardcodes a model attribution line, every "copy X" step names its differences, every standard task delivers one thing (or carries "oneDeliverable"), every consumer task answers the three delivery questions, every plan-authored guard test names its mutation, every snippet and external-tool value was run once, the plan carries a `json:manifest` that `registry validate` accepts, and the plan ends by invoking subagent-driven-development (or, with context nearly exhausted, a printed prompt), never a question.
 
 Then check that each task's `**Verify:**` command is byte-identical to its json:metadata `verifyCommand`, or that the Verify line says "see verifyCommand". Two different commands give the executor two acceptance numbers. Mechanical check: extract both per task and diff them.

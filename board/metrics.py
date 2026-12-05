@@ -433,18 +433,59 @@ def _fast_forward_range(repo, plan_path, plan_commit, start, why=None):
     return None
 
 
-def _numstat(repo, base, head):
-    rc, out = _git_try(repo, "diff", "--numstat", "--no-renames", f"{base}..{head}")
+def _own_target(repo, head):
+    """The rev arguments that exclude the target's work from head's commits, by how head reached main:
+    on main's first-parent line (fast-forwarded): none; merged into main: `^M^1`, M the oldest first-parent commit
+    of main that contains head (the recorded `merge` field is not trusted: a run merged later has null there);
+    not in main (unmerged, rebased, squashed): `^main`. `main` is refs/heads/main, else refs/remotes/origin/main
+    (a PR checkout on CI has no local branch); always the full ref, so a tag or a path named `main` cannot stand in."""
+    for main in ("refs/heads/main", "refs/remotes/origin/main"):
+        if _git_try(repo, "rev-parse", "--verify", "-q", main + "^{commit}")[0] == 0:
+            break
+    else:
+        return []                                        # deliberate: with neither ref there is no target, so no exclusion
+    rc, fp = _git_try(repo, "rev-list", "--first-parent", main, "--")
+    if rc != 0:
+        return []
+    chain = fp.split()                                   # newest first
+    if head in chain:
+        return []
+    contains = lambda c: _git_try(repo, "merge-base", "--is-ancestor", head, c)[0] == 0
+    if not chain or not contains(chain[0]):
+        return [f"^{main}"]
+    lo, hi = 0, len(chain)                               # chain[lo] contains head; nothing from hi on does:
+    while hi - lo > 1:                                   # containment only grows along the first-parent line
+        mid = (lo + hi) // 2
+        lo, hi = (mid, hi) if contains(chain[mid]) else (lo, mid)
+    return [f"^{chain[lo]}^1"]
+
+
+def _own_files(repo, base, head):
+    """Own files: the paths changed by the non-merge commits of base..head that the target did not bring in
+    (see _own_target), without docs/superpowers/. None when git fails. engine/lib/registry/git.js ownFiles is
+    the same rule."""
+    rc, full = _git_try(repo, "rev-parse", "--verify", "-q", f"{head}^{{commit}}")
+    if rc != 0 or not full.strip():
+        return None
+    rc, out = _git_try(repo, "-c", "core.quotePath=false", "log", "--no-merges", "--no-renames", "--name-only",
+                       "--format=", f"{base}..{head}", *_own_target(repo, full.strip()))
     if rc != 0:
         return None
-    touched, lines = set(), 0
+    return {p for p in out.splitlines() if p and not p.startswith(EXCLUDED)}
+
+
+def _numstat(repo, base, head):
+    """(own files, changed lines of those files over base..head), or None when git fails."""
+    own = _own_files(repo, base, head)
+    rc, out = _git_try(repo, "-c", "core.quotePath=false", "diff", "--numstat", "--no-renames", f"{base}..{head}")
+    if own is None or rc != 0:
+        return None
+    lines = 0
     for l in out.splitlines():
         a, b, path = l.split("\t", 2)
-        if path.startswith(EXCLUDED):
-            continue
-        touched.add(path)
-        lines += (int(a) if a.isdigit() else 0) + (int(b) if b.isdigit() else 0)
-    return touched, lines
+        if path in own:
+            lines += (int(a) if a.isdigit() else 0) + (int(b) if b.isdigit() else 0)
+    return own, lines
 
 
 def stale_base(repo, base, batch_base, head):
@@ -490,6 +531,50 @@ def _registry_facts(repo, spec, base, head):
     except (ValueError, IndexError):
         return None, "unreadable output"
     return facts, None
+
+
+def touched_fields(repo, spec, plan, base, head, info):
+    """(fields, missing) of one run's range: `touched_files`, `diff_lines`, `touched_list` and `manifest`, plus
+    `refreshes` and `stale_paths` when the registry gave the manifest. A field without a source is None and named in
+    `missing`. `plan` is find_plan's (path, text, ref) or None, `info` parse_tasks' result or None."""
+    fields, missing = {}, []
+
+    def null(*keys):
+        for k in keys:
+            fields[k] = None
+            missing.append(k)
+
+    ns = _numstat(repo, base, head) if base and head else None
+    if ns:
+        touched, fields["diff_lines"] = ns
+        fields["touched_files"] = len(touched)
+        fields["touched_list"] = sorted(touched)
+    else:
+        touched = None
+        null("touched_files", "diff_lines", "touched_list")
+    facts = None
+    if plan and base and head and _fence(plan[1], "json:manifest"):
+        facts, ferr = _registry_facts(repo, spec, base, head)
+        if ferr:
+            print(f"metrics: record: registry facts failed: {ferr}", file=sys.stderr)
+            missing.append("manifest_facts")
+    if facts:
+        both, nt = facts.get("both"), facts.get("touched")
+        r4 = lambda v: round(v, 4) if isinstance(v, (int, float)) else None
+        fields["manifest"] = {"declared": facts.get("declared"), "touched": nt, "both": both,
+                              "precision": r4(facts.get("precision")),
+                              "recall": round(both / nt, 4) if nt and both is not None else None,
+                              "recall_existing": r4(facts.get("recall_existing")), "recall_created": r4(facts.get("recall_created")),
+                              "append_violations": facts.get("append_violations") or [], "source": "manifest"}
+        fields["refreshes"], fields["stale_paths"] = facts.get("refreshes", 0), facts.get("stale_paths", 0)
+    elif info and touched is not None:
+        both = len(info["declared"] & touched)
+        fields["manifest"] = {"declared": len(info["declared"]), "touched": len(touched), "both": both,
+                              "precision": round(both / len(info["declared"]), 4) if info["declared"] else None,
+                              "recall": round(both / len(touched), 4) if touched else None, "source": "tasks"}
+    else:
+        null("manifest")
+    return fields, missing
 
 
 def build_record_static(repo, spec, batch, outcome, now, branch=None, plan=None, merge=None, batch_base=None):
@@ -581,36 +666,9 @@ def build_record_static(repo, spec, batch, outcome, now, branch=None, plan=None,
     else:
         null("tasks", "tiers", "declared_files", "declared_list")
 
-    ns = _numstat(repo, base, head) if base and head else None
-    if ns:
-        touched, rec["diff_lines"] = ns
-        rec["touched_files"] = len(touched)
-        rec["touched_list"] = sorted(touched)
-    else:
-        touched = None
-        null("touched_files", "diff_lines", "touched_list")
-    facts = None
-    if plan and base and head and _fence(plan[1], "json:manifest"):
-        facts, ferr = _registry_facts(repo, spec, base, head)
-        if ferr:
-            print(f"metrics: record: registry facts failed: {ferr}", file=sys.stderr)
-            missing.append("manifest_facts")
-    if facts:
-        both, nt = facts.get("both"), facts.get("touched")
-        r4 = lambda v: round(v, 4) if isinstance(v, (int, float)) else None
-        rec["manifest"] = {"declared": facts.get("declared"), "touched": nt, "both": both,
-                           "precision": r4(facts.get("precision")),
-                           "recall": round(both / nt, 4) if nt and both is not None else None,
-                           "recall_existing": r4(facts.get("recall_existing")), "recall_created": r4(facts.get("recall_created")),
-                           "append_violations": facts.get("append_violations") or [], "source": "manifest"}
-        rec["refreshes"], rec["stale_paths"] = facts.get("refreshes", 0), facts.get("stale_paths", 0)
-    elif info and touched is not None:
-        both = len(info["declared"] & touched)
-        rec["manifest"] = {"declared": len(info["declared"]), "touched": len(touched), "both": both,
-                           "precision": round(both / len(info["declared"]), 4) if info["declared"] else None,
-                           "recall": round(both / len(touched), 4) if touched else None, "source": "tasks"}
-    else:
-        null("manifest")
+    fields, gaps = touched_fields(repo, spec, plan, base, head, info)
+    rec.update(fields)
+    missing.extend(gaps)
 
     progress = None
     if plan_path:
@@ -934,17 +992,19 @@ def _commit_time(repo):
     return ct
 
 
-def task_lines_for_run(repo, run, conn):
+def task_lines_for_run(repo, run, conn, expect_plan=None):
     """The task lines of one `run` line, from its plan's .tasks.json, its ledger and the agent rows in its window that
     belong to the spec (cwd under the spec's worktrees or the main root). No plan: no lines. Raises MetricsError when the
     plan has no .tasks.json or the run has no window. A live ledger (.superpowers/sdd/<plan>/progress.md in the spec's worktree) wins over the archived one;
-    with neither, the lines carry no ledger facts."""
+    with neither, the lines carry no ledger facts. With `expect_plan`, a plan found at another path raises."""
     repo = Path(repo)
     spec, batch = run["spec"], run["batch"]
     plan = find_plan(repo, spec)
     if not plan:
         return []   # the run line already names the plan in `missing`
     plan_path, plan_text, plan_ref = plan
+    if expect_plan and plan_path != expect_plan:
+        raise MetricsError(f"plan {plan_path} differs from recorded {expect_plan}")
     tasks_text = _read(repo, plan_ref, plan_path + ".tasks.json")
     if tasks_text is None:
         raise MetricsError("plan has no .tasks.json")
@@ -1406,6 +1466,7 @@ def _parser():
     bt.add_argument("--log", dest="tasks_log")
     bt.add_argument("--usage-db")
     bt.add_argument("--no-ingest", action="store_true")
+    bt.add_argument("--rederive", action="store_true")
     an = sp.add_parser("analyze", parents=[common])
     an.add_argument("--since", default="7d")
     an.add_argument("--json", action="store_true")
@@ -1424,6 +1485,7 @@ def _parser():
     bf = sp.add_parser("backfill", parents=[common])
     bf.add_argument("spec", nargs="?")
     bf.add_argument("--all-null", action="store_true")
+    bf.add_argument("--recount-touched", action="store_true")
     bf.add_argument("--apply", action="store_true")
     bf.add_argument("--since")
     bf.add_argument("--until")
@@ -2018,17 +2080,8 @@ def _unresolved_reason(repo, sp, new):
     return why[0] if why else "range could not be resolved"
 
 
-def backfill_null_runs(repo, spec=None, apply=False, now=None, skipped=None, _after_resolve=None):
-    """Re-resolve `run` lines whose head is null (a fast-forwarded run recorded before the fast-forward logic existed).
-    Only FF_FIELDS change, and only on the last run line of each (batch, spec) that now resolves; every other line is
-    kept byte for byte. Dry run unless apply. Returns [(record, {field: (old, new)})]; every null-head record that stays
-    null is appended to `skipped` as (spec, reason).
-
-    Resolving takes minutes and runs outside the lock; the write re-reads the file under the lock and replaces a line
-    only when it is still byte-equal to what was resolved against, so lines appended meanwhile are kept. A line that
-    changed meanwhile is skipped. `_after_resolve` is a test seam called between the two."""
-    skipped = [] if skipped is None else skipped
-    p = log_path(repo)
+def _log_lines(p):
+    """(raw lines, parsed object or None per line, {(batch, spec): index of the last `run` line})."""
     raw = p.read_text().splitlines() if p.exists() else []
     parsed = []
     for l in raw:
@@ -2041,7 +2094,53 @@ def backfill_null_runs(repo, spec=None, apply=False, now=None, skipped=None, _af
     for i, d in enumerate(parsed):
         if d and d.get("kind") == "run":
             last[(d.get("batch"), d.get("spec"))] = i
-    changes, edits = [], []   # edits: (line index, line as read, new line, record, spec)
+    return raw, parsed, last
+
+
+def _rewrite_log_lines(p, edits, now, skipped):
+    """Replace lines of the log under its lock and return the records written. `edits`: (line index, line as read,
+    new line, record, spec). A line is replaced only when it is still byte-equal to the line as read, so lines appended
+    meanwhile are kept; a changed one is named on stderr and in `skipped`. The old file is kept as <log>.bak-YYYYMMDD."""
+    with open(str(p) + ".lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            cur = p.read_text().splitlines()
+            kept, applied = list(cur), []
+            for i, was, line, rec, sp in edits:
+                if i < len(cur) and cur[i] == was:
+                    kept[i] = line
+                    applied.append(rec)
+                else:
+                    print(f"metrics: backfill: skipped {sp}: its line changed since it was read", file=sys.stderr)
+                    skipped.append((sp, "its line changed since it was read"))
+            if applied:
+                day = time.strftime("%Y%m%d", time.gmtime(now or time.time()))
+                bak, n = Path(f"{p}.bak-{day}"), 1
+                while bak.exists():
+                    n += 1
+                    bak = Path(f"{p}.bak-{day}-{n}")
+                shutil.copy2(p, bak)
+                tmp = Path(f"{p}.tmp")
+                tmp.write_text("\n".join(kept) + "\n")
+                os.replace(tmp, p)
+            return applied
+        finally:
+            fcntl.flock(lk, fcntl.LOCK_UN)
+
+
+def backfill_null_runs(repo, spec=None, apply=False, now=None, skipped=None, _after_resolve=None):
+    """Re-resolve `run` lines whose head is null (a fast-forwarded run recorded before the fast-forward logic existed).
+    Only FF_FIELDS change, and only on the last run line of each (batch, spec) that now resolves; every other line is
+    kept byte for byte. Dry run unless apply. Returns [(record, {field: (old, new)})]; every null-head record that stays
+    null is appended to `skipped` as (spec, reason).
+
+    Resolving takes minutes and runs outside the lock; the write re-reads the file under the lock and replaces a line
+    only when it is still byte-equal to what was resolved against, so lines appended meanwhile are kept. A line that
+    changed meanwhile is skipped. `_after_resolve` is a test seam called between the two."""
+    skipped = [] if skipped is None else skipped
+    p = log_path(repo)
+    raw, parsed, last = _log_lines(p)
+    changes, edits = [], []   # edits: see _rewrite_log_lines
     for (batch, sp), i in sorted(last.items(), key=lambda kv: kv[1]):
         d = parsed[i]
         if d.get("head") is not None or (spec and sp != spec):
@@ -2067,32 +2166,95 @@ def backfill_null_runs(repo, spec=None, apply=False, now=None, skipped=None, _af
         _after_resolve()
     if not apply or not edits:
         return changes
-    with open(str(p) + ".lock", "a") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
-        try:
-            cur = p.read_text().splitlines()
-            kept, applied = list(cur), []
-            for i, was, line, merged, sp in edits:
-                if i < len(cur) and cur[i] == was:
-                    kept[i] = line
-                    applied.append(merged)
-                else:
-                    print(f"metrics: backfill: skipped {sp}: its line changed since it was read", file=sys.stderr)
-                    skipped.append((sp, "its line changed since it was read"))
-            if applied:
-                day = time.strftime("%Y%m%d", time.gmtime(now or time.time()))
-                bak, n = Path(f"{p}.bak-{day}"), 1
-                while bak.exists():
-                    n += 1
-                    bak = Path(f"{p}.bak-{day}-{n}")
-                shutil.copy2(p, bak)
-                tmp = Path(f"{p}.tmp")
-                tmp.write_text("\n".join(kept) + "\n")
-                os.replace(tmp, p)
-            changes = [c for c in changes if any(c[0] is m for m in applied)]
-        finally:
-            fcntl.flock(lk, fcntl.LOCK_UN)
-    return changes
+    applied = _rewrite_log_lines(p, edits, now, skipped)
+    return [c for c in changes if any(c[0] is m for m in applied)]
+
+
+TOUCHED_FIELDS = ("touched_files", "diff_lines", "touched_list", "manifest")
+
+
+def _recount(repo, d):
+    """(the four touched fields of run line `d`, derived again from its stored base, head, plan and declared list, None),
+    or (None, why) when writing them would lose a stored value or silently redefine one."""
+    plan = None
+    if d.get("plan"):   # the stored plan, never today's find_plan: it may pick another one
+        text = _read(repo, d["head"], d["plan"])
+        if text is not None:
+            plan = (d["plan"], text, d["head"])
+    declared = d.get("declared_list")
+    info = {"declared": set(declared)} if declared is not None else None
+    fields, gaps = touched_fields(repo, d.get("spec"), plan, d["base"], d["head"], info)
+    if "touched_files" in gaps:
+        return None, f"cannot diff {d['base']}..{d['head']}"
+    if "manifest_facts" in gaps:
+        return None, "registry facts failed"
+    new = {k: fields[k] for k in TOUCHED_FIELDS}
+    old, fresh = d.get("manifest"), new["manifest"]
+    if old and fresh:
+        was = old.get("source", "tasks")   # lines from before `source` existed were all built from the task files
+        if fresh["source"] != was:   # said first: a change of source also drops the keys only one source has
+            return None, f"manifest source would change {was} -> {fresh['source']}"
+    lost = [k for k in TOUCHED_FIELDS if d.get(k) is not None and new[k] is None]
+    if old and fresh:
+        lost += [f"manifest.{k}" for k, v in old.items() if v is not None and fresh.get(k) is None]
+    if lost:
+        return None, f"{', '.join(lost)} would become null"
+    if old and fresh:
+        if old.get("declared") is not None and fresh["declared"] != old["declared"]:
+            return None, f"manifest declared {old['declared']} -> {fresh['declared']}: not the plan it was recorded against"
+        if "source" not in old and old == {k: v for k, v in fresh.items() if k != "source"}:
+            new["manifest"] = old
+    return new, None
+
+
+def backfill_touched(repo, apply=False, now=None, skipped=None, _after_resolve=None):
+    """Derive the touched fields (TOUCHED_FIELDS) again on the last `run` line of each (batch, spec) that has a base and
+    a head; nothing else of any line changes. Dry run unless apply. Returns [(record, {field: (old, new)})] of the
+    changed records; the diff always carries `touched_files` and `manifest.recall`. A record that cannot be recounted
+    safely (see _recount), or whose line changed before the write, is appended to `skipped` as (spec, reason).
+    `_after_resolve` is a test seam called between reading and writing."""
+    skipped = [] if skipped is None else skipped
+    p = log_path(repo)
+    raw, parsed, last = _log_lines(p)
+    changes, edits = [], []
+    for (_, sp), i in sorted(last.items(), key=lambda kv: kv[1]):
+        d = parsed[i]
+        if not d.get("base") or not d.get("head"):
+            continue
+        new, why = _recount(repo, d)
+        if new is None:
+            skipped.append((sp, why))
+            continue
+        diff = {k: (d.get(k), v) for k, v in new.items() if d.get(k) != v}
+        if not diff:
+            continue
+        diff["touched_files"] = (d.get("touched_files"), new["touched_files"])
+        diff["manifest.recall"] = ((d.get("manifest") or {}).get("recall"), (new["manifest"] or {}).get("recall"))
+        merged = dict(d)
+        merged.update({k: v for k, v in new.items() if d.get(k) != v})
+        changes.append((merged, diff))
+        edits.append((i, raw[i], json.dumps(merged, sort_keys=True), merged, sp))
+    if _after_resolve:
+        _after_resolve()
+    if not apply or not edits:
+        return changes
+    applied = _rewrite_log_lines(p, edits, now, skipped)
+    return [c for c in changes if any(c[0] is m for m in applied)]
+
+
+def cmd_backfill_touched(repo, args):
+    def go():
+        skipped = []
+        changes = backfill_touched(repo, args.apply, skipped=skipped)
+        for rec, diff in changes:
+            print(f"{rec.get('spec')} (batch {rec.get('batch')})")
+            for k in ("touched_files", "manifest.recall"):
+                o, n = diff[k]
+                print(f"  {k} {_show(o)} -> {_show(n)}")
+        for sp, why in skipped:
+            print(f"skipped {sp}: {why}")
+        print(f"{len(changes)} records {'recounted' if args.apply else 'to recount'}")
+    _with_log(args, go)
 
 
 def cmd_backfill_null(repo, args):
@@ -2113,6 +2275,10 @@ def cmd_backfill_null(repo, args):
 
 
 def cmd_backfill(repo, args):
+    if args.recount_touched:
+        if args.spec is not None or args.all_null:
+            raise UsageError("--recount-touched takes no spec and not --all-null")
+        return cmd_backfill_touched(repo, args)
     if args.spec or args.all_null:
         return cmd_backfill_null(repo, args)
     global LOG_OVERRIDE
@@ -2215,9 +2381,42 @@ def cmd_runs(repo, args):
     _with_log(args, go)
 
 
+REDERIVE_KEYS = ("model_used", "model_source", "escalated", "owner")
+
+
+def rederive_updates(olds, news):
+    """The old task lines whose REDERIVE_KEYS differ from the re-derived line of the same task_id, each with only those
+    keys replaced. A re-derivation that knows less erases nothing: a null model_used keeps the old model and source, a
+    null owner keeps the old owner, and a line without an owner (no ledger dispatch) keeps the old `escalated`."""
+    by_id = {t["task_id"]: t for t in news}
+    out = []
+    for old in olds:
+        new = by_id.get(old.get("task_id"))
+        if new is None:
+            continue
+        upd = dict(old, **{k: new[k] for k in REDERIVE_KEYS})
+        keep = []
+        if new["model_used"] is None and old.get("model_used") is not None:
+            keep += ["model_used", "model_source"]
+        if new["owner"] is None:
+            keep.append("escalated")
+            if old.get("owner") is not None:
+                keep.append("owner")
+        for k in keep:
+            if k in old:
+                upd[k] = old[k]
+            else:
+                del upd[k]
+        if upd != old:
+            out.append(upd)
+    return out
+
+
 def cmd_backfill_tasks(repo, args):
     """Task lines for every run line whose (batch, spec) has none yet; for one that has lines without `model_source`,
-    one re-derived line per such task (model fields only). A run whose lines cannot be built is named on stderr."""
+    one re-derived line per such task (model fields only). With --rederive, instead: every run that has lines gets one
+    line per task whose REDERIVE_KEYS changed (see rederive_updates), and a run whose plan is no longer the recorded one
+    is skipped. A run whose lines cannot be built is named on stderr."""
     global TASKS_OVERRIDE
     TASKS_OVERRIDE = args.tasks_log
     try:
@@ -2229,17 +2428,32 @@ def cmd_backfill_tasks(repo, args):
             olds.setdefault((b, sp), []).append(d)
         conn = usage.connect(args.usage_db or usage.db_path())
         specs = tasks = partial = rspecs = rtasks = 0
+
+        def build(run, **kw):
+            try:
+                return task_lines_for_run(repo, run, conn, **kw)
+            except Exception as e:
+                print(f"metrics: backfill-tasks: skipped {run.get('spec')}: {clean_reason(e, repo)}", file=sys.stderr)
+                return None
+
         try:
             if not args.no_ingest:
                 ingest_project(conn, main_root(repo))
             for key, run in last_runs(read_log(repo)[0]).items():
+                if args.rederive:
+                    if key in olds:
+                        # lines are matched by task_id, so another plan's tasks must not be built
+                        updates = rederive_updates(olds[key], build(run, expect_plan=run.get("plan")) or [])
+                        for upd in updates:
+                            append_task(repo, upd)
+                        rspecs += bool(updates)
+                        rtasks += len(updates)
+                    continue
                 stale = [d for d in olds.get(key, []) if "model_source" not in d]
                 if key in olds and not stale:
                     continue
-                try:
-                    lines = task_lines_for_run(repo, run, conn)
-                except Exception as e:
-                    print(f"metrics: backfill-tasks: skipped {run.get('spec')}: {clean_reason(e, repo)}", file=sys.stderr)
+                lines = build(run)
+                if lines is None:
                     continue
                 if key in olds:   # re-derive: the model fields of the old line change, nothing else
                     by_id = {t["task_id"]: t for t in lines}
@@ -2262,6 +2476,9 @@ def cmd_backfill_tasks(repo, args):
                 partial += sum(1 for t in lines if t["partial"])
         finally:
             conn.close()
+        if args.rederive:
+            print(f"rederived {rtasks} tasks in {rspecs} specs")
+            return
         print(f"backfilled tasks for {specs} specs ({tasks} tasks, {partial} partial)")
         if rspecs:
             print(f"re-derived models for {rspecs} specs ({rtasks} tasks)")
