@@ -3,8 +3,8 @@
 const VALUE = String.raw`(?=\S)(?:'"'"'.*?(?:'"'"'|$)|'\\''.*?(?:'\\''|$)|"(?:\\.|[^"\\])*(?:"|$)|'[^']*(?:'|$))?\S*`;
 const FLAGS = "token|password|passwd|secret|api-key|api_key";
 const PATTERNS = [
-  [new RegExp(String.raw`(--(?:${FLAGS})\s+)(?!-)` + VALUE, "g"), "$1***"],
-  [new RegExp(String.raw`(--(?:${FLAGS})=)` + VALUE, "g"), "$1***"],
+  [new RegExp(String.raw`(--(?:[a-z0-9_]+-)*(?:${FLAGS})\s+)(?!-)` + VALUE, "g"), "$1***"],
+  [new RegExp(String.raw`(--(?:[a-z0-9_]+-)*(?:${FLAGS})=)` + VALUE, "g"), "$1***"],
   [new RegExp(String.raw`\b(?:AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{10,}` +
     String.raw`|xox[bp]-[A-Za-z0-9-]{10,}|[MNO][A-Za-z0-9_-]{23,25}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,38})`, "g"), "***"],
   [new RegExp(String.raw`(Bearer\s+)` + VALUE, "g"), "$1***"],

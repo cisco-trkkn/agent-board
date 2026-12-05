@@ -13,7 +13,12 @@
   ["slack xoxp-1234567890-abc", "slack ***"],
   ["bot MTIzNDU2Nzg5MDEyMzQ1Njc4OQ.GaBcDe.abcdefghijklmnopqrstuvwxyz0123 end", "bot *** end"],
   ["curl -H 'Authorization: Bearer abc.def' u", "curl -H 'Authorization: Bearer *** u"],
-  ["git clone https://user:pw@host/r", "git clone https://user:***@host/r"]
+  ["git clone https://user:pw@host/r", "git clone https://user:***@host/r"],
+  ["app --client-secret cs1 x", "app --client-secret *** x"],
+  ["app --access-token=zz9 x", "app --access-token=*** x"],
+  ["deploy --db-password 'p w' ok", "deploy --db-password *** ok"],
+  ["mail --auth-token tk --to a", "mail --auth-token *** --to a"]
  ],
  "keep": ["app --token --verbose", "node --test test/", "app --token-file /etc/t x", "zsh tools/tests/all.zsh",
-          "grep ghp_short f", "echo COLOR=blue", "tmux-ctl run tests 'python3 -m unittest discover -s board/tests'"]}
+          "grep ghp_short f", "echo COLOR=blue", "tmux-ctl run tests 'python3 -m unittest discover -s board/tests'",
+          "app --client-secret-file /etc/s x"]}

@@ -19,7 +19,7 @@ class RedactTableTest(unittest.TestCase):
         # mutation: remove (?!-) -> "app --token --verbose" changes
         for raw in TABLE["keep"]:
             self.assertEqual(redact.redact(raw), raw)
-        self.assertEqual(len(TABLE["cases"]) + len(TABLE["keep"]), 22)
+        self.assertEqual(len(TABLE["cases"]) + len(TABLE["keep"]), 27)
 
     def test_overview_uses_it(self):
         self.assertIs(overview.redact, redact.redact)

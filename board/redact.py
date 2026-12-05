@@ -7,8 +7,9 @@ import sys
 _VALUE = r"""(?=\S)(?:'"'"'.*?(?:'"'"'|$)|'\\''.*?(?:'\\''|$)|"(?:\\.|[^"\\])*(?:"|$)|'[^']*(?:'|$))?\S*"""
 _FLAGS = "token|password|passwd|secret|api-key|api_key"
 PATTERNS = [
-    (re.compile(r"(--(?:" + _FLAGS + r")\s+)(?!-)" + _VALUE), r"\1***"),   # `--token VALUE`; a following flag is no value
-    (re.compile(r"(--(?:" + _FLAGS + r")=)" + _VALUE), r"\1***"),
+    # `--token VALUE`, `--client-secret VALUE`; a following flag is no value; a prefix word (`client-`, `db-`) may precede the flag
+    (re.compile(r"(--(?:[a-z0-9_]+-)*(?:" + _FLAGS + r")\s+)(?!-)" + _VALUE), r"\1***"),
+    (re.compile(r"(--(?:[a-z0-9_]+-)*(?:" + _FLAGS + r")=)" + _VALUE), r"\1***"),
     # GitHub, AWS, Anthropic, Slack and Discord bot token shapes, anywhere in the line
     (re.compile(r"\b(?:AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{10,}"
                 r"|xox[bp]-[A-Za-z0-9-]{10,}|[MNO][A-Za-z0-9_-]{23,25}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,38})"), "***"),
