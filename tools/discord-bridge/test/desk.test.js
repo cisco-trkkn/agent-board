@@ -916,3 +916,51 @@ test('✅ stays an event for the board, and with no desk so does 🛑', async ()
   assert.deepStrictEqual([on.rows, off.rows], [[], []]);
   assert.deepStrictEqual([eventFiles(on).map((e) => e.emoji), eventFiles(off).map((e) => e.emoji)], [['✅'], ['🛑']]);
 });
+
+const EDITED = 'alpha: tests red\nanswered approve at 15:53Z; resumes when beta is done';
+const question = () => ({ id: 'c2', type: 'question', text: 'alpha: tests red', buttons: [{ label: 'approve', style: 3, custom_id: 'ab:desk:c2:opt:0' }] });
+const editOf = () => ({ id: 'c2', type: 'question', edit: true, text: EDITED, buttons: [] });
+
+test('an edit card edits the message that showed the card: text replaced, buttons gone, nothing sent', async () => {
+  const s = setup();
+  await s.bridge.tick();
+  s.feed(question());
+  await s.bridge.tick();
+  const shown = Object.entries(s.st().desk_msgs).find(([, c]) => c === 'c2')[0];
+  s.feed(editOf());
+  await s.bridge.tick();
+  assert.strictEqual(s.sends().length, 1); // the first post only
+  const edits = s.client.callsOf('edit');
+  assert.deepStrictEqual(edits.map((c) => c.target), [shown]);
+  assert.strictEqual(edits[0].payload.content, EDITED); // no ping: the render got no user
+  assert.deepStrictEqual(edits[0].payload.components, []);
+  assert.deepStrictEqual(edits[0].payload.allowedMentions, { parse: [] });
+});
+
+test('an edit for a card with no known message is posted once', async () => {
+  const s = setup();
+  await s.bridge.tick();
+  s.feed(editOf());
+  await s.bridge.tick();
+  await s.bridge.tick();
+  assert.deepStrictEqual(s.sends().map((c) => c.payload.content), ['<@U1> ' + EDITED]); // a new post renders as any card does
+  assert.strictEqual(s.client.callsOf('edit').length, 0);
+});
+
+test('a retryable edit failure is tried again and applied once; a restart does not apply it twice', async () => {
+  const s = setup();
+  await s.bridge.tick();
+  s.feed(question());
+  await s.bridge.tick();
+  const shown = Object.entries(s.st().desk_msgs).find(([, c]) => c === 'c2')[0];
+  s.client.failNext('edit', { status: 500 });
+  s.feed(editOf());
+  await s.bridge.tick();
+  await s.bridge.tick();
+  assert.strictEqual(s.client.messages.get(shown).content, EDITED);
+  assert.strictEqual(s.sends().length, 1);
+  const done = s.client.callsOf('edit').length;
+  const again = createBridge({ dir: s.dir, client: s.client, log: () => {}, now: () => s.clock.t, sleep: async () => {}, desk: { feedFile: deskLib.feedFile(s.dir), add: async () => ({ running: true }), start: async () => {} } });
+  await again.tick();
+  assert.strictEqual(s.client.callsOf('edit').length, done);
+});
