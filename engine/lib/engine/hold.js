@@ -98,6 +98,7 @@ function allowRoots(config, repo, worktree) {
 const callPath = (input) => (input && (input.file_path || input.notebook_path || input.path)) || null;
 
 const ASSIGN_STMT = /\s*([A-Za-z_][A-Za-z0-9_]*)=(?:'([A-Za-z0-9._@%+=:,\/-]*)'|"([A-Za-z0-9._@%+=:,\/-]*)"|([A-Za-z0-9._@%+=:,\/-]*))[ \t]*(?:;|&&|\n)/y;
+const LN = /(?:^|[\s;&|(`'"])(?:\S*\/)?ln(?=\s|$)/;
 const identAt = (name) => new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`, "g");
 
 // Is `index` inside a quote of `command`? (`'…'` and `"…"`, a backslash escapes outside single quotes.)
@@ -195,10 +196,13 @@ function match(rules, { tool_name, tool_input, cwd }, worktree, allow = []) {
     if (!r.tool.test(tool_name)) continue;
     if (tool_name === "Bash") {
       const command = typeof input.command === "string" ? input.command : "";
-      const m = r.pattern.exec(command);
-      if (!m) continue;
-      if (r.outside && !bashWords(command, m, leadingAssignments(command, m.index + m[0].length)).some((w) => w.unsafe
-        || (isOutside(path.resolve(base, w.text), worktree) && !exemptTarget(w.text, base, { shell: true, allow: allowed() })))) continue;
+      const ms = r.outside ? [...command.matchAll(new RegExp(r.pattern.source, r.pattern.flags.replace("g", "") + "g"))] : [r.pattern.exec(command)].filter(Boolean);
+      if (ms.length === 0) continue;
+      // every match is judged: the call is held when any one is. An `ln` anywhere in the command voids the scratch and
+      // allow-path exemption: a symlink it makes is not in the realpath the check sees.
+      const exempt = !LN.test(command);
+      if (r.outside && !ms.some((m) => bashWords(command, m, leadingAssignments(command, m.index + m[0].length)).some((w) => w.unsafe
+        || (isOutside(path.resolve(base, w.text), worktree) && !(exempt && exemptTarget(w.text, base, { shell: true, allow: allowed() })))))) continue;
       return r;
     }
     const p = callPath(input);

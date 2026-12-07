@@ -127,6 +127,21 @@ test("leadingAssignments: the run, once-only names, quote state", () => {
   assert.deepEqual(la("A=1; echo 'rm"), []);
 });
 
+// Fix round 1: every rm is judged; an `ln` in the command voids the scratch/allow exemption
+const MORE = [
+  ["S=<S>/x; rm -rf $S; rm -rf /", true], ["rm -rf build; rm -rf /", true], ["rm -rf <S>/a; rm -rf <S>/b", false],
+  ["rm -rf build && rm -rf /tmp/x", true],
+  ["ln -s / <S>/l; rm -rf <S>/l/", true], ["true && ln -s / <S>/l && rm -rf <S>/l/", true], ["echo | /bin/ln -s / <S>/l; rm -rf <S>/l/", true],
+  ["rm -rf <S>/l", false],
+];
+test("the fix-round table has 8 calls", () => assert.equal(MORE.length, 8));
+for (const [command, held] of MORE) {
+  test(`${held ? "held" : "pass"}: ${command}`, () => {
+    const m = hold.match(RULES, call("Bash", command), wt);
+    if (held) assert.ok(m, "should be held"); else assert.equal(m, null);
+  });
+}
+
 // ---- leak check ----------------------------------------------------------------------------------------------------
 
 test("leak check: the real engine directory was not touched", () => {
