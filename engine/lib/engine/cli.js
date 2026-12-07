@@ -25,7 +25,7 @@ const desk = lazy("../desk");
 const deskLead = lazy("../desk/lead");
 
 const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "schedule", "wake", "merge-branch",
-  "inbox-add", "ask", "say", "note"];
+  "inbox-add", "ask", "say", "note", "pane"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
 const ANSWERS = ["approve", "deny", "fail"];
 const OK_OUTCOME = /^(merged|mr|kept)/;
@@ -833,6 +833,35 @@ function cmdNote(args, io) {
   return 0;
 }
 
+// ---- pane -------------------------------------------------------------------------------------------------------
+
+const PANE_USAGE = "usage: engine pane <close|health> <pane> [--project P]";
+
+// io.paneCtx (tests) replaces the seams; the database is opened only when the project has one.
+async function cmdPane(args, io) {
+  const p = parseArgs(args);
+  if (p.error || p.pos.length !== 2 || !["close", "health"].includes(p.pos[0])) { io.err(`engine: pane: ${p.error ? p.error + ": " : ""}${PANE_USAGE}\n`); return 2; }
+  const [verb, pane] = p.pos;
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  const panes = require("./panes");
+  const caps = require("./watch_caps");
+  const top = git(io.cwd, ["rev-parse", "--show-toplevel"]) || io.cwd;
+  const d = verb === "close" || dbExists(project) ? db.open(project) : null;
+  try {
+    const ctx = { db: d, project, caps: caps.load(caps.capsFile(mainRoot(top))), run: undefined, ...(io.paneCtx || {}) };
+    if (verb === "health") {
+      const h = panes.health(ctx, pane);
+      if (!h.snapshot && !h.table) { io.err(`engine: pane: unknown pane ${pane}\n`); return 2; }
+      io.out(JSON.stringify(h, null, 2));
+      return 0;
+    }
+    const r = await panes.close(ctx, pane, Date.now() / 1000);
+    io.out(`closed ${pane}: ${r.outcome}${r.verified ? "" : " (not verified)"}`);
+    return r.verified ? 0 : 1;
+  } finally { if (d) d.close(); }
+}
+
 // ---- entry -----------------------------------------------------------------------------------------------------
 
 async function main(argv, io0) {
@@ -863,6 +892,7 @@ async function main(argv, io0) {
       case "ask": return cmdAsk(rest, io);
       case "say": return cmdSay(rest, io);
       case "note": return cmdNote(rest, io);
+      case "pane": return await cmdPane(rest, io);
       default: return cmdRebuild(rest, io);
     }
   } catch (e) {
