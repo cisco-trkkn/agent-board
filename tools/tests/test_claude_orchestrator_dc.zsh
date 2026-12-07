@@ -156,7 +156,9 @@ FC
   # a grouped view of the session (the board's _web-* sessions): the line must name the group, never the view
   tt new-session -d -s _web-view -t tt -c "$TT_DIR"
   hold "$OTHER"
+  rm -f $S/awake.args
   run "$L" --continue
+  check "held elsewhere: no lead hold"      test ! -e $S/awake.args   # mutation: run the call whatever DC_ADDED says -> the file exists
   check "held elsewhere: no --channels"     test "$(nch)" = 0
   check "held elsewhere: state dir unset"   test "$(<$S/dsd)" = UNSET
   check "held elsewhere: claude still started" grep -qx -- '--continue' $S/argv
