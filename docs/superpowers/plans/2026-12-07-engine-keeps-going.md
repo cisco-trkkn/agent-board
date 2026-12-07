@@ -8,18 +8,20 @@
 
 **Tech Stack:** node ≥ 22.13 (`node:test`, `node:sqlite`), python 3 (`unittest`), zsh/bash test scripts, discord.js fakes in `tools/discord-bridge/test`.
 
-**Spec:** `docs/superpowers/specs/2026-12-07-engine-keeps-going-design.md` (read it whole, including §7 and "Lead's calls" 1–7: every lead's call stands as written).
+**Spec:** `docs/superpowers/specs/2026-12-07-engine-keeps-going-design.md` (read it whole, including §7–§9 and "Lead's calls" 1–9: every lead's call stands as written).
 
-**How this plan is run:** lead-run by teammates, never through the engine. `engine/lib/engine/hold.js`, `engine/bin/hold.js`, `claude/plugin/scripts/engine-hold.sh`, `board/metrics.py` and `claude/plugin/skills/queue-mode/**` are on the protected list (`docs/superpowers/improve/protected.txt`); an engine-run worker would hold on them by design. Task 18 is lead-only.
+**How this plan is run:** lead-run by teammates, never through the engine. `engine/lib/engine/hold.js`, `engine/bin/hold.js`, `claude/plugin/scripts/engine-hold.sh`, `board/metrics.py` and `claude/plugin/skills/queue-mode/**` are on the protected list (`docs/superpowers/improve/protected.txt`); an engine-run worker would hold on them by design. Task 20 is lead-only.
 
-**Planner's assumptions (the lead may overrule before the task starts):**
+**Planner's assumptions (1–4, 6, 7 confirmed by the lead on 2026-12-07; 5 was overruled and is now the lead's ruling; 8 and 9 are new):**
 1. `tmux-ctl engine stop` is refused while any spec is running, integrating or queued (the spec calls it "the way to end an idling engine"; a stop mid-job would write a morning report over unfinished work). It ends an engine that is idle on parked specs, or has nothing left.
 2. The spec says the lead's Engine queue lines are in `claude/orchestrator.md`; commit d2bcc7f1 moved them to `claude/plugin/skills/queue-mode/SKILL.md` (lines 66–71). Task 17 edits them there.
 3. "The board's needs-you list drops it" (§7): the only board surface that lists engine waits is `<project>.stale.json` in the tasks window (`board/taskwin.py` `_read_stale`); no other board file reads the engine's `waits`. Task 12 drops the entry there; no board code changes.
 4. A hold card has two buttons, Approve and Deny. `fail` stays a terminal answer (`tmux-ctl engine signal <spec> fail`).
-5. `git_clean` holds apply on the first tap: lead's call 1 names four rules for the confirm tap (`git_push`, `pr_merge`, `git_reset_hard`, `git_branch_force_delete`) and `git_clean` is not one of them.
+5. Lead's ruling (2026-12-07): `git_clean` holds need the confirm tap too, like `git_push`, `pr_merge`, `git_reset_hard` and `git_branch_force_delete`: five confirm-first rules.
 6. The scratch shape is "strictly below the scratchpad directory" for writes as for `rm` (the spec's `(/|$)` would also match the directory itself, which no file write can target).
 7. Signals gain the wait id they answer (Task 13): a signal drained after its spec re-parked on another question is dropped, never applied to the newer question (spec anti-goal: an approval that covers a different call).
+8. §8's size check lives in the core's one resume site (`core.js` dispatch, the `backend.resume` call), not in `strategy/spec_driven.js`: the strategy is pure (it reads no disk) and keeps `RESUME_FIX_ROUNDS`; the core decides resume or fresh for whatever job the strategy asked to resume. That one site serves fix rounds, bounces and a held worker's restart. `engine pane restart`, which §8 also names, does not exist at this base (grep finds no such command); the spec that adds it must route its resume through the same check.
+9. §9's "counted in the morning report" is one line per spec, `- Agent calls denied: <n>`, in `queue_report.js` `render`.
 
 ```json:manifest
 {"spec": "docs/superpowers/specs/2026-12-07-engine-keeps-going-design.md", "base": "5428bb796b4c455095cbf81a4d9e75c1254e6a06",
@@ -34,6 +36,10 @@
   {"path": "engine/lib/engine/lead.js", "mode": "modify"},
   {"path": "engine/lib/engine/inbox.js", "mode": "modify"},
   {"path": "engine/lib/engine/integrate.js", "mode": "modify"},
+  {"path": "engine/lib/engine/queue_report.js", "mode": "modify"},
+  {"path": "engine/test/engine_hold.test.js", "mode": "modify"},
+  {"path": "engine/test/engine_queue_report.test.js", "mode": "modify"},
+  {"path": "engine/test/engine_fix_session.test.js", "mode": "create"},
   {"path": "engine/lib/desk/cards.js", "mode": "modify"},
   {"path": "engine/lib/desk/index.js", "mode": "modify"},
   {"path": "engine/lib/desk/actions.js", "mode": "modify"},
@@ -60,10 +66,10 @@
   {"path": "engine/test/engine_status_answered.test.js", "mode": "create"},
   {"path": "engine/test/desk_hold_answered.test.js", "mode": "create"},
   {"path": "board/tests/test_metrics_find_plan.py", "mode": "create"}],
- "reads": ["engine/bin/hold.js", "claude/plugin/scripts/engine-hold.sh", "engine/lib/improve.js", "engine/lib/engine/steps.js", "engine/lib/engine/feed.js", "engine/lib/desk/pass.js", "engine/lib/desk/schema.js", "engine/test/engine_helpers.js", "engine/test/engine_hold.test.js", "tools/discord-bridge/test/fake-client.js", "tools/tests/test_engine_start.zsh", "tools/tests/all.zsh", "board/tests/metrics_fixtures.py", "board/taskwin.py", "docs/superpowers/engine.json", "docs/superpowers/improve/protected.txt"],
- "produces": ["hold scratch exemption", "engine.json hold_allow_paths", "file hold pass", "engine idle on parked specs", "tmux-ctl engine stop", "desk hold buttons", "desk card edit", "answer_held lead line"],
+ "reads": ["engine/bin/hold.js", "claude/plugin/scripts/engine-hold.sh", "engine/lib/improve.js", "engine/lib/engine/steps.js", "engine/lib/engine/feed.js", "engine/lib/desk/pass.js", "engine/lib/desk/schema.js", "engine/test/engine_helpers.js", "engine/lib/engine/strategy/spec_driven.js", "board/ctxsize.py", "claude/plugin/hooks/hooks.json", "tools/discord-bridge/test/fake-client.js", "tools/tests/test_engine_start.zsh", "tools/tests/all.zsh", "board/tests/metrics_fixtures.py", "board/taskwin.py", "docs/superpowers/engine.json", "docs/superpowers/improve/protected.txt"],
+ "produces": ["hold scratch exemption", "engine.json hold_allow_paths", "file hold pass", "engine idle on parked specs", "tmux-ctl engine stop", "desk hold buttons", "desk card edit", "answer_held lead line", "fix_session event", "agent_denied event", "engine.json fix_resume_max_tokens"],
  "consumes": [],
- "tests": ["engine/test/engine_scratch.test.js", "engine/test/engine_file_pass.test.js", "engine/test/engine_policy_answer.test.js", "engine/test/engine_idle.test.js", "engine/test/engine_stop.test.js", "engine/test/engine_metrics_record.test.js", "engine/test/desk_hold.test.js", "engine/test/engine_answer_held.test.js", "engine/test/engine_status_answered.test.js", "engine/test/desk_hold_answered.test.js", "engine/test/engine_holds_core.test.js", "engine/test/engine_queue_parking.test.js", "engine/test/engine_stale_wait.test.js", "engine/test/desk_core.test.js", "board/tests/test_metrics_find_plan.py", "tools/discord-bridge/test/desk.test.js", "claude/hooks/tests/test-engine-hold.sh"]}
+ "tests": ["engine/test/engine_scratch.test.js", "engine/test/engine_file_pass.test.js", "engine/test/engine_policy_answer.test.js", "engine/test/engine_idle.test.js", "engine/test/engine_stop.test.js", "engine/test/engine_metrics_record.test.js", "engine/test/desk_hold.test.js", "engine/test/engine_answer_held.test.js", "engine/test/engine_status_answered.test.js", "engine/test/desk_hold_answered.test.js", "engine/test/engine_fix_session.test.js", "engine/test/engine_hold.test.js", "engine/test/engine_queue_report.test.js", "engine/test/engine_holds_core.test.js", "engine/test/engine_queue_parking.test.js", "engine/test/engine_stale_wait.test.js", "engine/test/desk_core.test.js", "board/tests/test_metrics_find_plan.py", "tools/discord-bridge/test/desk.test.js", "claude/hooks/tests/test-engine-hold.sh"]}
 ```
 
 ## Global Constraints
@@ -72,24 +78,27 @@
 - **Scratch tests** create their fixture under `path.join(fs.realpathSync("/tmp"), "claude-" + process.getuid(), "s", "hold-test-" + process.pid, "scratchpad")` and remove `…/s/hold-test-<pid>` in `after()`. They never touch another `s/<session>` directory.
 - **Pass lifetime:** `PASS_S = 3600` s, counted from the pass row's `created_at` (when the answer is applied), never from `answered_at`.
 - **Hold button id, exactly:** `ab:desk:<card id>:hold:<approve|deny>:<tag>`; `<tag>` = the first 12 hex digits of `sha256("<wait id>\n<call_hash>")`, where `call_hash` is the `stored.call_hash` of the park's `awaiting_you` event. The engine's `TAP` (`engine/lib/desk/index.js`) and the bridge's `TAP_RE` (`tools/discord-bridge/lib/desk.js`) are the same regex: `/^ab:desk:(c[0-9]{1,9}):(?:(confirm|cancel):([0-9a-f]{12})|opt:([0-9]{1,2})|hold:(approve|deny):([0-9a-f]{12}))$/`.
-- **Confirm-first rules, exactly:** `git_push`, `pr_merge`, `git_reset_hard`, `git_branch_force_delete`. Every other rule id applies on the first tap.
+- **Confirm-first rules, exactly:** `git_push`, `pr_merge`, `git_reset_hard`, `git_branch_force_delete`, `git_clean`. Every other rule id applies on the first tap.
+- **Fix resume limit:** `100000` tokens (`engine.json` `fix_resume_max_tokens` overrides); a session is resumed only when its last recorded context size is strictly below the limit; at or above it, or unreadable, the job starts fresh.
+- **Agent deny reason, exactly:** `engine jobs start no agents: the engine reviews your work after this job; do the work yourself and write your report`. **Brief line, exactly:** `You start no agents (no subagents, teammates or reviewers): the engine reviews this job's work in its own review job.`
 - **Lines, exactly:** held answer: `[Engine] answered: <spec>: <answer>; resumes after <running spec>`; a replaced one ends with ` (replaces <old answer>)`. Stop: `[Engine] stopped: by the user`. Status: `answered (<answer>), waits for <running spec>`. Edited card text: the card's first line, then `answered <answer> at <HH:MM>Z; resumes when <running spec> is done`. `<running spec>` is the spec id of the turn's holder; `<HH:MM>` is UTC.
 - **Typed text never answers a hold:** `schema.js` `NEVER` keeps its hold clause; only a hold button (or the terminal) answers one.
 - **Tests to run before reporting a task:** its Verify command, then `zsh tools/tests/all.zsh --tier fast` (the project's engine.json `test`), run through `tmux-ctl run tests "<cmd>; echo rc=$?"` and read from the `rc=` line. macOS has no `timeout` command.
 - **Fast-tier header:** a new test file follows the header convention in `tools/tests/all.zsh` lines 3–13 (`tier: fast` only for a file that runs in under 2 s).
 - **Commits:** conventional with scope (`feat(engine): …`, `fix(board): …`); stage only the task's files (`git add <paths>`, `git commit -- <paths>`); end with the attribution trailer your harness specifies.
-- **A running engine keeps its code:** nothing here is live until Task 18 restarts the engine and the bridge.
+- **A running engine keeps its code:** nothing here is live until Task 20 restarts the engine and the bridge.
 
 **User decisions (already made):**
 - "B2": a file-hold approval covers (spec, rule, realpath) for 1 h; a Bash approval stays the exact call, one use.
 - "A1": the engine stays up while any spec is `awaiting_you`; it reports and exits only at a true end or a user stop.
 - "both kinds": approval holds are answerable from Discord, protected-file edits included; only by buttons.
 - "Answered = settled" (2026-12-07 16:30Z): a held answer ends the reminders, shows as answered everywhere, and cannot expire while it waits.
-- Lead's calls 1–7 of the spec stand as written.
+- Lead's calls 1–9 of the spec stand as written.
+- "add it to the engine spec" (16:45Z): a fix job resumes a session only when it is small. "add it alongside" (16:55Z): an engine job starts no agents.
 
 ## Review Focus
 
-1. An Approve tapped while the engine idles with every spec parked: the spec resumes with no `engine start` (Task 5 test `an answer that arrives while the engine idles is applied on the next tick`; Task 18).
+1. An Approve tapped while the engine idles with every spec parked: the spec resumes with no `engine start` (Task 5 test `an answer that arrives while the engine idles is applied on the next tick`; Task 20).
 2. A restarted worker rewords its Edit of the approved file within the hour: it passes; an Edit of another file under the same rule is held (Task 3 tests `a reworded edit of the approved path passes`, `another path under the same rule is held`).
 3. An answer held for two hours behind another spec, then applied: its pass is good for an hour from then (Task 3 test `a pass from an answer held 2 h is valid for 3600 s from its creation`).
 4. A stale Approve button, tapped after the spec re-parked on a different call: "state changed; ask again", nothing approved (Task 9 test `a tap on an old hold card after the call changed approves nothing`).
@@ -345,7 +354,7 @@ Residual, stated: an indirect reassignment that names neither `S`, `eval`, `sour
 - Modify: `board/metrics.py:292-321` (`find_plan`; helpers beside it)
 - Test: `board/tests/test_metrics_find_plan.py` (create)
 
-**Metric definition (used by this task and Task 18):** *find_plan time* = wall-clock seconds of one `metrics.find_plan("/Users/francisco.ruiz/agent-board", "docs/superpowers/specs/2026-12-04-engine-git-safety-design.md")` call in a fresh python process, read-only, with `uptime` printed before and after. Baseline measured by the plan's author on 2026-12-07 at base 5428bb79: **55.4 s** at load average 5.2–5.8, 13 local branches, result `('docs/superpowers/plans/2026-12-04-engine-git-safety.md', 'refs/heads/engine-git-safety')`. Target: under 5 s at a load average below 8; a run at a higher load is reported with its load, not as a pass or a fail.
+**Metric definition (used by this task and Task 20):** *find_plan time* = wall-clock seconds of one `metrics.find_plan("/Users/francisco.ruiz/agent-board", "docs/superpowers/specs/2026-12-04-engine-git-safety-design.md")` call in a fresh python process, read-only, with `uptime` printed before and after. Baseline measured by the plan's author on 2026-12-07 at base 5428bb79: **55.4 s** at load average 5.2–5.8, 13 local branches, result `('docs/superpowers/plans/2026-12-04-engine-git-safety.md', 'refs/heads/engine-git-safety')`. Target: under 5 s at a load average below 8; a run at a higher load is reported with its load, not as a pass or a fail.
 
 **Acceptance Criteria:**
 - [ ] Per local branch: one `git ls-tree -r <ref> docs/superpowers/plans/` (names and blob ids) and at most one `git cat-file --batch` for the blobs not already read; plus one `git for-each-ref --format='%(refname) %(objectname)' refs/heads`. Test `git processes are bounded`: on a fixture repo with 4 branches of 30 plans each, the number of subprocess launches made by `find_plan` (count by patching `subprocess.run` and `subprocess.Popen` in `metrics`) is at most `2 * 4 + 1`.
@@ -438,9 +447,9 @@ Residual, stated: an indirect reassignment that names neither `S`, `eval`, `sour
 {"files": ["engine/lib/desk/cards.js", "engine/lib/desk/index.js", "engine/lib/desk/actions.js", "engine/test/desk_hold.test.js", "engine/test/desk_core.test.js"], "verifyCommand": "cd engine && node --test test/desk_hold.test.js test/desk_core.test.js test/desk_pass.test.js test/desk_match.test.js | grep -E '^# (pass|fail)'", "acceptanceCriteria": ["a hold card has Approve and Deny with ids ab:desk:<id>:hold:<approve|deny>:<tag>", "a tap is accepted only for the open wait and call hash the card was made for", "two taps on one card answer once", "a stale card or another card's tag answers state changed; ask again", "a redelivered interaction is one row", "typed text never answers a hold"], "modelTier": "standard"}
 ```
 
-### Task 10: confirm tap before approving a push, merge or reset
+### Task 10: confirm tap before approving a destructive git hold
 
-**Goal:** For the four confirm-first rules, the Approve tap posts a Confirm card and only its Confirm tap answers the hold.
+**Goal:** For the five confirm-first rules, the Approve tap posts a Confirm card and only its Confirm tap answers the hold.
 
 **Files:**
 - Modify: `engine/lib/desk/index.js` (`onTap` hold branch), `engine/lib/desk/actions.js` (`summary`, `stateKey` use)
@@ -449,11 +458,11 @@ Residual, stated: an indirect reassignment that names neither `S`, `eval`, `sour
 **Interfaces:** consumes Task 9's hold branch and `actions.run("answer", { spec, option, hold })`. The Confirm card is the existing kind (`respond`'s path: `pass.hashOf("answer", args)`, `stateKey`, `PASS_S` 600 s) with args `{ spec, option: "approve", hold: <tag> }`.
 
 **Acceptance Criteria:**
-- [ ] Approve on a hold whose rule is `git_push`, `pr_merge`, `git_reset_hard` or `git_branch_force_delete`: no signal yet; a Confirm card whose text is `Confirm: approve <spec slug>: <the hold's question, e.g. Bash: git push origin x>`; the hold card is not marked used.
+- [ ] Approve on a hold whose rule is `git_push`, `pr_merge`, `git_reset_hard`, `git_branch_force_delete` or `git_clean`: no signal yet; a Confirm card whose text is `Confirm: approve <spec slug>: <the hold's question, e.g. Bash: git push origin x>`; the hold card is not marked used.
 - [ ] Confirm within 600 s with the wait unchanged → the hold card and the Confirm card are marked used, one signal `approve` with note `from Discord`.
 - [ ] Cancel → `cancelled`, no signal, the hold card stays usable.
 - [ ] Deny on those rules answers on the first tap.
-- [ ] Every other rule id (`git_clean`, `rm_recursive_outside`, `write_outside`, `config:N`, `improve_protected:N`) answers Approve on the first tap (Task 9's tests still pass).
+- [ ] Every other rule id (`rm_recursive_outside`, `write_outside`, `config:N`, `improve_protected:N`) answers Approve on the first tap (Task 9's tests still pass).
 - [ ] **Delivery, concurrent:** two Approve taps before the Confirm → two Confirm cards; the first Confirm answers; the second Confirm replies `state changed; ask again` (its `stateKey` names a wait no longer open).
 - [ ] **Delivery, stale:** Confirm after the hold was answered at the terminal, or after 600 s → `state changed; ask again` / `expired; ask again`; no signal.
 - [ ] **Delivery, repeat:** the Confirm tap twice → one signal (`pass.check`'s `used_at`).
@@ -462,13 +471,13 @@ Residual, stated: an indirect reassignment that names neither `S`, `eval`, `sour
 
 **Steps:**
 
-- [ ] **Step 1: Add the tests** `Approve on git push asks for a confirm and only the confirm answers`, `one test per confirm-first rule id` (a table of the four), `Deny on git push answers at once`, `a confirm after the hold was answered elsewhere changes nothing`, `two approve taps then two confirms answer once`. Run → FAIL (Approve answers at once).
-- [ ] **Step 2: Implement** `const CONFIRM_FIRST = ["git_push", "pr_merge", "git_reset_hard", "git_branch_force_delete"]` in `index.js` and route an Approve on those through `respond`-style confirm posting; `summary("answer", args)` shows the question when `args.hold` is set.
-- [ ] **Step 3: Mutation to run and report:** remove `git_reset_hard` from `CONFIRM_FIRST` → its table row fails.
-- [ ] **Step 4: Run the Verify command, then commit** (`feat(desk): confirm tap before approving a push, merge, reset or branch delete`).
+- [ ] **Step 1: Add the tests** `Approve on git push asks for a confirm and only the confirm answers`, `one test per confirm-first rule id` (a table of the five), `Deny on git push answers at once`, `a confirm after the hold was answered elsewhere changes nothing`, `two approve taps then two confirms answer once`. Run → FAIL (Approve answers at once).
+- [ ] **Step 2: Implement** `const CONFIRM_FIRST = ["git_push", "pr_merge", "git_reset_hard", "git_branch_force_delete", "git_clean"]` in `index.js` and route an Approve on those through `respond`-style confirm posting; `summary("answer", args)` shows the question when `args.hold` is set.
+- [ ] **Step 3: Mutation to run and report:** remove `git_clean` from `CONFIRM_FIRST` → its table row fails.
+- [ ] **Step 4: Run the Verify command, then commit** (`feat(desk): confirm tap before approving a destructive git hold`).
 
 ```json:metadata
-{"files": ["engine/lib/desk/index.js", "engine/lib/desk/actions.js", "engine/test/desk_hold.test.js"], "verifyCommand": "cd engine && node --test test/desk_hold.test.js test/desk_core.test.js | grep -E '^# (pass|fail)'", "acceptanceCriteria": ["Approve on the four confirm-first rules posts a Confirm card and answers only on Confirm", "Deny answers on the first tap", "other rules answer Approve on the first tap", "two approves then two confirms answer once; a stale or expired confirm answers nothing"], "modelTier": "standard"}
+{"files": ["engine/lib/desk/index.js", "engine/lib/desk/actions.js", "engine/test/desk_hold.test.js"], "verifyCommand": "cd engine && node --test test/desk_hold.test.js test/desk_core.test.js | grep -E '^# (pass|fail)'", "acceptanceCriteria": ["Approve on the five confirm-first rules (git_clean included) posts a Confirm card and answers only on Confirm", "Deny answers on the first tap", "other rules answer Approve on the first tap", "two approves then two confirms answer once; a stale or expired confirm answers nothing"], "modelTier": "standard"}
 ```
 
 ### Task 11: the bridge passes hold button taps
@@ -703,7 +712,73 @@ const TAP_RE = /^ab:desk:(c[0-9]{1,9}):(?:(confirm|cancel):([0-9a-f]{12})|opt:([
 {"files": ["claude/plugin/skills/queue-mode/SKILL.md", "docs/superpowers/specs/2026-11-25-engine-desk-design.md"], "verifyCommand": "grep -c '\\[Engine\\] answered: ' claude/plugin/skills/queue-mode/SKILL.md; grep -c 'stopped: by the user' claude/plugin/skills/queue-mode/SKILL.md; grep -c '^> 2026-12-07: answering an approval hold from Discord is now allowed' docs/superpowers/specs/2026-11-25-engine-desk-design.md; grep -ci 'every spec is parked' claude/plugin/skills/queue-mode/SKILL.md", "acceptanceCriteria": ["the awaiting you rule says the engine stays up and how holds are answered", "an answered line rule exists", "stopped: by the user needs no restart", "the desk spec carries the dated note"], "modelTier": "standard"}
 ```
 
-### Task 18: real-state check after the merge (lead only)
+### Task 18: a job resumes a session only when it is small
+
+**Goal:** Before the engine resumes a session for a job (a fix round, a bounce, a held worker's restart), it reads that session's last context size and resumes only below 100,000 tokens; otherwise the job starts a fresh worker, and a `fix_session` event says which and why.
+
+**Files:**
+- Modify: `engine/lib/engine/core.js` (dispatch, the `backend.resume` site ~1469–1480; `contextTokens` ~153 is reused), `engine/lib/engine/policy.js` (`loadConfig` returns `fix_resume_max_tokens`)
+- Test: `engine/test/engine_fix_session.test.js` (create)
+- Read: `engine/lib/engine/strategy/spec_driven.js:125-131,251` (it still names the session to resume; unchanged), `board/ctxsize.py` (what `contextTokens` runs)
+
+**Acceptance Criteria:**
+- [ ] The size is `contextTokens(prev, opts.transcriptRoot).context_tokens` of the job named by `resume_of` (the last main-thread assistant line's `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`).
+- [ ] Tests on canned transcripts under the test's `transcriptRoot` (`<root>/<slug>/<session id>.jsonl`), for a round-1 fix job whose implementer session is: `99,999 tokens: resumed` (`backend.resume` called once, no `start`), `100,000 tokens: fresh` and `150,000 tokens: fresh` (`backend.start` called, `resume` never), `no transcript: fresh`, `a transcript with no usage line: fresh`.
+- [ ] Every job with a `resume_of` gets exactly one `fix_session` event on the job with `{resumed: true|false, tokens: <n>|null, limit: <n>}`, written before the worker starts; a job with no `resume_of` (a round-4 fresh fixer, an implement job) gets none. `engine events <spec>` shows it with a text such as `fix1 fresh: 150000 tokens ≥ 100000` / `fix1 resumed: 99999 tokens < 100000` / `fix1 fresh: context size unknown`.
+- [ ] A fresh start decided here uses the brief the dispatch already wrote: the task text, the findings and the line `Earlier work on this task: brief <path>, report <path>` (what a round-4 fresh fixer gets today); nothing is added to it. Test asserts those three parts in the brief file of the `150,000` case.
+- [ ] `a held worker's restart follows the same limit`: after an approved hold, a held session at 150,000 tokens is not resumed; the fresh worker's brief carries the `## Held call` section (today's unresumable path).
+- [ ] `engine.json` `fix_resume_max_tokens: 200000` → the 150,000 case resumes and the event's `limit` is 200000; a value that is not a positive integer throws from `loadConfig` (`engine.json fix_resume_max_tokens must be a positive integer`).
+- [ ] A resume that the backend refuses still falls back to a fresh start as today; the event then says `resumed: false` with the tokens read.
+- [ ] `engine/test/engine_resume.test.js` gives the same result as on the base commit. It is not in the Verify command: on 2026-12-07 its leak check (`the real engine dir and the real agent-board tmux server are unchanged`) failed on unchanged code while the live engine was running, since the live directory changes under it; run it and report its result beside the base's.
+- [ ] The strategy's own rule stays: rounds after `RESUME_FIX_ROUNDS` ask for no resume (`engine/test/engine_strategy.test.js` passes unchanged).
+
+**Verify:** see verifyCommand → `# fail 0`
+
+**Steps:**
+
+- [ ] **Step 1: Write the tests** named above in `engine/test/engine_fix_session.test.js` (fake backend wrapped as in `engine_holds_core.test.js`, which records `start` and `resume` calls; write each transcript as one JSON line `{"type":"assistant","isSidechain":false,"requestId":"r1","message":{"usage":{"input_tokens":<a>,"cache_read_input_tokens":<b>,"cache_creation_input_tokens":<c>}}}` and check with `python3 -I board/ctxsize.py last <file>` that it prints the sum). Run → the `100,000` and `150,000` cases FAIL (`resume` is called).
+- [ ] **Step 2: Implement** at the resume site: read the size, compare with `config.fix_resume_max_tokens ?? 100000`, emit `fix_session`, and call `backend.resume` only when below.
+- [ ] **Step 3: Mutations to run and report:** compare with `<=` → `100,000 tokens: fresh` fails; treat an unknown size as resumable → `no transcript: fresh` fails.
+- [ ] **Step 4: Run the Verify command, then commit** (`feat(engine): resume a session for a job only below 100k tokens`).
+
+```json:metadata
+{"files": ["engine/lib/engine/core.js", "engine/lib/engine/policy.js", "engine/test/engine_fix_session.test.js"], "verifyCommand": "cd engine && node --test test/engine_fix_session.test.js test/engine_strategy.test.js test/engine_holds_core.test.js | grep -E '^# (pass|fail)'", "acceptanceCriteria": ["99,999 tokens resumes; 100,000 and 150,000 start fresh; a missing transcript or one with no usage starts fresh", "one fix_session event {resumed, tokens, limit} per job that had a session to resume", "a fresh fixer's brief has the task text, the findings and the earlier brief and report paths", "a held worker's restart follows the same limit", "engine.json fix_resume_max_tokens overrides; a bad value throws"], "modelTier": "standard"}
+```
+
+### Task 19: an engine job is denied every Agent call
+
+**Goal:** Inside an engine job the hook denies any `Agent` tool call with the fixed reason, records an `agent_denied` event on the job, the morning report counts them, and every job brief says so in one line.
+
+**Files:**
+- Modify: `engine/lib/engine/hold.js` (`decide`), `engine/lib/engine/core.js` (the brief writers: one line after `reportSection`), `engine/lib/engine/queue_report.js` (`render`)
+- Test: `engine/test/engine_hold.test.js`, `claude/hooks/tests/test-engine-hold.sh`, `engine/test/engine_queue_report.test.js`
+- Read: `claude/plugin/hooks/hooks.json:19-23` (the hook's matcher is `*`, so `Agent` calls already reach it; no registration change), `engine/bin/hold.js` (it prints whatever `decide` denies; unchanged)
+
+**The gate, as the exact shape it accepts:** with `ENGINE_JOB` set, a hook input whose `tool_name` is exactly `Agent` is denied, whatever its `tool_input` (`subagent_type` of any value or none, `name`, `isolation`, `model`). It is a deny, not a hold: no `approval` inbox row, no wait, no pass can allow it (a `holds` row with a matching hash changes nothing). Nothing else about other tools changes. Bypass attempts to pin as tests: `subagent_type: "Explore"` (read-only), a named teammate (`name: "reviewer-fix10"`), `subagent_type: "fork"`, an empty `tool_input`, and a pre-existing unexpired pass row for that exact call hash: all denied.
+
+**Acceptance Criteria:**
+- [ ] `hold.decide(db, { tool_name: "Agent", tool_input: {...} }, env)` with `ENGINE_JOB` set returns `{ decision: "deny", reason: <the reason of Global Constraints> }` for each bypass case above, and writes one `agent_denied` event with the job, its spec, and `{ name: <tool_input.name or null>, subagent_type: <tool_input.subagent_type or null> }`; no `inbox` row, no `waits` row.
+- [ ] With `ENGINE_DIR` unset or the database unreachable the call is still denied with the same reason (the event is best effort; the deny is not).
+- [ ] Control: without `ENGINE_JOB`, the same input returns `{ decision: "none" }` and writes nothing. With `ENGINE_JOB` set, a `Read` call and `Bash: git status` still return `none`.
+- [ ] Hook e2e (`test-engine-hold.sh`): an `Agent` input with `ENGINE_JOB=J` prints a deny whose reason is exactly the fixed text; the same input with `ENGINE_JOB` unset prints nothing and exits 0.
+- [ ] Every brief the engine writes (implement, fix, review, re_review, final_review, architect) has the brief line of Global Constraints directly after its `## Report` section. Test in `engine_hold.test.js` or the file that already reads brief files: the line is present once in a worker brief, a reviewer brief and an architect brief.
+- [ ] The morning report lists, per spec, `- Agent calls denied: <n>` (the count of that spec's `agent_denied` events; the line is present with `0`).
+- [ ] `engine rebuild --check` stays clean (the event carries no rows).
+
+**Verify:** see verifyCommand → `# fail 0`; the hook test's last line is `pass=<n> fail=0`
+
+**Steps:**
+
+- [ ] **Step 1: Write the tests:** in `engine_hold.test.js`, `an Agent call in an engine job is denied with the fixed reason and one agent_denied event` (a table of the five bypass cases), `an Agent call is denied without an engine directory`, `outside an engine job an Agent call is none and writes nothing`, `other tools in an engine job are unchanged`, `every brief carries the no-agents line once`; in `engine_queue_report.test.js`, `the report counts agent denies per spec`; two cases in `test-engine-hold.sh` after the e2e block. Run → FAIL (`decision: "none"`).
+- [ ] **Step 2: Implement.** In `decide`, directly after the `ENGINE_JOB` check and before any rule is built: the `Agent` branch. Export the reason as `hold.AGENT_DENY`.
+- [ ] **Step 3: Mutations to run and report:** move the branch after the pass lookup → the pre-existing-pass case fails; match `subagent_type` instead of `tool_name` → the empty-`tool_input` case fails.
+- [ ] **Step 4: Run the Verify command, then commit** (`feat(engine): engine jobs are denied every Agent call`).
+
+```json:metadata
+{"files": ["engine/lib/engine/hold.js", "engine/lib/engine/core.js", "engine/lib/engine/queue_report.js", "engine/test/engine_hold.test.js", "engine/test/engine_queue_report.test.js", "claude/hooks/tests/test-engine-hold.sh"], "verifyCommand": "cd engine && node --test test/engine_hold.test.js test/engine_queue_report.test.js test/engine_holds_core.test.js | grep -E '^# (pass|fail)'; cd .. && bash claude/hooks/tests/test-engine-hold.sh | tail -1", "acceptanceCriteria": ["every Agent call in an engine job is denied with the fixed reason, any subagent_type, a named teammate and a pre-existing pass included", "one agent_denied event with name and subagent_type; no inbox row and no wait", "denied even without an engine directory", "control: no ENGINE_JOB gives none and writes nothing; other tools unchanged", "every brief carries the no-agents line once", "the morning report counts agent denies per spec"], "modelTier": "standard", "oneDeliverable": "one rule (no agents in engine jobs): its deny, its event, its count and its brief line"}
+```
+
+### Task 20: real-state check after the merge (lead only)
 
 **Goal:** On merged `main`, a scratch engine queue shows the whole chain (scratch `rm` not held, protected edit held, a simulated desk tap answers it, the engine resumes with no restart), and the live engine and bridge run the new code.
 
@@ -722,9 +797,11 @@ const TAP_RE = /^ab:desk:(c[0-9]{1,9}):(?:(confirm|cancel):([0-9a-f]{12})|opt:([
 - [ ] **Real state, read-only:** `engine status` on the live project lists every spec without error after the restart (the live database, created before this change, opened and migrated: `PRAGMA table_info(holds)` shows `rule` and `path`), and `engine rebuild --check --project agent-board` reports no difference. This database holds the 2026-12-04/07 batch with its parks and held answers (state aged past several day boundaries).
 - [ ] **Live restart:** the live engine is restarted (`kill -TERM` the pid in the lock file, then `env -u AGENT_BOARD_LEAD tmux-ctl engine start --session agent-board`), and the bridge too (`tmux-ctl discord status` for its pid, then its stop/start); `agent-board.log` shows the new start; if a spec is `awaiting_you`, the engine process is still alive 2 minutes later (it idles) and its card in Discord has Approve / Deny buttons when it is a hold.
 - [ ] **find_plan time** (Task 7's metric definition) on merged `main`: under 5 s with both `uptime` lines recorded.
+- [ ] **Fix jobs start small (§8), real state, read-only:** for the session S1's `fix10:1` resumed on 2026-12-07 (`5588fb09…`, the 2.5 MB transcript under `~/.claude/projects/`), `python3 -I board/ctxsize.py last <that transcript>` prints a size at or above 100000, i.e. the new check would have started that fixer fresh; and in the scratch queue above, a fix job whose implementer transcript (written into the scratch `transcriptRoot`) is 150,000 tokens shows a `fix_session` event with `resumed: false`.
+- [ ] **No agents (§9):** in the scratch queue, an `Agent` hook call with the job's `ENGINE_*` env is denied with the fixed reason and `engine events` shows `agent_denied`; from the lead's own pane (no `ENGINE_JOB`) `printf '{"tool_name":"Agent","tool_input":{}}' | bash claude/plugin/scripts/engine-hold.sh --scoped` prints nothing.
 
 **Verify:** see verifyCommand → `holds` lists `rule` and `path`; rebuild prints no difference; the `ps` line shows the engine pid alive; `find_plan` under 5
 
 ```json:metadata
-{"files": [], "verifyCommand": "sqlite3 -readonly ~/.local/state/agent-board/engine/agent-board.sqlite 'PRAGMA table_info(holds)' | grep -cE '\\|(rule|path)\\|'; tmux-ctl engine rebuild --check --project agent-board; ps -p $(head -1 ~/.local/state/agent-board/engine/agent-board.lock) -o pid=,etime=,command= | cut -c1-80; uptime; python3 -c \"import sys,time; sys.path.insert(0,'/Users/francisco.ruiz/agent-board/board'); import metrics; t=time.time(); metrics.find_plan('/Users/francisco.ruiz/agent-board','docs/superpowers/specs/2026-12-04-engine-git-safety-design.md'); print('find_plan', round(time.time()-t,1))\"; uptime", "acceptanceCriteria": ["scratch queue in one never-restarted engine process: scratch rm not held, protected edit held with hold buttons, a simulated tap resumes it, a reworded second edit passes, the engine ends by itself", "live database (aged, pre-change) opens migrated and rebuild --check is clean", "live engine and bridge restarted on merged main; an idling engine stays alive", "find_plan under 5 s on merged main with the load logged"], "modelTier": "standard", "leadOnly": true}
+{"files": [], "verifyCommand": "sqlite3 -readonly ~/.local/state/agent-board/engine/agent-board.sqlite 'PRAGMA table_info(holds)' | grep -cE '\\|(rule|path)\\|'; tmux-ctl engine rebuild --check --project agent-board; ps -p $(head -1 ~/.local/state/agent-board/engine/agent-board.lock) -o pid=,etime=,command= | cut -c1-80; uptime; python3 -c \"import sys,time; sys.path.insert(0,'/Users/francisco.ruiz/agent-board/board'); import metrics; t=time.time(); metrics.find_plan('/Users/francisco.ruiz/agent-board','docs/superpowers/specs/2026-12-04-engine-git-safety-design.md'); print('find_plan', round(time.time()-t,1))\"; uptime", "acceptanceCriteria": ["scratch queue in one never-restarted engine process: scratch rm not held, protected edit held with hold buttons, a simulated tap resumes it, a reworded second edit passes, the engine ends by itself", "live database (aged, pre-change) opens migrated and rebuild --check is clean", "live engine and bridge restarted on merged main; an idling engine stays alive", "find_plan under 5 s on merged main with the load logged", "the 2026-12-07 fix10 session reads at or above 100000 tokens; a 150,000-token scratch session gets fix_session resumed false", "an Agent hook call is denied in a scratch engine job and passes untouched outside one"], "modelTier": "standard", "leadOnly": true}
 ```
