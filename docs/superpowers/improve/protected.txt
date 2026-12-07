@@ -4,6 +4,8 @@ docs/superpowers/outcomes/**
 docs/superpowers/improve/**
 claude/orchestrator.md
 claude/worker.md
+claude/plugin/skills/queue-mode/**
+claude/plugin/skills/remote-discord/**
 claude/plugin/hooks/**
 claude/plugin/mods/**
 .claude/settings*.json
