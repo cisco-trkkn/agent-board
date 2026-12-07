@@ -1474,3 +1474,22 @@ test("killed during its own merge, a file written where the merge deleted one: p
   assert.deepEqual(userState(s), before);
   assert.equal(fs.readFileSync(file, "utf8"), "the user's new file\n");
 });
+
+// Same, with the user's file gitignored: git's abort overwrites an ignored file, so the proof must see it.
+test("killed during its own merge, a gitignored file written where the merge deleted one: parked naming MERGE_HEAD, the file kept", async () => {
+  const s = setup();
+  const file = path.join(s.g.dir, "gone.txt");
+  fs.writeFileSync(file, "base\n");
+  s.g.git("add", "gone.txt"); s.g.git("commit", "-q", "-m", "gone");
+  cp.execFileSync("git", ["-C", s.wt, "merge", "-q", "--no-edit", "main"], { stdio: "ignore" });
+  cp.execFileSync("git", ["-C", s.wt, "rm", "-q", "gone.txt"]);
+  cp.execFileSync("git", ["-C", s.wt, "commit", "-q", "-m", "delete it"]);
+  const { sha } = killedMerge(s);
+  fs.appendFileSync(path.join(s.g.dir, ".git", "info", "exclude"), "gone.txt\n");
+  fs.writeFileSync(file, "mine\n");
+  const before = userState(s);
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.equal(r.question, `live checkout is mid-change: MERGE_HEAD ${sha12(sha)} in progress`);
+  assert.deepEqual(userState(s), before);
+  assert.equal(fs.readFileSync(file, "utf8"), "mine\n");
+});

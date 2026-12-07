@@ -307,7 +307,8 @@ function untouchedMerge(ctx, sha) {
 }
 // Whether the files named in `lists` are in the main checkout's work tree as `tree` has them, read through a throwaway
 // index so git applies its own filters, modes and links. A file the user wrote where the merge deleted one is untracked:
-// `git merge --abort` itself refuses to overwrite it.
+// `git merge --abort` refuses to overwrite it unless it is gitignored, which it overwrites: so no file may exist at a
+// path `tree` lacks.
 function workTreeHolds(ctx, tree, lists) {
   if (lists.includes(null)) return false;
   const mine = new Set(lists.flat());
@@ -316,7 +317,12 @@ function workTreeHolds(ctx, tree, lists) {
     const own = (args) => spawn(ctx, "git", ["-C", ctx.repo, ...args], { env: { ...envOf(ctx), GIT_INDEX_FILE: path.join(tmp, "index") } });
     if (own(["read-tree", tree]).status !== 0 || own(["update-index", "-q", "--refresh"]).error) return false;
     const differs = own(["diff-files", "--name-only", "--ignore-submodules=all", "-z"]);
-    return differs.status === 0 && !differs.stdout.split("\0").some((p) => mine.has(p));
+    if (differs.status !== 0 || differs.stdout.split("\0").some((p) => mine.has(p))) return false;
+    const held = own(["ls-files", "-z"]);
+    if (held.status !== 0) return false;
+    const inTree = new Set(held.stdout.split("\0"));
+    const exists = (p) => { try { fs.lstatSync(path.join(ctx.repo, p)); return true; } catch { return false; } };
+    return ![...mine].some((p) => !inTree.has(p) && exists(p));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
