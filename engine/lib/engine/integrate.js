@@ -17,6 +17,7 @@ const paths = require("./paths");
 const { loadConfig, SITE_RECS } = require("./policy");
 
 const TEST_TIMEOUT = 30 * 60 * 1000;
+const PULL_TIMEOUT_MS = 60000; // each of the pull's fetch and merge
 const TAIL_LINES = 40; // the `tail` of a test run's result
 const PROTECTED = new Set(["main", "master"]);
 // A terminal outcome that is not a success: `failed — …` and `denied: <question>` (the only strings the engine emits).
@@ -509,8 +510,10 @@ function prMerge(ctx, spec, url, head) {
 
 // Why a `git pull` failed: git puts the fetch progress on stderr and CONFLICT on stdout, so both are read for its last
 // fatal, error or CONFLICT line, with the file names indented under it; else the last line of the two.
-function pullReason(r) {
+function pullReason(r, timeoutMs) {
+  if (r.error && r.error.code === "ETIMEDOUT") return `timed out after ${Math.round(timeoutMs / 1000)} s`;
   if (r.error) return r.error.message;
+  if (r.signal) return `killed by ${r.signal}`;
   const lines = `${r.stdout}\n${r.stderr}`.split("\n");
   let at = -1;
   lines.forEach((l, i) => { if (/^(fatal|error|CONFLICT)/.test(l)) at = i; });
@@ -521,20 +524,31 @@ function pullReason(r) {
 }
 
 // Brings the target in the main checkout up to the merge on the remote, when it is clean and on the target. The caller
-// holds the main lock. No step row: a repeated pull changes nothing. -> why nothing moved, or null.
+// holds the main lock. Fetch and merge are two processes, each with a timeout: a kill of `git pull` leaves its merge
+// child running. It never aborts what it cannot prove its own: a failed merge is aborted only under ownOperation,
+// else what it left is named. No step row: a repeated pull changes nothing. -> why nothing moved, or null.
 function pullTarget(ctx) {
-  const busy = liveCheckoutBusy(ctx);
-  if (busy) return busy;
+  const why = checkoutRefusal(ctx);
+  if (why) return why;
   const cur = (git(ctx, ctx.repo, ["rev-parse", "--abbrev-ref", "HEAD"]).stdout || "").trim();
   if (cur !== target(ctx)) return `on ${cur}`;
-  // a merge the user has not committed: the pull would fail, and the abort below would throw that merge away
-  if (git(ctx, ctx.repo, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]).status === 0) return "a merge is in progress";
-  // LC_ALL=C: the abort is decided on git's own words
-  const r = spawn(ctx, "git", ["-C", ctx.repo, "pull", "--no-rebase", "origin", target(ctx)], { env: { ...envOf(ctx), LC_ALL: "C" } });
-  if (!r.error && r.status === 0) return null;
-  // aborted only when this pull says it left a merge: one the user started while it fetched makes it fail too
-  if (/^(Automatic merge failed|Not committing merge)/m.test(`${r.stdout}\n${r.stderr}`)) git(ctx, ctx.repo, ["merge", "--abort"]);
-  return `pull failed: ${pullReason(r)}`;
+  const pre = headOf(ctx, "HEAD");
+  const tmo = ctx.pullTimeoutMs || PULL_TIMEOUT_MS;
+  // LC_ALL=C: the reason is read from git's own words
+  const env = { ...envOf(ctx), LC_ALL: "C" };
+  const f = spawn(ctx, "git", ["-C", ctx.repo, "fetch", "origin", target(ctx)], { env, timeout: tmo });
+  // a fetch moves nothing in the checkout
+  if (f.error || f.status !== 0) return `pull failed: ${pullReason(f, tmo)}`;
+  const sha = headOf(ctx, "FETCH_HEAD");
+  const m = spawn(ctx, "git", ["-C", ctx.repo, "merge", "--no-edit", "FETCH_HEAD"], { env, timeout: tmo });
+  if (!m.error && m.status === 0) return null;
+  const reason = pullReason(m, tmo);
+  if (ownOperation(ctx, { head: "MERGE_HEAD", sha, pre })) {
+    git(ctx, ctx.repo, ["merge", "--abort"]);
+    return `pull failed: ${reason}`;
+  }
+  const left = leftState(ctx);
+  return `pull failed: ${reason}${left === "nothing" ? "" : `; left as found: ${left}`}`;
 }
 
 // GitHub: watch the checks, merge, pull. The PR's checks were the post-merge run. -> {outcome} (a park's is "parked").
