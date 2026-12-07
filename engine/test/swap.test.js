@@ -232,9 +232,12 @@ test("doc wait: nothing is closed before the doc exists, however long; then clos
 
     const doc = writeDoc(w);
     await tick(w);                                               // the doc is there, the agent still in its turn
-    assert.deepEqual(outcomes(w), ["asked", "doc"]);
+    assert.deepEqual(outcomes(w), ["asked"], "the doc is looked for once its turn has ended");
     assert.equal(w.keys.some((k) => k.includes("/exit")), false, "not closed inside its turn");
     w.snap = [worker({ context_tokens: 262000 }), lead()];
+    await tick(w);
+    assert.deepEqual(outcomes(w), ["asked", "doc", "closed", "started"]);
+    assert.deepEqual(typed(w, "%1"), [], "the refreshed line is the next tick's, from a new snapshot");
     await tick(w);
 
     assert.deepEqual(outcomes(w), ["asked", "doc", "closed", "started", "refreshed"]);
@@ -268,6 +271,7 @@ test("a lead's own swap: closed and respawned in its window, and the refreshed l
     await tick(w);
     const doc = writeDoc(w);
     await tick(w);
+    await tick(w);
     assert.deepEqual(outcomes(w), ["asked", "doc", "closed", "started", "refreshed"]);
     assert.ok(swaps(w).every((e) => e.kind === "hard"));
     const [launch] = real(w);
@@ -290,9 +294,9 @@ test("a lead respawned in place is not swapped again while the snapshot still sh
     await tick(w);
     writeDoc(w);
     await tick(w);
-    assert.deepEqual(outcomes(w), ["asked", "doc", "closed", "started", "refreshed"]);
     // the same pane id, and for some ticks the old session's id and size
     for (let n = 0; n < 4; n++) await tick(w);
+    assert.deepEqual(outcomes(w), ["asked", "doc", "closed", "started", "refreshed"]);
     assert.deepEqual(typed(w, "%1"), [SWAP_LINE], "the fresh lead is not asked for a handoff");
     assert.equal(real(w).length, 1);
     w.snap = [lead({ context_tokens: 20000, session_id: "sid-new" })];
@@ -304,20 +308,20 @@ test("a lead respawned in place is not swapped again while the snapshot still sh
 });
 
 test("a doc that is gone again when the pane is ready closes nothing", async () => {
-  const w = world({ snap: [lead({ context_tokens: 260000 })] });
+  const w = world({ snap: [lead({ state: "spinner" })] });
   try {
-    await tick(w);
-    const doc = writeDoc(w);
-    w.snap = [lead({ context_tokens: 260000, state: "spinner" })];
-    await tick(w);
+    const doc = writeDoc(w, "given.md");
+    swap.request(w.ctx, "%1", w.t, { doc });
     assert.equal(step(w, "%1"), "ready");
     fs.rmSync(doc);
-    w.snap = [lead({ context_tokens: 260000 })];
+    w.snap = [lead()];
+    await tick(w);
     await tick(w);
     assert.deepEqual(closes(w), []);
     assert.equal(w.keys.some((k) => k.includes("/exit")), false);
     assert.equal(step(w, "%1"), "doc", "it waits for a doc again");
-    assert.deepEqual(typed(w, "%1"), [SWAP_LINE], "without typing the line a second time");
+    assert.deepEqual(outcomes(w), ["doc", "doc_missing"]);
+    assert.deepEqual(typed(w, "%1"), [], "and no line is typed");
   } finally { w.cleanup(); }
 });
 
@@ -422,14 +426,121 @@ test("holds: the other rules skip a pane from its doc to the refreshed line, and
     assert.equal(step(w, "%3"), "doc");
     assert.equal(swap.holds(w.db, "%3"), false, "a doc that never appears is rule 1's or rule 8's to catch");
     writeDoc(w);
-    w.snap = [worker({ context_tokens: 260000, state: "spinner" }), lead({ state: "question" })];
-    await tick(w);
-    assert.equal(step(w, "%3"), "ready");
-    assert.equal(swap.holds(w.db, "%3"), true);
-    w.snap = [worker({ context_tokens: 260000 }), lead({ state: "question" })];
     await tick(w);
     assert.equal(step(w, "%3"), "tell");
     assert.equal(swap.holds(w.db, "%3"), true);
+    // a swap queued from a doc: held while the pane's turn ends
+    const doc = writeDoc(w, "given.md");
+    w.snap = [lead({ state: "spinner" })];
+    swap.request(w.ctx, "%1", w.t, { doc });
+    assert.equal(step(w, "%1"), "ready");
+    assert.equal(swap.holds(w.db, "%1"), true);
+  } finally { w.cleanup(); }
+});
+
+test("under a usage-limit hold a recorded swap takes no step", async () => {
+  const w = world({ snap: [worker({ context_tokens: 260000 }), lead({ state: "spinner" })] });
+  try {
+    await tick(w);                       // %3: the line is typed
+    swap.request(w.ctx, "%1", w.t);      // %1: queued, it is busy
+    const doc = writeDoc(w);
+    w.snap = [worker({ context_tokens: 260000 }), lead()];
+    w.limit_hold = true;
+    const n = w.keys.length;
+    for (let k = 0; k < 3; k++) await tick(w);
+    assert.equal(w.keys.length, n, "no line typed, nothing closed");
+    assert.deepEqual(w.launches, []);
+    assert.deepEqual([step(w, "%3"), step(w, "%1")], ["doc", "want"]);
+    w.limit_hold = false;
+    await tick(w);
+    assert.equal(step(w, "%3"), "tell");
+    assert.equal(swaps(w).find((e) => e.outcome === "doc").doc, doc);
+    assert.deepEqual(typed(w, "%1"), [SWAP_LINE]);
+  } finally { w.cleanup(); }
+});
+
+test("one doc starts one fresh agent: a second pane waiting for its own does not take it", async () => {
+  const w2 = (o = {}) => worker({ pane: "%4", pid: 44, window: "w2", name: "w2", context_tokens: 260000, ...o });
+  const w = world({ snap: [worker({ context_tokens: 260000 }), w2(), lead()] });
+  try {
+    await tick(w);                       // both get the line
+    const doc = writeDoc(w);
+    w.snap = [worker({ context_tokens: 260000 }), w2({ state: "spinner" }), lead()];
+    await tick(w);                       // %3's turn has ended: the doc is its own
+    assert.equal(swaps(w).find((e) => e.outcome === "doc").pane, "%3");
+    w.snap = [w2(), lead()];
+    for (let k = 0; k < 3; k++) await tick(w);
+    assert.equal(step(w, "%4"), "doc", "it still waits for its own");
+    assert.deepEqual(closes(w).map((e) => e.pane), ["%3"]);
+    const own = writeDoc(w, "own.md");
+    await tick(w);
+    assert.deepEqual(swaps(w).filter((e) => e.outcome === "doc").map((e) => [e.pane, e.doc]), [["%3", doc], ["%4", own]]);
+  } finally { w.cleanup(); }
+});
+
+test("a hold tmux refuses ends that swap with nothing closed, and the other panes still get their tick", async () => {
+  const w = world({ snap: [lead({ context_tokens: 360000 }), worker({ context_tokens: 260000 })] });
+  try {
+    const rec = w.ctx.tmux;
+    w.ctx.tmux = (argv) => { rec(argv); return argv[0] === "set-option" ? { status: 1 } : { status: 0 }; };
+    await tick(w);
+    writeDoc(w);
+    writeDoc(w, "b.md");
+    await tick(w);
+    const failed = swaps(w).find((e) => e.outcome === "failed");
+    assert.equal(failed.pane, "%1");
+    assert.match(failed.error, /could not hold pane %1/);
+    assert.equal(w.keys.some((k) => k[2] === "%1" && k.includes("/exit")), false, "the lead was not asked to exit");
+    assert.equal(step(w, "%1"), "failed");
+    assert.equal(step(w, "%3"), "tell", "the worker's swap went on in the same tick");
+    await tick(w);
+    await tick(w);
+    assert.equal(w.keys.filter((k) => k[0] === "set-option").length, 1, "the failed swap is not tried again");
+  } finally { w.cleanup(); }
+});
+
+test("an error in one pane's step is one warning, not the end of the tick", async () => {
+  const w = world({ snap: [lead({ context_tokens: 360000 }), worker({ context_tokens: 260000 })] });
+  try {
+    const warned = [];
+    w.ctx.warn = (m) => warned.push(m);
+    const rec = w.ctx.tmux;
+    w.ctx.tmux = (argv) => { if (argv[2] === "%1") throw new Error("tmux is gone"); return rec(argv); };
+    await tick(w);
+    assert.deepEqual(warned, ["%1: tmux is gone"]);
+    assert.deepEqual(typed(w, "%3"), [SWAP_LINE]);
+    assert.equal(step(w, "%1"), null, "nothing is recorded for the pane that was not typed into");
+  } finally { w.cleanup(); }
+});
+
+test("an error in a recorded swap's step does not stop the swaps after it", async () => {
+  const w = world({ snap: [lead({ state: "spinner" }), worker({ context_tokens: 260000 })] });
+  try {
+    const warned = [];
+    w.ctx.warn = (m) => warned.push(m);
+    await tick(w);                       // %3: the line is typed
+    swap.request(w.ctx, "%1", w.t);      // %1: queued, it is busy
+    writeDoc(w);
+    w.snap = [lead(), worker({ context_tokens: 260000 })];
+    const rec = w.ctx.tmux;
+    w.ctx.tmux = (argv) => { if (argv[2] === "%1") throw new Error("tmux is gone"); return rec(argv); };
+    await tick(w);
+    assert.deepEqual(warned, ["%1: tmux is gone"]);
+    assert.equal(step(w, "%1"), "want", "its step stays: the next tick tries again");
+    assert.equal(step(w, "%3"), "tell", "the swap after it went on");
+  } finally { w.cleanup(); }
+});
+
+test("a pane that left after writing its doc is still replaced from it", async () => {
+  const w = world({ snap: [worker({ context_tokens: 260000 }), lead()] });
+  try {
+    await tick(w);
+    const doc = writeDoc(w);
+    w.snap = [worker({ context_tokens: 260000, state: "gone", pid: 0 }), lead()];
+    await tick(w);
+    assert.deepEqual(outcomes(w), ["asked", "doc", "closed", "started"]);
+    assert.equal(w.keys.some((k) => k.includes("/exit")), false, "nothing to ask: it is gone");
+    assert.equal(real(w)[0].brief.trim(), promptFor(doc));
   } finally { w.cleanup(); }
 });
 
@@ -492,6 +603,7 @@ test("restart while the doc is awaited: the new engine does not type the line ag
     assert.deepEqual(typed(w, "%3"), [SWAP_LINE], "once, by the first engine");
     const doc = writeDoc(w);
     await tick(w, e2);
+    await tick(w, e2);
     assert.deepEqual(outcomes(w), ["asked", "doc", "closed", "started", "refreshed"]);
     assert.equal(real(w)[0].brief.trim(), promptFor(doc));
   } finally { w.cleanup(); }
@@ -503,21 +615,30 @@ test("restart between the close and the start: the new engine starts the fresh a
     pt.upsertPane(w.db, { pane: "%3", project: "p", session: "s", window: "w1", role: "worker", name: "w1", worktree: "/wt", started_at: 1 });
     await tick(w);
     const doc = writeDoc(w);
-    // the first engine dies in the start: the close is recorded, the start is not
-    w.ctx.launch = (argv, env) => { if (env.TC_AGENT_DRYRUN === "1") return { status: 0, stdout: "DRYRUN line: x\n", stderr: "" }; throw new Error("engine killed"); };
-    await assert.rejects(tick(w), /engine killed/);
-    assert.equal(step(w, "%3"), "start");
-    assert.deepEqual(outcomes(w), ["asked", "doc", "closed"]);
+    // the first engine dies in the start: the database as it was at that instant (the close recorded, the start not)
+    const copy = path.join(w.dir, "killed.sqlite");
+    w.ctx.launch = (argv, env) => {
+      if (env.TC_AGENT_DRYRUN === "1") return { status: 0, stdout: "DRYRUN line: x\n", stderr: "" };
+      w.db.exec(`VACUUM INTO '${copy}'`);
+      return { status: 2, stdout: "", stderr: "what the dying engine did next is not in the copy\n" };
+    };
+    await tick(w);
     const exits = w.keys.filter((k) => k.includes("/exit")).length;
     assert.ok(exits >= 1);
+    w.db = new DatabaseSync(copy);
+    assert.equal(step(w, "%3"), "start");
+    assert.deepEqual(outcomes(w), ["asked", "doc", "closed"]);
 
     w.snap = [lead()];   // the old pane went with its close
     const e2 = engine(w);
     await tick(w, e2);
     assert.equal(w.keys.filter((k) => k.includes("/exit")).length, exits, "no second close");
     assert.equal(closes(w).length, 1);
+    assert.deepEqual(outcomes(w), ["asked", "doc", "closed", "started"]);
+    await tick(w, e2);
     assert.deepEqual(outcomes(w), ["asked", "doc", "closed", "started", "refreshed"]);
-    const [launch] = real(w);
+    assert.equal(w.launches.length, 1, "one start, by the new engine");
+    const [launch] = w.launches;
     assert.deepEqual(launch.argv.slice(0, 8), ["tmux-ctl", "_launch", "--role", "worker", "--window", "w1", "--dir", "/wt"], "the window and worktree recorded before the close");
     assert.equal(launch.brief.trim(), promptFor(doc));
     assert.deepEqual(typed(w, "%1"), [`[Engine] refreshed w1: fresh agent from ${doc}`]);
@@ -551,6 +672,7 @@ test("request: on demand a pane under the thresholds gets the swap line at once,
     assert.deepEqual(swaps(w), [{ event: "pane_swap", pane: "%3", kind: "manual", doc: null, outcome: "asked" }]);
     writeDoc(w);
     await tick(w);
+    await tick(w);
     assert.deepEqual(outcomes(w), ["asked", "doc", "closed", "started", "refreshed"]);
   } finally { w.cleanup(); }
 });
@@ -582,6 +704,7 @@ test("request --doc: no swap line and no wait; the pane is swapped once its turn
     assert.deepEqual(closes(w), []);
     w.snap = [lead({ context_tokens: 120000 })];
     await tick(w);
+    await tick(w);
     assert.deepEqual(typed(w, "%1"), [], "the swap line is never typed");
     assert.deepEqual(outcomes(w), ["doc", "closed", "started", "refreshed"]);
     assert.ok(swaps(w).every((e) => e.kind === "manual" && e.doc === doc));
@@ -596,6 +719,7 @@ test("request --doc on a pane whose doc is awaited gives it the doc", async () =
     await tick(w);
     const doc = writeDoc(w, "given.md", { at: 5 });
     assert.deepEqual(swap.request(w.ctx, "%1", w.t, { doc }), { pane: "%1", step: "ready", typed: false, doc });
+    await tick(w);
     await tick(w);
     assert.deepEqual(outcomes(w), ["asked", "doc", "closed", "started", "refreshed"]);
     assert.equal(swaps(w)[1].kind, "soft", "the swap keeps its kind");
@@ -632,6 +756,7 @@ test("findDoc: the newest .md of the project written at or after the line; never
     assert.equal(swap.findDoc(dir, "/repo", 1000), a, "written in the same second as the line counts");
     const b = put("b.md", "Project: /repo\r", 1200);
     assert.equal(swap.findDoc(dir, "/repo", 1000), b, "the newest");
+    assert.equal(swap.findDoc(dir, "/repo", 1000, [b]), a, "not one another swap took");
     assert.equal(swap.findDoc(path.join(dir, "missing"), "/repo", 1000), null);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
@@ -659,6 +784,7 @@ test("real git: a worker in a worktree is matched by its main checkout's handoff
     assert.equal(step(w, "%3"), "doc", "a doc naming the worktree is not this project's");
     const doc = writeDoc(w, "main.md", { root: repo });
     await tick(w);
+    await tick(w);
     assert.deepEqual(outcomes(w), ["asked", "doc", "closed", "started", "refreshed"]);
     assert.equal(swaps(w)[1].doc, doc);
     assert.equal(real(w)[0].argv[real(w)[0].argv.indexOf("--dir") + 1], wt, "started in the same worktree");
@@ -672,6 +798,7 @@ test("the default post writes one progress line to the project's feed", async ()
     delete w.ctx.post;
     await tick(w);
     const doc = writeDoc(w);
+    await tick(w);
     await tick(w);
     const lines = fs.readFileSync(require("../lib/engine/paths").feedPath("p"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     assert.equal(lines.length, 1);
@@ -705,8 +832,8 @@ test("cli: pane swap <pane> types the swap line and records the swap for the eng
       assert.equal(swap.state(d, "%3").step, "doc");
       // the engine's next ticks, on the same database
       const doc = writeDoc(w);
-      w.t += 15;
-      await swap.tick({ ...w.ctx, db: d, project: "px" }, w.t);
+      const eng = { ...w.ctx, db: d, project: "px" };
+      for (let n = 0; n < 2; n++) { w.t += 15; await swap.tick(eng, w.t); }
       assert.equal(swap.state(d, "%3"), null);
       assert.equal(real(w)[0].brief.trim(), promptFor(doc));
     } finally { d.close(); }
@@ -753,7 +880,7 @@ test("cli: pane swap of a busy pane, a teammate and a job's pane; usage errors",
     assert.equal(r.rc, 2);
     assert.match(r.err, /engine: pane: swap: %6 is a job's pane/);
     for (const argv of [["pane", "swap"], ["pane", "swap", "%3", "extra"], ["pane", "swap", "%3", "--reason", "rule 5"], ["pane", "swap", "%3", "--window", "x"],
-      ["pane", "close", "%3", "--doc", "h.md"], ["pane", "restart", "%3", "--doc", "h.md"]]) {
+      ["pane", "close", "%3", "--doc", "h.md"], ["pane", "restart", "%3", "--doc", "h.md"], ["pane", "swap", "%3", "--doc", ""]]) {
       r = await cli([...argv, "--project", "px"], seams(w), env.root);
       assert.equal(r.rc, 2, argv.join(" "));
       assert.match(r.err, /usage: engine pane/, argv.join(" "));

@@ -10,13 +10,15 @@
 // A swap's state is one watch_timers row (rule 0, the pane, cond `swap`): `stage` is its step, `since` when the swap
 // line was typed (or the swap was asked for), `data` the rest. An engine restart goes on from that row.
 //   want   asked for on demand; the swap line is typed at the pane's next prompt
-//   doc    the line is typed; the doc is awaited, with no deadline (rule 1 or 8 catches one that never comes)
+//   doc    the line is typed; the doc is awaited, with no deadline (rule 1 or 8 catches one that never comes). It is
+//          looked for once the pane's turn has ended: a doc another agent of the project wrote meanwhile is not its own
 //   ready  the doc is on disk; the pane is closed and replaced when it is at its prompt
 //   start  the close is verified; the fresh agent is owed
-//   tell   the fresh agent runs; the refreshed line is owed
+//   tell   the fresh agent runs; the refreshed line is owed (typed on the next tick, from a new snapshot)
 //   failed the close or the start failed; kept so the same agent is not asked again, dropped when it is gone or small
-// Never typed into, closed or replaced: a pane with a permission or question dialog open.
-// ctx: panes.js's seams, and { handoffs, briefDir, rootOf(dir), post(text), ask(action, now) }.
+// Never typed into, closed or replaced: a pane with a permission or question dialog open. While the project is over its
+// usage limit (the snapshot's limit_hold) no step is taken and no swap starts.
+// ctx: panes.js's seams, and { handoffs, briefDir, rootOf(dir), post(text), ask(action, now), warn(msg) }.
 const fs = require("node:fs");
 const path = require("node:path");
 const paths = require("./paths");
@@ -83,8 +85,9 @@ function firstLine(file) {
   } finally { fs.closeSync(fd); }
 }
 
-// The newest .md directly in `dir` whose first line is `Project: <root>`, written at or after `since`; else null.
-function findDoc(dir, root, since) {
+// The newest .md directly in `dir` whose first line is `Project: <root>`, written at or after `since`, and not one of
+// `taken` (paths); else null.
+function findDoc(dir, root, since, taken = []) {
   if (!root) return null;
   let names;
   try { names = fs.readdirSync(dir).sort(); } catch (_) { return null; }
@@ -92,6 +95,7 @@ function findDoc(dir, root, since) {
   for (const n of names) {
     if (!n.endsWith(".md")) continue;
     const file = path.join(dir, n);
+    if (taken.includes(file)) continue;
     let at; let first;
     try {
       const st = fs.statSync(file);
@@ -107,6 +111,9 @@ function findDoc(dir, root, since) {
   return best ? best.file : null;
 }
 const isFile = (f) => { try { return fs.statSync(f).isFile(); } catch (_) { return false; } };
+// The docs other panes' swaps took: one doc starts one fresh agent.
+const takenBy = (db, pane) => db.prepare("SELECT DISTINCT json_extract(detail, '$.doc') AS doc FROM events WHERE kind='pane_swap' " +
+  "AND json_extract(detail, '$.doc') IS NOT NULL AND json_extract(detail, '$.pane')!=?").all(pane).map((r) => r.doc);
 
 // ---- when a swap starts ----------------------------------------------------------------------------------------
 
@@ -208,16 +215,20 @@ async function advance(ctx, snap, pane, now) {
     if (gone || (p && !(p.context_tokens > ctx.caps.swap_soft_tokens))) drop(ctx.db, pane);
     return;
   }
-  if (s.step === "want" || s.step === "doc") {
-    if (gone) { drop(ctx.db, pane); note(ctx, s, "gone", now); return; }   // it left with no doc: nothing to start from
-  }
+  if (snap.limit_hold) return;   // as rules 1-3: nothing is typed, closed or started while the project is over its usage limit
   if (s.step === "want") {
+    if (gone) { drop(ctx.db, pane); note(ctx, s, "gone", now); return; }
     if (!p || p.state !== "prompt") return;   // busy, or a dialog: never typed into
     typeSwapLine(ctx, s, now);
+    return;   // its answer is a later tick's
   }
   if (s.step === "doc") {
-    const doc = findDoc(handoffsDir(ctx), s.root, s.since);
-    if (!doc) return;
+    if (!gone && (!p || p.state !== "prompt")) return;   // its turn has not ended: the doc is its last act
+    const doc = findDoc(handoffsDir(ctx), s.root, s.since, takenBy(ctx.db, pane));
+    if (!doc) {
+      if (gone) { drop(ctx.db, pane); note(ctx, s, "gone", now); }   // it left with no doc: nothing to start from
+      return;
+    }
     s.doc = doc;
     save(ctx.db, s, "ready");
     note(ctx, s, "doc", now);
@@ -232,29 +243,30 @@ async function advance(ctx, snap, pane, now) {
     }
     if (!gone && (!p || p.state !== "prompt")) return;   // its turn has not ended, or a dialog is open
     if (p && p.session_id) s.sid = p.session_id;
-    const o = { ...s.o, brief: writeBrief(ctx, s) };
+    // Whatever goes wrong here ends the swap with one event, and is not tried again on its own: before the close
+    // nothing was closed (a refused dry run, a refused hold); after it, a second try could start a second agent.
     let r;
     try {
-      r = await panes.replace(ctx, pane, now, o, { pid: p && !gone ? p.pid : 0,
+      r = await panes.replace(ctx, pane, now, { ...s.o, brief: writeBrief(ctx, s) }, { pid: p && !gone ? p.pid : 0,
         onClosed: (c) => { save(ctx.db, s, "start"); note(ctx, s, "closed", clock.now(), { close: c.outcome }); } });
     } catch (e) {
-      if (e.code !== "launch_refused") throw e;   // anything else is not the launcher's answer: the step stays, the next tick tries again
       fail(ctx, s, s.step === "start" ? "start_failed" : "failed", clock.now(), { error: e.message });
       return;
     }
     if (!r.verified) { fail(ctx, s, "close_failed", clock.now(), { close: r.outcome }); return; }
     started(ctx, s, r.started, r.at);
+    return;   // the refreshed line is the next tick's: this snapshot is as old as the close took
   }
   if (s.step === "start") {   // only after an engine restart: the close was verified by the engine before
     let st;
     try { st = panes.start(ctx, { ...s.o, brief: writeBrief(ctx, s) }, now); } catch (e) {
-      if (e.code !== "launch_refused") throw e;
       fail(ctx, s, "start_failed", now, { error: e.message });
       return;
     } finally {
       if (s.o.role === "lead") panes.letGo(ctx, pane);   // the engine that held it is gone
     }
     started(ctx, s, st, now);
+    return;
   }
   if (s.step === "tell") {
     const text = refreshedLine(s.o.window, s.doc);
@@ -269,15 +281,18 @@ async function advance(ctx, snap, pane, now) {
 
 const rowsOf = (db, cond) => db.prepare("SELECT subject, stage, data FROM watch_timers WHERE rule=? AND cond=? ORDER BY since, subject").all(RULE, cond);
 
-// One engine tick. No snapshot, no step.
+// One engine tick. No snapshot, no step. One pane's error is one stderr line: the other panes still get their tick.
 async function tick(ctx, now) {
   const snap = snapshot.read(ctx, now);
   if (!snap) return;
   const db = ctx.db;
+  const warn = (pane, e) => (ctx.warn || ((m) => process.stderr.write(`swap: ${m}\n`)))(`${pane}: ${String(e && e.message ? e.message : e).split("\n")[0]}`);
   const byId = new Map(snap.panes.map((p) => [p.pane, p]));
   const goneIds = new Set(snap.gone || []);
   const under = rowsOf(db, COND).map((r) => r.subject);
-  for (const pane of under) await advance(ctx, snap, pane, now);
+  for (const pane of under) {
+    try { await advance(ctx, snap, pane, now); } catch (e) { warn(pane, e); }
+  }
 
   // a fresh pane's mark goes when the snapshot shows its own session, or the pane is gone
   const from = new Map();
@@ -287,7 +302,7 @@ async function tick(ctx, now) {
     if ((p && (p.state === "gone" || (p.session_id && p.session_id !== r.data))) || (!p && (goneIds.has(r.subject) || (tab && tab.closed_at)))) pt.dropTimer(db, RULE, r.subject, COND_FROM);
     else from.set(r.subject, r.data);
   }
-  if (snap.limit_hold) return;   // as rules 1-3: nothing new is typed or asked while the project is over its usage limit
+  if (snap.limit_hold) return;   // nothing new is typed or asked either
 
   const handled = new Set(under);
   for (const p of snap.panes) {
@@ -312,12 +327,13 @@ async function tick(ctx, now) {
     }
     if (p.role === "lead" || p.role === "worker") pt.clearWaits(db, 1, p.pane, COND_DIALOG, now);   // the condition cleared
     if (!d) continue;
-    typeSwapLine(ctx, fresh(ctx, panes.describe(ctx, p.pane, now), p.pane, d.kind, now), now);
+    try { typeSwapLine(ctx, fresh(ctx, panes.describe(ctx, p.pane, now), p.pane, d.kind, now), now); } catch (e) { warn(p.pane, e); }
   }
 }
 
-// On demand, whatever the pane's size. With a doc (the relay alias): no swap line and no wait, the pane is swapped once
-// its turn has ended. Without: the swap line now when the pane is at its prompt, else at its next prompt.
+// On demand: the caller decided, so the pane's size, a question it asked and a teammate mid-turn do not hold it; a
+// dialog still does. With a doc (the relay alias): no swap line and no wait, the pane is swapped once its turn has
+// ended. Without: the swap line now when the pane is at its prompt, else at its next prompt.
 // -> { pane, step, typed[, doc][, already] }; for a teammate, askLead's { asked, lead[, held] }.
 // Throws no_doc, unknown_pane, job_pane, gone_pane.
 function request(ctx, pane, now, opts = {}) {

@@ -138,7 +138,7 @@ function start(ctx, opts, now) {
   const { argv, env, window } = launchCall(opts);
   if (opts.dryRun) env.TC_AGENT_DRYRUN = "1";
   const r = seam(ctx, "launch")(argv, env) || { status: -1 };
-  if (r.status !== 0) throw Object.assign(new Error(lastLine(r.stderr) || lastLine(r.stdout) || `tmux-ctl _launch failed (status ${r.status})`), { code: "launch_refused" });
+  if (r.status !== 0) throw new Error(lastLine(r.stderr) || lastLine(r.stdout) || `tmux-ctl _launch failed (status ${r.status})`);
   if (opts.dryRun) return { dry: true, window };
   const m = /^launched (%\d+)\t(.*)$/m.exec(r.stdout || "");
   if (!m) throw new Error(`tmux-ctl _launch named no pane: ${lastLine(r.stdout) || "(no output)"}`);

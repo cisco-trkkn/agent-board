@@ -861,6 +861,7 @@ async function cmdPane(args, io) {
     if (p.pos.length !== 1 || !PANE_ROLES.includes(f.role) || (!f.window && f.role !== "lead") || f.reason || f.doc) return usage();
   } else if (!["close", "health", "restart", "swap"].includes(verb) || p.pos.length !== 2 || envs.length
     || [...PANE_FLAGS].some((k) => f[k.slice(2)] !== undefined && PANE_OWN[k] !== verb)) return usage();
+  if (f.doc !== undefined && !f.doc.trim()) return usage("--doc needs a path");
   const project = resolveProject(p.flags, io);
   if (!project) return 2;
   const panes = require("./panes");
