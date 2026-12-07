@@ -1,6 +1,6 @@
 "use strict";
 // Pane lifecycle: start (one launch path, `tmux-ctl _launch`), a verified close (ask, check the process is gone, retry
-// once, kill by PID), restart (that close, then that start) and the health read.
+// once, kill by PID), restart (that close, then that start), the context swap's entry (swap.js runs it) and the health read.
 // Every outside effect goes through a ctx seam so tests run on an injected clock:
 //   ctx = { db, project, caps, run, clock:{now, sleep(s)}, tmux(argv) -> {status} or nothing, hasPane(pane), pidCommand(pid), kill(pid, sig),
 //           launch(argv, env) -> {status, stdout, stderr} }
@@ -40,6 +40,13 @@ const defaults = {
   },
 };
 const seam = (ctx, k) => ctx[k] || defaults[k];
+
+// One line typed into a pane, then Enter.
+function typeLine(ctx, pane, text) {
+  const tmux = seam(ctx, "tmux");
+  tmux(["send-keys", "-t", pane, "-l", text]);
+  tmux(["send-keys", "-t", pane, "Enter"]);
+}
 
 function snapRow(ctx, pane, now) {
   const s = snapshot.read(ctx, now);
@@ -131,7 +138,7 @@ function start(ctx, opts, now) {
   const { argv, env, window } = launchCall(opts);
   if (opts.dryRun) env.TC_AGENT_DRYRUN = "1";
   const r = seam(ctx, "launch")(argv, env) || { status: -1 };
-  if (r.status !== 0) throw new Error(lastLine(r.stderr) || lastLine(r.stdout) || `tmux-ctl _launch failed (status ${r.status})`);
+  if (r.status !== 0) throw Object.assign(new Error(lastLine(r.stderr) || lastLine(r.stdout) || `tmux-ctl _launch failed (status ${r.status})`), { code: "launch_refused" });
   if (opts.dryRun) return { dry: true, window };
   const m = /^launched (%\d+)\t(.*)$/m.exec(r.stdout || "");
   if (!m) throw new Error(`tmux-ctl _launch named no pane: ${lastLine(r.stdout) || "(no output)"}`);
@@ -157,58 +164,77 @@ function askLead(ctx, snap, row, tab, reason) {
   const leadRow = all.find((p) => p.pane === lead);
   if (!lead || (leadRow && leadRow.state === "gone")) throw new Error(`no lead found for teammate ${name}`);
   if (leadRow && DIALOG.has(leadRow.state)) return { asked: null, lead, held: `the lead has a ${leadRow.state} dialog open` };
-  const tmux = seam(ctx, "tmux");
-  tmux(["send-keys", "-t", lead, "-l", `[Engine] swap teammate ${name} (${reason})`]);
-  tmux(["send-keys", "-t", lead, "Enter"]);
+  typeLine(ctx, lead, `[Engine] swap teammate ${name} (${reason})`);
   return { asked: name, lead };
 }
 
-// Restart = the verified close, then the start: same window, worktree and brief, resumed when a session id is recorded.
-// Before anything is closed, _launch's own dry run says whether that start would be refused. A close that is not
-// verified starts nothing. -> { old, pane, window, outcome, verified, resume }; for a teammate { asked, lead[, held] }.
-// A job's pane is refused (code job_pane): its engine job owns it (core.js holds the pane in the job row, resumes or
-// retries it and gives it its ENGINE_* variables), so a second owner here would start a pane the job does not know.
-// A lead's pane is held (remain-on-exit) through its close: the claude window can be its session's only one, and a
-// close that ends in a kill of the pane's root process would take the window and the session with it. Held, the dead
-// pane stays for the start to respawn, and restart lets go of it on every way out. A hold tmux refuses closes nothing.
-// Only a pane with a root pid in the snapshot is held: without one the close never kills, and it reads "gone" from
-// the pane no longer being there, which a held pane would never show.
-async function restart(ctx, pane, now, opts = {}) {
+// What a pane is now, and the start that would put an agent in its place: the snapshot first, then the pane table.
+// -> { snap, row, tab, role, o }, o = start()'s { role, window, session, dir, brief, name, resume }. Throws unknown_pane.
+function describe(ctx, pane, now) {
   const snap = snapshot.read(ctx, now);
   const row = (snap && snap.panes.find((p) => p.pane === pane)) || null;
   const tab = (ctx.db && pt.getPane(ctx.db, pane)) || null;
   if (!row && !tab) throw Object.assign(new Error(`unknown pane ${pane}`), { code: "unknown_pane" });
   const live = (k) => (row && row[k]) || (tab && tab[k]) || null;   // what the pane is now: the snapshot first
   const role = live("role");
-  if (role === "teammate") return askLead(ctx, snap, row, tab, opts.reason || "rule 6");
-  if (role === "job") throw Object.assign(new Error(`${pane} is a job's pane: its engine job owns it (the engine resumes or retries the job), so it is not restarted here`), { code: "job_pane" });
-  const window = live("window");
-  const resume = live("session_id");
   // a lead starts from its session root (_launch's rule), never from where it has cd'd to
   const dir = (tab && tab.worktree) || (role !== "lead" && row && row.cwd) || undefined;
-  const o = { role, window, session: live("session") || undefined, dir, brief: (tab && tab.brief) || undefined, name: live("name") || undefined, resume: resume || undefined };
+  const o = { role, window: live("window"), session: live("session") || undefined, dir, brief: (tab && tab.brief) || undefined, name: live("name") || undefined,
+    resume: live("session_id") || undefined };
+  return { snap, row, tab, role, o };
+}
+
+const letGo = (ctx, pane) => seam(ctx, "tmux")(["set-option", "-p", "-u", "-t", pane, "remain-on-exit"]);
+
+// The verified close of `pane`, then the start `o` in its place: what a restart is, and a context swap with its own
+// brief. Before anything is closed, _launch's own dry run says whether that start would be refused. A close that is
+// not verified starts nothing. `pid` is the pane's root pid in the snapshot; `onClosed(c)` runs after a verified
+// close, before the start. -> { outcome, verified, started: start()'s result or null, at: when it started }.
+// A lead's pane is held (remain-on-exit) through its close: the claude window can be its session's only one, and a
+// close that ends in a kill of the pane's root process would take the window and the session with it. Held, the dead
+// pane stays for the start to respawn, and it is let go of on every way out. A hold tmux refuses closes nothing.
+// Only a pane with a root pid in the snapshot is held: without one the close never kills, and it reads "gone" from
+// the pane no longer being there, which a held pane would never show.
+async function replace(ctx, pane, now, o, { pid = 0, onClosed } = {}) {
   start(ctx, { ...o, dryRun: true }, now);
   const tmux = seam(ctx, "tmux");
-  const held = role === "lead" && !!row && Number.isInteger(row.pid) && row.pid > 0;
+  const held = o.role === "lead" && Number.isInteger(pid) && pid > 0;
   if (held) {
     const h = tmux(["set-option", "-p", "-t", pane, "remain-on-exit", "on"]);
     if (h && h.status !== 0) throw new Error(`could not hold pane ${pane} (tmux set-option -p remain-on-exit, status ${h.status}): its close could take the window, so nothing was closed`);
   }
   try {
     const c = await close(ctx, pane, now);
-    if (!c.verified) return { old: pane, pane: null, window, outcome: c.outcome, verified: false, resume };
-    const t = seam(ctx, "clock").now();
-    const st = start(ctx, o, t);
-    edb.event(ctx.db, { kind: "pane_restart", ts: t, pane: st.pane, old: pane, outcome: c.outcome, resume });
-    return { old: pane, pane: st.pane, window, outcome: c.outcome, verified: true, resume };
+    if (!c.verified) return { ...c, started: null };
+    if (onClosed) onClosed(c);
+    const at = seam(ctx, "clock").now();
+    return { ...c, started: start(ctx, o, at), at };
   } finally {
-    if (held) tmux(["set-option", "-p", "-u", "-t", pane, "remain-on-exit"]);
+    if (held) letGo(ctx, pane);
   }
 }
+
+// Restart = the verified close, then the start: same window, worktree and brief, resumed when a session id is recorded.
+// -> { old, pane, window, outcome, verified, resume }; for a teammate { asked, lead[, held] }.
+// A job's pane is refused (code job_pane): its engine job owns it (core.js holds the pane in the job row, resumes or
+// retries it and gives it its ENGINE_* variables), so a second owner here would start a pane the job does not know.
+async function restart(ctx, pane, now, opts = {}) {
+  const { snap, row, tab, role, o } = describe(ctx, pane, now);
+  if (role === "teammate") return askLead(ctx, snap, row, tab, opts.reason || "rule 6");
+  if (role === "job") throw Object.assign(new Error(`${pane} is a job's pane: its engine job owns it (the engine resumes or retries the job), so it is not restarted here`), { code: "job_pane" });
+  const resume = o.resume || null;
+  const r = await replace(ctx, pane, now, o, { pid: row ? row.pid : 0 });
+  if (!r.verified) return { old: pane, pane: null, window: o.window, outcome: r.outcome, verified: false, resume };
+  edb.event(ctx.db, { kind: "pane_restart", ts: r.at, pane: r.started.pane, old: pane, outcome: r.outcome, resume });
+  return { old: pane, pane: r.started.pane, window: o.window, outcome: r.outcome, verified: true, resume };
+}
+
+// The context swap on demand (`engine pane swap <pane> [--doc <doc>]`): swap.js holds the steps and their state.
+function swap(ctx, pane, now, opts) { return require("./swap").request(ctx, pane, now, opts); }
 
 function health(ctx, pane) {
   const now = seam(ctx, "clock").now();
   return { snapshot: snapRow(ctx, pane, now), table: (ctx.db && pt.getPane(ctx.db, pane)) || null };
 }
 
-module.exports = { start, close, restart, health };
+module.exports = { start, close, restart, swap, health, describe, replace, askLead, typeLine, letGo, seam };

@@ -837,8 +837,10 @@ function cmdNote(args, io) {
 // ---- pane -------------------------------------------------------------------------------------------------------
 
 const PANE_USAGE = "usage: engine pane close|health <pane> [--project P] | pane restart <pane> [--reason \"context <N>K|rule 5|rule 6\"] [--project P] | " +
+  "pane swap <pane> [--doc <doc>] [--project P] | " +
   "pane start --role lead|worker|job --window <w> [--session <s>] [--dir <worktree>] [--brief <file>] [--name <n>] [--resume <sid>] [--model <m>] [--effort <e>] [--env K=V]… [--project P]";
-const PANE_FLAGS = new Set(["--role", "--window", "--session", "--dir", "--brief", "--name", "--resume", "--model", "--effort", "--reason"]);
+const PANE_FLAGS = new Set(["--role", "--window", "--session", "--dir", "--brief", "--name", "--resume", "--model", "--effort", "--reason", "--doc"]);
+const PANE_OWN = { "--reason": "restart", "--doc": "swap" };   // the one verb, besides none, that takes the flag
 const PANE_ROLES = ["lead", "worker", "job"];
 
 // io.paneCtx (tests) replaces the seams; health opens the database only when the project has one.
@@ -856,9 +858,9 @@ async function cmdPane(args, io) {
   const [verb, pane] = p.pos;
   const f = p.flags;
   if (verb === "start") {
-    if (p.pos.length !== 1 || !PANE_ROLES.includes(f.role) || (!f.window && f.role !== "lead") || f.reason) return usage();
-  } else if (!["close", "health", "restart"].includes(verb) || p.pos.length !== 2 || envs.length || [...PANE_FLAGS].some((k) => k !== "--reason" && f[k.slice(2)] !== undefined)
-    || (f.reason && verb !== "restart")) return usage();
+    if (p.pos.length !== 1 || !PANE_ROLES.includes(f.role) || (!f.window && f.role !== "lead") || f.reason || f.doc) return usage();
+  } else if (!["close", "health", "restart", "swap"].includes(verb) || p.pos.length !== 2 || envs.length
+    || [...PANE_FLAGS].some((k) => f[k.slice(2)] !== undefined && PANE_OWN[k] !== verb)) return usage();
   const project = resolveProject(p.flags, io);
   if (!project) return 2;
   const panes = require("./panes");
@@ -895,6 +897,28 @@ async function cmdPane(args, io) {
       }
       if (!r.verified) { io.err(`engine: pane: restart: the close of ${pane} was not verified (${r.outcome}): nothing started\n`); return 1; }
       io.out(`restarted ${r.old} -> ${r.pane} (${r.outcome}, resume ${r.resume || "none"})`);
+      return 0;
+    }
+    if (verb === "swap") {
+      // the swap is recorded and this returns at once: the caller may be the pane itself (the relay alias), whose turn
+      // must end before it is closed. The running engine's ticks do the rest.
+      const doc = f.doc ? path.resolve(io.cwd, f.doc) : undefined;
+      let r;
+      try { r = panes.swap(ctx, pane, ctx.clock ? ctx.clock.now() : now, { doc }); } catch (e) {
+        if (!["unknown_pane", "no_doc", "job_pane", "gone_pane"].includes(e.code)) throw e;
+        io.err(`engine: pane: ${e.code === "unknown_pane" ? "" : "swap: "}${e.message}\n`);
+        return 2;
+      }
+      if ("asked" in r) {   // a teammate: its lead replaces it
+        if (!r.asked) { io.err(`engine: pane: swap: ${r.held}: its lead was not asked\n`); return 1; }
+        io.out(`asked lead to replace ${r.asked}`);
+        return 0;
+      }
+      if (r.already) io.out(`swap of ${pane} already in progress (step ${r.step})`);
+      else if (r.doc) io.out(`swap of ${pane} queued from ${r.doc}: it is swapped when its turn ends`);
+      else if (r.typed) io.out(`swap of ${pane} started: asked for its handoff doc`);
+      else io.out(`swap of ${pane} queued: the swap line is typed at its next prompt`);
+      if (!engineRunning(project)) io.err(`engine: pane: swap: no engine is running for ${project}: the swap goes on when one runs\n`);
       return 0;
     }
     const r = await panes.close(ctx, pane, now);
