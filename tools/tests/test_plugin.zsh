@@ -119,6 +119,8 @@ check "ab_claude_args loads the plugin" zsh -c 'source "$1/bin/_ab_claude.zsh"; 
 
 H="$P/skills/handoff/SKILL.md"
 check "handoff skill is model-invocable (no disable-model-invocation)" zsh -c '! sed -n "1,/^---$/{/^---$/!p;}" "$1" | grep -q "^disable-model-invocation"' _ "$H"
+check "handoff: engine swap is self-started" grep -qF 'An engine swap is self-started: a turn that starts with the line [Engine] context swap: run agent-board:handoff (engine swap, no confirm) never asks.' "$P/skills/handoff/SKILL.md"
+check "handoff: engine swap skips the relay" grep -qF -- '- **Engine swap:** skip the relay.' "$P/skills/handoff/SKILL.md"
 
 # 3. headless probe
 if ! command -v claude >/dev/null 2>&1; then
