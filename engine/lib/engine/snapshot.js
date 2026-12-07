@@ -1,0 +1,60 @@
+"use strict";
+// The engine's one look at the panes: `tmux-ctl panes --json`, read at most once per tick, then adopted into the pane table.
+const cp = require("node:child_process");
+const path = require("node:path");
+const { cleanEnv } = require("./env");
+const pt = require("./panetable");
+
+const ARGV = ["tmux-ctl", "panes", "--json"];
+const MISSES_GONE = 2;   // consecutive snapshots a pane may be absent from before the view calls it gone
+
+const tmuxCtlPath = () => process.env.TC_TMUX_CTL || path.resolve(__dirname, "../../../bin/tmux-ctl");
+
+// ctx.run(argv) -> {status, stdout}. The default runs the tmux-ctl of this install with the leaked variables removed.
+function defaultRun(argv) {
+  const r = cp.spawnSync(tmuxCtlPath(), argv.slice(1), { env: cleanEnv(), encoding: "utf8", timeout: 30000, maxBuffer: 64 * 1024 * 1024 });
+  return { status: r.error ? -1 : r.status, stdout: r.stdout || "" };
+}
+
+const warn = (msg) => process.stderr.write(`snapshot: ${msg}\n`);
+
+// -> the snapshot (with `gone`: pane ids absent from the last two snapshots) or null when the spawn or the parse failed.
+// Cached on ctx per tick (ctx.tick; without one, per `now`). A snapshot older than the last one read is ignored: the newer stays.
+function read(ctx, now) {
+  const key = ctx.tick !== undefined ? ctx.tick : now;
+  const st = ctx._snap || (ctx._snap = { key: undefined, snap: null, ts: -Infinity, misses: new Map() });
+  if (st.key === key && st.tried) return st.snap;
+  st.key = key; st.tried = true; st.snap = null;
+  let r;
+  try { r = (ctx.run || defaultRun)(ARGV); } catch (e) { r = { status: -1, stdout: "", err: e.message }; }
+  if (!r || r.status !== 0) { warn(`tmux-ctl panes --json failed (status ${r && r.status})`); return null; }
+  let s;
+  try { s = JSON.parse(r.stdout); } catch (e) { warn(`tmux-ctl panes --json gave bad json: ${e.message}`); return null; }
+  if (!s || typeof s !== "object" || Array.isArray(s) || !Array.isArray(s.panes) || typeof s.ts !== "number") { warn("tmux-ctl panes --json gave no snapshot object"); return null; }
+  if (s.ts < st.ts) { st.snap = st.last; return st.snap; }
+  const seen = new Set(s.panes.map((p) => p.pane));
+  for (const id of seen) st.misses.set(id, 0);
+  for (const [id, n] of st.misses) if (!seen.has(id)) st.misses.set(id, n + 1);
+  s.gone = [...st.misses].filter(([, n]) => n >= MISSES_GONE).map(([id]) => id);
+  st.ts = s.ts; st.last = s; st.snap = s;
+  return s;
+}
+
+// Upsert every pane of the snapshot; a teammate's owner is the pane of the lead whose `teammates` names it.
+// A pane the snapshot no longer lists stays open in the table: closing is panes.js's.
+function adopt(db, snap, now) {
+  const leadOf = new Map();
+  for (const p of snap.panes) for (const n of p.teammates || []) leadOf.set(`${p.session}\0${n}`, p.pane);
+  for (const p of snap.panes) {
+    const row = { pane: p.pane, project: snap.project, session: p.session, window: p.window, role: p.role, name: p.name };
+    if (p.session_id) row.session_id = p.session_id;
+    if (p.role === "teammate") {
+      const owner = leadOf.get(`${p.session}\0${p.name}`);
+      if (owner) row.owner = owner;
+    }
+    if (!pt.getPane(db, p.pane)) row.started_at = now;
+    pt.upsertPane(db, row);
+  }
+}
+
+module.exports = { read, adopt };
