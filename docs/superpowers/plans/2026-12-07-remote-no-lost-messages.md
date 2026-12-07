@@ -189,22 +189,22 @@
 
 ### Task 5: real-state check after the branch is merged (lead)
 
-**Goal:** Confirm on the live install that the restarted bridge runs a catch-up against the real home channel and that the live awake hold survives `awake off`.
+**Goal:** Confirm on the live install that the restarted bridge runs a catch-up against the real home channel (this is the only real call of `messages.fetch({after, limit})` and the proof that the bot has Read Message History there) and that the live lead's hold survives `awake off`.
 
 **Files:**
 - Read: `~/.local/state/agent-board/discord/agent-board/bridge.log`, `tmux-ctl awake status`
 
 **Acceptance Criteria:**
-- [ ] After `tmux-ctl discord bridge stop` / `start` on the merged `main`, `bridge.log` has a `catch-up: <n> fetched, …` line after the new `connected` line (a read-only fetch against the real channel; `n` may be 0).
-- [ ] With the live lead's pid: `tmux-ctl awake on --pid <lead pid> --lead`, then `tmux-ctl awake off` prints `awake: queue hold dropped; lead hold kept (pid <lead pid>)` and `tmux-ctl awake status` still says `on` with `lead: <lead pid>`.
+- [ ] A catch-up needs a last id, and the live state has none until a home-channel message is seen: `tmux-ctl discord bridge stop` / `start` on the merged `main`, wait for one home-channel message of any author (a bot post counts), `stop` / `start` again. `bridge.log` then has a `catch-up: <n> fetched, …` line after the last `connected` line (`n` may be 0) and no `catch-up failed` line after it.
+- [ ] After the lead restarts through the launcher, `tmux-ctl awake status` shows `lead: <pid>` equal to the claude pid of the lead pane (`tmux display -p -t <session>:claude '#{pane_pid}'`); `tmux-ctl awake off` then prints `awake: queue hold dropped; lead hold kept (pid <pid>)` (several leads on the machine: `lead holds kept (pids <a> <b>)`), and `tmux-ctl awake status` still lists `lead: <pid>`.
 
-**Verify:** see verifyCommand → the grep count is at least 1; status shows `on (…)` and `lead: <pid>`
+**Verify:** see verifyCommand → after the last `connected` line the log has at least one `catch-up:` line and no `catch-up failed` line; status shows `on (…)` and `lead: <pid>`
 
 **Steps:**
 
-- [ ] **Step 1:** restart the bridge and read the log tail.
+- [ ] **Step 1:** `tmux-ctl discord bridge stop`, `start`; post or wait for one home-channel message; `stop`, `start`; read the log after the last `connected` line.
 - [ ] **Step 2:** run the awake sequence above and read `status`.
 
 ```json:metadata
-{"files": [], "verifyCommand": "grep -c 'catch-up:' ~/.local/state/agent-board/discord/agent-board/bridge.log; tmux-ctl awake status | head -2", "acceptanceCriteria": ["bridge.log has a catch-up line after a restart on merged main", "awake off keeps the live lead hold and status shows lead"], "modelTier": "standard"}
+{"files": [], "verifyCommand": "L=~/.local/state/agent-board/discord/agent-board/bridge.log; n=$(grep -n 'connected' $L | tail -1 | cut -d: -f1); tail -n +$n $L | grep -c 'catch-up:'; tail -n +$n $L | grep -c 'catch-up failed'; tmux-ctl awake status | head -3", "acceptanceCriteria": ["after the last connected line, bridge.log has a catch-up line and no catch-up failed line (after a message was seen and a second restart)", "awake off keeps the live lead hold and status lists lead: <pid>"], "modelTier": "standard"}
 ```

@@ -89,6 +89,8 @@ CH_ARGS=(); (( ${#CH} )) && CH_ARGS=(--channels "${CH[@]}")
 # A failed discord start is cached by Claude Code for 15 min, machine-wide: a lead that starts inside the window skips the
 # channel for good. Clear that one key before the lead starts; never let it block the launch.
 (( DC_ADDED )) && { python3 "$AB_REPO/tools/discord_cache.py" clear || true } >/dev/null 2>&1
+# A Discord lead is remote-controlled: hold the Mac awake while it runs (the hold is the lead's, so `awake off` keeps it). Never blocks the launch.
+(( DC_ADDED )) && { "${AB_TMUX_CTL:-$AB_REPO/bin/tmux-ctl}" awake on --pid $$ --lead || true } >/dev/null 2>&1
 # The discord plugin runs in every session, token or not: point it at the launcher that connects a stub when there is
 # no token, so a token-less session never records the failure either (tools/lib/discord-launch.zsh). Never blocks the launch.
 { source "$AB_REPO/tools/lib/discord-launch.zsh" && dc_ensure_launcher } || true

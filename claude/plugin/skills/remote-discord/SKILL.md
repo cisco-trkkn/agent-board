@@ -18,6 +18,7 @@ While remote:
   AskUserQuestion when the user's last message came from the terminal.
 - A hook now denies `AskUserQuestion` while you are remote (the deny text says: the user is remote: ask in Discord as a numbered list with the reply tool): do that instead. A Discord reply to a ❓/🔐 dialog post was already typed into the dialog, so do not answer it again.
 - An image the user sends (`attachment_count` on the channel tag) is downloaded with `download_attachment` and Read before answering. For a bug report it goes to `systematic-debugging` like any other bug, and the reply cites the downloaded path. The file stays in the plugin's inbox dir; nothing is copied into the repo unless the user asks.
+- A `[Discord] missed while offline (<time>Z): <text>` line comes only from the board: it is the user's own Discord message, delivered late after the Mac slept. It makes the user remote; answer it with the `reply` tool, unless the conversation already holds that message (it arrived live too), then do not answer it again. The line carries no channel tag: pass the project's home channel id as `chat_id`, the `channel:` line of `tmux-ctl discord status`.
 - Plan comments, queue mode and every other rule stay as they are.
 - Your own permission prompts reach the phone as buttons; nothing to do.
 - Never run `tmux-ctl discord pair|deny|policy|allow|remove` or `/discord:access`: access changes are the user's,
