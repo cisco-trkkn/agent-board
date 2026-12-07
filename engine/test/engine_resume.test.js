@@ -92,6 +92,8 @@ function project(t, o = {}) {
   fs.writeFileSync(ctl, `#!/bin/sh\necho "$@" >> "${log}"\n`
     + `if [ "$1 $2" = "metrics start" ]; then touch "${marker}"; ${slow}exit 0; fi\n`
     + `if [ "$1 $2 $3" = "metrics has start" ]; then [ -f "${marker}" ] && exit 0; exit 1; fi\n`
+    + `if [ "$1 $2" = "metrics record" ]; then touch "${marker}-record"; exit 0; fi\n`
+    + `if [ "$1 $2 $3" = "metrics has run" ]; then [ -f "${marker}-record" ] && exit 0; exit 1; fi\n` // as the real `metrics has run`: done only once a record ran
     + `echo fresh\nexit 0\n`, { mode: 0o755 });
   const scriptFile = path.join(env.root, "script.json");
   fs.writeFileSync(scriptFile, JSON.stringify(o.script || GOOD));
@@ -146,7 +148,11 @@ st.finish = (d, desc, ...rest) => { if (String(desc.key).startsWith("start_worke
       const d = db.open("demo");
       try { return fn(d); } finally { d.close(); }
     },
-    kinds: () => p.peek((d) => d.prepare("SELECT kind FROM events ORDER BY seq").all().map((e) => e.kind)) || [],
+    // the metrics record's own step events are left out, by step key: its child exits on its own clock, so where its
+    // step_done lands is a race (core.recordMetrics); `records()` and `recordSteps()` pin the record itself
+    kinds: () => p.peek((d) => d.prepare("SELECT kind FROM events WHERE COALESCE(json_extract(detail, '$.key'), '') NOT LIKE 'metrics_record%' ORDER BY seq").all().map((e) => e.kind)) || [],
+    records: () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter((l) => l.startsWith("metrics record ")).length : 0),
+    recordSteps: () => p.peek((d) => d.prepare("SELECT key, state FROM steps WHERE key LIKE 'metrics_record%'").all().map((r) => ({ ...r }))) || [],
     check: () => p.run(["rebuild", "--check"]),
   };
   t.after(() => {
@@ -174,16 +180,7 @@ const plain = (v) => JSON.parse(JSON.stringify(v)); // sqlite rows have a null p
 const distinct = (list) => [...new Set(list)];
 // A core step journal row killed between its intent and its result is written again on resume (spec section 9: the
 // core's own rows "are simply run again"), so a repeated step_intent in a row is one intent.
-// The spec's metrics record is a child the tick does not wait for (Task 8): its step_intent comes just before spec_done and
-// its step_done at the child's exit, at no fixed place after it. So the sequence ends at spec_done.
-// A kill after the record's intent and before spec_done: resume runs the record again, and it can finish before spec_done.
-const upToEnd = (kinds) => {
-  if (!kinds.includes("spec_done")) return kinds;
-  const head = kinds.slice(0, kinds.indexOf("spec_done"));
-  if (head.at(-1) === "step_done" && head.at(-2) === "step_intent") head.pop();
-  return [...head, "spec_done"];
-};
-const sequence = (kinds) => upToEnd(kinds).filter((k) => !RESUME_ONLY.has(k)).filter((k, i, a) => !(k === "step_intent" && a[i - 1] === "step_intent"));
+const sequence = (kinds) => kinds.filter((k) => !RESUME_ONLY.has(k)).filter((k, i, a) => !(k === "step_intent" && a[i - 1] === "step_intent"));
 
 // ---- leak baseline ---------------------------------------------------------------------------------------------
 
@@ -248,11 +245,14 @@ test("kill at each distinct event kind of a run, then resume: same final state a
         assert.deepEqual(want.slice(0, 3), ["spec_added", "step_intent", "step_done"], "the reference starts with the metrics start pair");
         // The other end has one order too: the engine emits the integrate's result in a later tick than the one that starts
         // it, so the last job's close_window step comes first, then the integrate's own two steps (commit_ledger,
-        // the record's step_intent comes after `integrated`, just before spec_done (its step_done is off the tick), and nothing follows spec_done.
+        // metrics_record), and nothing follows spec_done (kinds() leaves the record's own step events out, by key).
         assert.deepEqual(want.slice(want.indexOf("integrate_requested")), ["integrate_requested",
-          "step_intent", "step_done", "step_intent", "step_done", "integrated", "step_intent", "spec_done"],
+          "step_intent", "step_done", "step_intent", "step_done", "integrated", "spec_done"],
         "the reference ends with the close_window pair, the integrate's steps, its result and the spec's end");
         assert.deepEqual(sequence(p.kinds()), want, "same event-kind sequence, resume-only kinds excluded");
+        // the record itself, whatever the kill point: one step row and one `metrics record` call across both engines
+        assert.deepEqual(p.recordSteps().map((r) => r.key), [`metrics_record:${SPEC}`], "one record step");
+        assert.equal(p.records(), 1, "one `metrics record` call across both engines");
 
         // no job with a valid report runs twice: one `dispatched` event per job id, and no later attempt of a job
         // that was done (or whose valid report was on disk) when the engine died

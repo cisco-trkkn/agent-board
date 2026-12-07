@@ -367,6 +367,7 @@ async function cmdResume(args, io) {
     if (!open.length) { // every spec is done, but a step (a close_window) was left at intent: reconcile it and stop
       await eng.resume();
       await eng.tick();
+      await eng.settled(); // a record the resume ran again finishes before the engine stops
       io.out(`reconciled ${intents} step(s)`);
       return 0;
     }

@@ -246,7 +246,7 @@ function start(opts) {
   // `skip` is one run's own signal (a desk skip); the engine's stop ends every run
   const integrateFn = opts.integrate || ((spec, skip) => realIntegrate.run(ictx(spec, AbortSignal.any([stopping.signal, skip])), spec));
   const revertFn = opts.revert || ((spec) => realIntegrate.revert(ictx(spec), spec));
-  const finalizeFn = opts.finalize || ((spec, outcome) => realIntegrate.finalize({ ...ictx(spec), noMetrics: true }, spec, outcome)); // the core records the metrics itself (recordMetrics)
+  const finalizeFn = opts.finalize || ((spec, outcome) => realIntegrate.finalize(ictx(spec), spec, outcome)); // ictx carries noMetrics: the core records the metrics itself (recordMetrics)
 
   const status = new Map(); // job id -> the latest status event (memory only)
   const lastState = new Map(); // job id -> the state of the last worker row offered
@@ -1556,6 +1556,7 @@ function start(opts) {
     const entry = { child: null, timer: null, over: false };
     recording.set(key, entry);
     entry.settled = new Promise((resolve) => {
+      entry.resolve = resolve; // stop() settles a record it abandons, so a finish() waiting on it returns
       let err = "";
       const end = (error) => {
         if (entry.over) return;
@@ -1878,6 +1879,10 @@ function start(opts) {
       }
     },
 
+    // Resolves when every `metrics record` in flight has settled (each is bounded by its limit): a command that ends the engine
+    // without a queue end (`engine resume` with every spec done) waits on it, or stop() would kill the record.
+    settled: () => recordsSettled(),
+
     // The pause between two ticks.
     wait: () => sleep(opts.tickMs === undefined ? TICK_S * 1000 : opts.tickMs),
 
@@ -1886,7 +1891,7 @@ function start(opts) {
       for (;;) {
         await E.tick();
         const s = get("specs", specId);
-        if (s && s.state === "done") return s.outcome;
+        if (s && s.state === "done") { await recordsSettled(); return s.outcome; } // the record outlives the tick, not the command
         if (halted) throw new Error(`engine stopped: ${halted}`);
         await E.wait();
       }
@@ -1963,7 +1968,7 @@ function start(opts) {
     stop() {
       if (stopped) return;
       stopped = true;
-      for (const e of recording.values()) { clearTimeout(e.timer); e.over = true; try { e.child && e.child.kill("SIGKILL"); } catch (_) { /* gone */ } } // the step stays at intent: resume runs it again
+      for (const e of recording.values()) { clearTimeout(e.timer); e.over = true; try { e.child && e.child.kill("SIGKILL"); } catch (_) { /* gone */ } if (e.resolve) e.resolve(); } // the step stays at intent: resume runs it again
       stopping.abort(); // a run in flight ends at its next await: its suite is killed and nothing more is written
       wakeWaiters();
       try { flush(); } catch (_) { /* best effort */ }

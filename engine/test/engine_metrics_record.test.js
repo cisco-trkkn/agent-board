@@ -52,7 +52,7 @@ function mk(t, o = {}) {
   fs.writeFileSync(ctl, "#!/bin/sh\necho fresh\nexit 0\n", { mode: 0o755 });
   const clock = { t: T0 };
   const spawned = [];
-  const h = { env, wt, clock, spawned };
+  const h = { env, wt, ctl, clock, spawned };
   const start = () => core.start({
     project: PROJECT, repo: wt, backend: fake.createBackend({ script: GOOD, now: () => clock.t }), now: () => clock.t, tmuxCtl: ctl,
     integrate: async (s) => ({ outcome: `kept ${s.branch}` }), revert: async () => {}, finalize: async () => {},
@@ -61,6 +61,7 @@ function mk(t, o = {}) {
     metricsTimeoutMs: o.timeoutMs,
   });
   h.eng = start();
+  h.restart = async () => { h.eng.stop(); h.eng = start(); await h.eng.resume(); }; // a new engine on the same database
   Object.assign(h, {
     enqueue: (name, payload = {}) => queue.enqueue(h.eng.db, spec(name), { runner: "engine", integration: "keep", push: 0, batch: "b1", worktree: wt, branch: `spec-${name}`, plan: plan(name), ...payload }, clock.t),
     async step(n = 1) { for (let i = 0; i < n; i++) { clock.t += 5; await queue.step(h.eng, PROJECT); assert.equal(h.eng.halted, null); } },
@@ -97,8 +98,15 @@ test("the tick that ends a spec does not wait for the record", async (t) => {
   const key = `metrics_record:${S1}`;
   assert.equal(h.step1(key).state, "intent");
   assert.equal(h.spawned.length, 1);
-  assert.deepEqual(h.spawned[0].args.slice(0, 5), ["metrics", "record", S1, "--batch", "b1"]);
-  assert.equal(h.spawned[0].args[6], `kept spec-one`);
+  const sp = h.spawned[0];
+  assert.equal(sp.cmd, h.ctl, "the command is the engine's tmux-ctl");
+  assert.deepEqual(sp.args.slice(0, 6), ["metrics", "record", S1, "--batch", "b1", "--outcome"]);
+  assert.deepEqual([sp.args[6], sp.args[7], sp.args[9]], ["kept spec-one", "--budget", "--engine-jobs"]);
+  assert.equal(sp.args.length, 11);
+  assert.ok(Array.isArray(JSON.parse(sp.args[8]).attempts) && typeof JSON.parse(sp.args[10]) === "object");
+  assert.equal(sp.so.cwd, h.wt, "the record runs in the engine's repo");
+  assert.deepEqual([sp.so.env.TC_ENGINE_DIR, sp.so.env.TC_STATE], [h.env.engineDir, h.env.state], "in the engine's own state directory");
+  assert.deepEqual(sp.so.stdio, ["ignore", "ignore", "pipe"]);
   await h.step();
   assert.notEqual(h.spec(S2).state, "queued", "the next queued spec starts on the next tick");
   await pause(3200);
@@ -163,17 +171,24 @@ test("a dropped engine-run spec is recorded once with its drop outcome", async (
   assert.deepEqual(h.steps().map((s) => [s.key, s.kind]), [[`metrics_record:${S1}`, "metrics_record"]]);
 });
 
-test("one record per spec end: a spec whose step is done is not recorded again", async (t) => {
+// Mutation: remove the `have.state === "done"` guard in recordMetrics -> the replayed end spawns a second child.
+test("one record per spec end: a spec whose step is done is not recorded again by a replay", async (t) => {
   const h = mk(t);
   h.enqueue("one");
   await h.until(() => h.done(S1), "the spec done");
   h.spawned[0].child.emit("exit", 0, null);
   assert.equal(h.step1(`metrics_record:${S1}`).state, "done");
-  await h.step(5);
-  assert.equal(h.spawned.length, 1);
-  // a replay of the end: a new engine on the same database runs resume and ticks; the done step is not run again
+  // the replay: the engine died after the record's step was done and before the spec's end was written, so the new
+  // engine finds `integrated` with no `spec_done` and applies the end again
   h.eng.stop();
-  assert.equal(h.spawned.length, 1);
+  const db = new (require("node:sqlite").DatabaseSync)(path.join(h.env.engineDir, `${PROJECT}.sqlite`));
+  db.exec("UPDATE specs SET state='integrating', outcome=NULL WHERE state='done'; DELETE FROM events WHERE kind='spec_done'");
+  db.close();
+  await h.restart();
+  await h.until(() => h.done(S1), "the end applied again");
+  await h.step(5);
+  assert.equal(h.spawned.length, 1, "no second record");
+  assert.equal(h.step1(`metrics_record:${S1}`).state, "done");
 });
 
 // Mutation: "the stop record is a spawnSync" -> spawnMetrics is never called.
@@ -232,4 +247,9 @@ test("a record left at intent by a kill runs again at resume", async (t) => {
   assert.equal(h.spawned[1].args[6], "kept spec-one");
   h.spawned[1].child.emit("exit", 0, null);
   assert.equal(eng2.db.prepare("SELECT state FROM steps WHERE key=?").get(`metrics_record:${S1}`).state, "done");
+});
+
+test("leak check: the real engine directory was not touched", () => {
+  const real = path.join(os.homedir(), ".local/state/agent-board/engine");
+  assert.equal(fs.existsSync(real) && fs.readdirSync(real).some((f) => f.startsWith(`${PROJECT}.`)), false);
 });
