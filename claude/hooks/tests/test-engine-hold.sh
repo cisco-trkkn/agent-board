@@ -61,6 +61,12 @@ check "e2e git push: permissionDecision deny" "$(printf '%s' "$out" | python3 -I
 check "e2e git push: reason starts with 'held for approval '" "$(printf '%s' "$out" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["hookSpecificOutput"]["permissionDecisionReason"].startswith("held for approval "))')" "True"
 out="$(e2e 'git status')"
 check "e2e git status: empty stdout" "$out" ""
+SCR="/tmp/claude-$(id -u)/s/holdtest-$$/scratchpad"; mkdir -p "$SCR/x"
+out="$(e2e "rm -rf $SCR/x")"
+check "e2e rm -rf below the scratchpad: empty stdout" "$out" ""
+out="$(e2e "rm -rf $SCR/..")"
+check "e2e rm -rf scratchpad/..: permissionDecision deny" "$(printf '%s' "$out" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["hookSpecificOutput"]["permissionDecision"])')" "deny"
+rm -rf "/tmp/claude-$(id -u)/s/holdtest-$$"
 
 after="$(ls -la "$REAL_ENGINE" 2>/dev/null | md5 -q 2>/dev/null || ls -la "$REAL_ENGINE" 2>/dev/null | cksum)"
 check "leak check: real engine directory listing unchanged" "$after" "$before"

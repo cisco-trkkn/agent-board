@@ -1,0 +1,85 @@
+"use strict";
+// Task 1 (engine-keeps-going): scratch and hold_allow_paths targets are not "outside the worktree".
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const hold = require("../lib/engine/hold");
+
+const uid = process.getuid();
+const sid = `t-${process.pid}-${Date.now().toString(36)}`;
+const R = `/tmp/claude-${uid}/s/${sid}`;           // the session dir, as /tmp spells it
+const T = `${R}/scratchpad`;                       // <T>
+fs.mkdirSync(`${T}/x`, { recursive: true });
+const S = fs.realpathSync(T);                      // <S>: the realpath (/private/tmp on macOS)
+const RR = path.dirname(S);
+fs.mkdirSync(`${RR}/outside`);
+fs.symlinkSync(os.homedir(), `${S}/home`);         // a symlink out of the scratchpad
+fs.symlinkSync(`${RR}/outside`, `${RR}/linkpad`);  // a sibling symlink beside it
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-"));
+const wt = path.join(root, "wt");
+fs.mkdirSync(wt);
+test.after(() => { fs.rmSync(RR, { recursive: true, force: true }); fs.rmSync(root, { recursive: true, force: true }); });
+
+const RULES = hold.rulesFor({});
+const sub = (s) => s.replaceAll("<S>", S).replaceAll("<T>", T).replaceAll("<R>", RR).replaceAll("<UID>", String(uid));
+const call = (tool, target) => (tool === "Bash"
+  ? { tool_name: "Bash", tool_input: { command: sub(target) }, cwd: wt }
+  : { tool_name: "Write", tool_input: { file_path: sub(target), content: "" }, cwd: wt });
+
+// [tool, target, held]
+const ROWS = [
+  ["Bash", "rm -rf <S>/x", false], ["Bash", "rm -rf <T>/x", false], ["Bash", "rm -rf <S>/x/*", false],
+  ["Write", "<S>/x/a.txt", false], ["Write", "<T>/x/a.txt", false],
+  ["Bash", "rm -rf <S>", true], ["Bash", "rm -rf <S>/", true],
+  ["Bash", "rm -rf <S>/..", true], ["Bash", "rm -rf <S>/x/../..", true], ["Write", "<S>/../a.txt", true],
+  ["Bash", "rm -rf <S>/home/Documents", true], ["Bash", "rm -rf <S>/home/", true], ["Write", "<S>/home/a.txt", true],
+  ["Bash", "rm -rf <S>/home/../x", true],
+  ["Bash", "rm -rf <R>/linkpad/x", true], ["Write", "<R>/linkpad/a.txt", true],
+  ["Bash", "rm -rf /tmp/claude-0/s/a/scratchpad/x", true], ["Bash", "rm -rf /tmp/claude-<UID>x/s/a/scratchpad/x", true],
+  ["Bash", "rm -rf /tmp/claude-<UID>/s/scratchpad/x", true], ["Bash", "rm -rf /tmp/x", true], ["Write", "/tmp/a.txt", true],
+  ["Bash", "rm -rf $TMPDIR/..", true],
+  ["Bash", "rm -rf <S>/{a,..}", true],
+  ["Bash", "rm -rf <S>/x ~/Documents", true],
+];
+test("the table has 24 rows", () => assert.equal(ROWS.length, 24));
+
+for (const [tool, target, held] of ROWS) {
+  test(`${held ? "held" : "pass"}: ${tool === "Bash" ? "" : "Write "}${target}`, () => {
+    const m = hold.match(RULES, call(tool, target), wt);
+    if (held) assert.ok(m, "should be held"); else assert.equal(m && m.id, null);
+  });
+}
+
+test("an allow path exempts what is below it and not itself", () => {
+  const allowed = path.join(root, "allowed");
+  fs.mkdirSync(path.join(allowed, "x"), { recursive: true });
+  const allow = hold.allowRoots({ hold_allow_paths: [allowed] }, wt, wt);
+  const b = (c) => ({ tool_name: "Bash", tool_input: { command: c }, cwd: wt });
+  assert.equal(hold.match(RULES, b(`rm -rf ${allowed}/x`), wt, allow), null);
+  assert.equal(hold.match(RULES, { tool_name: "Write", tool_input: { file_path: `${allowed}/x/a.txt` }, cwd: wt }, wt, allow), null);
+  assert.equal(hold.match(RULES, b(`rm -rf ${allowed}`), wt, allow).id, "rm_recursive_outside");
+  assert.equal(hold.match(RULES, b(`rm -rf ${allowed}/../x`), wt, allow).id, "rm_recursive_outside");
+});
+
+test("a hold_allow_paths entry of /, HOME, an ancestor of the worktree or a relative path is ignored", () => {
+  const entries = ["/", os.homedir(), root, path.dirname(root), "relative/dir", 5];
+  const lines = [];
+  const orig = process.stderr.write;
+  process.stderr.write = (s) => { lines.push(String(s)); return true; };
+  let allow;
+  try { allow = hold.allowRoots({ hold_allow_paths: entries }, wt, wt); } finally { process.stderr.write = orig; }
+  assert.deepEqual(allow, []);
+  for (const e of entries) assert.ok(lines.includes(`engine hold: hold_allow_paths entry ignored: ${e}\n`), String(e));
+  assert.equal(hold.match(RULES, { tool_name: "Bash", tool_input: { command: `rm -rf ${root}/x` }, cwd: wt }, wt, allow).id, "rm_recursive_outside");
+});
+
+test("hold_allow_paths that is not a list throws in loadConfig", () => {
+  const repo = fs.mkdtempSync(path.join(root, "repo-"));
+  fs.mkdirSync(path.join(repo, "docs/superpowers"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "docs/superpowers/engine.json"), '{"hold_allow_paths":"x"}');
+  assert.throws(() => require("../lib/engine/policy").loadConfig(repo), /hold_allow_paths must be a list/);
+  fs.writeFileSync(path.join(repo, "docs/superpowers/engine.json"), '{"hold_allow_paths":["/a"]}');
+  assert.deepEqual(require("../lib/engine/policy").loadConfig(repo).hold_allow_paths, ["/a"]);
+});

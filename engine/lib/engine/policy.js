@@ -92,12 +92,13 @@ function loadConfig(repo) {
   const file = path.join(repo, "docs/superpowers/engine.json");
   let raw;
   try { raw = fs.readFileSync(file, "utf8"); } catch (e) {
-    if (e.code === "ENOENT") return { test: null, test_rerun: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, holds: [], pr_watch_timeout_min: PR_WATCH_TIMEOUT_MIN, integrations: integrationsOf(undefined), raw: "{}" };
+    if (e.code === "ENOENT") return { test: null, test_rerun: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, holds: [], hold_allow_paths: [], pr_watch_timeout_min: PR_WATCH_TIMEOUT_MIN, integrations: integrationsOf(undefined), raw: "{}" };
     throw e;
   }
   const j = JSON.parse(raw);
   if (j.holds !== undefined && !Array.isArray(j.holds)) throw new Error("engine.json holds must be a list");
-  return { holds: j.holds || [], test: j.test || null, test_rerun: testRerun(j), test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) },
+  if (j.hold_allow_paths !== undefined && !Array.isArray(j.hold_allow_paths)) throw new Error("engine.json hold_allow_paths must be a list");
+  return { holds: j.holds || [], hold_allow_paths: j.hold_allow_paths || [], test: j.test || null, test_rerun: testRerun(j), test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) },
     pr_watch_timeout_min: j.pr_watch_timeout_min || PR_WATCH_TIMEOUT_MIN, integrations: integrationsOf(j.integrations), raw };
 }
 

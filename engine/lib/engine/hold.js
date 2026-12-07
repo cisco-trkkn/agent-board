@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const cp = require("node:child_process");
+const os = require("node:os");
 const crypto = require("node:crypto");
 const policy = require("./policy");
 
@@ -59,6 +60,41 @@ const isOutside = (p, worktree) => {
   return !(r === wt || r.startsWith(wt + path.sep));
 };
 
+// Scratch: strictly below a scratchpad dir of this user (the uid is a literal in the pattern, not \d+).
+const isScratch = (real, uid = process.getuid()) => new RegExp(`^/(private/)?tmp/claude-${Number(uid)}/s/[^/]+/scratchpad/.+`).test(real);
+
+const isBelow = (real, root) => real.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+const SEG = /^[A-Za-z0-9._@%+=:,-]+$/;
+const LAST_SEG = /^[A-Za-z0-9._@%+=:,*-]+$/;
+
+// A target the hold does not judge as outside: written absolute with no `.`/`..` segment; for a Bash word only plain
+// segments (the last may hold `*`); and its realpath strictly below a scratchpad or an accepted allow root. Fail closed.
+function exemptTarget(written, base, { shell = false, allow = [] } = {}) {
+  if (typeof written !== "string" || !path.isAbsolute(written)) return false;
+  const segs = written.split("/").filter((x) => x !== "");
+  if (segs.some((x) => x === "." || x === "..")) return false;
+  if (shell && !segs.every((x, i) => (i === segs.length - 1 ? LAST_SEG : SEG).test(x))) return false;
+  const real = realpathDeep(written);
+  return isScratch(real) || allow.some((root) => isBelow(real, root));
+}
+
+// The accepted hold_allow_paths entries, as realpaths. An entry is ignored (one stderr line) unless it is absolute and
+// is not `/`, HOME or an ancestor of it, nor the main checkout, the worktree or an ancestor of either.
+function allowRoots(config, repo, worktree) {
+  const out = [];
+  const home = realpathDeep(process.env.HOME || os.homedir());
+  const protectedDirs = [home, repo, worktree].filter(Boolean).map(realpathDeep);
+  for (const entry of (config && config.hold_allow_paths) || []) {
+    const ok = typeof entry === "string" && path.isAbsolute(entry) && (() => {
+      const r = realpathDeep(entry);
+      return r !== path.parse(r).root && !protectedDirs.some((d) => d === r || isBelow(d, r));
+    })();
+    if (ok) out.push(realpathDeep(entry));
+    else process.stderr.write(`engine hold: hold_allow_paths entry ignored: ${entry}\n`);
+  }
+  return out;
+}
+
 const callPath = (input) => (input && (input.file_path || input.notebook_path || input.path)) || null;
 
 // The words of the command after the rule's match, up to the first unquoted `;`, `|`, `&&` or newline: quote-aware
@@ -95,7 +131,7 @@ function bashWords(command, m) {
 }
 
 // The first rule the call matches, or null.
-function match(rules, { tool_name, tool_input, cwd }, worktree) {
+function match(rules, { tool_name, tool_input, cwd }, worktree, allow = []) {
   const input = tool_input || {};
   const base = cwd || worktree;
   for (const r of rules) {
@@ -104,7 +140,8 @@ function match(rules, { tool_name, tool_input, cwd }, worktree) {
       const command = typeof input.command === "string" ? input.command : "";
       const m = r.pattern.exec(command);
       if (!m) continue;
-      if (r.outside && !bashWords(command, m).some((w) => w.unsafe || isOutside(path.resolve(base, w.text), worktree))) continue;
+      if (r.outside && !bashWords(command, m).some((w) => w.unsafe
+        || (isOutside(path.resolve(base, w.text), worktree) && !exemptTarget(w.text, base, { shell: true, allow })))) continue;
       return r;
     }
     const p = callPath(input);
@@ -113,7 +150,7 @@ function match(rules, { tool_name, tool_input, cwd }, worktree) {
     // the path as written, relative to the worktree, and relative to it with every symlink resolved
     if (!r.pattern.test(abs) && !r.pattern.test(path.relative(worktree, abs))
       && !r.pattern.test(path.relative(realpathDeep(worktree), realpathDeep(abs)))) continue;
-    if (r.outside && !isOutside(abs, worktree)) continue;
+    if (r.outside && (!isOutside(abs, worktree) || exemptTarget(p, base, { allow }))) continue;
     return r;
   }
   return null;
@@ -154,7 +191,7 @@ function decide(handle, hookInput, env, now) {
     process.stderr.write(`engine hold: ${e.message}; using the default holds\n`);
     try { rules = rulesFor({ holds: [] }, repo); } catch { rules = rulesFor({ holds: [] }); }
   }
-  const rule = match(rules, hookInput, worktree);
+  const rule = match(rules, hookInput, worktree, allowRoots(configFor(repo), repo, worktree));
   if (!rule) return { decision: "none" };
   // fail closed: a held call cannot be recorded without the engine dir
   if (!env.ENGINE_DIR) return { decision: "deny", reason: `engine hold: ENGINE_DIR not set for job ${env.ENGINE_JOB}` };
@@ -192,4 +229,4 @@ function decide(handle, hookInput, env, now) {
   }
 }
 
-module.exports = { DEFAULT_HOLDS, rulesFor, match, callHash, question, decide };
+module.exports = { DEFAULT_HOLDS, rulesFor, match, isScratch, exemptTarget, allowRoots, callHash, question, decide };
