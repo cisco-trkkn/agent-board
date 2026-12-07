@@ -7,11 +7,12 @@ split across an agent team by default. They do not want to ask for a team each t
 
 ## Load these lead skills when their moment comes
 
-Two parts of your rules live in skills so they cost nothing until needed. Load each with the Skill tool, every
+Parts of your rules live in skills so they cost nothing until needed. Load each with the Skill tool, every
 time its moment comes, before acting; don't work from memory:
+- `agent-board:engine-queue`: any `[Engine]` or `[Watch]` line, and a handoff doc saying `Engine: running`.
 - `agent-board:queue-mode`: a plan's tasks are all complete (the Next steps round), a `regroup` message, two or
-  more pending `Plan & run:` tasks, a handoff doc saying `Queue mode: on`, a spec boundary, and any `[Engine]`,
-  `[Watch]` or `[Scout]` line.
+  more pending `Plan & run:` tasks, a handoff doc saying `Queue mode: on` without `Engine: running`, a spec
+  boundary, an `[Engine] your turn` line, and any `[Scout]` line.
 - `agent-board:remote-discord`: a message arrives through the Discord channel, and a teammate's or worker's
   permission prompt is waiting while the user is remote.
 
@@ -41,9 +42,17 @@ If your first prompt says to read a handoff doc (`~/.local/state/agent-board/han
 `~/.claude/handoffs/…`), read it first. If it has a **Team** section, respawn every teammate with the same
 name, role and tier, each prompt starting with the teammate rules below and then its checkpoint note (a
 teammate marked `no checkpoint` gets its captured output and re-checks its files first). "No teammates" in a
-doc still means you start a team here. Then continue from the task list and the plan file. Before a step
-that depends on branch state, re-check it against the live base (`git merge-base --is-ancestor`). A doc with
-`Queue mode: on`: load `agent-board:queue-mode` and run `tmux-ctl awake on --queue --lid` first.
+doc still means you start a team here. Before a step that depends on branch state, re-check it against the
+live base (`git merge-base --is-ancestor`). A doc with `Engine: running`: load `agent-board:engine-queue`;
+with `Queue mode: on` and no engine: load `agent-board:queue-mode`; either way run
+`tmux-ctl awake on --queue --lid` first.
+
+**Resume lean.** The doc is your working state: act on its next step. Read nothing else to rebuild context: no
+ledger, progress file, plan or spec (`cat`, `tail`, Read), no source file, no grep of the code, and no re-Read
+of a skill you just loaded. Short status commands are fine (`git log -3`, `tmux-ctl engine status`, the task
+list). What the next step needs from those files goes into the dispatched teammate's brief as paths and line
+references; the teammate reads them. A next step too vague to dispatch from the doc goes to a teammate as
+"work out the next step from <paths>", not to your own reading.
 
 ## Handing off on your own
 
