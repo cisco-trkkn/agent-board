@@ -286,6 +286,14 @@ test("restart: a lead whose close is not verified is let go of again, and nothin
   assert.equal(real(w).length, 0);
 });
 
+test("restart: a lead whose start fails after its close is let go of too", async () => {
+  const w = world({ snap: [snapLead], launchStatus: (argv, env) => (env.TC_AGENT_DRYRUN === "1" ? 0 : 2) });
+  await assert.rejects(panes.restart(w.ctx, "%1", w.t), /is not a directory/);
+  assert.deepEqual(w.keys[0], HOLD);
+  assert.deepEqual(w.keys[w.keys.length - 1], UNHOLD);
+  assert.deepEqual(kinds(w), ["pane_close"]);
+});
+
 test("restart: a worker's window is not held (its close takes the window, its start opens a new one)", async () => {
   const w = world({ snap: [snapWorker] });
   recorded(w);

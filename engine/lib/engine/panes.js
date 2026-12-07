@@ -186,17 +186,21 @@ async function restart(ctx, pane, now, opts = {}) {
   const dir = (tab && tab.worktree) || (role !== "lead" && row && row.cwd) || undefined;
   const o = { role, window, session: live("session") || undefined, dir, brief: (tab && tab.brief) || undefined, name: live("name") || undefined, resume: resume || undefined };
   start(ctx, { ...o, dryRun: true }, now);
+  // held from here until the start has respawned the pane (_launch lets go of it); on every other way out, let go here
   const hold = role === "lead" ? seam(ctx, "tmux") : null;
   if (hold) hold(["set-option", "-p", "-t", pane, "remain-on-exit", "on"]);
-  const c = await close(ctx, pane, now);
-  if (!c.verified) {
-    if (hold) hold(["set-option", "-p", "-u", "-t", pane, "remain-on-exit"]);
-    return { old: pane, pane: null, window, outcome: c.outcome, verified: false, resume };
+  let started = false;
+  try {
+    const c = await close(ctx, pane, now);
+    if (!c.verified) return { old: pane, pane: null, window, outcome: c.outcome, verified: false, resume };
+    const t = seam(ctx, "clock").now();
+    const st = start(ctx, o, t);
+    started = true;
+    edb.event(ctx.db, { kind: "pane_restart", ts: t, pane: st.pane, old: pane, outcome: c.outcome, resume });
+    return { old: pane, pane: st.pane, window, outcome: c.outcome, verified: true, resume };
+  } finally {
+    if (hold && !started) hold(["set-option", "-p", "-u", "-t", pane, "remain-on-exit"]);
   }
-  const t = seam(ctx, "clock").now();
-  const st = start(ctx, o, t);
-  edb.event(ctx.db, { kind: "pane_restart", ts: t, pane: st.pane, old: pane, outcome: c.outcome, resume });
-  return { old: pane, pane: st.pane, window, outcome: c.outcome, verified: true, resume };
 }
 
 function health(ctx, pane) {
