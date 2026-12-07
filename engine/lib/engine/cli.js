@@ -20,11 +20,12 @@ const lead = lazy("./lead");
 const queue = lazy("./queue");
 const schedule = lazy("./schedule");
 const locks = lazy("./locks");
+const repoStore = lazy("./repo");
 const desk = lazy("../desk");
 const deskLead = lazy("../desk/lead");
 
 const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "schedule", "wake", "merge-branch",
-  "inbox-add", "ask", "say", "note"];
+  "inbox-add", "ask", "say", "note", "repo"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
 const ANSWERS = ["approve", "deny", "fail"];
 const OK_OUTCOME = /^(merged|mr|kept)/;
@@ -458,6 +459,8 @@ function cmdEnqueue(args, io) {
   }
   const d = db.open(project);
   try {
+    const bad = repoStore.check(d, worktree || from, "enqueue");
+    if (bad) { io.err(`engine: enqueue: ${spec} is not in ${project}'s repo ${repoStore.shown(bad.stored || "")}\n`); return 2; }
     const have = d.prepare("SELECT state FROM specs WHERE id=?").get(spec);
     if (have) { io.err(`engine: enqueue: ${spec} is already in the database (${have.state})\n`); return 1; }
     queue.enqueue(d, spec, { runner, integration: f.integration, push: f.push ? 1 : 0, batch: f.batch, gate: f.gate || null, worktree: worktree || null,
@@ -470,7 +473,18 @@ function cmdEnqueue(args, io) {
 
 // --preflight: 0 when the lock is free and there is something to run (R12: the --unfinished predicate, or a new enqueue
 // row); 4 when an engine already runs (R5: for the caller that is as good as started); 1 with nothing to do.
-function preflight(project, io) {
+function startRefusal(project, repoDir, save) {
+  if (!dbExists(project) && !save) return null;
+  const d = db.open(project);
+  try {
+    const bad = repoStore.check(d, repoDir, "start", { save });
+    return bad ? `${repoStore.shown(bad.here || repoDir)} is not ${project}'s repo ${repoStore.shown(bad.stored || "")}: tmux-ctl engine repo <path> resets it` : null;
+  } finally { d.close(); }
+}
+
+function preflight(project, io, repoDir) {
+  const refusal = startRefusal(project, repoDir, false);
+  if (refusal) { io.err(`engine: start: ${refusal}\n`); return 2; }
   if (engineRunning(project)) { io.err(`engine: start: an engine is already running for ${project}\n`); return START_RUNNING; }
   let todo = false;
   if (dbExists(project)) {
@@ -486,10 +500,12 @@ async function cmdStart(args, io) {
   if (p.error || p.pos.length) { io.err(`engine: start: ${p.error || "usage: engine start [--preflight] [--here] [--project P] [--backend claude-tmux|fake] [--script F]"}\n`); return 2; }
   const project = resolveProject(p.flags, io);
   if (!project) return 2;
-  if (p.flags.preflight) return preflight(project, io);
+  const repo = mainRoot(git(io.cwd, ["rev-parse", "--show-toplevel"]) || io.cwd);
+  if (p.flags.preflight) return preflight(project, io, repo);
   const running = () => { io.err(`engine: start: an engine is already running for ${project}\n`); return START_RUNNING; };
   if (engineRunning(project)) return running();
-  const repo = mainRoot(git(io.cwd, ["rev-parse", "--show-toplevel"]) || io.cwd);
+  const refusal = startRefusal(project, repo, true);
+  if (refusal) { io.err(`engine: start: ${refusal}\n`); return 2; }
   let eng;
   try { eng = startCore({ project, repo, out: io.out }, p.flags, p.flags.backend || "claude-tmux"); } catch (e) {
     if (/^engine already running/.test(String(e && e.message))) return running(); // another start took the lock in between
@@ -502,6 +518,24 @@ async function cmdStart(args, io) {
   } finally {
     eng.stop();
   }
+}
+
+function cmdRepo(args, io) {
+  const p = parseArgs(args);
+  if (p.error || p.pos.length !== 1) { io.err(`engine: repo: ${p.error || "usage: engine repo <path> [--project P]"}\n`); return 2; }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  const dir = path.resolve(io.cwd, p.pos[0]);
+  const common = repoStore.commonDir(dir);
+  if (!common) { io.err(`engine: repo: ${p.pos[0]} is not a git checkout\n`); return 2; }
+  const d = db.open(project);
+  try {
+    const busy = d.prepare("SELECT id, state FROM specs WHERE state NOT IN ('done','awaiting_you') ORDER BY position LIMIT 1").get();
+    if (busy) { io.err(`engine: repo: ${busy.id} is ${busy.state}: reset the repo when nothing is queued or running\n`); return 1; }
+    repoStore.record(d, common, "user");
+  } finally { d.close(); }
+  io.out(`${project}'s repo is ${repoStore.shown(common)}`);
+  return 0;
 }
 
 function cmdDone(args, io) {
@@ -854,6 +888,7 @@ async function main(argv, io0) {
       case "ask": return cmdAsk(rest, io);
       case "say": return cmdSay(rest, io);
       case "note": return cmdNote(rest, io);
+      case "repo": return cmdRepo(rest, io);
       default: return cmdRebuild(rest, io);
     }
   } catch (e) {

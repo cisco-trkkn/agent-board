@@ -87,7 +87,7 @@ test("no subcommand and a bad subcommand print the usage line and exit 2", (t) =
   for (const args of [[], ["bogus"]]) {
     const r = p.run(args);
     assert.equal(r.code, 2);
-    assert.equal(r.err, "engine: usage: engine <run|status|events|resume|signal|rebuild|enqueue|start|done|drop|schedule|wake|merge-branch|inbox-add|ask|say|note> ...\n");
+    assert.equal(r.err, "engine: usage: engine <run|status|events|resume|signal|rebuild|enqueue|start|done|drop|schedule|wake|merge-branch|inbox-add|ask|say|note|repo> ...\n");
   }
 });
 
@@ -551,6 +551,85 @@ test("enqueue: a link to a file or folder that is not there is judged by where i
     const r = enqueue(p, spec);
     assert.equal(r.code, 0, `${spec}: ${r.err}`);
   }
+});
+
+// ---- the project's repo ----------------------------------------------------------------------------------------
+
+const clean = (err) => err.split('\n').filter((l) => l && !/ExperimentalWarning|trace-warnings/.test(l)).map((l) => l + '\n').join('');
+const setting = (p) => {
+  const d = p.open();
+  try { const r = d.prepare("SELECT value FROM settings WHERE key='repo'").get(); return r ? r.value : null; } finally { d.close(); }
+};
+const otherSpec = (p, t) => {
+  const other = gitRepo();
+  t.after(() => other.cleanup());
+  fs.mkdirSync(path.join(other.dir, "docs"), { recursive: true });
+  fs.writeFileSync(path.join(other.dir, "docs/other.md"), "# other\n");
+  other.git("add", "-A");
+  other.git("commit", "-q", "-m", "spec");
+  return other;
+};
+
+// Mutation: no repo check -> the foreign enqueue exits 0.
+test("enqueue records the repo, then refuses a spec of another repo under the same project, and accepts the linked worktree's", (t) => {
+  const p = project(t);
+  assert.equal(enqueue(p, SPEC, [], { cwd: p.repo.dir }).code, 0);
+  assert.equal(setting(p), real(path.join(p.repo.dir, ".git")));
+  const other = otherSpec(p, t);
+  const before = enqueued(p).length;
+  const r = enqueue(p, "docs/other.md", ["--batch", "b2"], { cwd: other.dir });
+  assert.equal(r.code, 2, r.err);
+  assert.equal(clean(r.err), `engine: enqueue: docs/other.md is not in demo's repo ${real(p.repo.dir)}\n`);
+  assert.equal(enqueued(p).length, before);
+  assert.equal(enqueue(p, SPEC, ["--batch", "b3"], { cwd: p.wt }).code, 0);
+});
+
+// Mutation: the check only in preflight -> start runs.
+test("start and start --preflight from another repo exit 2 naming both, and take no lock", (t) => {
+  const p = project(t);
+  assert.equal(enqueue(p, SPEC, [], { cwd: p.repo.dir }).code, 0);
+  const other = otherSpec(p, t);
+  const line = `engine: start: ${real(other.dir)} is not demo's repo ${real(p.repo.dir)}: tmux-ctl engine repo <path> resets it\n`;
+  for (const args of [["start", "--preflight"], ["start", "--backend", "fake", "--script", p.scriptFile]]) {
+    const r = p.run(args, { cwd: other.dir });
+    assert.equal(r.code, 2, r.err + r.out);
+    assert.equal(clean(r.err), line);
+  }
+  assert.equal(fs.existsSync(path.join(p.env.engineDir, "demo.lock")), false);
+});
+
+test("engine repo resets the stored repo only when nothing is queued or running", (t) => {
+  const p = project(t);
+  assert.equal(enqueue(p, SPEC, [], { cwd: p.repo.dir }).code, 0);
+  const other = otherSpec(p, t);
+  const d0 = p.open();
+  try { d0.prepare("INSERT INTO specs (id, position, state) VALUES (?, 1, 'queued')").run(SPEC); } finally { d0.close(); }
+  const r = p.run(["repo", other.dir]);
+  assert.equal(r.code, 1, r.err);
+  assert.equal(clean(r.err), `engine: repo: ${SPEC} is queued: reset the repo when nothing is queued or running\n`);
+  const d = p.open();
+  try { d.prepare("UPDATE specs SET state='done'").run(); } finally { d.close(); }
+  const ok = p.run(["repo", other.dir]);
+  assert.equal(ok.code, 0, ok.err);
+  assert.match(ok.out, new RegExp(`demo's repo is ${real(other.dir).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.equal(setting(p), real(path.join(other.dir, ".git")));
+  const d2 = p.open();
+  try {
+    const evs = d2.prepare("SELECT detail FROM events WHERE kind='repo_recorded' ORDER BY seq").all().map((e) => JSON.parse(e.detail));
+    assert.equal(evs.length, 2); // the first enqueue's, then the user's
+    assert.equal(evs[1].by, "user");
+  } finally { d2.close(); }
+  const bad = p.run(["repo", "/nonexistent-xyz"]);
+  assert.equal(bad.code, 2);
+  assert.equal(clean(bad.err), "engine: repo: /nonexistent-xyz is not a git checkout\n");
+});
+
+test("a recorded repo replays: rebuild --check matches", (t) => {
+  const p = project(t);
+  assert.equal(enqueue(p, SPEC, [], { cwd: p.repo.dir }).code, 0);
+  const r = p.run(["rebuild", "--check"]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /replay matches/);
 });
 
 // ---- tmux-ctl engine -------------------------------------------------------------------------------------------
