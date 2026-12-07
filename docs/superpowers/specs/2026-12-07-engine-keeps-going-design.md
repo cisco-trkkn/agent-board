@@ -35,6 +35,7 @@ Success: an overnight queue where the user answers from the phone and the engine
 4. **The engine does not exit while specs wait on the user** (user's pick, "A1"): when nothing can run but some spec is `awaiting_you`, the engine stays up, idle, and resumes when an answer arrives (terminal signal or Discord). It writes the morning report and exits only when every spec is done, failed, dropped, or the user stops it.
 5. **Metrics never block or time out the engine**: `find_plan` becomes fast enough for one call (target under 5 s on this repo at normal load) and memoised per (plan, branch) within a process; the engine records metrics once per spec at its end, not per park, and without blocking its tick.
 6. **Approval holds are answerable from Discord**, protected-file edits included (user: "both kinds"). This reverses the engine-desk spec's "never from Discord" for holds; that spec gets a dated note pointing here.
+7. **An answered spec is settled** (user's pick, 2026-12-07 16:30Z, "Answered = settled"): an answer stored while another spec holds the turn (`answer_held`) ends the reminders for that wait, is shown everywhere as answered and waiting for the turn, and cannot expire while it waits. The spec resumes as soon as the turn is free. One spec still runs at a time.
 
 ## Non-goals
 
@@ -95,6 +96,15 @@ Success: an overnight queue where the user answers from the phone and the engine
 - Typed text approving a hold stays refused (the NEVER regex keeps the hold clause); only buttons answer holds.
 - The answer goes through the same path as `tmux-ctl engine signal <spec> approve|deny` and is logged with `ruling … (user chose … from Discord <time>Z)`.
 
+### 7. Answered = settled (`core.js` onSignal / staleWaits / stuckWait, `engine status`, desk cards, board)
+- Today (2026-12-07 16:24Z): approvals given at 15:53Z for git-safety and discord-noise were stored as `answer_held` because S1 held the turn; `staleWaits` kept posting `[Engine] still awaiting you (30 min)` for them (`stuckWait` counts a held answer as stuck), and the pass, once created, would date from 15:53Z.
+- `staleWaits` skips a spec whose stuck wait is answered (`answer_held`): no `still awaiting you` line, no reminder card, and the `.stale.json` entry is dropped (the tasks window stops showing it red).
+- The answer is the decision; time spent waiting for the turn does not count against it. A pass created from a held answer expires 3600 s after it is created, when the answer is applied (§2), never from `answered_at`. Any other answer-derived deadline is measured from apply time too.
+- `engine status` shows such a spec as `answered (<answer>), waits for <running spec>` instead of `awaiting_you`; the desk edits the wait's card the same way (buttons removed, "answered <answer> at <time>Z; resumes when <spec> is done"); the board's needs-you list drops it.
+- On the answer itself, the lead line and the Discord reply say once: `[Engine] answered: <spec>: <answer>; resumes after <running spec>`.
+- When the turn frees, held answers are applied in queue order (existing `turnFreeFor`), oldest answer first among equals.
+- A later answer to the same wait (e.g. the user changes approve to deny before it is applied) replaces the held one; the confirmation line says so.
+
 ## Constraints
 
 - No test touches the real `~/.local/state`, the live engine DB, the live tmux server, or real Discord (existing seams: `engine/test/*`, `claude/hooks/tests/test-engine-hold.sh`, `tools/discord-bridge/test/*`, `board/tests`).
@@ -109,6 +119,7 @@ Success: an overnight queue where the user answers from the phone and the engine
 4. A policy approval stamps the policy named in the question; a newer change asks again.
 5. Parked specs stay `awaiting_you` while idling; `failed — awaiting you` appears only after `engine stop`.
 6. Typed Discord text never approves a hold; only buttons.
+7. A held answer can be changed until it is applied (today `engine signal` refuses it with "no open wait").
 
 ## Left to the builder
 
