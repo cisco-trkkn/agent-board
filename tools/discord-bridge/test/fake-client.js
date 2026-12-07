@@ -87,8 +87,8 @@ class FakeClient extends EventEmitter {
             this._record('fetchMessages', mid); this._maybeFail('fetchMessages');
             const newer = (a, b) => { try { return BigInt(a) > BigInt(b); } catch { return String(a) > String(b); } };
             const list = (ch.history || []).filter((m) => mid.after === undefined || newer(m.id, mid.after));
-            list.sort((a, b) => (newer(a.id, b.id) ? -1 : 1));
-            return new Map(list.slice(0, mid.limit ?? 50).map((m) => [m.id, m]));
+            list.sort((a, b) => (newer(a.id, b.id) ? 1 : -1)); // Discord's `after` pages from the oldest: the `limit` messages right after it, returned newest first
+            return new Map(list.slice(0, mid.limit ?? 50).reverse().map((m) => [m.id, m]));
           }
           this._record('fetchMessage', mid); this._maybeFail('fetchMessage');
           const m = this.messages.get(mid);

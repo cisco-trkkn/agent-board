@@ -97,8 +97,8 @@ test('a stranger\'s missed message writes nothing', async () => {
 });
 
 test('a message older than 24 h is skipped and counted', async () => {
-  const s = await setup({ seedMs: T0 - 40 * HOUR });
-  s.ch.history.push(s.mk({ id: sf(T0 - 30 * HOUR), text: 'ancient', created: T0 - 30 * HOUR }), s.mk({ id: sf(T0 - HOUR), text: 'recent' }));
+  const s = await setup();
+  s.ch.history.push(s.mk({ id: sf(T0 - 2 * HOUR), text: 'ancient', created: T0 - 30 * HOUR }), s.mk({ id: sf(T0 - HOUR), text: 'recent' })); // id and timestamp disagree: the timestamp rules
   await s.bridge.onReady();
   assert.deepStrictEqual(s.missed().map((e) => e.text), ['recent']);
   assert.ok(s.logs.includes('catch-up: 2 fetched, 1 to the lead, 1 too old'), s.logs.join('|'));
@@ -128,4 +128,25 @@ test('50 fetched logs cap hit and messages are handled oldest first', async () =
   assert.strictEqual(got.length, 50);
   assert.deepStrictEqual(got.map((e) => e.message_id), got.map((e) => e.message_id).slice().sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1)));
   assert.ok(s.logs.some((l) => l.endsWith(', cap hit')), s.logs.join('|'));
+});
+
+test('a message delivered live while the fetch is pending is not caught up again', async () => {
+  const s = await setup();
+  const cmd = s.mk({ id: sf(T0 - 3 * HOUR), text: 'status' });
+  const free = s.mk({ id: sf(T0 - 2 * HOUR), text: 'free text' });
+  s.ch.history.push(cmd, free);
+  const real = s.ch.messages.fetch;
+  s.ch.messages.fetch = async (arg) => { await s.bridge.onMessage(cmd); await s.bridge.onMessage(free); return real(arg); }; // the gateway delivers both during the fetch
+  await s.bridge.onReady();
+  assert.deepStrictEqual(s.missed(), [], 'the live path (plugin) has the free text');
+  assert.deepStrictEqual(s.rows.map((r) => r.source_id), [cmd.id, free.id], 'one desk row each, not two');
+});
+
+test('an outage over 24 h with more than 50 old messages still catches up the recent one', async () => {
+  const s = await setup({ seedMs: T0 - 60 * HOUR });
+  for (let i = 0; i < 60; i++) s.ch.history.push(s.mk({ id: sf(T0 - 50 * HOUR + i * 1000), text: `old${i}`, created: T0 - 50 * HOUR + i * 1000 }));
+  const recent = sf(T0 - HOUR);
+  s.ch.history.push(s.mk({ id: recent, text: 'recent' }));
+  await s.bridge.onReady();
+  assert.deepStrictEqual(s.missed().map((e) => e.message_id), [recent]);
 });

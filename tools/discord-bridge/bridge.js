@@ -684,6 +684,8 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   // lead's free text also becomes one `missed` event. One catch-up at a time; `missed_sent` makes a repeat write nothing.
   const MISSED_FETCH = 50;
   const MISSED_MAX_AGE_MS = 24 * 3600 * 1000;
+  const snowflake = (ms) => String((BigInt(ms) - 1420070400000n) << 22n); // a Discord snowflake for a time
+  const seen = new Set(); // ids onMessage has handled (the newest 200): a message delivered live during a catch-up is not caught up again
   let catching = null;
   let lastMissedTs = 0;
   function catchUp(snapshot) {
@@ -692,10 +694,13 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     catching = (async () => {
       try {
         const ch = await home();
-        const got = [...(await ch.messages.fetch({ after: st.home_last_id, limit: MISSED_FETCH })).values()]
+        const floor = snowflake(now() - MISSED_MAX_AGE_MS); // ids older than 24 h are skipped anyway: do not let 50 of them fill the page
+        const after = newer(floor, st.home_last_id) ? floor : st.home_last_id;
+        const got = [...(await ch.messages.fetch({ after, limit: MISSED_FETCH })).values()]
           .sort((a, b) => (newer(a.id, b.id) ? 1 : -1));
         let lead = 0; let old = 0;
         for (const m of got) {
+          if (seen.has(String(m.id))) continue; // delivered live while the fetch was pending
           if (newer(m.id, snapshot)) continue; // live traffic after the reconnect handles it
           if (now() - Number(m.createdTimestamp) > MISSED_MAX_AGE_MS) { old++; continue; }
           const forLead = leadsText(m) && !st.missed_sent.includes(String(m.id)); // before onMessage: it may disarm a reply
@@ -714,7 +719,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   }
 
   async function onReady() {
-    const snapshot = String((BigInt(now()) - 1420070400000n) << 22n); // a Discord snowflake for now: later ids are live traffic's
+    const snapshot = snowflake(now()); // a Discord snowflake for now: later ids are live traffic's
     let ch = null;
     try { ch = await home(); } catch (e) { say(`ready: home channel fetch failed: ${snip(e?.message)}`); }
     st.connected = true; save();
@@ -977,6 +982,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
 
   // A reply to an armed dialog message by an allowlisted user becomes one reply event; the message is disarmed.
   async function onMessage(msg) {
+    if (msg?.id !== undefined) { seen.add(String(msg.id)); if (seen.size > DIALOGS_KEEP) seen.delete(seen.values().next().value); }
     track(msg);
     if (!msg || msg.author?.bot) return;
     const ref = msg.reference?.messageId;
