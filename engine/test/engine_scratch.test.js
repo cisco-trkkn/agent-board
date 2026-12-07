@@ -96,6 +96,37 @@ test("allow roots are computed lazily: not for a call no outside rule judges, on
   assert.equal(n, 1);
 });
 
+// Task 2: leading literal assignments. [call, held]; <S> is the scratchpad realpath
+const ASSIGN = [
+  ["S=<S>/x; rm -rf $S", false], ["S=<S>/x; rm -rf ${S}", false], ['S="<S>/x"; rm -rf "$S"', false],
+  ["S='<S>/x' && rm -rf $S/sub", false],
+  ["S=<S>/x; mkdir -p $S; node t.js; rm -rf $S", false], ["S=<S>/x; cd /; rm -rf $S", false],
+  ["S=<S>/x; rm -rf ${S}/..", true], ["S=<S>/x; rm -rf $S/../../..", true], ['S=<S>/x; rm -rf "$S"/../..', true],
+  ["S=<S>/x; S=/; rm -rf $S", true],
+  ["S=<S>/x; S=$(echo /); rm -rf $S", true], ["S=$(echo <S>/x); rm -rf $S", true], ["S=`echo /`; rm -rf $S", true],
+  ["S=<S>/x rm -rf $S", true],
+  ["false && S=<S>/x; rm -rf $S", true], ["if false; then S=<S>/x; fi; rm -rf $S", true], ["(S=<S>/x); rm -rf $S", true],
+  ["S=<S>/x; read S; rm -rf $S", true], ["S=<S>/x; S+=/../..; rm -rf $S", true], ["S=<S>/x; export S=/; rm -rf $S", true],
+  ["S=<S>/x; eval \"$(printf 'S%s' =/)\"; rm -rf $S", true], ["S=<S>/x; . ./f.sh; rm -rf $S", true],
+  ["S=<S>/x; bash -c 'rm -rf $S/y'", true],
+  ["S=<S>/x; rm -rf $SS", true], ["S=<S>/x; rm -rf $S ~/Documents", true], ["S=<S>/x; rm -rf $S/{a,..}", true],
+  ["S=<S>/*; rm -rf $S", true],
+];
+test("the assignment table has 27 calls", () => assert.equal(ASSIGN.length, 27));
+for (const [command, held] of ASSIGN) {
+  test(`${held ? "held" : "pass"}: ${command}`, () => {
+    const m = hold.match(RULES, call("Bash", command), wt);
+    if (held) assert.ok(m, "should be held"); else assert.equal(m, null);
+  });
+}
+test("leadingAssignments: the run, once-only names, quote state", () => {
+  const la = (c, at = c.length) => [...hold.leadingAssignments(c, at)];
+  assert.deepEqual(la("A=1; B='x/y' && C=\"z\"\nrm", 22), [["A", "1"], ["B", "x/y"], ["C", "z"]]);
+  assert.deepEqual(la("A=1; A=2; B=3; rm"), [["B", "3"]]);
+  assert.deepEqual(la("A=1 rm"), []);
+  assert.deepEqual(la("A=1; echo 'rm"), []);
+});
+
 // ---- leak check ----------------------------------------------------------------------------------------------------
 
 test("leak check: the real engine directory was not touched", () => {

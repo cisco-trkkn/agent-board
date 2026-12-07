@@ -97,10 +97,58 @@ function allowRoots(config, repo, worktree) {
 
 const callPath = (input) => (input && (input.file_path || input.notebook_path || input.path)) || null;
 
+const ASSIGN_STMT = /\s*([A-Za-z_][A-Za-z0-9_]*)=(?:'([A-Za-z0-9._@%+=:,\/-]*)'|"([A-Za-z0-9._@%+=:,\/-]*)"|([A-Za-z0-9._@%+=:,\/-]*))[ \t]*(?:;|&&|\n)/y;
+const identAt = (name) => new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`, "g");
+
+// Is `index` inside a quote of `command`? (`'…'` and `"…"`, a backslash escapes outside single quotes.)
+function inQuote(command, index) {
+  let q = null;
+  for (let i = 0; i < index; i++) {
+    const c = command[i];
+    if (q === null) { if (c === "'" || c === '"') q = c; else if (c === "\\") i++; }
+    else if (c === q) q = null;
+    else if (c === "\\" && q === '"') i++;
+  }
+  return q !== null;
+}
+
+// The literal assignments `NAME=VALUE;` that open `command`, as name -> value, for the names assigned exactly once whose
+// only use before `uptoIndex` is `$NAME` / `${NAME}` (no read, +=, export, eval, source, `.`). Empty when `uptoIndex`
+// is inside a quote. A variable that could mean anything else is not here, and its `$NAME` stays held.
+function leadingAssignments(command, uptoIndex) {
+  const out = new Map();
+  if (inQuote(command, uptoIndex)) return out;
+  const counts = new Map();
+  const values = new Map();
+  let at = 0;
+  for (;;) {
+    ASSIGN_STMT.lastIndex = at;
+    const m = ASSIGN_STMT.exec(command);
+    if (!m) break;
+    counts.set(m[1], (counts.get(m[1]) || 0) + 1);
+    values.set(m[1], m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : m[4]);
+    at = ASSIGN_STMT.lastIndex;
+  }
+  if (at > uptoIndex) return out;
+  const rest = command.slice(at, uptoIndex);
+  if (/(?<![A-Za-z0-9_.\/-])(?:eval|source)(?![A-Za-z0-9_-])/.test(rest) || /(?:^|[\s;&|(])\.(?=\s|$)/.test(rest)) return out;
+  for (const [name, n] of counts) {
+    if (n !== 1) continue;
+    let ok = true;
+    for (const m of rest.matchAll(identAt(name))) {
+      const before = rest[m.index - 1];
+      const braced = before === "{" && rest[m.index - 2] === "$" && rest[m.index + name.length] === "}";
+      if (before !== "$" && !braced) { ok = false; break; }
+    }
+    if (ok) out.set(name, values.get(name));
+  }
+  return out;
+}
+
 // The words of the command after the rule's match, up to the first unquoted `;`, `|`, `&&` or newline: quote-aware
 // (a quoted word with spaces is one word). A word that cannot be resolved here (it holds `$` or a backtick, or a quote
 // is left open) is `unsafe`: the caller treats it as outside the worktree (one approval; fails closed).
-function bashWords(command, m) {
+function bashWords(command, m, assigns = new Map()) {
   const s = command.slice(m.index + m[0].length);
   const words = [];
   let cur = null;
@@ -119,6 +167,12 @@ function bashWords(command, m) {
     if (q === null && (c === "'" || c === '"')) { q = c; continue; }
     if (q !== null && c === q) { q = null; continue; }
     if (c === "\\" && q !== "'" && i + 1 < s.length) { cur.text += s[++i]; continue; }
+    if (c === "$" && q !== "'") {
+      // a leading literal assignment: only whole `$NAME` or `${NAME}`; anything else stays unsafe
+      const v = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_]))/.exec(s.slice(i));
+      const name = v && (v[1] || v[2]);
+      if (name && assigns.has(name)) { cur.text += assigns.get(name); i += v[0].length - 1; continue; }
+    }
     if (c === "$" || c === "`") unsafe = true;
     cur.text += c;
   }
@@ -143,7 +197,7 @@ function match(rules, { tool_name, tool_input, cwd }, worktree, allow = []) {
       const command = typeof input.command === "string" ? input.command : "";
       const m = r.pattern.exec(command);
       if (!m) continue;
-      if (r.outside && !bashWords(command, m).some((w) => w.unsafe
+      if (r.outside && !bashWords(command, m, leadingAssignments(command, m.index + m[0].length)).some((w) => w.unsafe
         || (isOutside(path.resolve(base, w.text), worktree) && !exemptTarget(w.text, base, { shell: true, allow: allowed() })))) continue;
       return r;
     }
@@ -233,4 +287,4 @@ function decide(handle, hookInput, env, now) {
   }
 }
 
-module.exports = { DEFAULT_HOLDS, rulesFor, match, isScratch, exemptTarget, allowRoots, callHash, question, decide };
+module.exports = { DEFAULT_HOLDS, rulesFor, match, leadingAssignments, isScratch, exemptTarget, allowRoots, callHash, question, decide };
