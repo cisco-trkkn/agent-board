@@ -338,7 +338,8 @@ test("approve: one pass row, one resume of the held session with the exact text 
   const passes = h.q("SELECT * FROM holds");
   assert.equal(passes.length, 1);
   assert.equal(passes[0].hold_id, id);
-  assert.equal(passes[0].expires_at, answered.answered_at + 3600);
+  assert.equal(passes[0].expires_at, passes[0].created_at + 3600);
+  assert.deepEqual([passes[0].rule, passes[0].path], ["git_push", null]);
   assert.equal(passes[0].used_at, null);
   assert.equal(passes[0].spec, SPEC);
   assert.equal(passes[0].job, HELD);
@@ -407,12 +408,15 @@ test("a pass older than one hour is refused", async (t) => {
   await stopWorker(h, HELD, id);
   h.signal("approve");
   await h.until(() => h.running(RESUMED));
-  const late = hookAt(h, RESUMED, call, h.q("SELECT expires_at FROM holds")[0].expires_at + 1); // 3601 s after the answer
+  // the hour is counted from the pass's creation (when the answer is applied), not from the answer
+  const pass = h.q("SELECT * FROM holds")[0];
+  assert.equal(pass.expires_at, pass.created_at + 3600);
+  const late = hookAt(h, RESUMED, call, pass.created_at + 3601);
   assert.equal(late.decision, "deny");
   assert.notEqual(late.id, id);
   assert.equal(h.q("SELECT used_at FROM holds")[0].used_at, null);
   // one second before the hour is up it would still pass
-  assert.equal(hookAt(h, RESUMED, call, h.q("SELECT expires_at FROM holds")[0].expires_at - 1).decision, "allow");
+  assert.equal(hookAt(h, RESUMED, call, pass.created_at + 3599).decision, "allow");
   await h.step();
   h.check();
 });

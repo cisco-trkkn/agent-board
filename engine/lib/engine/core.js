@@ -59,7 +59,7 @@ const LOCK_MAX_AGE_S = realIntegrate.TEST_TIMEOUT / 1000 + 600; // a lock older 
 const INPUTS = ["spec_started", "stale_result", "job_done", "job_failed", "check_result", "architect_decision", "integrated", "signal"];
 const PK = { specs: "id", jobs: "id", steps: "key", timers: "id", waits: "id", retry_policies: "kind", inbox: "id", holds: "hold_id",
   desk_cards: "id", desk_reads: "id", desk_state: "key", lead_asks: "id" };
-const PASS_S = 3600; // an approval's pass is good for one hour from the answer (spec 13)
+const PASS_S = 3600; // an approval's pass is good for one hour from its creation, when the answer is applied (never from answered_at)
 const MY_STEPS = ["check", "stale_check", "integrate"];
 const NEVER_PARK = ["metrics_start", "metrics_record", "metrics_ask", "artifact", "awake_off", "registry_report", "commit_report", "metrics_record_parked", "queue_report", "schedule_run", "plist_remove"]; // measurement and notices
 const WORKER_KINDS = ["refresh", "implement", "fix", "fix_wave", "ci_fix"];
@@ -842,6 +842,9 @@ function start(opts) {
   // the spec parks with the exact call; what the answer needs (the job and the call) is stored with the park.
   function onHold(row) {
     const p = parse(row.payload) || {};
+    const nn = (v) => (v === undefined ? null : v);
+    // the realpath the hook resolved for a write tool's target; a Bash call has none (its pass is the exact call)
+    const filePath = (x) => (x.tool === "Bash" || typeof x.path !== "string" ? null : x.path);
     const id = p.hold_id || row.source_id;
     const job = row.job ? get("jobs", row.job) : null;
     const spec = job ? get("specs", job.spec) : row.spec ? get("specs", row.spec) : null;
@@ -852,13 +855,16 @@ function start(opts) {
     // A7: one open question per spec, and one hold per job (its worker was told to stop after the first)
     const why = d.held ? "job already held" : spec.state === "awaiting_you" || inbox.openWaitFor(db, spec.id) ? "spec already waiting" : null;
     if (why) {
-      emit("hold_skipped", { spec: spec.id, job: job.id, hold: id, reason: why, question, text: `${why}: ${question}` });
+      // the dropped call is recorded with the park it was dropped behind: a file call on the approved (rule, path) is
+      // covered by that park's pass; any other is held and asked on its own when the resumed worker makes it again
+      emit("hold_skipped", { spec: spec.id, job: job.id, hold: id, behind: d.held || null, reason: why, question, tool: p.tool, rule: nn(p.rule),
+        path: filePath(p), call_hash: nn(p.call_hash), text: `${why}: ${question}` });
       return { drop: why };
     }
     emit("held", { spec: spec.id, job: job.id, rows: [["jobs", withDetail({ ...job, session_id: p.session_id || job.session_id }, { ...d, held: id })]],
-      hold: id, tool: p.tool, rule: p.rule, call_hash: p.call_hash, text: question });
+      hold: id, tool: p.tool, rule: p.rule, path: filePath(p), call_hash: p.call_hash, text: question });
     park(spec, question, `core:hold:${id}`, { kind: "stop_class", options: "approve|deny|fail", job: job.id, hold: id,
-      stored: { job: job.id, tool: p.tool, input: p.input === undefined ? null : p.input, call_hash: p.call_hash } });
+      stored: { job: job.id, tool: p.tool, input: p.input === undefined ? null : p.input, call_hash: p.call_hash, rule: nn(p.rule), path: filePath(p) } });
     return undefined;
   }
 
@@ -957,7 +963,7 @@ function start(opts) {
     if (what === "hold" && d.answer !== "fail") { // approve: the pass, then the resume; deny: the resume with the note
       const h = d.stored || {};
       const resume = { type: "hold_resume", hold: id, job: h.job, answer: d.answer, note: d.note };
-      return d.answer === "approve" ? [{ type: "hold_pass", hold: id, ...h, answered_at: d.answered_at }, resume] : [resume];
+      return d.answer === "approve" ? [{ type: "hold_pass", hold: id, ...h }, resume] : [resume];
     }
     if (what === "trust") { // approve|fail: trust the folder and start the job again, or end the spec
       const s = d.stored || {};
@@ -1105,10 +1111,13 @@ function start(opts) {
       emit("budget_extended", { ...base, rows: [["specs", { ...cur, budget_attempts: next.attempts, budget_tokens: next.tokens, updated_at: t }]],
         attempts: next.attempts, tokens: next.tokens, text: `budget extended: attempts ${next.attempts}, tokens ${next.tokens}` });
     } else if (c.type === "hold_pass") {
-      // the one-time pass (spec 13): hold.js finds it by call hash and spec, sets used_at and allows the call once
+      // the pass (spec 13), good for PASS_S from now, its creation: an answer that waited for the turn loses none of it.
+      // A file pass (tool not Bash, path set) is found by hold.js by spec, rule and path and stays usable until it
+      // expires; a Bash pass by spec and call hash, and hold.js sets used_at and allows the call once.
+      const file = c.tool !== "Bash" && typeof c.path === "string";
       const row = { hold_id: c.hold, spec: spec.id, job: c.job === undefined ? null : c.job, call_hash: c.call_hash === undefined ? null : c.call_hash,
         tool: c.tool === undefined ? null : c.tool, input: JSON.stringify(c.input === undefined ? null : c.input), created_at: t,
-        expires_at: (c.answered_at === undefined || c.answered_at === null ? t : c.answered_at) + PASS_S, used_at: null };
+        expires_at: t + PASS_S, used_at: null, rule: c.rule === undefined ? null : c.rule, path: file ? c.path : null };
       emit("hold_pass", { ...base, job: row.job, rows: [["holds", row]], hold: c.hold, expires_at: row.expires_at, text: `approval ${c.hold} granted` });
     } else if (c.type === "hold_resume") {
       // the job that goes on after a hold: the held job's kind, task, tier and model. dispatch() resumes the held

@@ -267,11 +267,25 @@ function decide(handle, hookInput, env, now) {
     }
     const tool = hookInput.tool_name;
     const hash = callHash(tool, hookInput.tool_input);
+    // the file a write tool targets, with every symlink resolved: what a file pass is made for and found by
+    const written = tool === "Bash" ? null : callPath(hookInput.tool_input);
+    const target = written === null ? null : realpathDeep(path.resolve(hookInput.cwd || worktree, written));
     return db.tx(d, () => {
       const job = d.prepare("SELECT spec FROM jobs WHERE id=?").get(env.ENGINE_JOB);
       const spec = job ? job.spec : null;
+      // A file pass (a row whose tool is not Bash and whose path is set) allows every call of its spec on its file under
+      // its rule until it expires. It never covers another path, rule or spec, nor a Bash call.
+      const filePass = spec === null || target === null ? undefined : d.prepare(
+        "SELECT * FROM holds WHERE spec=? AND tool<>'Bash' AND path IS NOT NULL AND rule=? AND path=? AND expires_at>? ORDER BY created_at LIMIT 1")
+        .get(spec, rule.id, target, t);
+      if (filePass) {
+        db.event(d, { spec, job: env.ENGINE_JOB, kind: "hold_pass_used", ts: t, hold: filePass.hold_id, rule: rule.id, path: target, call_hash: hash });
+        return { decision: "allow", hold_id: filePass.hold_id };
+      }
+      // Any other pass (a Bash one, or a file row from before passes had a path) is its exact call, used once.
       const pass = spec === null ? undefined : d.prepare(
-        "SELECT * FROM holds WHERE call_hash=? AND spec=? AND used_at IS NULL AND expires_at>? ORDER BY created_at LIMIT 1").get(hash, spec, t);
+        "SELECT * FROM holds WHERE call_hash=? AND spec=? AND used_at IS NULL AND expires_at>? AND (tool='Bash' OR path IS NULL) ORDER BY created_at LIMIT 1")
+        .get(hash, spec, t);
       if (pass) {
         const row = db.put(d, "holds", { ...pass, used_at: t });
         db.event(d, { spec, job: env.ENGINE_JOB, kind: "hold_pass_used", ts: t, rows: [{ table: "holds", row }] });
@@ -279,7 +293,8 @@ function decide(handle, hookInput, env, now) {
       }
       const hold_id = crypto.randomUUID();
       require("./inbox").insert(d, { source: "approval", source_id: hold_id, spec, job: env.ENGINE_JOB, kind: "hold",
-        payload: { hold_id, tool, input: hookInput.tool_input, call_hash: hash, rule: rule.id, session_id: hookInput.session_id, cwd: hookInput.cwd } }, t);
+        payload: { hold_id, tool, input: hookInput.tool_input, call_hash: hash, rule: rule.id, session_id: hookInput.session_id, cwd: hookInput.cwd,
+          ...(target === null ? {} : { path: target }) } }, t);
       return { decision: "deny", hold_id,
         reason: `held for approval ${hold_id}: report status blocked with the concern "awaiting approval ${hold_id}", then stop` };
     });
