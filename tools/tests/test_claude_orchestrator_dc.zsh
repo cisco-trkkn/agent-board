@@ -13,6 +13,15 @@ print -r -- "\${TELEGRAM_STATE_DIR-UNSET}" > $S/tsd
 print -r -- "\$PATH" > $S/path
 STUBEOF
 chmod +x "$STUB/claude"
+# tmux-ctl stub (AB_TMUX_CTL): records argv; fails when $S/awake.fail exists. The real tmux-ctl awake never runs here.
+cat > "$STUB/tmux-ctl" <<STUBEOF
+#!/bin/zsh
+print -r -- "\$*" >> $S/awake.args
+[[ -e $S/awake.fail ]] && { print "awake: failed (stdout)"; print -u2 "awake: failed (stderr)"; exit 1 }
+exit 0
+STUBEOF
+chmod +x "$STUB/tmux-ctl"
+export AB_TMUX_CTL="$STUB/tmux-ctl"
 not() { ! "$@" }
 ORIG_PATH="$PATH"
 DC="$TC_STATE/discord/tt"
@@ -29,6 +38,7 @@ check "no token: no --channels"        test "$(nch)" = 0
 check "no token: DISCORD_STATE_DIR unset" test "$(<$S/dsd)" = UNSET
 check "no token: caller args kept"     grep -qx -- '--continue' $S/argv
 check "no token: no stderr"            test ! -s $S/err
+check "a lead without the channel starts no hold"  test ! -e $S/awake.args   # mutation: drop the DC_ADDED condition -> the file exists
 
 mkdir -p "$DC"; print -r -- "DISCORD_BOT_TOKEN=1.x.y" > "$DC/.env"
 run "$L" --continue
@@ -38,6 +48,11 @@ check "token: flag before caller args" test "$(grep -n -x -- '--channels' $S/arg
 check "token: DISCORD_STATE_DIR"       test "$(<$S/dsd)" = "$DC"
 check "token: not in tmux session env" not tt show-environment -t '=tt' DISCORD_STATE_DIR
 check "token: no stderr"               test ! -s $S/err
+check "a Discord lead starts the lead hold"  test "$(grep -cE '^awake on --pid [0-9]+ --lead$' $S/awake.args)" = 1 -a "$(wc -l < $S/awake.args)" -eq 1   # mutation: drop the call -> no file
+cp $S/argv $S/argv.ok; rm -f $S/awake.args; : > $S/awake.fail
+run "$L" --continue; rc=$?
+check "a failing awake does not stop the launch"  test "$(<$S/argv)" = "$(<$S/argv.ok)" -a $rc -eq 0 -a -s $S/awake.args -a ! -s $S/err   # mutation: drop '|| true' and the redirect -> stderr or exit changes
+rm -f $S/awake.fail $S/awake.args
 run TELEGRAM_STATE_DIR=/bogus "$L"
 check "inherited TELEGRAM_STATE_DIR cleared" test "$(<$S/tsd)" = UNSET
 
