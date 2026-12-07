@@ -98,6 +98,7 @@ async function step(eng, project, err) {
 // core has written the queue's end (0), or the engine stopped on an internal error (1). While a spec is parked with
 // nothing else to run, eng.finish() answers false and the loop idles at the tick's pace: the inbox, the desk, the timers
 // and the stale_wait reminders go on, and an answer is applied by the next tick.
+const stopBlocked = (eng) => !!stopRefusal(eng.db);
 async function run(eng, { project }) {
   for (;;) {
     await step(eng, project);
@@ -109,6 +110,7 @@ async function run(eng, { project }) {
       return 0;
     }
     if (eng.halted) { await publish(eng, project); return 1; }
+    if (forced && stopBlocked(eng)) eng.cancelStop(); // a spec became active after the stop was accepted: the stop lapses
     await eng.wait();
   }
 }

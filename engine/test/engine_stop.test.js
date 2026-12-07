@@ -172,6 +172,24 @@ test("a stop drained after a spec became active is dropped", async (t) => {
   assert.equal(h.parked(S1), true);
 });
 
+// Mutation: "queue.run keeps stopAsked after finish says false" -> the engine ends when the new spec is done.
+test("a stop accepted while idle is cancelled once a spec becomes active", async (t) => {
+  const h = mk(t, { specs: { one: { tasks: GATED }, two: { script: GOOD(1) } } });
+  h.enqueue("one");
+  await h.stepUntil(() => h.parked(S1), "the spec parked");
+  assert.equal((await h.stop()).rc, 0);
+  await h.step();
+  assert.equal(h.eng.stopAsked, true, "the stop was accepted");
+  h.enqueue("two");
+  const l = h.run();
+  await h.until(() => (h.spec(S2) || {}).state === "done" || l.rc !== undefined, "the second spec done");
+  for (let i = 0; i < 20; i++) await yieldLoop();
+  assert.equal(l.rc, undefined, "the engine keeps idling");
+  assert.equal(h.eng.stopAsked, false);
+  assert.equal(h.of("queue_finished").length + h.of("parked_failed").length + h.of("engine_stopped").length, 0);
+  assert.equal(h.parked(S1), true);
+});
+
 test("two stops end the queue once", async (t) => {
   const h = mk(t, { specs: { one: { tasks: GATED } } });
   h.enqueue("one");

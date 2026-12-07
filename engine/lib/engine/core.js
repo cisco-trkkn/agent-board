@@ -1782,6 +1782,7 @@ function start(opts) {
     get halted() { return halted; },
     get stopAsked() { return stopAsked; },
     // the end written by a stop (after queue_finished): the lead's `[Engine] stopped: by the user`
+    cancelStop() { stopAsked = false; },
     recordStop() { emit("engine_stopped", { by: "user", text: "by the user" }); flush(); },
 
     addSpec(s) {
