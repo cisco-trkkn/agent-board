@@ -13,7 +13,9 @@
 //   row stays at `intent` until that result is emitted, so a restarted engine runs it again; the run in flight and the
 //   suite and main locks it holds (locks.js) are memory and runtime rows a start clears.
 // - The revert of a red merge waits for the main lock across ticks too: its `done` command has no event until the revert
-//   has run, so a later tick (or a restarted engine) applies it again.
+//   has run, so a later tick (or a restarted engine) applies it again. A revert that is refused parks the spec on
+//   `core:revert`: that park's event is the `done` command's event and stores the outcome the spec was ending with, so
+//   the revert is asked again only by the answer's own `signal` input, before or after a restart.
 // - A worker's latest status (heartbeat, tool, turn times) is memory only: it is re-read from the backend.
 // - An approval hold (spec 13) is an `approval` inbox row written by the worker's PreToolUse hook (hold.js). Its drain
 //   marks the job held and parks the spec; the answer is a `signal` like any other, and its commands (the pass row, the
@@ -678,7 +680,7 @@ function start(opts) {
     if (db.prepare("SELECT 1 FROM steps WHERE spec=? AND kind='pr_watch' LIMIT 1").get(spec.id)) return true;
     const wait = newestWait(spec.id);
     if (!wait) return false;
-    if (wait.step === "integrate") return true;
+    if (wait.step === "integrate" || wait.step === "core:revert") return true; // a revert needs the main lock, never the turn
     const asked = lastEvent(spec.id, "awaiting_you");
     return !!asked && asked.detail.prev_state === "integrating";
   }
@@ -919,6 +921,11 @@ function start(opts) {
       const s = d.stored || {};
       return d.answer === "approve" ? [{ type: "trust_retry", job: s.job || id, dir: s.dir, root: s.root }] : [done(`failed — folder not trusted: ${s.root}`)];
     }
+    if (what === "revert") { // approve|fail: the spec ends as it was ending, its revert asked again first; or it ends with the red merge left
+      const s = d.stored || {};
+      return d.answer === "approve" ? [done(s.outcome)]
+        : [{ ...done(`failed — the revert of ${short(s.merge)} was refused; the red merge is still on main`), revert: false }];
+    }
     if (d.answer !== "approve") {
       if (what === "policy") return [done("failed — policy changed")];
       return [done(d.answer === "deny" ? `denied: ${d.short_question || d.question}` : `failed — ${d.note === null || d.note === undefined ? "" : d.note}`)];
@@ -994,6 +1001,33 @@ function start(opts) {
     return out;
   }
 
+  // ---- the revert park (engine git safety) ----
+
+  // The revert of the spec's red merge. Never a throw: a revert that throws is the revert park too.
+  async function tryRevert(spec) {
+    try { return (await revertFn(spec)) || {}; } catch (e) {
+      return { outcome: "parked", question: `revert of ${spec.id}'s merge not done: ${String((e && e.message) || e)}` };
+    }
+  }
+  // Parks the spec on `core:revert` (approve|fail). `stored` is what its end needs: the outcome it was ending with and the
+  // merge. Nothing but rows and this event keeps it, so a restarted engine finds the same park and tries no revert until
+  // the answer. One open question per spec: one still open (the architect's, when a desk skip ends the spec) is closed in
+  // the same transaction, because the spec's end is decided and only the revert is left.
+  function parkRevert(spec, r, stored, tag) {
+    atomic(() => {
+      const open = inbox.openWaitFor(db, spec.id);
+      if (open) {
+        emit("wait_closed", { spec: spec.id, rows: [["waits", { ...open, answered_at: now(), answer: "closed", note: "the revert of its red merge is refused" }]],
+          wait: open.id, text: `closed: ${open.question}` });
+      }
+      park(get("specs", spec.id), r.question || `revert of ${spec.id}'s merge not done`, "core:revert", { kind: "stop_class",
+        recommendation: r.recommendation || policy.SITE_RECS.revert_blocked, options: r.options || "approve|fail", stored, ...tag });
+    });
+  }
+  // The spec's end is decided and waits on the revert park: an input that comes meanwhile (the end of a job that was at
+  // work when a desk skip ended the spec) applies no command. The answer's signal is the next input that does.
+  const revertParked = (specId) => (inbox.openWaitFor(db, specId) || {}).step === "core:revert";
+
   // Applies one command. Returns false when it cannot be applied yet and has written no event: a later tick tries again.
   async function apply(spec, c, tag) {
     const t = now();
@@ -1021,10 +1055,14 @@ function start(opts) {
       metricsAsk(spec, c, base);
     } else if (c.type === "set_state" && c.state === "done") {
       const merged = lastEvent(spec.id, "integrated");
-      // section 4: a spec that fails after tests red after its merge reverts that merge, under the main lock
-      if (merged && merged.detail.outcome === "tests_red" && realIntegrate.isFailure(c.outcome)) {
-        if (((await revertFn(spec)) || {}).outcome === "waiting") { reverting.add(spec.id); return false; }
+      // section 4: a spec that fails after tests red after its merge reverts that merge, under the main lock. A revert
+      // that is refused parks the spec instead of ending it (engine git safety): the park's event stands for this
+      // command, and the answer's signal ends the spec (coreSignal). `revert: false` is that answer's `fail`.
+      if (c.revert !== false && merged && merged.detail.outcome === "tests_red" && realIntegrate.isFailure(c.outcome)) {
+        const r = await tryRevert(spec);
+        if (r.outcome === "waiting") { reverting.add(spec.id); return false; }
         reverting.delete(spec.id);
+        if (r.outcome === "parked") { parkRevert(spec, r, { outcome: c.outcome, merge: r.merge || merged.detail.merge }, tag); return undefined; }
       }
       // every terminal outcome, failed and denied included, gets its ledger archive and metrics record. This runs before
       // the event commits; finalize's steps are keyed per spec, so a replay after a crash runs none of them twice.
@@ -1155,7 +1193,7 @@ function start(opts) {
     if (!last || pumped.get(specId) === last.seq) return false;
     const ev = { ...last, detail: parse(last.detail) || {} };
     const spec = get("specs", specId);
-    if (skipPending(specId) || skipEnded(spec)) return false;
+    if (skipPending(specId) || skipEnded(spec) || revertParked(specId)) return false;
     const cmds = expand(spec, ev, strategy.decide(stateFor(spec, ev.seq), ev));
     const applied = all("SELECT detail FROM events WHERE spec=? AND seq>?", specId, ev.seq).filter((r) => (parse(r.detail) || {}).cause === ev.seq).length;
     for (let i = applied; i < cmds.length; i++) {
