@@ -133,37 +133,47 @@ out="$("$S/real/lnk/claude" -c "$C awake on; true")"
 check "claude by comm, exe elsewhere (symlink named claude) found"  zsh -c '[[ $1 == "awake: on (pid "*", watching "[0-9]*")" ]]' _ "$out"
 $C awake off >/dev/null
 
-# --- lead hold (spec remote-no-lost-messages §1): on --lead marks the hold; off keeps it; off --all drops it
+# --- lead hold (spec remote-no-lost-messages §1): one caffeinate per lead in awake-leads.json, apart from awake.json
+LF="$TC_STATE/awake-leads.json"
 "$S/real/claude/versions/9.9.9" -c 'sleep 300; true' & LEAD=$!
+"$S/real/claude/versions/9.9.9" -c 'sleep 300; true' & LEADB=$!
 sleep 0.3
-lead_alive() { kill -0 $LEAD 2>/dev/null }
-$C awake off >/dev/null
+$C awake off --all >/dev/null
 out="$($C awake on --pid $LEAD --lead)"; rc=$?
-cpl="$(jq -r .caffeinatePid "$AF" 2>/dev/null)"
-check "on --lead records the lead pid"         test "$(jq -r .lead "$AF")" = "$LEAD" -a "$out" = "awake: on (pid $cpl, watching $LEAD)" -a $rc -eq 0
+cpa="$(jq -r '.[0].caffeinatePid' "$LF" 2>/dev/null)"
+check "on --lead: output, one entry, awake.json untouched"  test "$out" = "awake: on (pid $cpa, watching $LEAD)" -a $rc -eq 0 -a "$(jq -r 'length' "$LF")" = 1 -a "$(jq -r '.[0].pid' "$LF")" = "$LEAD" -a ! -e "$AF"   # mutation: write awake.json for a lead -> -e "$AF"
+check "on --lead: caffeinate watches the lead"  test "$(tail -1 "$S/caffeinate.args")" = "-i -s -w $LEAD" -a "$(basename "$(ps -o comm= -p $cpa)")" = caffeinate
 $C awake on --queue --lead >/dev/null 2>&1; check "on --lead --queue is a usage error"  test $? -eq 2   # mutation: drop the --queue/--lead check -> exit 0
-$C awake on --queue >/dev/null
-check "on --queue after on --lead keeps lead"  test "$(jq -r .lead "$AF")" = "$LEAD" -a "$(jq -r .queue "$AF")" = true -a "$(jq -r .pid "$AF")" = "$(tt display -p "#{pid}")"
+$C awake on --lid --lead --pid $LEAD >/dev/null 2>&1; check "on --lead --lid is a usage error"  test $? -eq 2
+check "usage errors start nothing"             test "$(nstub)" = 1 -a ! -e "$AF"
+out="$($C awake on --pid $LEAD --lead)"
+check "on --lead twice: already on, one caffeinate"  test "$out" = "awake: already on (lead $LEAD)" -a "$(nstub)" = 1 -a "$(jq -r length "$LF")" = 1   # mutation: drop the already-on check -> a second caffeinate
+$C awake on --pid $LEADB --lead >/dev/null
+cpb="$(jq -r '.[1].caffeinatePid' "$LF" 2>/dev/null)"
+check "two leads: two entries, two caffeinates"  test "$(jq -r '[.[].pid]|join(",")' "$LF")" = "$LEAD,$LEADB" -a "$(nstub)" = 2 -a "$cpa" != "$cpb"
 out="$($C awake status)"
-check "status shows lead"                      zsh -c '[[ $1 == *$'"'"'\nlead: '"'"'$2$'"'"'\n'"'"'* ]]' _ "$out" $LEAD   # mutation: drop the status line -> fails
+check "status: first line from the first lead, one lead line each"  zsh -c '[[ $1 == "on (pid $2, watching $3, since "* && $1 == *$'"'"'\nlead: '"'"'$3$'"'"'\nlead: '"'"'$4$'"'"'\nlid: off'"'"'* ]]' _ "$out" $cpa $LEAD $LEADB   # mutation: drop the status lead lines -> fails
+kill $cpb 2>/dev/null; sleep 0.3   # stand-in for lead B exiting: its caffeinate ends
+out="$($C awake status)"
+check "status after B's caffeinate ends: A only"  zsh -c '[[ $1 == *$'"'"'\nlead: '"'"'$2$'"'"'\n'"'"'* && $1 != *"lead: $3"* ]]' _ "$out" $LEAD $LEADB   # mutation: skip the liveness prune -> B still listed
+check "the file is pruned"                     test "$(jq -r '[.[].pid]|join(",")' "$LF")" = "$LEAD"
+$C awake on --queue >/dev/null
 : > "$S/caffeinate.args"
 out="$($C awake off)"; rc=$?
-cpq="$(jq -r .caffeinatePid "$AF" 2>/dev/null)"
-check "off with a live lead re-points to it: output"   test "$out" = "awake: queue hold dropped; lead hold kept (pid $LEAD)" -a $rc -eq 0
-check "off with a live lead re-points to it: record"   test "$(jq -r '[.lead,.pid,(.queue // "none")]|join(",")' "$AF")" = "$LEAD,$LEAD,none"
-check "off with a live lead re-points to it: caffeinate watches the lead"  test "$(tail -1 "$S/caffeinate.args")" = "-i -s -w $LEAD" -a "$(nstub)" = 1 -a "$(basename "$(ps -o comm= -p $cpq)")" = caffeinate
-# mutation: drop the lead branch of off -> record removed, test fails
+check "off with a queue hold keeps A's hold: output"  test "$out" = "awake: queue hold dropped; lead hold kept (pid $LEAD)" -a $rc -eq 0
+check "off keeps A's hold: caffeinate untouched, awake.json gone"  test "$(nstub)" = 1 -a "$(basename "$(ps -o comm= -p $cpa)")" = caffeinate -a ! -e "$AF" -a ! -s "$S/caffeinate.args"   # mutation: off kills the lead caffeinates -> nstub 0
+$C awake on --pid $LEADB --lead >/dev/null
+$C awake on --pid $W >/dev/null
+out="$($C awake off)"
+check "off with two live leads: plural keep line"  test "$out" = "awake: queue hold dropped; lead holds kept (pids $LEAD $LEADB)" -a "$(nstub)" = 2
 $C awake off --all >/dev/null
-check "off --all releases a lead hold"         test ! -e "$AF" -a "$(nstub)" = 0
-kill $LEAD 2>/dev/null; wait $LEAD 2>/dev/null
-$C awake on --pid $W >/dev/null
-jq --argjson l $LEAD '.lead = $l' "$AF" > "$AF.t" && mv "$AF.t" "$AF"
+check "off --all ends every lead hold and the file"  test ! -e "$LF" -a ! -e "$AF" -a "$(nstub)" = 0   # mutation: off --all leaves the leads -> nstub 2
 out="$($C awake off)"
-check "off with a dead lead pid is a full off" test "$out" = "awake: off" -a ! -e "$AF" -a "$(nstub)" = 0   # mutation: drop the liveness check -> record kept
+check "off with no hold at all: awake: off"    test "$out" = "awake: off"
+kill $LEAD $LEADB 2>/dev/null; wait $LEAD $LEADB 2>/dev/null
 $C awake on --pid $W >/dev/null
-jq --argjson l $W '.lead = $l' "$AF" > "$AF.t" && mv "$AF.t" "$AF"   # $W is the zsh test shell: alive but not claude
 out="$($C awake off)"
-check "off with a live non-claude lead is a full off"  test "$out" = "awake: off" -a ! -e "$AF"   # mutation: drop the _aw_is_claude check -> record kept
+check "off with a queue-less plain hold and no lead is a full off"  test "$out" = "awake: off" -a ! -e "$AF" -a "$(nstub)" = 0
 
 # --- sleeps
 out="$($C awake sleeps '2026-11-07 10:28' --all)"
@@ -322,24 +332,24 @@ out="$($C awake off 2>&1)"; rc=$?
 check "off retry: succeeds"                    test "$out" = "awake: off" -a $rc -eq 0
 check "off retry: released and record gone"    test ! -e "$S/sleepdisabled" -a ! -e "$AF"
 check "off retry: watchdog killed"             waitfor '! kill -0 '$wd4' 2>/dev/null'
-# lead hold with a lid hold: off drops the lid part too (release, watchdog), keeps the lead
+# a lead hold beside a lid hold: off drops the lid part (release, watchdog) and keeps the lead's caffeinate
 "$S/real/claude/versions/9.9.9" -c 'sleep 300; true' & LEAD2=$!
 sleep 0.3
 allow; rm -f "$S/sudo.args"
-$C awake on --lid --pid $LEAD2 --lead >/dev/null; wd5="$(lidfile .watchdogPid)"; WDS+=($wd5)
+$C awake on --pid $LEAD2 --lead >/dev/null; cpl2="$(jq -r '.[0].caffeinatePid' "$LF")"
+$C awake on --lid --pid $W >/dev/null; wd5="$(lidfile .watchdogPid)"; WDS+=($wd5)
 out="$($C awake off)"; rc=$?
 check "off keeps lead, drops lid: output and exit"   test "$out" = "awake: queue hold dropped; lead hold kept (pid $LEAD2)" -a $rc -eq 0
-check "off keeps lead, drops lid: released"          test "$(ndis 0)" = 1 -a ! -e "$S/sleepdisabled"   # mutation: drop the _aw_release call in the keep branch -> ndis 0 stays 0
-check "off keeps lead, drops lid: lid fields gone, lead kept"  test "$(lidfile '[has("lid"),has("watchdogPid")]|any')" = false -a "$(lidfile .lead)" = "$LEAD2"
+check "off keeps lead, drops lid: released"          test "$(ndis 0)" = 1 -a ! -e "$S/sleepdisabled"   # mutation: drop the _aw_release call -> ndis 0 stays 0
+check "off keeps lead, drops lid: record gone, lead caffeinate alive"  test ! -e "$AF" -a "$(nstub)" = 1 -a "$(basename "$(ps -o comm= -p $cpl2)")" = caffeinate
 check "off keeps lead, drops lid: watchdog killed"   waitfor '! kill -0 '$wd5' 2>/dev/null'   # mutation: drop the watchdog kill -> watchdog stays alive
-$C awake off --all >/dev/null
-# the release fails: exit 1, record and watchdog kept, the caffeinate is not replaced
-allow; $C awake on --lid --pid $LEAD2 --lead >/dev/null; wd6="$(lidfile .watchdogPid)"; WDS+=($wd6)
+# the release fails: exit 1, record and watchdog kept, the lead's hold untouched
+allow; $C awake on --lid --pid $W >/dev/null; wd6="$(lidfile .watchdogPid)"; WDS+=($wd6)
 cp6="$(lidfile .caffeinatePid)"; : > "$S/sudo.fail0"
 err="$($C awake off 2>&1 >/dev/null)"; rc=$?
-check "off keeps lead, release fails: message and exit 1"  test "$err" = "$RF" -a $rc -eq 1   # mutation: drop the return 1 -> falls through, exit 0
-check "off keeps lead, release fails: record kept"   test "$(lidfile .lid)" = true -a "$(lidfile .watchdogPid)" = "$wd6" -a "$(lidfile .lead)" = "$LEAD2" -a "$(lidfile .caffeinatePid)" = "$cp6"
-check "off keeps lead, release fails: watchdog kept, caffeinate not replaced"  test "$(nstub)" = 1 -a "$(basename "$(ps -o comm= -p $cp6)")" = caffeinate && wdalive "$wd6"
+check "off, release fails: message and exit 1"  test "$err" = "$RF" -a $rc -eq 1   # mutation: drop the return 1 -> falls through, exit 0
+check "off, release fails: record kept, lead hold untouched"   test "$(lidfile .lid)" = true -a "$(lidfile .watchdogPid)" = "$wd6" -a "$(lidfile .caffeinatePid)" = "$cp6" -a "$(jq -r length "$LF")" = 1
+check "off, release fails: watchdog kept"  wdalive "$wd6"
 rm -f "$S/sudo.fail0"
 $C awake off --all >/dev/null
 kill $LEAD2 2>/dev/null; wait $LEAD2 2>/dev/null
