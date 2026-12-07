@@ -166,6 +166,11 @@ function askLead(ctx, snap, row, tab, reason) {
 // Restart = the verified close, then the start: same window, worktree and brief, resumed when a session id is recorded.
 // Before anything is closed, _launch's own dry run says whether that start would be refused. A close that is not
 // verified starts nothing. -> { old, pane, window, outcome, verified, resume }; for a teammate { asked, lead[, held] }.
+// A job's pane is refused (code job_pane): its engine job owns it (core.js holds the pane in the job row, resumes or
+// retries it and gives it its ENGINE_* variables), so a second owner here would start a pane the job does not know.
+// A lead's pane is held (remain-on-exit) through its close: the claude window can be its session's only one, and a
+// close that ends in a kill of the pane's root process would take the window and the session with it. Held, the dead
+// pane stays for the start to respawn; _launch lets go of it then.
 async function restart(ctx, pane, now, opts = {}) {
   const snap = snapshot.read(ctx, now);
   const row = (snap && snap.panes.find((p) => p.pane === pane)) || null;
@@ -174,14 +179,20 @@ async function restart(ctx, pane, now, opts = {}) {
   const live = (k) => (row && row[k]) || (tab && tab[k]) || null;   // what the pane is now: the snapshot first
   const role = live("role");
   if (role === "teammate") return askLead(ctx, snap, row, tab, opts.reason || "rule 6");
+  if (role === "job") throw Object.assign(new Error(`${pane} is a job's pane: its engine job owns it (the engine resumes or retries the job), so it is not restarted here`), { code: "job_pane" });
   const window = live("window");
   const resume = live("session_id");
   // a lead starts from its session root (_launch's rule), never from where it has cd'd to
   const dir = (tab && tab.worktree) || (role !== "lead" && row && row.cwd) || undefined;
   const o = { role, window, session: live("session") || undefined, dir, brief: (tab && tab.brief) || undefined, name: live("name") || undefined, resume: resume || undefined };
   start(ctx, { ...o, dryRun: true }, now);
+  const hold = role === "lead" ? seam(ctx, "tmux") : null;
+  if (hold) hold(["set-option", "-p", "-t", pane, "remain-on-exit", "on"]);
   const c = await close(ctx, pane, now);
-  if (!c.verified) return { old: pane, pane: null, window, outcome: c.outcome, verified: false, resume };
+  if (!c.verified) {
+    if (hold) hold(["set-option", "-p", "-u", "-t", pane, "remain-on-exit"]);
+    return { old: pane, pane: null, window, outcome: c.outcome, verified: false, resume };
+  }
   const t = seam(ctx, "clock").now();
   const st = start(ctx, o, t);
   edb.event(ctx.db, { kind: "pane_restart", ts: t, pane: st.pane, old: pane, outcome: c.outcome, resume });

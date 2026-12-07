@@ -1,6 +1,6 @@
 "use strict";
 // engine pane start / restart. The unit tests run on canned seams (ctx.launch records the `tmux-ctl _launch` argv and
-// environment, ctx.tmux the keys); the last test is the one real run, on a scratch tmux server.
+// environment, ctx.tmux the keys); the last three tests are real runs, each on its own scratch tmux server.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -252,6 +252,47 @@ test("restart: a teammate with no lead in the snapshot or the table throws", asy
   assert.deepEqual(w.keys, []);
 });
 
+test("restart: a job's pane is refused before anything happens: its engine job owns it", async () => {
+  const w = world({ snap: [{ ...snapWorker, role: "job", window: "spec·implement1", name: "spec·implement1", session_id: "sid-j" }] });
+  recorded(w, { role: "job", window: "spec·implement1", session_id: "sid-j" });
+  await assert.rejects(panes.restart(w.ctx, "%3", w.t), (e) => e.code === "job_pane" && /engine job/.test(e.message));
+  assert.equal(w.launches.length, 0, "not even the dry run");
+  assert.deepEqual(w.keys, []);
+  assert.deepEqual(kinds(w), []);
+  assert.equal(pt.getPane(w.db, "%3").closed_at, null);
+});
+
+const snapLead = { ...snapWorker, pane: "%1", window: "claude", role: "lead", name: "claude", session_id: null, cwd: "/repo" };
+const HOLD = ["set-option", "-p", "-t", "%1", "remain-on-exit", "on"];
+const UNHOLD = ["set-option", "-p", "-u", "-t", "%1", "remain-on-exit"];
+
+test("restart: a lead's pane is held through its close, so a kill of its root process cannot take the window or the session", async () => {
+  const w = world({ snap: [snapLead], newPane: "%1", root: "/repo" });
+  await panes.restart(w.ctx, "%1", w.t);
+  assert.deepEqual(w.keys[0], HOLD, "held before the first /exit");
+  assert.equal(w.keys.filter((k) => k[0] === "set-option").length, 1, "the start (_launch) lets go of it, not restart");
+  const holdAt = w.log.findIndex((l) => l.includes("remain-on-exit on"));
+  const exitAt = w.log.findIndex((l) => l.includes("/exit"));
+  const dryAt = w.log.findIndex((l) => l.startsWith("dry "));
+  assert.ok(dryAt < holdAt && holdAt < exitAt, `dry run, hold, close: ${w.log.join(" | ")}`);
+});
+
+test("restart: a lead whose close is not verified is let go of again, and nothing starts", async () => {
+  const w = world({ snap: [snapLead], dies: () => false });
+  const r = await panes.restart(w.ctx, "%1", w.t);
+  assert.equal(r.verified, false);
+  assert.deepEqual(w.keys[0], HOLD);
+  assert.deepEqual(w.keys[w.keys.length - 1], UNHOLD);
+  assert.equal(real(w).length, 0);
+});
+
+test("restart: a worker's window is not held (its close takes the window, its start opens a new one)", async () => {
+  const w = world({ snap: [snapWorker] });
+  recorded(w);
+  await panes.restart(w.ctx, "%3", w.t);
+  assert.deepEqual(w.keys.filter((k) => k[0] === "set-option"), []);
+});
+
 // ---- the command line -------------------------------------------------------------------------------------------
 
 async function cli(argv, paneCtx, cwd) {
@@ -348,7 +389,20 @@ test("cli: pane restart whose close is not verified exits 1 and says so", async 
   } finally { env.restore(); }
 });
 
-// ---- the one real run -------------------------------------------------------------------------------------------
+test("cli: pane restart of a job's pane exits 2 and says its engine job owns it", async () => {
+  const env = tmpEnv();
+  try {
+    const w = world({ snap: [{ ...snapWorker, role: "job" }] });
+    const seams = { ...w.ctx }; delete seams.db; delete seams.project; delete seams.caps;
+    const r = await cli(["pane", "restart", "%3", "--project", "px"], seams, env.root);
+    assert.equal(r.rc, 2);
+    assert.match(r.err, /engine: pane: restart: %3 is a job's pane: its engine job owns it/);
+    assert.equal(w.launches.length, 0);
+    assert.deepEqual(w.keys, []);
+  } finally { env.restore(); }
+});
+
+// ---- the real runs ----------------------------------------------------------------------------------------------
 
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(secs, fn) {
@@ -361,22 +415,25 @@ async function until(secs, fn) {
   }
 }
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
+const DIRTY = { CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: "dummy", CLAUDE_PID: "1", CLAUDE_EFFORT: "high", AI_AGENT: "dummy", AGENT_BOARD_LEAD: "1" };
 
 // A scratch server (-f /dev/null, its own socket) whose environment carries the leak names, as a server a Claude session
-// started would. `engine pane start --role worker` runs the fake TUI (TC_AGENT_CMD) through the real tmux-ctl _launch;
-// `engine pane restart` closes it for real (it ignores /exit, so the close ends in a kill by PID) and starts it again;
-// `engine pane start --role lead` respawns the claude window's pane in place (TC_LEAD_CMD).
-test("real run: start a worker, restart it and start a lead on a scratch tmux server", { timeout: 180000 }, async (t) => {
+// started would, with a session `scr` (windows claude and keep) in a scratch repo whose run-caps.json scales the close's
+// timers to 1 s. The engine CLI and tmux-ctl run for real against it. -> null when tmux or zsh is missing.
+//   fakes: `ignores` is tools/tests/fixtures/fake_claude_tui.zsh (it ignores /exit); `exits` leaves on /exit, as claude does.
+//   dump(tag, script): a command that writes its environment's names (never values) to names.<tag>.<its own pid>, then
+//   becomes the fake claude.
+//   cleanup(): kills the server, then by pid any fake this run started, and asserts none is left.
+function scratch() {
   const local = path.join(process.env.HOME || "", ".local/bin/tmux");
   const bin = process.env.TC_TMUX || (fs.existsSync(local) ? local : "tmux");   // tmux-ctl's own order (bin/_tc_bins.zsh)
   const zsh = cp.spawnSync("/bin/sh", ["-c", "command -v zsh"], { encoding: "utf8" }).stdout.trim();
-  if (cp.spawnSync(bin, ["-V"]).status !== 0 || !zsh) return t.skip("tmux or zsh is missing");
+  if (cp.spawnSync(bin, ["-V"]).status !== 0 || !zsh) return null;
   const root = path.resolve(__dirname, "../..");
   const dir = fs.realpathSync(fs.mkdtempSync("/tmp/ps10-"));
   const repo = path.join(dir, "repo");
-  const sock = `ps10${process.pid}`;
+  const sock = `ps10${process.pid}${Math.random().toString(36).slice(2, 6)}`;
   const mark = `ps10fake-${process.pid}`;
-  const fake = path.join(root, "tools/tests/fixtures/fake_claude_tui.zsh");
   const engineDir = path.join(dir, "eng");
   // this process may itself run inside a Claude session and an engine job: none of its variables reach the scratch run
   const env = { ...process.env, TMUX_TMPDIR: dir, TC_STATE: path.join(dir, "st"), TC_ENGINE_DIR: engineDir, TC_TMUX: bin, SHELL: zsh,
@@ -386,9 +443,20 @@ test("real run: start a worker, restart it and start a lead on a scratch tmux se
     if (LEAKS.includes(k) || k.startsWith("CLAUDE_CODE_") || k.startsWith("ENGINE_") || ["TMUX", "TMUX_PANE", "TMUX_DASH_TMUX_ARGS", "TC_SESSION", "TC_PROJECT",
       "TC_ROLE", "TC_AGENT_CMD", "TC_LEAD_CMD", "TC_AGENT_DRYRUN", "AGENT_BOARD"].includes(k)) delete env[k];
   }
-  const DIRTY = { CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: "dummy", CLAUDE_PID: "1", CLAUDE_EFFORT: "high", AI_AGENT: "dummy", AGENT_BOARD_LEAD: "1" };
   const tm = (...a) => cp.spawnSync(bin, ["-L", sock, "-f", "/dev/null", ...a], { env, encoding: "utf8" });
-  const fakePids = () => fs.readdirSync(dir).map((f) => /^names\.(?:w|lead)\.(\d+)$/.exec(f)).filter(Boolean).map((m) => Number(m[1]));
+  const s = { dir, repo, mark, tm, ignores: path.join(root, "tools/tests/fixtures/fake_claude_tui.zsh"), exits: path.join(dir, "exits.zsh") };
+  s.fakePids = (tag) => fs.readdirSync(dir).map((f) => /^names\.([a-z]+)\.(\d+)$/.exec(f)).filter((m) => m && (!tag || m[1] === tag)).map((m) => Number(m[2]));
+  s.cleanup = async () => {
+    const pids = s.fakePids();
+    tm("kill-server");
+    await until(10, () => pids.every((p) => !alive(p)));
+    for (const p of pids) if (alive(p)) { try { process.kill(p, "SIGKILL"); } catch (_) { /* gone */ } }   // only the fakes this run started, by pid
+    const left = pids.filter(alive);
+    const server = tm("list-sessions").status;
+    fs.rmSync(dir, { recursive: true, force: true });
+    assert.deepEqual(left, [], "no fake left running");
+    assert.notEqual(server, 0, "the scratch server is gone");
+  };
   try {
     fs.mkdirSync(path.join(dir, "zdot"));
     fs.writeFileSync(path.join(dir, "zdot/.zshenv"), "unsetopt GLOBAL_RCS\n");
@@ -396,40 +464,64 @@ test("real run: start a worker, restart it and start a lead on a scratch tmux se
     fs.mkdirSync(path.join(repo, "docs/superpowers"), { recursive: true });
     cp.execFileSync("git", ["-C", repo, "init", "-q", "-b", "main"], { env });
     cp.execFileSync("git", ["-C", repo, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "init"], { env });
-    // the close's timers, scaled: 1 s per ask and per kill grace
     fs.writeFileSync(path.join(repo, "docs/superpowers/run-caps.json"), JSON.stringify({ watchdog: { r5_close_s: 1, r4_kill_grace_s: 1 } }));
     fs.writeFileSync(path.join(dir, "brief.md"), "Goal: the scratch run of engine pane start.\n");
-    fs.symlinkSync(zsh, path.join(dir, "claude"));   // ps calls the fake claude
-
-    let r = tm("new-session", "-d", "-s", "scr", "-n", "claude", "-x", "200", "-y", "50", "-c", repo);
+    fs.symlinkSync(zsh, path.join(dir, "claude"));   // ps calls the fakes claude
+    fs.writeFileSync(s.exits, "buf=\nwhile read -rsk1 c; do\n  if [[ \"$c\" == $'\\r' || \"$c\" == $'\\n' ]]; then [[ \"$buf\" == /exit ]] && exit 0; buf=\n  else buf+=\"$c\"; fi\ndone\n");
+    const r = tm("new-session", "-d", "-s", "scr", "-n", "claude", "-x", "200", "-y", "50", "-c", repo);
     assert.equal(r.status, 0, r.stderr);
     tm("new-window", "-d", "-t", "=scr:", "-n", "keep", "-c", repo);
     for (const [k, v] of Object.entries(DIRTY)) tm("set-environment", "-g", k, v);
-    assert.match(tm("show-environment", "-g", "CLAUDECODE").stdout, /^CLAUDECODE=1/, "control: the server's environment has the leak name");
     const sockPath = tm("display", "-p", "#{socket_path}").stdout.trim();
-    // names only, never values; the file's suffix is the fake's own pid (sh execs it)
-    const dump = (tag) => `/bin/sh -c 'env | cut -d= -f1 | sort > ${dir}/n.${tag}.$$ && mv ${dir}/n.${tag}.$$ ${dir}/names.${tag}.$$; ` +
-      `printf %s "$AGENT_BOARD_LEAD" > ${dir}/leadval.${tag}; exec ${dir}/claude -f ${fake} ${mark}'`;
-    const ctlEnv = { ...env, ...DIRTY, TMUX: `${sockPath},0,0`, TC_SESSION: "scr", TC_AGENT_CMD: dump("w"), TC_LEAD_CMD: dump("lead") };
-    const engine = (...a) => cp.spawnSync(process.execPath, [path.join(root, "engine/bin/engine.js"), "pane", ...a, "--project", "scr"], { env: ctlEnv, cwd: repo, encoding: "utf8", timeout: 120000 });
-    const names = (tag) => fs.readdirSync(dir).filter((f) => f.startsWith(`names.${tag}.`)).sort();
-    const windows = () => tm("list-panes", "-s", "-t", "=scr", "-F", "#{window_name}\t#{pane_id}").stdout.trim().split("\n").map((l) => l.split("\t"));
-    const rows = () => { const d = new DatabaseSync(path.join(engineDir, "scr.sqlite")); try { return { panes: d.prepare("SELECT * FROM panes").all(), kinds: d.prepare("SELECT kind FROM events ORDER BY seq").all().map((e) => e.kind) }; } finally { d.close(); } };
+    s.dump = (tag, script) => `/bin/sh -c 'env | cut -d= -f1 | sort > ${dir}/n.${tag}.$$ && mv ${dir}/n.${tag}.$$ ${dir}/names.${tag}.$$; ` +
+      `printf %s "$AGENT_BOARD_LEAD" > ${dir}/leadval.${tag}; exec ${dir}/claude -f ${script} ${mark}'`;
+    // the caller's environment is dirty too. `lead`: the script a started lead runs
+    s.ctl = (session, lead = s.ignores) => ({ ...env, ...DIRTY, TMUX: `${sockPath},0,0`, TC_SESSION: session, TC_AGENT_CMD: s.dump("w", s.ignores), TC_LEAD_CMD: s.dump("lead", lead) });
+    s.engine = (ctlEnv, ...a) => cp.spawnSync(process.execPath, [path.join(root, "engine/bin/engine.js"), "pane", ...a, "--project", ctlEnv.TC_SESSION], { env: ctlEnv, cwd: repo, encoding: "utf8", timeout: 120000 });
+    s.names = (tag) => fs.readdirSync(dir).filter((f) => f.startsWith(`names.${tag}.`)).sort();
+    s.windows = (session) => tm("list-panes", "-s", "-t", `=${session}`, "-F", "#{window_name}\t#{pane_id}").stdout.trim().split("\n").map((l) => l.split("\t"));
+    s.rows = (project) => {
+      const d = new DatabaseSync(path.join(engineDir, `${project}.sqlite`));
+      try { return { panes: d.prepare("SELECT * FROM panes").all(), kinds: d.prepare("SELECT kind FROM events ORDER BY seq").all().map((e) => e.kind) }; } finally { d.close(); }
+    };
+    // the snapshot lists the pane with this role and a root pid: what a restart needs to see
+    s.snapSees = (ctlEnv, pane, role) => until(30, () => {
+      const o = cp.spawnSync(path.join(root, "bin/tmux-ctl"), ["panes", "--json"], { env: ctlEnv, cwd: repo, encoding: "utf8" });
+      try { return JSON.parse(o.stdout).panes.some((x) => x.pane === pane && x.role === role && x.pid > 0); } catch (_) { return false; }
+    });
+    return s;
+  } catch (e) {
+    tm("kill-server");
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw e;
+  }
+}
+
+// `engine pane start --role worker` runs the fake TUI (TC_AGENT_CMD) through the real tmux-ctl _launch; `engine pane
+// restart` closes it for real (it ignores /exit, so the close ends in a kill by PID) and starts it again;
+// `engine pane start --role lead` respawns the claude window's pane in place (TC_LEAD_CMD).
+test("real run: start a worker, restart it and start a lead on a scratch tmux server", { timeout: 180000 }, async (t) => {
+  const s = scratch();
+  if (!s) return t.skip("tmux or zsh is missing");
+  const { dir, repo, tm } = s;
+  try {
+    assert.match(tm("show-environment", "-g", "CLAUDECODE").stdout, /^CLAUDECODE=1/, "control: the server's environment has the leak name");
+    const ctl = s.ctl("scr");
 
     // 1. start a worker
-    r = engine("start", "--role", "worker", "--window", "w1", "--session", "scr", "--dir", repo, "--brief", path.join(dir, "brief.md"));
+    let r = s.engine(ctl, "start", "--role", "worker", "--window", "w1", "--session", "scr", "--dir", repo, "--brief", path.join(dir, "brief.md"));
     assert.equal(r.status, 0, r.stderr);
     const m1 = /^started (%\d+) in w1$/m.exec(r.stdout);
     assert.ok(m1, `started line: ${r.stdout}`);
     const p1 = m1[1];
-    assert.ok(await until(20, () => names("w").length === 1), "the fake worker started and dumped its environment's names");
-    const seen = fs.readFileSync(path.join(dir, names("w")[0]), "utf8").split("\n");
+    assert.ok(await until(20, () => s.names("w").length === 1), "the fake worker started and dumped its environment's names");
+    const seen = fs.readFileSync(path.join(dir, s.names("w")[0]), "utf8").split("\n");
     assert.ok(seen.includes("TC_ROLE"), "control: the dump is the worker's environment");
     for (const k of Object.keys(DIRTY)) assert.equal(seen.includes(k), false, `the worker's environment has ${k}`);
     assert.equal(seen.some((k) => k.startsWith("CLAUDE_CODE_")), false, "the worker's environment has a CLAUDE_CODE_ name");
     assert.equal(fs.readFileSync(path.join(dir, "leadval.w"), "utf8"), "", "a worker is no lead");
-    assert.deepEqual(windows().filter((x) => x[0] === "w1"), [["w1", p1]]);
-    let row = rows().panes.find((x) => x.pane === p1);
+    assert.deepEqual(s.windows("scr").filter((x) => x[0] === "w1"), [["w1", p1]]);
+    let row = s.rows("scr").panes.find((x) => x.pane === p1);
     assert.equal(row.role, "worker");
     assert.equal(row.window, "w1");
     assert.equal(row.session, "scr");
@@ -437,12 +529,8 @@ test("real run: start a worker, restart it and start a lead on a scratch tmux se
     assert.equal(row.brief, path.join(dir, "brief.md"));
 
     // 2. restart it, once the snapshot sees it
-    const snapSees = () => {
-      const s = cp.spawnSync(path.join(root, "bin/tmux-ctl"), ["panes", "--json"], { env: ctlEnv, cwd: repo, encoding: "utf8" });
-      try { return JSON.parse(s.stdout).panes.some((x) => x.pane === p1 && x.role === "worker" && x.pid > 0); } catch (_) { return false; }
-    };
-    assert.ok(await until(30, snapSees), "tmux-ctl panes --json lists the worker");
-    r = engine("restart", p1);
+    assert.ok(await s.snapSees(ctl, p1, "worker"), "tmux-ctl panes --json lists the worker");
+    r = s.engine(ctl, "restart", p1);
     assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
     const m2 = /^restarted (%\d+) -> (%\d+) \((exited|retried|killed), resume none\)$/m.exec(r.stdout);
     assert.ok(m2, `restarted line: ${r.stdout}`);
@@ -450,35 +538,85 @@ test("real run: start a worker, restart it and start a lead on a scratch tmux se
     const p2 = m2[2];
     assert.equal(m2[1], p1);
     assert.notEqual(p2, p1, "a new pane");
-    assert.deepEqual(windows().filter((x) => x[0] === "w1"), [["w1", p2]], "one window under the same name, holding the new pane");
-    assert.ok(await until(20, () => names("w").length === 2), "the restarted worker runs");
-    const k2 = rows().kinds;
+    assert.deepEqual(s.windows("scr").filter((x) => x[0] === "w1"), [["w1", p2]], "one window under the same name, holding the new pane");
+    assert.ok(await until(20, () => s.names("w").length === 2), "the restarted worker runs");
+    const k2 = s.rows("scr").kinds;
     for (const k of ["pane_start", "pane_close", "pane_restart"]) assert.ok(k2.includes(k), `event ${k} in ${k2.join(",")}`);
-    assert.ok(rows().panes.find((x) => x.pane === p1).closed_at, "the old pane's row is closed");
-    assert.equal(rows().panes.find((x) => x.pane === p2).closed_at, null);
+    assert.ok(s.rows("scr").panes.find((x) => x.pane === p1).closed_at, "the old pane's row is closed");
+    assert.equal(s.rows("scr").panes.find((x) => x.pane === p2).closed_at, null);
 
     // 3. a lead: the claude window's pane is respawned in place, from the session root, with the lead marker
-    const lead0 = windows().find((x) => x[0] === "claude")[1];
-    r = engine("start", "--role", "lead", "--session", "scr");
+    const lead0 = s.windows("scr").find((x) => x[0] === "claude")[1];
+    r = s.engine(ctl, "start", "--role", "lead", "--session", "scr");
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.stdout.trim(), `started ${lead0} in claude`);
-    assert.ok(await until(20, () => names("lead").length === 1), "the fake lead started");
+    assert.ok(await until(20, () => s.names("lead").length === 1), "the fake lead started");
     assert.equal(fs.readFileSync(path.join(dir, "leadval.lead"), "utf8"), "1", "the lead has AGENT_BOARD_LEAD=1");
-    const lseen = fs.readFileSync(path.join(dir, names("lead")[0]), "utf8").split("\n");
+    const lseen = fs.readFileSync(path.join(dir, s.names("lead")[0]), "utf8").split("\n");
     for (const k of Object.keys(DIRTY).filter((x) => x !== "AGENT_BOARD_LEAD")) assert.equal(lseen.includes(k), false, `the lead's environment has ${k}`);
-    row = rows().panes.find((x) => x.pane === lead0);
+    row = s.rows("scr").panes.find((x) => x.pane === lead0);
     assert.equal(row.role, "lead");
     assert.equal(row.worktree, repo, "the session root");
     assert.equal(tm("display", "-p", "-t", lead0, "#{pane_current_path}").stdout.trim(), repo);
-  } finally {
-    const pids = fakePids();
-    tm("kill-server");
-    await until(10, () => pids.every((p) => !alive(p)));
-    for (const p of pids) if (alive(p)) { try { process.kill(p, "SIGKILL"); } catch (_) { /* gone */ } }   // only the fakes this test started, by pid
-    const left = pids.filter(alive);
-    const server = tm("list-sessions").status;
-    fs.rmSync(dir, { recursive: true, force: true });
-    assert.deepEqual(left, [], "no fake left running");
-    assert.notEqual(server, 0, "the scratch server is gone");
-  }
+  } finally { await s.cleanup(); }
+});
+
+const paneOpt = (s, pane, fmt) => s.tm("display", "-p", "-t", pane, fmt).stdout.trim();
+
+// A lead started through _launch is the pane's own command, ending in a login shell: when it leaves on /exit the pane's
+// root process stops being the launcher, the verified close sees that (`exited`, no kill), and the window is still
+// there for the start to respawn.
+test("real run: a lead started through _launch closes on /exit and restarts in place", { timeout: 180000 }, async (t) => {
+  const s = scratch();
+  if (!s) return t.skip("tmux or zsh is missing");
+  try {
+    const ctl = s.ctl("scr", s.exits);
+    const lead = s.windows("scr").find((x) => x[0] === "claude")[1];
+    let r = s.engine(ctl, "start", "--role", "lead", "--session", "scr");
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(await until(20, () => s.names("lead").length === 1), "the fake lead started");
+    const [first] = s.fakePids("lead");
+    assert.ok(await s.snapSees(ctl, lead, "lead"), "tmux-ctl panes --json lists the lead");
+    r = s.engine(ctl, "restart", lead);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    assert.equal(r.stdout.trim(), `restarted ${lead} -> ${lead} (exited, resume none)`, "closed by its own /exit, same pane");
+    assert.deepEqual(s.windows("scr").filter((x) => x[0] === "claude"), [["claude", lead]], "the claude window is the same window");
+    assert.ok(await until(20, () => s.names("lead").length === 2), "the restarted lead runs");
+    assert.equal(alive(first), false, "the first lead is gone");
+    assert.equal(paneOpt(s, lead, "#{pane_dead}"), "0");
+    assert.equal(s.tm("show-options", "-p", "-t", lead, "remain-on-exit").stdout.trim(), "", "the pane is not left held");
+    const { panes: rows, kinds: k } = s.rows("scr");
+    assert.deepEqual(k, ["pane_start", "pane_close", "pane_start", "pane_restart"]);
+    assert.equal(rows.find((x) => x.pane === lead).closed_at, null, "the row is the running lead's");
+  } finally { await s.cleanup(); }
+});
+
+// The dev layout's lead: typed into the claude window's shell, in a session with no other window. It ignores /exit, so
+// its close ends in a kill of the pane's root shell. The pane is held through that, so the window and the session stay,
+// and the new lead is respawned in the same pane.
+test("real run: a dev-layout lead in a one-window session survives the kill its restart ends in", { timeout: 180000 }, async (t) => {
+  const s = scratch();
+  if (!s) return t.skip("tmux or zsh is missing");
+  try {
+    const ctl = s.ctl("solo");
+    let r = s.tm("new-session", "-d", "-s", "solo", "-n", "claude", "-x", "200", "-y", "50", "-c", s.repo);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(s.windows("solo").length, 1, "control: one window");
+    const lead = s.windows("solo")[0][1];
+    s.tm("send-keys", "-t", lead, "-l", s.dump("dev", s.ignores));
+    s.tm("send-keys", "-t", lead, "Enter");
+    assert.ok(await until(20, () => s.names("dev").length === 1), "the typed lead started");
+    const [dev] = s.fakePids("dev");
+    assert.ok(await s.snapSees(ctl, lead, "lead"), "tmux-ctl panes --json lists the lead");
+    r = s.engine(ctl, "restart", lead);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    assert.equal(r.stdout.trim(), `restarted ${lead} -> ${lead} (killed, resume none)`);
+    assert.equal(s.tm("has-session", "-t", "=solo").status, 0, "the session is still there");
+    assert.deepEqual(s.windows("solo"), [["claude", lead]], "its one window too, with the same pane");
+    assert.ok(await until(20, () => s.names("lead").length === 1), "the new lead runs");
+    assert.equal(paneOpt(s, lead, "#{pane_dead}"), "0");
+    assert.equal(s.tm("show-options", "-p", "-t", lead, "remain-on-exit").stdout.trim(), "", "the pane is not left held");
+    assert.ok(await until(10, () => !alive(dev)), "the old lead's process is gone");
+    assert.equal(paneOpt(s, lead, "#{pane_current_path}"), s.repo);
+  } finally { await s.cleanup(); }
 });

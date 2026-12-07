@@ -884,9 +884,9 @@ async function cmdPane(args, io) {
     if (verb === "restart") {
       let r;
       try { r = await panes.restart(ctx, pane, now, { reason: f.reason }); } catch (e) {
-        if (e.code !== "unknown_pane") throw e;
-        io.err(`engine: pane: unknown pane ${pane}\n`);
-        return 2;
+        if (e.code === "unknown_pane") { io.err(`engine: pane: unknown pane ${pane}\n`); return 2; }
+        if (e.code === "job_pane") { io.err(`engine: pane: restart: ${e.message}\n`); return 2; }   // refused: nothing was closed
+        throw e;
       }
       if ("asked" in r) {   // a teammate: its lead replaces it
         if (!r.asked) { io.err(`engine: pane: restart: ${r.held}: its lead was not asked\n`); return 1; }
