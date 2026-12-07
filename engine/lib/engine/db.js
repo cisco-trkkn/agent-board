@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS lead_asks(id TEXT PRIMARY KEY, ask TEXT, spec TEXT, r
   brief TEXT, note TEXT, reason TEXT, created_at REAL, started_at REAL, note_asked_at REAL, ended_at REAL);
 CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY, source TEXT, kind TEXT, target TEXT, patch TEXT, evidence TEXT, class TEXT, state TEXT, outcome TEXT, created_at REAL, updated_at REAL, trial_started_at REAL, trial_len INTEGER DEFAULT 5, commit_sha TEXT, dedupe_key TEXT UNIQUE, title TEXT, shrinks_reads INTEGER DEFAULT 0, reason TEXT);
 CREATE TABLE IF NOT EXISTS locks(name TEXT PRIMARY KEY, holder TEXT, taken_at REAL);
+CREATE TABLE IF NOT EXISTS panes(pane TEXT PRIMARY KEY, project TEXT, session TEXT, window TEXT, role TEXT, name TEXT, worktree TEXT, brief TEXT, session_id TEXT, owner TEXT, started_at REAL, closed_at REAL, close_outcome TEXT);
+CREATE TABLE IF NOT EXISTS watch_waits(id TEXT PRIMARY KEY, rule INT, subject TEXT, cond TEXT, question TEXT, options TEXT, created_at REAL, answered_at REAL, answer TEXT, cleared_at REAL);
+CREATE TABLE IF NOT EXISTS watch_timers(rule INT, subject TEXT, cond TEXT, since REAL, stage INT, data TEXT, PRIMARY KEY(rule, subject, cond));
 `;
 // `locks` (locks.js) is runtime state: no event carries its rows, so `engine rebuild` does not replay it.
 
