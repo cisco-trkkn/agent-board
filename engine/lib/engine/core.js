@@ -948,17 +948,18 @@ function start(opts) {
     }
   }
 
-  // Posts every spec, engine-run or lead-run, that has waited for the user for STALE_S since the question or since the
-  // held answer, then every STALE_REPEAT_S. The wait row keeps the last post's time, so a restart posts nothing twice.
+  // Posts every spec, engine-run or lead-run, that has waited for the user for STALE_S since the question, then every
+  // STALE_REPEAT_S. The wait row keeps the last post's time, so a restart posts nothing twice. An answered wait (a held
+  // answer, waiting for its turn) is settled: the user has spoken, so it gets no post and no stale.json entry (spec §7).
   // An open wait whose spec a forced end failed (failParked: only it gives a parked spec an outcome) is over: the
-  // morning report lists it. An answer to it that is held is posted like any other.
+  // morning report lists it.
   function staleWaits() {
     const t = now();
     const listed = {};
     for (const spec of all("SELECT * FROM specs WHERE state='awaiting_you' ORDER BY position, created_at")) {
       const wait = stuckWait(spec.id);
-      if (!wait || (wait.answered_at === null && spec.outcome !== null)) continue;
-      const since = wait.answered_at === null ? wait.asked_at : wait.answered_at;
+      if (!wait || wait.answered_at !== null || spec.outcome !== null) continue;
+      const since = wait.asked_at;
       if (t - since < STALE_S) continue;
       const min = Math.floor((t - since) / 60);
       listed[spec.id] = { since, min };
