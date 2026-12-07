@@ -8,19 +8,21 @@ const path = require("node:path");
 const hold = require("../lib/engine/hold");
 
 const uid = process.getuid();
-const sid = `t-${process.pid}-${Date.now().toString(36)}`;
-const R = `/tmp/claude-${uid}/s/${sid}`;           // the session dir, as /tmp spells it
-const T = `${R}/scratchpad`;                       // <T>
-fs.mkdirSync(`${T}/x`, { recursive: true });
-const S = fs.realpathSync(T);                      // <S>: the realpath (/private/tmp on macOS)
-const RR = path.dirname(S);
-fs.mkdirSync(`${RR}/outside`);
-fs.symlinkSync(os.homedir(), `${S}/home`);         // a symlink out of the scratchpad
-fs.symlinkSync(`${RR}/outside`, `${RR}/linkpad`);  // a sibling symlink beside it
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-"));
-const wt = path.join(root, "wt");
-fs.mkdirSync(wt);
-test.after(() => { fs.rmSync(RR, { recursive: true, force: true }); fs.rmSync(root, { recursive: true, force: true }); });
+const R = `/tmp/claude-${uid}/s/hold-test-${process.pid}`;   // the session dir, as /tmp spells it
+const T = `${R}/scratchpad`;                                  // <T>
+let S, RR, root, wt;                                          // <S>: the realpath (/private/tmp on macOS); set in before()
+test.before(() => {
+  fs.mkdirSync(`${T}/x`, { recursive: true });
+  S = fs.realpathSync(T);
+  RR = path.dirname(S);
+  fs.mkdirSync(`${RR}/outside`);
+  fs.symlinkSync(os.homedir(), `${S}/home`);         // a symlink out of the scratchpad
+  fs.symlinkSync(`${RR}/outside`, `${RR}/linkpad`);  // a sibling symlink beside it
+  root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-"));
+  wt = path.join(root, "wt");
+  fs.mkdirSync(wt);
+});
+test.after(() => { fs.rmSync(R, { recursive: true, force: true }); if (root) fs.rmSync(root, { recursive: true, force: true }); });
 
 const RULES = hold.rulesFor({});
 const sub = (s) => s.replaceAll("<S>", S).replaceAll("<T>", T).replaceAll("<R>", RR).replaceAll("<UID>", String(uid));
@@ -82,4 +84,21 @@ test("hold_allow_paths that is not a list throws in loadConfig", () => {
   assert.throws(() => require("../lib/engine/policy").loadConfig(repo), /hold_allow_paths must be a list/);
   fs.writeFileSync(path.join(repo, "docs/superpowers/engine.json"), '{"hold_allow_paths":["/a"]}');
   assert.deepEqual(require("../lib/engine/policy").loadConfig(repo).hold_allow_paths, ["/a"]);
+});
+
+test("allow roots are computed lazily: not for a call no outside rule judges, once for one that does", () => {
+  let n = 0;
+  const lazy = () => { n++; return []; };
+  assert.equal(hold.match(RULES, { tool_name: "Bash", tool_input: { command: "ls" }, cwd: wt }, wt, lazy), null);
+  assert.equal(hold.match(RULES, { tool_name: "Bash", tool_input: { command: "rm -rf build" }, cwd: wt }, wt, lazy), null);
+  assert.equal(n, 0);
+  assert.ok(hold.match(RULES, { tool_name: "Bash", tool_input: { command: "rm -rf /tmp/x /tmp/y" }, cwd: wt }, wt, lazy));
+  assert.equal(n, 1);
+});
+
+// ---- leak check ----------------------------------------------------------------------------------------------------
+
+test("leak check: the real engine directory was not touched", () => {
+  const real = path.join(os.homedir(), ".local/state/agent-board/engine");
+  assert.equal(fs.existsSync(real) && fs.readdirSync(real).some((f) => f.startsWith("scratch.") || f.startsWith("hold-test")), false);
 });

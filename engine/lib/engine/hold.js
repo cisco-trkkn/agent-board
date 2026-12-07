@@ -134,6 +134,9 @@ function bashWords(command, m) {
 function match(rules, { tool_name, tool_input, cwd }, worktree, allow = []) {
   const input = tool_input || {};
   const base = cwd || worktree;
+  // `allow` is the accepted roots or a function giving them: called at most once, and only when an outside check needs them
+  let roots = typeof allow === "function" ? null : allow;
+  const allowed = () => (roots === null ? (roots = allow()) : roots);
   for (const r of rules) {
     if (!r.tool.test(tool_name)) continue;
     if (tool_name === "Bash") {
@@ -141,7 +144,7 @@ function match(rules, { tool_name, tool_input, cwd }, worktree, allow = []) {
       const m = r.pattern.exec(command);
       if (!m) continue;
       if (r.outside && !bashWords(command, m).some((w) => w.unsafe
-        || (isOutside(path.resolve(base, w.text), worktree) && !exemptTarget(w.text, base, { shell: true, allow })))) continue;
+        || (isOutside(path.resolve(base, w.text), worktree) && !exemptTarget(w.text, base, { shell: true, allow: allowed() })))) continue;
       return r;
     }
     const p = callPath(input);
@@ -150,7 +153,7 @@ function match(rules, { tool_name, tool_input, cwd }, worktree, allow = []) {
     // the path as written, relative to the worktree, and relative to it with every symlink resolved
     if (!r.pattern.test(abs) && !r.pattern.test(path.relative(worktree, abs))
       && !r.pattern.test(path.relative(realpathDeep(worktree), realpathDeep(abs)))) continue;
-    if (r.outside && (!isOutside(abs, worktree) || exemptTarget(p, base, { allow }))) continue;
+    if (r.outside && (!isOutside(abs, worktree) || exemptTarget(p, base, { allow: allowed() }))) continue;
     return r;
   }
   return null;
@@ -185,13 +188,14 @@ function decide(handle, hookInput, env, now) {
   if (!env.ENGINE_JOB) return { decision: "none" };
   const worktree = env.ENGINE_WORKTREE || (hookInput && hookInput.cwd) || process.cwd();
   const repo = repoFor(worktree);
+  const config = configFor(repo);
   let rules;
-  try { rules = rulesFor(configFor(repo), repo); } catch (e) {
+  try { rules = rulesFor(config, repo); } catch (e) {
     // a bad config rule must not switch the defaults or the protected set off, and an unreadable protected set not the defaults
     process.stderr.write(`engine hold: ${e.message}; using the default holds\n`);
     try { rules = rulesFor({ holds: [] }, repo); } catch { rules = rulesFor({ holds: [] }); }
   }
-  const rule = match(rules, hookInput, worktree, allowRoots(configFor(repo), repo, worktree));
+  const rule = match(rules, hookInput, worktree, () => allowRoots(config, repo, worktree));
   if (!rule) return { decision: "none" };
   // fail closed: a held call cannot be recorded without the engine dir
   if (!env.ENGINE_DIR) return { decision: "deny", reason: `engine hold: ENGINE_DIR not set for job ${env.ENGINE_JOB}` };
