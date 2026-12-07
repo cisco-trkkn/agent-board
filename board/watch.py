@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I does not add the script dir
 import notify, tc_env  # noqa: E402
+from panes import cap_for  # noqa: E402,F401 - moved to panes.py (S1); watch.py goes in Task 32
 
 STALL_KINDS = ("teammate_gone", "teammate_silent", "lead_idle", "awake_dropped")   # alert + nudge + re-alert
 WATCH_KINDS = STALL_KINDS + ("weekly_pace",)                                       # weekly_pace: alert only
@@ -109,14 +110,6 @@ def reset_at(when, since):
     except ValueError:
         return None
     return dt.timestamp()
-
-
-def cap_for(cmd, caps):
-    """The cap of the first line that any cap's `match` is a substring of (within one line, the first such cap), else
-    default_s. `cmd` is one command line or a list, outermost first: the run's collapsed chain, the run, its subtree.
-    The line nearest the top decides, so a full all.zsh keeps its cap while its `node --test` job runs below it."""
-    cmds = [cmd] if isinstance(cmd, str) else [str(x) for x in cmd]
-    return next((c["cap_s"] for x in cmds for c in caps["caps"] if c["match"] in x), caps["default_s"])
 
 
 def iso(ts):

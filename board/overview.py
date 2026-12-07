@@ -421,7 +421,9 @@ def pane_runs(name, tmux, procs, state_dir=None, now=None):
     Also the busy panes of `<project>-bg` (tmux-ctl run's tests window and lanes), with bg: True: one whose open run
     record names an agent with a live `✦ <agent>` window is reported as that window (a record closed at its timeout owns
     only what started during that run); any other (no record, the lead, a user's shell, a closed teammate) is shown with
-    window `<project>-bg:<win>` and nokill: True. cmd, pcmds and chain are redact()ed.
+    window `<project>-bg:<win>` and nokill: True. Every entry also carries candidate (a ✦ pane run, or a bg run that an open
+    run/send record owns), bg_window (the bg window name, None in a ✦ pane), owner (the record's agent) and tell_pane
+    (the owning record's pane; a ✦ pane's own pane). cmd, pcmds and chain are redact()ed.
     now: when `procs` was sampled; the default, the time of this call, is never earlier, so a later command stays later."""
     try:
         rows = tmux("list-panes", "-s", "-t", f"={name}", "-F", "#{window_name}\t#{pane_id}\t#{pane_pid}")
@@ -450,7 +452,7 @@ def pane_runs(name, tmux, procs, state_dir=None, now=None):
             continue
         mates.add(f[0])
         for r in run_roots(int(f[2]), procs, kids, root=True):
-            out.append(entry(f[0], f[1], r, int(f[2])))
+            out.append(entry(f[0], f[1], r, int(f[2]), candidate=True, bg_window=None, owner=None, tell_pane=f[1]))
     try:
         bg = tmux("list-panes", "-s", "-t", f"={name}-bg", "-F", "#{window_name}\t#{pane_id}\t#{pane_pid}")
     except Exception:   # noqa: BLE001 - no bg session yet
@@ -469,7 +471,9 @@ def pane_runs(name, tmux, procs, state_dir=None, now=None):
             mine = rec is not None and (rec.get("exit") is None or _started_in(rec, procs[h], now))
             agent = rec.get("agent") if mine else None
             mate = agent if f"✦ {agent}" in mates else None   # only a live teammate's run may be killed
-            out.append(entry(f"✦ {mate}" if mate else f"{name}-bg:{f[0]}", f[1], r, top, bg=True, nokill=mate is None))
+            out.append(entry(f"✦ {mate}" if mate else f"{name}-bg:{f[0]}", f[1], r, top, bg=True, nokill=mate is None,
+                             candidate=mine, bg_window=f[0], owner=agent or (rec.get("agent") if rec else None) or None,
+                             tell_pane=(rec.get("pane") or None) if mine else None))
     return out
 
 

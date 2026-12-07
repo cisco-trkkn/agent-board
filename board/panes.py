@@ -155,8 +155,43 @@ def _save_since(path, data):
         pass
 
 
-def snapshot(project, *, tmux, ps_text, now, state_dir, home, status_dir=None):
+def cap_for(cmd, caps):
+    """The cap of the first line that any cap's `match` is a substring of (within one line, the first such cap), else
+    default_s. `cmd` is one command line or a list, outermost first: the run's collapsed chain, the run, its subtree.
+    The line nearest the top decides, so a full all.zsh keeps its cap while its `node --test` job runs below it."""
+    cmds = [cmd] if isinstance(cmd, str) else [str(x) for x in cmd]
+    return next((c["cap_s"] for x in cmds for c in caps["caps"] if c["match"] in x), caps["default_s"])
+
+
+def _runs(project, tmux, procs, state_dir, now, caps, out):
+    """The snapshot's runs: overview.pane_runs plus id, cap_s and the tell target (spec rule 4). `out` = the panes list, for
+    a lane's agent window."""
+    first = {}
+    for p in out:
+        if p["role"] == "teammate" and p["state"] != "gone":
+            first.setdefault(p["name"], p["pane"])
+    res = []
+    for r in overview.pane_runs(project, tmux, procs, state_dir, now):
+        bgw = r["bg_window"]
+        if bgw is None:
+            name = r["window"][len(TEAMMATE_PREFIX):]
+            tell = {"to": "agent", "name": name, "pane": r["tell_pane"]}
+        elif "·" in bgw:
+            name = bgw.split("·", 1)[1]
+            tell = {"to": "agent", "name": name, "pane": r["tell_pane"] or first.get(name)}
+        else:
+            tell = {"to": "lead", "pane": None, "name": None}
+        res.append({"id": f"{r['pane']}:{r['pid']}", "window": r["window"], "bg_window": bgw, "pane": r["pane"], "pid": r["pid"],
+                    "pids": r["pids"], "cpu_s": r["cpu_s"], "cmd": r["cmd"], "chain": r["chain"], "elapsed_s": r["elapsed_s"],
+                    "cap_s": cap_for([*r["chain"], r["cmd"], *r["pcmds"]], caps), "candidate": r["candidate"], "tell": tell})
+    return res
+
+
+def snapshot(project, *, tmux, ps_text, now, state_dir, home, status_dir=None, caps=None):
     state_dir = Path(state_dir)
+    if caps is None:
+        import watch   # load_caps stays there until Task 32; watch imports cap_for from this module
+        caps = watch.load_caps()
     recs = paneclass.mod_records(now, status_dir if status_dir is not None else state_dir / "agent-status")
     procs = overview.parse_ps(ps_text)
     kids = overview._kids(procs)
@@ -231,7 +266,7 @@ def snapshot(project, *, tmux, ps_text, now, state_dir, home, status_dir=None):
     for p in out:
         kept[p["pane"]] = {k: p[k] for k in ("state", "since", "session", "window", "role", "name")}
     _save_since(prev_path, kept)
-    return {"ts": now, "project": project, "limit_hold": limit, "panes": out, "runs": []}
+    return {"ts": now, "project": project, "limit_hold": limit, "panes": out, "runs": _runs(project, tmux, procs, state_dir, now, caps, out)}
 
 
 def main(argv=None):
