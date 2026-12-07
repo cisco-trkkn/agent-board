@@ -581,14 +581,20 @@ function autoMerge(ctx, spec, url) {
 
 // The ledger commit: `merge` -> the target branch in the main checkout (after the merge); `mr` and `keep` -> the
 // spec branch in the spec worktree, so the main checkout never moves (for `mr` it runs before the push).
-function commitLedger(ctx, spec, outcome = "") {
+// `specBranch` (a dropped spec): the spec branch whatever the stored answer and the outcome, and only in a checkout
+// that is on that branch. The spec's worktree may be gone, or be the user's by now: nothing is written anywhere else.
+function commitLedger(ctx, spec, outcome = "", { specBranch = false } = {}) {
   const rel = path.join("docs/superpowers/ledgers", path.basename(spec.plan || spec.id).replace(/\.md$/, ""));
   const file = path.join(rel, "progress.md");
   // A failed or denied spec never merged: its ledger goes on the spec branch whatever the stored answer.
-  const onSpecBranch = spec.integration === "mr" || spec.integration === "keep" || isFailure(outcome);
+  const onSpecBranch = specBranch || spec.integration === "mr" || spec.integration === "keep" || isFailure(outcome);
   const dir = onSpecBranch ? (spec.worktree || ctx.worktree) : ctx.repo;
   const branch = onSpecBranch ? spec.branch : target(ctx);
   run(ctx, spec, "commit_ledger", `commit_ledger:${spec.id}`, { branch, dir }, () => {
+    if (specBranch) {
+      const cur = git(ctx, dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
+      if (cur.error || cur.status !== 0 || cur.stdout.trim() !== branch) throw new Error(`no checkout of ${branch} at ${dir}: the ledger is not committed`);
+    }
     const events = ctx.db.prepare("SELECT kind, detail FROM events WHERE spec=? ORDER BY seq").all(spec.id);
     fs.mkdirSync(path.join(dir, rel), { recursive: true });
     fs.writeFileSync(path.join(dir, file), ledger.render(events));
@@ -618,8 +624,14 @@ function metricsRecordArgv(ctx, spec, outcome) {
 }
 
 // commit_ledger, metrics_record (only with a batch; its failure is recorded, never thrown), worktree_remove (only when `removeWorktree`).
-function finalize(ctx, spec, outcome, { removeWorktree = false } = {}) {
-  commitLedger(ctx, spec, outcome);
+// `dropped` (`engine drop` of a parked spec): the ledger goes on the spec branch whatever the outcome says, and a ledger
+// that cannot be committed is a failed step like a failed record: the user's drop still ends the spec.
+function finalize(ctx, spec, outcome, { removeWorktree = false, dropped = false } = {}) {
+  if (dropped) {
+    try { commitLedger(ctx, spec, outcome, { specBranch: true }); } catch (_) { /* steps.run already wrote the failed row and its step_failed event */ }
+  } else {
+    commitLedger(ctx, spec, outcome);
+  }
   // Measurement never blocks a spec: no batch -> no step at all; a failing record stays a failed step and finalize goes on.
   if (spec.batch != null && spec.batch !== "") {
     try {

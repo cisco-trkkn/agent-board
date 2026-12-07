@@ -16,6 +16,9 @@
 //   has run, so a later tick (or a restarted engine) applies it again. A revert that is refused parks the spec on
 //   `core:revert`: that park's event is the `done` command's event and stores the outcome the spec was ending with, so
 //   the revert is asked again only by the answer's own `signal` input, before or after a restart.
+// - `engine drop` of an engine-run spec that is parked ends outside the drain too: the drain only accepts it
+//   (`drop_accepted`, which closes the spec's question), and that event is pumped like an input. Its one command reverts
+//   a red merge that is still on main, finalizes and ends the spec, so a tick, or a restarted engine, completes it.
 // - A worker's latest status (heartbeat, tool, turn times) is memory only: it is re-read from the backend.
 // - An approval hold (spec 13) is an `approval` inbox row written by the worker's PreToolUse hook (hold.js). Its drain
 //   marks the job held and parks the spec; the answer is a `signal` like any other, and its commands (the pass row, the
@@ -59,6 +62,7 @@ const INTEGRATE_GRACE_MS = 50; // how long a later tick waits for an integrate r
 const LOCK_MAX_AGE_S = realIntegrate.TEST_TIMEOUT / 1000 + 600; // a lock older than the test timeout plus 10 minutes is cleared
 
 const INPUTS = ["spec_started", "stale_result", "job_done", "job_failed", "check_result", "architect_decision", "integrated", "signal"];
+const PUMPED = [...INPUTS, "drop_accepted"]; // what pump answers with commands: the strategy's inputs, and an accepted drop (the core's own)
 const PK = { specs: "id", jobs: "id", steps: "key", timers: "id", waits: "id", retry_policies: "kind", inbox: "id", holds: "hold_id",
   desk_cards: "id", desk_reads: "id", desk_state: "key", lead_asks: "id" };
 const PASS_S = 3600; // an approval's pass is good for one hour from the answer (spec 13)
@@ -204,7 +208,7 @@ function start(opts) {
   // `skip` is one run's own signal (a desk skip); the engine's stop ends every run
   const integrateFn = opts.integrate || ((spec, skip) => realIntegrate.run(ictx(spec, AbortSignal.any([stopping.signal, skip])), spec));
   const revertFn = opts.revert || ((spec) => realIntegrate.revert(ictx(spec), spec));
-  const finalizeFn = opts.finalize || ((spec, outcome) => realIntegrate.finalize(ictx(spec), spec, outcome));
+  const finalizeFn = opts.finalize || ((spec, outcome, o) => realIntegrate.finalize(ictx(spec), spec, outcome, o));
 
   const status = new Map(); // job id -> the latest status event (memory only)
   const lastState = new Map(); // job id -> the state of the last worker row offered
@@ -237,7 +241,7 @@ function start(opts) {
       const full = rows.map(([table, row]) => { put(db, table, row); return { table, row: get(table, row[PK[table]]) }; });
       event(db, { spec, job, kind, rows: full, ts: now(), ...extra, detailKind });
     });
-    if (INPUTS.includes(kind)) produced = true;
+    if (PUMPED.includes(kind)) produced = true;
   }
   const detailOf = (job) => parse(job.detail) || {};
   // The trial variants of an engine-run spec (improve spec section 4): the list its `improve_variants` event stored.
@@ -657,13 +661,14 @@ function start(opts) {
 
   const newestWait = (specId) => db.prepare("SELECT * FROM waits WHERE spec=? ORDER BY asked_at DESC, rowid DESC LIMIT 1").get(specId) || null;
   // Parked specs whose wait is answered and not applied yet, oldest answer first: a user answer stored while another
-  // spec held the turn, or a needs-you wait its worker ended. A pending drop outranks the answer.
+  // spec held the turn, or a needs-you wait its worker ended. A pending drop outranks the answer, and `dropped` is no
+  // answer to apply: it is the wait of an accepted drop that has not ended the spec yet (onDrop).
   function heldSpecs() {
     const out = [];
     for (const spec of all(`SELECT * FROM specs WHERE state='awaiting_you' AND ${NOT_LEAD}`)) {
       if (inbox.openWaitFor(db, spec.id) || queue.dropPending(db, spec.id)) continue;
       const wait = newestWait(spec.id);
-      if (!wait || wait.answered_at === null) continue;
+      if (!wait || wait.answered_at === null || wait.answer === "dropped") continue;
       if (!ENDED_AT_PROMPT.includes(wait.answer)) { // a user answer whose signal is written has its commands pending, not its turn
         const sig = lastEvent(spec.id, "signal");
         if (sig && sig.detail.wait === wait.id) continue;
@@ -775,21 +780,28 @@ function start(opts) {
   // An open question of the spec's on-demand lead (`lead:<ask>`) is moot and closed too: left open, it keeps the desk
   // from wrapping that lead up, and no other lead starts. The desk closes one asked later (desk/lifecycle.js). A lead at
   // work on the spec only learns of the drop from a lead line, as with the desk's skip.
+  // A queued spec and a lead-run spec end here. An engine-run spec that is parked has started: its end is finalized, after
+  // the revert of a red merge, and neither can run inside the drain's transaction. The drain accepts that drop, and pump
+  // answers `drop_accepted` with the one command that ends the spec (engine git safety).
   function onDrop(row) {
     const why = queue.dropRefusal(db, row.spec) || (reverting.has(row.spec) ? "the revert of its red merge is waiting" : null);
     if (why) return { drop: why };
     const spec = get("specs", row.spec);
     const t = now();
     const outcome = String((parse(row.payload) || {}).outcome);
-    const rows = [["specs", { ...spec, state: "done", outcome, updated_at: t }]];
+    const answered = []; // the questions the drop closes, written with its event
     const wait = newestWait(spec.id);
     if (wait && (spec.state === "awaiting_you" || wait.answered_at === null)) {
-      rows.push(["waits", { ...wait, answered_at: t, answer: "dropped", note: null }]);
+      answered.push(["waits", { ...wait, answered_at: t, answer: "dropped", note: null }]);
     }
     for (const w of all("SELECT w.* FROM waits w JOIN lead_asks a ON w.spec='lead:' || a.id WHERE a.spec=? AND w.answered_at IS NULL", spec.id)) {
-      rows.push(["waits", { ...w, answered_at: t, answer: "dropped", note: null }]);
+      answered.push(["waits", { ...w, answered_at: t, answer: "dropped", note: null }]);
     }
-    emit("spec_dropped", { spec: spec.id, rows, outcome, by: "user", text: outcome });
+    if (spec.runner !== "lead" && spec.state === "awaiting_you") {
+      emit("drop_accepted", { spec: spec.id, rows: answered, outcome, by: "user", text: outcome });
+      return undefined;
+    }
+    emit("spec_dropped", { spec: spec.id, rows: [["specs", { ...spec, state: "done", outcome, updated_at: t }], ...answered], outcome, by: "user", text: outcome });
     if (spec.runner === "lead" && spec.state === "running") {
       emit("desk", { step: "drop", spec: spec.id, lead_line: stopLine(`[Engine] drop: ${spec.id} was dropped by the user (${outcome}).`) });
     }
@@ -907,6 +919,7 @@ function start(opts) {
     return { spec, tasks: plan(spec).tasks, jobs: all("SELECT * FROM jobs WHERE spec=? ORDER BY rowid", spec.id), events: evs, retry: retryTable() };
   }
   const done = (outcome) => ({ type: "set_state", state: "done", outcome });
+  const dropped = (outcome) => ({ ...done(outcome), dropped: true }); // the end of an accepted drop
 
   // What the core itself does with an answer to one of its own parks (step `core:<what>:<rest>`).
   function coreSignal(d) {
@@ -921,9 +934,9 @@ function start(opts) {
       const s = d.stored || {};
       return d.answer === "approve" ? [{ type: "trust_retry", job: s.job || id, dir: s.dir, root: s.root }] : [done(`failed — folder not trusted: ${s.root}`)];
     }
-    if (what === "revert") { // approve|fail: the spec ends as it was ending, its revert asked again first; or it ends with the red merge left
+    if (what === "revert") { // approve|fail: the spec ends as it was ending (a drop as a drop), its revert asked again first; or it ends with the red merge left
       const s = d.stored || {};
-      return d.answer === "approve" ? [done(s.outcome)]
+      return d.answer === "approve" ? [s.dropped ? dropped(s.outcome) : done(s.outcome)]
         : [{ ...done(`failed — the revert of ${short(s.merge)} was refused; the red merge is still on main`), revert: false }];
     }
     if (d.answer !== "approve") {
@@ -1024,6 +1037,16 @@ function start(opts) {
         recommendation: r.recommendation || policy.SITE_RECS.revert_blocked, options: r.options || "approve|fail", stored, ...tag });
     });
   }
+  // The merge a drop reverts: the spec's newest integrate result is red after its merge, that merge's step is done and no
+  // revert of it is. -> the merge commit, or null when no merge of the spec is left on main.
+  function redMerge(specId) {
+    const merged = lastEvent(specId, "integrated");
+    if (!merged || merged.detail.outcome !== "tests_red") return null;
+    const step = db.prepare("SELECT result FROM steps WHERE spec=? AND kind='merge' AND state='done' ORDER BY created_at DESC LIMIT 1").get(specId);
+    const sha = step ? (parse(step.result) || {}).merge || merged.detail.merge : null;
+    if (!sha) return null;
+    return (get("steps", `revert:${sha}`) || {}).state === "done" ? null : sha;
+  }
   // The spec's end is decided and waits on the revert park: an input that comes meanwhile (the end of a job that was at
   // work when a desk skip ended the spec) applies no command. The answer's signal is the next input that does.
   const revertParked = (specId) => (inbox.openWaitFor(db, specId) || {}).step === "core:revert";
@@ -1058,19 +1081,27 @@ function start(opts) {
       // section 4: a spec that fails after tests red after its merge reverts that merge, under the main lock. A revert
       // that is refused parks the spec instead of ending it (engine git safety): the park's event stands for this
       // command, and the answer's signal ends the spec (coreSignal). `revert: false` is that answer's `fail`.
-      if (c.revert !== false && merged && merged.detail.outcome === "tests_red" && realIntegrate.isFailure(c.outcome)) {
+      // A drop reverts whatever its outcome says, while the red merge is on main; its park stores that it is a drop.
+      const red = c.dropped ? redMerge(spec.id) !== null
+        : c.revert !== false && !!merged && merged.detail.outcome === "tests_red" && realIntegrate.isFailure(c.outcome);
+      if (red) {
         const r = await tryRevert(spec);
         if (r.outcome === "waiting") { reverting.add(spec.id); return false; }
         reverting.delete(spec.id);
-        if (r.outcome === "parked") { parkRevert(spec, r, { outcome: c.outcome, merge: r.merge || merged.detail.merge }, tag); return undefined; }
+        if (r.outcome === "parked") {
+          parkRevert(spec, r, { outcome: c.outcome, merge: r.merge || merged.detail.merge, ...(c.dropped ? { dropped: true } : {}) }, tag);
+          return undefined;
+        }
       }
       // every terminal outcome, failed and denied included, gets its ledger archive and metrics record. This runs before
       // the event commits; finalize's steps are keyed per spec, so a replay after a crash runs none of them twice.
-      await finalizeFn(spec, c.outcome);
+      // A dropped spec's ledger stays on its branch and its worktree stays, whatever its outcome says (`dropped`).
+      if (c.dropped) await finalizeFn(spec, c.outcome, { dropped: true }); else await finalizeFn(spec, c.outcome);
       const rows = [["specs", { ...spec, state: "done", outcome: c.outcome === undefined ? null : c.outcome, updated_at: t }]];
       const wait = inbox.openWaitFor(db, spec.id);
       if (wait) rows.push(["waits", { ...wait, answered_at: t, answer: "closed", note: "the spec ended" }]);
-      emit(realIntegrate.isFailure(c.outcome) ? "fail_spec" : "spec_done", { ...base, rows, outcome: c.outcome, text: String(c.outcome) });
+      if (c.dropped) emit("spec_dropped", { ...base, rows, outcome: c.outcome, by: "user", text: String(c.outcome) });
+      else emit(realIntegrate.isFailure(c.outcome) ? "fail_spec" : "spec_done", { ...base, rows, outcome: c.outcome, text: String(c.outcome) });
     } else if (c.type === "set_state") {
       emit("spec_state", { ...base, rows: [["specs", { ...spec, state: c.state, updated_at: t }]], state: c.state });
     } else if (c.type === "log") {
@@ -1186,15 +1217,16 @@ function start(opts) {
   const skipEnded = (spec) => spec.state === "done"
     && !!db.prepare("SELECT 1 FROM events WHERE spec=? AND (kind='spec_dropped' OR (kind='fail_spec' AND json_extract(detail, '$.by')='desk')) LIMIT 1").get(spec.id);
 
-  // Applies the commands of the spec's last input event that have no event yet. Returns whether it applied any.
+  // Applies the commands of the spec's last input event (or accepted drop) that have no event yet. Returns whether it applied any.
   async function pump(specId) {
-    const marks = INPUTS.map(() => "?").join(",");
-    const last = db.prepare(`SELECT * FROM events WHERE spec=? AND kind IN (${marks}) ORDER BY seq DESC LIMIT 1`).get(specId, ...INPUTS);
+    const marks = PUMPED.map(() => "?").join(",");
+    const last = db.prepare(`SELECT * FROM events WHERE spec=? AND kind IN (${marks}) ORDER BY seq DESC LIMIT 1`).get(specId, ...PUMPED);
     if (!last || pumped.get(specId) === last.seq) return false;
     const ev = { ...last, detail: parse(last.detail) || {} };
     const spec = get("specs", specId);
     if (skipPending(specId) || skipEnded(spec) || revertParked(specId)) return false;
-    const cmds = expand(spec, ev, strategy.decide(stateFor(spec, ev.seq), ev));
+    // an accepted drop is the core's own to answer: the strategy is not asked, and an input it left unpumped is over
+    const cmds = ev.kind === "drop_accepted" ? [dropped(ev.detail.outcome)] : expand(spec, ev, strategy.decide(stateFor(spec, ev.seq), ev));
     const applied = all("SELECT detail FROM events WHERE spec=? AND seq>?", specId, ev.seq).filter((r) => (parse(r.detail) || {}).cause === ev.seq).length;
     for (let i = applied; i < cmds.length; i++) {
       if ((await apply(get("specs", specId), cmds[i], { cause: ev.seq, idx: i })) === false) return i > applied;
