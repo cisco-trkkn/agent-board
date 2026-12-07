@@ -80,6 +80,8 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   st.liveness ||= { target: null, shown: null, added: null, bot_after: [] };
   st.own_sent ||= [];
   st.source_prompts ||= {}; // 'scout-src:<message id>' -> {id, channel}: the /source replies, so an edit op reaches them in any channel
+  st.home_last_id ||= null; // the newest home-channel message id seen (any author): a reconnect catches up after it
+  st.missed_sent ||= []; // ids already written as a `missed` event (the newest 200)
   st.desk_msgs ||= {}; // Discord message id -> desk card id (the newest 200): a reply to a card names it to the engine
 
   // Every log line: token replaced by ***, bodies cut to 80 chars.
@@ -478,6 +480,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
 
   function track(msg) {
     if (ops || !msg || msg.channel?.id !== cfg().channel) return;
+    if (msg.id !== undefined && (!st.home_last_id || newer(msg.id, st.home_last_id))) { st.home_last_id = String(msg.id); save(); }
     const t = L.target;
     if (msg.author?.id === client.user?.id) {
       if (!t || !newer(msg.id, t.id) || msg.interactionMetadata || msg.interaction) return;
@@ -677,13 +680,48 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     }
   }
 
+  // Catch-up after a reconnect: home-channel messages sent while the gateway was down are handled as live ones; the
+  // lead's free text also becomes one `missed` event. One catch-up at a time; `missed_sent` makes a repeat write nothing.
+  const MISSED_FETCH = 50;
+  const MISSED_MAX_AGE_MS = 24 * 3600 * 1000;
+  let catching = null;
+  let lastMissedTs = 0;
+  function catchUp(snapshot) {
+    if (catching) return catching;
+    if (ops || !st.home_last_id) return Promise.resolve();
+    catching = (async () => {
+      try {
+        const ch = await home();
+        const got = [...(await ch.messages.fetch({ after: st.home_last_id, limit: MISSED_FETCH })).values()]
+          .sort((a, b) => (newer(a.id, b.id) ? 1 : -1));
+        let lead = 0; let old = 0;
+        for (const m of got) {
+          if (newer(m.id, snapshot)) continue; // live traffic after the reconnect handles it
+          if (now() - Number(m.createdTimestamp) > MISSED_MAX_AGE_MS) { old++; continue; }
+          const forLead = leadsText(m) && !st.missed_sent.includes(String(m.id)); // before onMessage: it may disarm a reply
+          await onMessage(m);
+          if (!forLead) continue;
+          const created = Number.isFinite(m.createdTimestamp) ? new Date(m.createdTimestamp).toISOString() : new Date(now()).toISOString();
+          lastMissedTs = Math.max(now(), lastMissedTs + 1); // events sort by file name (ts first): two in one millisecond keep id order
+          writeEvent({ type: 'missed', text: String(m.content).trim().slice(0, 4000), message_id: String(m.id), channel_id: String(m.channel?.id ?? m.channelId), user: String(m.author.id), created, ts: lastMissedTs });
+          st.missed_sent.push(String(m.id)); st.missed_sent.splice(0, Math.max(0, st.missed_sent.length - DIALOGS_KEEP)); save();
+          lead++;
+        }
+        say(`catch-up: ${got.length} fetched, ${lead} to the lead, ${old} too old${got.length >= MISSED_FETCH ? ', cap hit' : ''}`);
+      } catch (e) { say(`catch-up failed: ${snip(e?.message)}`); } finally { catching = null; }
+    })();
+    return catching;
+  }
+
   async function onReady() {
+    const snapshot = String((BigInt(now()) - 1420070400000n) << 22n); // a Discord snowflake for now: later ids are live traffic's
     let ch = null;
     try { ch = await home(); } catch (e) { say(`ready: home channel fetch failed: ${snip(e?.message)}`); }
     st.connected = true; save();
     await register(ch);
     try { applyPresence(); } catch (e) { say(`presence failed: ${snip(e?.message)}`); }
     say('connected');
+    await catchUp(snapshot);
   }
 
   function onDisconnect() { registered = false; st.connected = false; save(); say('disconnected'); }
@@ -909,6 +947,18 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     }
     if (prompt && !r.running) await engineDown();
   }
+  // The desk's: a command word or a reply to a desk card. Any other text is the resident lead's. No spec ids here, so a
+  // match() error (a command word whose argument names no known spec) is still a command word.
+  const deskOwns = (text, ref) => (ref && st.desk_msgs[ref] ? true : deskMatch.match(text, { specs: [], replyCard: null }) !== null);
+  // The resident lead's free text: an allowlisted user's plain, non-empty message that is no armed-dialog reply and, with
+  // the desk on, no desk command or reply to a desk card.
+  function leadsText(msg) {
+    if (!msg || msg.author?.bot || !allowFrom().has(String(msg.author?.id)) || !isPlain(msg)) return false;
+    const text = String(msg.content ?? '').trim();
+    const ref = msg.reference?.messageId;
+    if (!text || (ref && Object.hasOwn(st.reply_armed, ref))) return false;
+    return !(desk && deskOwns(text, ref));
+  }
   async function onDeskMessage(msg) {
     const uid = String(msg.author?.id);
     if (!allowFrom().has(uid) || !isPlain(msg)) return; // a system message's content is not the user's ask ("thread created": the thread's name)
@@ -917,9 +967,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const mine = () => L.target?.id === String(msg.id); // a newer message may be the target by the time the add ends
     const ref = msg.reference?.messageId;
     const card = ref && st.desk_msgs[ref] ? st.desk_msgs[ref] : null;
-    // The desk's: a command word or a reply to a desk card. Any other text is the resident lead's. No spec ids here, so a
-    // match() error (a command word whose argument names no known spec) is still a command word.
-    const isCmd = card !== null || deskMatch.match(text, { specs: [], replyCard: null }) !== null;
+    const isCmd = deskOwns(text, ref);
     if (isCmd && mine()) { L.target.desk = true; save(); } // before any await: liveTick sees whose it is
     await deskAdd({ source: 'user', source_id: String(msg.id), payload: { text, message_id: String(msg.id), author_id: uid, reply_card: card } },
       { prompt: isCmd, failed: () => { if (mine()) { delete L.target.desk; save(); } } }); // not taken: the lead-down mark applies again
