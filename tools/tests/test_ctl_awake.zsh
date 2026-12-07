@@ -322,6 +322,27 @@ out="$($C awake off 2>&1)"; rc=$?
 check "off retry: succeeds"                    test "$out" = "awake: off" -a $rc -eq 0
 check "off retry: released and record gone"    test ! -e "$S/sleepdisabled" -a ! -e "$AF"
 check "off retry: watchdog killed"             waitfor '! kill -0 '$wd4' 2>/dev/null'
+# lead hold with a lid hold: off drops the lid part too (release, watchdog), keeps the lead
+"$S/real/claude/versions/9.9.9" -c 'sleep 300; true' & LEAD2=$!
+sleep 0.3
+allow; rm -f "$S/sudo.args"
+$C awake on --lid --pid $LEAD2 --lead >/dev/null; wd5="$(lidfile .watchdogPid)"; WDS+=($wd5)
+out="$($C awake off)"; rc=$?
+check "off keeps lead, drops lid: output and exit"   test "$out" = "awake: queue hold dropped; lead hold kept (pid $LEAD2)" -a $rc -eq 0
+check "off keeps lead, drops lid: released"          test "$(ndis 0)" = 1 -a ! -e "$S/sleepdisabled"   # mutation: drop the _aw_release call in the keep branch -> ndis 0 stays 0
+check "off keeps lead, drops lid: lid fields gone, lead kept"  test "$(lidfile '[has("lid"),has("watchdogPid")]|any')" = false -a "$(lidfile .lead)" = "$LEAD2"
+check "off keeps lead, drops lid: watchdog killed"   waitfor '! kill -0 '$wd5' 2>/dev/null'   # mutation: drop the watchdog kill -> watchdog stays alive
+$C awake off --all >/dev/null
+# the release fails: exit 1, record and watchdog kept, the caffeinate is not replaced
+allow; $C awake on --lid --pid $LEAD2 --lead >/dev/null; wd6="$(lidfile .watchdogPid)"; WDS+=($wd6)
+cp6="$(lidfile .caffeinatePid)"; : > "$S/sudo.fail0"
+err="$($C awake off 2>&1 >/dev/null)"; rc=$?
+check "off keeps lead, release fails: message and exit 1"  test "$err" = "$RF" -a $rc -eq 1   # mutation: drop the return 1 -> falls through, exit 0
+check "off keeps lead, release fails: record kept"   test "$(lidfile .lid)" = true -a "$(lidfile .watchdogPid)" = "$wd6" -a "$(lidfile .lead)" = "$LEAD2" -a "$(lidfile .caffeinatePid)" = "$cp6"
+check "off keeps lead, release fails: watchdog kept, caffeinate not replaced"  test "$(nstub)" = 1 -a "$(basename "$(ps -o comm= -p $cp6)")" = caffeinate && wdalive "$wd6"
+rm -f "$S/sudo.fail0"
+$C awake off --all >/dev/null
+kill $LEAD2 2>/dev/null; wait $LEAD2 2>/dev/null
 # the watchdog path: lead dies while sudo refuses, then sudo recovers on a later tick
 sleep 300 & lead=$!
 $C awake on --lid --pid $lead >/dev/null; wd5="$(lidfile .watchdogPid)"; WDS+=($wd5); : > "$S/sudo.fail0"; rm -f "$TC_STATE/awake.log"
