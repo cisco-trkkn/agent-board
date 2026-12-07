@@ -1,8 +1,11 @@
 "use strict";
-// Pane lifecycle: a verified close (ask, check the process is gone, retry once, kill by PID) and the health read.
+// Pane lifecycle: start (one launch path, `tmux-ctl _launch`), a verified close (ask, check the process is gone, retry
+// once, kill by PID), restart (that close, then that start) and the health read.
 // Every outside effect goes through a ctx seam so tests run on an injected clock:
-//   ctx = { db, project, caps, run, clock:{now, sleep(s)}, tmux(argv), hasPane(pane), pidCommand(pid), kill(pid, sig) }
+//   ctx = { db, project, caps, run, clock:{now, sleep(s)}, tmux(argv), hasPane(pane), pidCommand(pid), kill(pid, sig),
+//           launch(argv, env) -> {status, stdout, stderr} }
 const cp = require("node:child_process");
+const path = require("node:path");
 const { cleanEnv } = require("./env");
 const edb = lazyDb();
 const pt = require("./panetable");
@@ -30,6 +33,11 @@ const defaults = {
     return c || null;
   },
   kill: (pid, sig) => { try { process.kill(pid, sig); } catch (_) { /* already gone */ } },
+  // argv = ["tmux-ctl", "_launch", …]: the tmux-ctl of this install (the engine lives in its checkout), unless TC_TMUX_CTL says otherwise
+  launch: (argv, env) => {
+    const r = cp.spawnSync(process.env.TC_TMUX_CTL || path.resolve(__dirname, "../../../bin/tmux-ctl"), argv.slice(1), { env, encoding: "utf8", timeout: 60000 });
+    return { status: r.error ? -1 : r.status, stdout: r.stdout || "", stderr: r.stderr || (r.error ? r.error.message : "") };
+  },
 };
 const seam = (ctx, k) => ctx[k] || defaults[k];
 
@@ -86,9 +94,103 @@ async function close(ctx, pane, now) {
   return { outcome, verified: outcome !== "failed" };
 }
 
+const ROLES = ["lead", "worker", "job"];
+const LEAD_WINDOW = "claude";
+const usage = (msg) => Object.assign(new Error(msg), { usage: true });
+const lastLine = (text) => String(text || "").split("\n").map((l) => l.trim()).filter(Boolean).pop() || "";
+
+// The `tmux-ctl _launch` call for opts. Its environment is this process's without a Claude session's variables (env.js),
+// with the caller's own for _launch (launchEnv: a job's ENGINE_*), the session, and a lead's marker, set on purpose.
+function launchCall(opts) {
+  const { role } = opts;
+  if (role === "teammate") throw usage("cannot start a teammate: only its lead can");
+  if (!ROLES.includes(role)) throw usage(`the role must be one of ${ROLES.join("|")}`);
+  const window = opts.window || (role === "lead" ? LEAD_WINDOW : "");
+  if (!window) throw usage(`a ${role} needs a window name`);
+  const argv = ["tmux-ctl", "_launch", "--role", role, "--window", window];
+  const add = (flag, v) => { if (v) argv.push(flag, String(v)); };
+  add("--dir", opts.dir);
+  add("--resume", opts.resume);
+  if (opts.name && opts.name !== window) argv.push("--name", opts.name);
+  add("--model", opts.model);
+  add("--effort", opts.effort);
+  for (const kv of Array.isArray(opts.env) ? opts.env : Object.entries(opts.env || {}).map(([k, v]) => `${k}=${v}`)) argv.push("--env", kv);
+  if (opts.trust) argv.push("--trust");
+  add("--brief", opts.brief);
+  const env = cleanEnv({ ...process.env, ...(opts.launchEnv || {}) });
+  if (opts.session) env.TC_SESSION = opts.session;
+  if (role === "lead") env.AGENT_BOARD_LEAD = "1";
+  return { argv, env, window };
+}
+
+// Start a lead, worker or job pane and record it. opts = { role, window, session, dir, brief, name, resume, model, effort,
+// env (K=V list or object, for the agent's process), trust, launchEnv (for _launch itself), dryRun }.
+// -> { pane, window, worktree, said } (said: what _launch printed). dryRun runs _launch's own checks and starts nothing.
+// Throws _launch's last line when it refuses; then no row and no event are written.
+function start(ctx, opts, now) {
+  const { argv, env, window } = launchCall(opts);
+  if (opts.dryRun) env.TC_AGENT_DRYRUN = "1";
+  const r = seam(ctx, "launch")(argv, env) || { status: -1 };
+  if (r.status !== 0) throw new Error(lastLine(r.stderr) || lastLine(r.stdout) || `tmux-ctl _launch failed (status ${r.status})`);
+  if (opts.dryRun) return { dry: true, window };
+  const m = /^launched (%\d+)\t(.*)$/m.exec(r.stdout || "");
+  if (!m) throw new Error(`tmux-ctl _launch named no pane: ${lastLine(r.stdout) || "(no output)"}`);
+  const [, pane, root] = m;
+  // every column: a pane id that comes back (a lead respawned in place) is a new pane with nothing of the old one
+  pt.upsertPane(ctx.db, { pane, project: ctx.project, session: opts.session || null, window, role: opts.role, name: opts.name || window,
+    worktree: root || opts.dir || null, brief: opts.brief || null, session_id: opts.resume || null, owner: null, started_at: now, closed_at: null, close_outcome: null });
+  edb.event(ctx.db, { kind: "pane_start", ts: now, pane, window, role: opts.role, session: opts.session || null, resume: opts.resume || null });
+  return { pane, window, worktree: root, said: `${r.stdout || ""}\n${r.stderr || ""}` };
+}
+
+const SWAP_REASON = /^(context \d+K|rule [56])$/;
+const DIALOG = new Set(["permission", "question"]);
+
+// A teammate cannot be started by the engine: its lead is asked to replace it, with one typed line. Never into a dialog.
+function askLead(ctx, snap, row, tab, reason) {
+  if (!SWAP_REASON.test(reason)) throw usage(`the reason must be context <N>K, rule 5 or rule 6, not ${reason}`);
+  const name = (row && row.name) || tab.name;
+  const session = (row && row.session) || tab.session;
+  const all = snap ? snap.panes : [];
+  const named = all.find((p) => p.role === "lead" && p.session === session && p.state !== "gone" && (p.teammates || []).includes(name));
+  const lead = named ? named.pane : (tab && tab.owner) || null;
+  const leadRow = all.find((p) => p.pane === lead);
+  if (!lead || (leadRow && leadRow.state === "gone")) throw new Error(`no lead found for teammate ${name}`);
+  if (leadRow && DIALOG.has(leadRow.state)) return { asked: null, lead, held: `the lead has a ${leadRow.state} dialog open` };
+  const tmux = seam(ctx, "tmux");
+  tmux(["send-keys", "-t", lead, "-l", `[Engine] swap teammate ${name} (${reason})`]);
+  tmux(["send-keys", "-t", lead, "Enter"]);
+  return { asked: name, lead };
+}
+
+// Restart = the verified close, then the start: same window, worktree and brief, resumed when a session id is recorded.
+// Before anything is closed, _launch's own dry run says whether that start would be refused. A close that is not
+// verified starts nothing. -> { old, pane, window, outcome, verified, resume }; for a teammate { asked, lead[, held] }.
+async function restart(ctx, pane, now, opts = {}) {
+  const snap = snapshot.read(ctx, now);
+  const row = (snap && snap.panes.find((p) => p.pane === pane)) || null;
+  const tab = (ctx.db && pt.getPane(ctx.db, pane)) || null;
+  if (!row && !tab) throw Object.assign(new Error(`unknown pane ${pane}`), { code: "unknown_pane" });
+  const live = (k) => (row && row[k]) || (tab && tab[k]) || null;   // what the pane is now: the snapshot first
+  const role = live("role");
+  if (role === "teammate") return askLead(ctx, snap, row, tab, opts.reason || "rule 6");
+  const window = live("window");
+  const resume = live("session_id");
+  // a lead starts from its session root (_launch's rule), never from where it has cd'd to
+  const dir = (tab && tab.worktree) || (role !== "lead" && row && row.cwd) || undefined;
+  const o = { role, window, session: live("session") || undefined, dir, brief: (tab && tab.brief) || undefined, name: live("name") || undefined, resume: resume || undefined };
+  start(ctx, { ...o, dryRun: true }, now);
+  const c = await close(ctx, pane, now);
+  if (!c.verified) return { old: pane, pane: null, window, outcome: c.outcome, verified: false, resume };
+  const t = seam(ctx, "clock").now();
+  const st = start(ctx, o, t);
+  edb.event(ctx.db, { kind: "pane_restart", ts: t, pane: st.pane, old: pane, outcome: c.outcome, resume });
+  return { old: pane, pane: st.pane, window, outcome: c.outcome, verified: true, resume };
+}
+
 function health(ctx, pane) {
   const now = seam(ctx, "clock").now();
   return { snapshot: snapRow(ctx, pane, now), table: (ctx.db && pt.getPane(ctx.db, pane)) || null };
 }
 
-module.exports = { close, health };
+module.exports = { start, close, restart, health };

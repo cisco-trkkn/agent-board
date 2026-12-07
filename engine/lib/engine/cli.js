@@ -38,12 +38,13 @@ const VALUE_FLAGS = new Set(["--integration", "--batch", "--project", "--backend
   "--runner", "--gate", "--worktree", "--outcome", "--rule", "--skip-if-weekly-usage", "--key", "--proposal"]);
 const BOOL_FLAGS = new Set(["--push", "--waiting", "--check", "--apply", "--preflight", "--here", "--unfinished", "--dry-run", "--lead"]);
 
-function parseArgs(argv) {
+// `extra`: value flags only this subcommand takes.
+function parseArgs(argv, extra) {
   const pos = [];
   const flags = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (VALUE_FLAGS.has(a)) {
+    if (VALUE_FLAGS.has(a) || (extra && extra.has(a))) {
       if (i + 1 >= argv.length || argv[i + 1].startsWith("--")) return { error: `${a} needs a value` };
       flags[a.slice(2)] = argv[++i];
     } else if (BOOL_FLAGS.has(a)) {
@@ -835,28 +836,68 @@ function cmdNote(args, io) {
 
 // ---- pane -------------------------------------------------------------------------------------------------------
 
-const PANE_USAGE = "usage: engine pane <close|health> <pane> [--project P]";
+const PANE_USAGE = "usage: engine pane close|health <pane> [--project P] | pane restart <pane> [--reason \"context <N>K|rule 5|rule 6\"] [--project P] | " +
+  "pane start --role lead|worker|job --window <w> [--session <s>] [--dir <worktree>] [--brief <file>] [--name <n>] [--resume <sid>] [--model <m>] [--effort <e>] [--env K=V]… [--project P]";
+const PANE_FLAGS = new Set(["--role", "--window", "--session", "--dir", "--brief", "--name", "--resume", "--model", "--effort", "--reason"]);
+const PANE_ROLES = ["lead", "worker", "job"];
 
-// io.paneCtx (tests) replaces the seams; the database is opened only when the project has one.
+// io.paneCtx (tests) replaces the seams; health opens the database only when the project has one.
 async function cmdPane(args, io) {
-  const p = parseArgs(args);
-  if (p.error || p.pos.length !== 2 || !["close", "health"].includes(p.pos[0])) { io.err(`engine: pane: ${p.error ? p.error + ": " : ""}${PANE_USAGE}\n`); return 2; }
+  const usage = (why) => { io.err(`engine: pane: ${why ? why + ": " : ""}${PANE_USAGE}\n`); return 2; };
+  // --env repeats: one K=V for the agent's process each time
+  const envs = []; const rest = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] !== "--env") { rest.push(args[i]); continue; }
+    if (!/^[A-Z][A-Z0-9_]*=/.test(args[i + 1] || "")) return usage("--env needs NAME=value");
+    envs.push(args[++i]);
+  }
+  const p = parseArgs(rest, PANE_FLAGS);
+  if (p.error) return usage(p.error);
   const [verb, pane] = p.pos;
+  const f = p.flags;
+  if (verb === "start") {
+    if (p.pos.length !== 1 || !PANE_ROLES.includes(f.role) || (!f.window && f.role !== "lead") || f.reason) return usage();
+  } else if (!["close", "health", "restart"].includes(verb) || p.pos.length !== 2 || envs.length || [...PANE_FLAGS].some((k) => k !== "--reason" && f[k.slice(2)] !== undefined)
+    || (f.reason && verb !== "restart")) return usage();
   const project = resolveProject(p.flags, io);
   if (!project) return 2;
   const panes = require("./panes");
   const caps = require("./watch_caps");
   const top = git(io.cwd, ["rev-parse", "--show-toplevel"]) || io.cwd;
-  const d = verb === "close" || dbExists(project) ? db.open(project) : null;
+  const d = verb !== "health" || dbExists(project) ? db.open(project) : null;
   try {
     const ctx = { db: d, project, caps: caps.load(caps.capsFile(mainRoot(top))), run: undefined, ...(io.paneCtx || {}) };
+    const now = Date.now() / 1000;
     if (verb === "health") {
       const h = panes.health(ctx, pane);
       if (!h.snapshot && !h.table) { io.err(`engine: pane: unknown pane ${pane}\n`); return 2; }
       io.out(JSON.stringify(h, null, 2));
       return 0;
     }
-    const r = await panes.close(ctx, pane, Date.now() / 1000);
+    if (verb === "start") {
+      const at = (x) => (x ? path.resolve(io.cwd, x) : undefined);
+      const r = panes.start(ctx, { role: f.role, window: f.window, session: f.session || process.env.TC_SESSION || undefined, dir: at(f.dir), brief: at(f.brief),
+        name: f.name, resume: f.resume, model: f.model, effort: f.effort, env: envs }, now);
+      io.out(`started ${r.pane} in ${r.window}`);
+      return 0;
+    }
+    if (verb === "restart") {
+      let r;
+      try { r = await panes.restart(ctx, pane, now, { reason: f.reason }); } catch (e) {
+        if (e.code !== "unknown_pane") throw e;
+        io.err(`engine: pane: unknown pane ${pane}\n`);
+        return 2;
+      }
+      if ("asked" in r) {   // a teammate: its lead replaces it
+        if (!r.asked) { io.err(`engine: pane: restart: ${r.held}: its lead was not asked\n`); return 1; }
+        io.out(`asked lead to replace ${r.asked}`);
+        return 0;
+      }
+      if (!r.verified) { io.err(`engine: pane: restart: the close of ${pane} was not verified (${r.outcome}): nothing started\n`); return 1; }
+      io.out(`restarted ${r.old} -> ${r.pane} (${r.outcome}, resume ${r.resume || "none"})`);
+      return 0;
+    }
+    const r = await panes.close(ctx, pane, now);
     io.out(`closed ${pane}: ${r.outcome}${r.verified ? "" : " (not verified)"}`);
     return r.verified ? 0 : 1;
   } finally { if (d) d.close(); }

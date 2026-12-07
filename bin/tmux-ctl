@@ -321,6 +321,93 @@ long_line() {
   print -r -- ". ${(q)f}; rm -f -- ${(q)f}"
 }
 
+# env_opt <NAME=value>: one --env variable for a launched agent's process, added to $uenv. The launch line's own
+# variables are not for it, nor is the lead's marker.
+env_opt() {
+  [[ "$1" =~ '^[A-Z][A-Z0-9_]*=' ]] || die "--env needs NAME=value, the name matching ^[A-Z][A-Z0-9_]*\$"
+  [[ "${1%%=*}" == (ENGINE_*|TC_ROLE|PATH|AGENT_BOARD_REPO|CLAUDE_MD_REVISE_HOOK|AGENT_BOARD_LEAD) ]] && die "--env cannot set ${1%%=*}"
+  uenv+=" ${1%%=*}=${(q)${1#*=}}"
+}
+# launch_pane: the one launch path of a Claude pane: `agent` and `_launch` (the engine's `pane start`) both end here, and
+# it never calls the engine.
+# In:  role (lead|worker|job), name (the window), aname (claude's -n; a lead may have none), task (the first message; may
+#      be empty for a lead or a resume), wdir, resume, model, effort, uenv, trust.
+# Out: root (the directory it starts in), LP_PANE (its pane id).
+# A worker or job gets a new window and its line typed into that window's shell, so the window is back at a prompt when
+# the agent exits. A lead gets the window's pane respawned (a new window when there is none) with the line as the pane's
+# own command, ending in a login shell: nothing is typed, the window outlives the lead, and the pane's root process stops
+# being the launcher the moment the lead exits (what the engine's verified close looks for).
+launch_pane() {
+  local rules="" wr wflag rflag cmd eenv="" line launchf have=0 sp sh
+  source "${TC_SELF:h}/_ab_claude.zsh"
+  if [[ "$role" != lead ]]; then
+    wr="$HOME/.config/agent-board/worker.md"; [[ -r "$wr" ]] || wr="$AB_REPO/claude/worker.md"   # a user override wins
+    [[ -r "$wr" ]] && rules=" --append-system-prompt-file ${(q)wr}"
+  fi
+  if [[ -n "$wdir" ]]; then
+    [[ -d "$wdir" ]] || die "--dir '$wdir' is not a directory"
+    [[ "$role" == lead || "$(git -C "$wdir" rev-parse --is-inside-work-tree 2>/dev/null)" == true ]] || die "--dir '$wdir' is not inside a git worktree"
+    root="${wdir:A}"
+  elif [[ "$role" == lead ]]; then
+    # the session root: the project's main checkout, never a worktree or wherever the old lead had cd'd to
+    # (board/relay.py session_root's rule: session path, then root_for)
+    sp="$(t display -p -t "=$SESSION:" '#{session_path}' 2>/dev/null)"
+    root="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import relay; r = relay.root_for(sys.argv[2]); print(r) if r else sys.exit(1)' "${TC_SELF:h:h}/board" "$sp")" || die "project folder is gone: ${sp:-(session $SESSION has no path)}"
+  else
+    [[ -z "$resume" ]] || die "--resume needs --dir"
+    root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "run from inside a git repo (workers get their own worktree)"
+  fi
+  # cd first: a pane can start somewhere other than its -c directory (a tmux server whose own cwd was removed starts
+  # every pane there, docs/superpowers/notes/2026-11-09-relay-gone-cwd.md); claude then exits at startup or makes its
+  # worktree in the wrong repo
+  rflag=""; [[ -n "$resume" ]] && rflag="--resume ${(q)resume} "
+  if [[ "$role" == lead ]]; then
+    # claude-orchestrator passes its arguments on to claude and picks the lead's model and title itself: only what was asked for goes in.
+    # It clears the leaked variables and sets the marker again; the line does both too, so a lead is one by its launch alone.
+    cmd="${(q)AB_REPO}/bin/claude-orchestrator ${rflag}${model:+--model $model }${effort:+--effort $effort }${aname:+-n ${(q)aname} }${task:+${(q)task}}"
+    [[ -n "$TC_LEAD_CMD" ]] && cmd="$TC_LEAD_CMD"   # test seam: replaces the orchestrator command
+    line="${TC_CLEAN_ENV_SH}cd -- ${(q)root} && AGENT_BOARD_LEAD=1${uenv} $cmd"
+  else
+    # --dir: the worker runs in an existing worktree (no -w); --resume continues that session, the brief is its first message
+    wflag="-w ${(q)name} "; [[ -n "$wdir" ]] && wflag=""
+    cmd="claude --model $model --effort $effort ${rflag}${wflag}-n ${(q)aname} $(ab_claude_args)${rules}${task:+ ${(q)task}}"
+    [[ -n "$TC_AGENT_CMD" ]] && cmd="$TC_AGENT_CMD"   # test seam: replaces the claude command
+    [[ "$role" == job ]] && eenv=" ENGINE_JOB=${(q)ENGINE_JOB} ENGINE_PROJECT=${(q)ENGINE_PROJECT} ENGINE_DIR=${(q)ENGINE_DIR} ENGINE_WORKTREE=${(q)ENGINE_WORKTREE}"
+    # first, the pane drops another Claude session's variables; the --env values come later in the line, so they survive.
+    # CLAUDE_MD_REVISE_HOOK=0: workers never see the end-of-session CLAUDE.md nudge (it asks an absent user a question)
+    line="${TC_CLEAN_ENV_SH}cd -- ${(q)root} && CLAUDE_MD_REVISE_HOOK=0 TC_ROLE=worker PATH=${(q)$(ab_path)} AGENT_BOARD_REPO=${(q)AB_REPO}${eenv}${uenv} $cmd"
+  fi
+  # the line is long (task, PATH): typed into a shell that has not started ZLE it overflows the tty's 1024-byte typeahead, so it goes in a file and only `. file` is typed
+  launchf="$STATE/agents/${SESSION//[^A-Za-z0-9._-]/_}-$name.zsh"   # a tmux session name can hold other characters
+  [[ -n "$TC_AGENT_DRYRUN" ]] && { print -r -- "DRYRUN model: $model effort: $effort"; print -r -- "DRYRUN task: $task"; print -r -- "DRYRUN line: $line"; print -r -- "DRYRUN launch: $launchf"; (( trust )) && print -r -- "DRYRUN trust: $root"; exit 0 }   # test seam: stop before any window is created
+  t list-windows -t "=$SESSION" -F '#{window_name}' | grep -qxF -- "$name" && have=1
+  (( have )) && [[ "$role" != lead ]] && die "window '$name' already exists"   # before the write: a refused re-launch must not overwrite a running worker's file
+  # write the launch file before any window exists: a failed write must not leave an idle window behind
+  ( umask 077; mkdir -p "${launchf:h}" && print -r -- "$line" > "$launchf" && chmod 700 "${launchf:h}" && chmod 600 "$launchf" ) || die "cannot write launch file $launchf"
+  # done before the window starts claude; a failed trust is printed and the launch goes on (the engine sees the dialog)
+  if (( trust )); then "$TC_SELF" trust "$root" || print -u2 -r -- "tmux-ctl: agent: trust failed for $root: launch goes on"; fi
+  if [[ "$role" == lead ]]; then
+    # what tmux itself runs for a new window: default-shell, else $SHELL. -l -i: the rc files a typed line would have had,
+    # and job control, so tmux names the lead and not this shell
+    sh="$(t show-options -gv default-shell 2>/dev/null)"; [[ "$sh" == /* ]] || sh="${SHELL:-/bin/sh}"
+    line=". ${(qq)launchf}; exec ${(qq)sh} -l"
+    line="${(qq)sh} -l -i -c ${(qq)line}"
+    if (( have )); then
+      LP_PANE="$(main_pane "$name")"; [[ -n "$LP_PANE" ]] || die "window '$name' has no main pane to respawn"
+      t respawn-pane -k -t "$LP_PANE" -c "$root" "$line" || die "cannot respawn pane $LP_PANE of window '$name'"
+    else
+      LP_PANE="$(t new-window -d -P -F '#{pane_id}' -t "=$SESSION:" -n "$name" -c "$root" "$line")" || die "cannot open window '$name'"
+    fi
+    return 0
+  fi
+  LP_PANE="$(t new-window -d -P -F '#{pane_id}' -t "=$SESSION:" -n "$name" -c "$root")" || die "cannot open window '$name'"
+  t set-option -w -t "$LP_PANE" @tc_agent 1
+  t set-option -w -t "$LP_PANE" automatic-rename off
+  # worker rules (superpowers skills, decide instead of asking) ride along as a system prompt (built above in $line)
+  t send-keys -t "$LP_PANE" -l -- ". ${(q)launchf}"
+  t send-keys -t "$LP_PANE" Enter
+}
+
 cmd="$1"; shift 2>/dev/null
 if [[ "$cmd" == discord ]]; then   # no tmux needed
   source "${0:A:h:h}/tools/lib/discord.zsh"
@@ -576,10 +663,7 @@ case "$cmd" in
                   model="$2"; shift 2 ;;
         --effort) (( ${TC_EFFORTS[(Ie)$2]} )) || die "--effort needs one of: ${TC_EFFORTS}"
                   effort="$2"; shift 2 ;;
-        --env)    # one variable for the worker's process (the engine's per-job env); the launch line's own variables are not for it
-                  [[ "$2" =~ '^[A-Z][A-Z0-9_]*=' ]] || die "--env needs NAME=value, the name matching ^[A-Z][A-Z0-9_]*\$"
-                  [[ "${2%%=*}" == (ENGINE_*|TC_ROLE|PATH|AGENT_BOARD_REPO|CLAUDE_MD_REVISE_HOOK) ]] && die "--env cannot set ${2%%=*}"
-                  uenv+=" ${2%%=*}=${(q)${2#*=}}"; shift 2 ;;
+        --env)    env_opt "$2"; shift 2 ;;   # one variable for the worker's process (the engine's per-job env)
         *) die "unknown agent option '$1' (tmux-ctl help)" ;;
       esac
     done
@@ -606,44 +690,56 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     if (( ! force )) && print -r -- "$task" | grep -qiE '~/\.claude|\.claude/(settings|skills|hooks|plugins)|settings(\.local)?\.json|global CLAUDE\.md|(^|[^[:alnum:]_])(hooks?|plugins?|skills?|dotfiles?|launchd|launchagents?)([^[:alnum:]_]|$)'; then
       print -u2 "tmux-ctl: warning: this looks like user-config work (~/.claude, settings, hooks, plugins, skills, global CLAUDE.md, LaunchAgents, dotfiles) — run it in the main session, not a worktree worker (--force silences this)"
     fi
-    source "${0:A:h}/_ab_claude.zsh"
-    rules=""; wr="$HOME/.config/agent-board/worker.md"; [[ -r "$wr" ]] || wr="$AB_REPO/claude/worker.md"   # a user override wins
-    [[ -r "$wr" ]] && rules=" --append-system-prompt-file ${(q)wr}"
-    # workers never see the end-of-session CLAUDE.md nudge (it asks an absent user a question)
-    if [[ -n "$wdir" ]]; then
-      [[ -d "$wdir" ]] || die "--dir '$wdir' is not a directory"
-      [[ "$(git -C "$wdir" rev-parse --is-inside-work-tree 2>/dev/null)" == true ]] || die "--dir '$wdir' is not inside a git worktree"
-      root="${wdir:A}"
-    else
-      [[ -z "$resume" ]] || die "--resume needs --dir"
-      root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "run from inside a git repo (workers get their own worktree)"
-    fi
-    # cd first: a pane can start somewhere other than its -c directory (a tmux server whose own cwd was removed starts
-    # every pane there, docs/superpowers/notes/2026-11-09-relay-gone-cwd.md); claude then exits at startup or makes its
-    # worktree in the wrong repo
-    # --dir: the worker runs in an existing worktree (no -w); --resume continues that session, the brief is its first message
-    wflag="-w ${(q)name} "; [[ -n "$wdir" ]] && wflag=""
-    rflag=""; [[ -n "$resume" ]] && rflag="--resume ${(q)resume} "
-    cmd="claude --model $model --effort $effort ${rflag}${wflag}-n ${(q)name} $(ab_claude_args)${rules} ${(q)task}"
-    [[ -n "$TC_AGENT_CMD" ]] && cmd="$TC_AGENT_CMD"   # test seam: replaces the claude command
-    eenv=""; [[ -n "$ENGINE_JOB" ]] && eenv=" ENGINE_JOB=${(q)ENGINE_JOB} ENGINE_PROJECT=${(q)ENGINE_PROJECT} ENGINE_DIR=${(q)ENGINE_DIR} ENGINE_WORKTREE=${(q)ENGINE_WORKTREE}"
-    # first, the pane drops another Claude session's variables; the --env values come later in the line, so they survive
-    line="${TC_CLEAN_ENV_SH}cd -- ${(q)root} && CLAUDE_MD_REVISE_HOOK=0 TC_ROLE=worker PATH=${(q)$(ab_path)} AGENT_BOARD_REPO=${(q)AB_REPO}${eenv}${uenv} $cmd"
-    # the line is long (task, PATH): typed into a shell that has not started ZLE it overflows the tty's 1024-byte typeahead, so it goes in a file and only `. file` is typed
-    launchf="$STATE/agents/${SESSION//[^A-Za-z0-9._-]/_}-$name.zsh"   # a tmux session name can hold other characters
-    [[ -n "$TC_AGENT_DRYRUN" ]] && { print -r -- "DRYRUN model: $model effort: $effort"; print -r -- "DRYRUN task: $task"; print -r -- "DRYRUN line: $line"; print -r -- "DRYRUN launch: $launchf"; (( trust )) && print -r -- "DRYRUN trust: $root"; exit 0 }   # test seam: stop before any window is created
-    t list-windows -t "=$SESSION" -F '#{window_name}' | grep -qxF -- "$name" && die "window '$name' already exists"   # before the write: a refused re-launch must not overwrite a running worker's file
-    # write the launch file before any window exists: a failed write must not leave an idle window behind
-    ( umask 077; mkdir -p "${launchf:h}" && print -r -- "$line" > "$launchf" && chmod 700 "${launchf:h}" && chmod 600 "$launchf" ) || die "cannot write launch file $launchf"
-    # done before the window starts claude; a failed trust is printed and the launch goes on (the engine sees the dialog)
-    if (( trust )); then "${0:A}" trust "$root" || print -u2 -r -- "tmux-ctl: agent: trust failed for $root: launch goes on"; fi
-    t new-window -d -t "=$SESSION:" -n "$name" -c "$root"
-    t set-option -w -t "$(target "$name")" @tc_agent 1
-    t set-option -w -t "$(target "$name")" automatic-rename off
-    # worker rules (superpowers skills, decide instead of asking) ride along as a system prompt (built above in $line)
-    t send-keys -t "$(target "$name")" -l -- ". ${(q)launchf}"
-    t send-keys -t "$(target "$name")" Enter
+    role=worker; [[ -n "$ENGINE_JOB" ]] && role=job   # the engine's backend names its job in the environment
+    aname="$name"
+    launch_pane
     print -r -- "started worker '$name' in window $SESSION:$name (worktree ${${wdir:+$root}:-.claude/worktrees/$name})" ;;
+
+  _launch)   # internal: the engine's `pane start` (engine/lib/engine/panes.js). Prints `launched <pane><TAB><worktree>`.
+    tc_clean_env   # whoever started the caller: no Claude session's variable goes further (a lead's marker is written into its own line)
+    lu="usage: tmux-ctl _launch --role lead|worker|job --window <w> [--dir D] [--brief FILE] [--name N] [--resume ID] [--model M] [--effort E] [--env K=V]... [--trust]"
+    role=""; name=""; aname=""; briefile=""; wdir=""; resume=""; model=""; effort=""; uenv=""; trust=0; task=""
+    while (( $# )); do
+      case "$1" in
+        --trust) trust=1; shift ;;
+        --role|--window|--name|--brief|--dir|--resume|--model|--effort|--env)
+          [[ -n "$2" ]] || die "_launch: $1 needs a value. $lu"
+          case "$1" in
+            --role) role="$2" ;;
+            --window) name="$2" ;;
+            --name) aname="$2" ;;
+            --brief) briefile="$2" ;;
+            --dir) wdir="$2" ;;
+            --resume) resume="$2" ;;
+            --model) (( ${TC_MODELS[(Ie)$2]} )) || die "--model needs one of: ${TC_MODELS}"; model="$2" ;;
+            --effort) (( ${TC_EFFORTS[(Ie)$2]} )) || die "--effort needs one of: ${TC_EFFORTS}"; effort="$2" ;;
+            --env) env_opt "$2" ;;
+          esac
+          shift 2 ;;
+        *) die "_launch: unknown option '$1'. $lu" ;;
+      esac
+    done
+    [[ "$role" == (lead|worker|job) ]] || die "_launch: --role must be lead, worker or job. $lu"
+    [[ -n "$SESSION" ]] && t has-session -t "=$SESSION" 2>/dev/null || die "_launch: no tmux session '$SESSION' (the engine names it in TC_SESSION)"
+    if [[ "$role" == lead ]]; then
+      name="${name:-claude}"
+      [[ "$name" == (claude|claude-next) ]] || die "_launch: a lead runs in the window claude or claude-next, not '$name'"
+    else
+      nre='^[A-Za-z0-9][A-Za-z0-9._-]*$'; [[ -n "$wdir" ]] && nre='^[A-Za-z0-9][A-Za-z0-9._·-]*$'   # the same names as agent
+      [[ "$name" =~ $nre ]] || die "_launch: --window starts with a letter or digit and holds only letters, digits, . _ -"
+      [[ "$role" != job || -n "$ENGINE_JOB" ]] || die "_launch: a job needs ENGINE_JOB in the environment (the engine's backend sets it)"
+      [[ -n "$briefile" || -n "$resume" ]] || die "_launch: a $role needs --brief FILE, or --resume ID to continue a session with no new message"
+      model="${model:-$TC_DEFAULT_MODEL}"; effort="${effort:-$TC_DEFAULT_EFFORT}"; aname="${aname:-$name}"
+    fi
+    if [[ -n "$briefile" ]]; then
+      [[ -r "$briefile" ]] || die "no readable brief file '$briefile'"
+      task="$(<"$briefile")"     # verbatim contents are the first message
+      [[ -n "${task//[[:space:]]/}" ]] || die "brief file '$briefile' is empty"
+    fi
+    launch_pane
+    # a worker started without --dir gets its worktree from claude -w
+    wt="$root"; [[ "$role" != lead && -z "$wdir" ]] && wt="$root/.claude/worktrees/$name"
+    print -r -- "launched $LP_PANE"$'\t'"$wt" ;;
 
   tell)
     name="$1"; shift
