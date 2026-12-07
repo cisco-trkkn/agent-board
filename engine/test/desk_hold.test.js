@@ -1,5 +1,4 @@
 "use strict";
-// tier: fast
 // A hold's card has Approve and Deny buttons (engine-keeps-going Task 9). A real park: the `approval` row the hook writes,
 // drained by the core on the fake backend, with the desk on. Taps are `button` inbox rows, as the bridge writes them.
 //
