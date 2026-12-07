@@ -395,9 +395,6 @@ launch_pane() {
     if (( have )); then
       LP_PANE="$(main_pane "$name")"; [[ -n "$LP_PANE" ]] || die "window '$name' has no main pane to respawn"
       t respawn-pane -k -t "$LP_PANE" -c "$root" "$line" || die "cannot respawn pane $LP_PANE of window '$name'"
-      # the engine's restart holds a lead's pane through its close (remain-on-exit, so a killed root process leaves the
-      # window and the session standing): the pane runs again, let go of it
-      t set-option -p -u -t "$LP_PANE" remain-on-exit 2>/dev/null
     else
       LP_PANE="$(t new-window -d -P -F '#{pane_id}' -t "=$SESSION:" -n "$name" -c "$root" "$line")" || die "cannot open window '$name'"
     fi

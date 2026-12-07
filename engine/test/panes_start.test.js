@@ -266,15 +266,39 @@ const snapLead = { ...snapWorker, pane: "%1", window: "claude", role: "lead", na
 const HOLD = ["set-option", "-p", "-t", "%1", "remain-on-exit", "on"];
 const UNHOLD = ["set-option", "-p", "-u", "-t", "%1", "remain-on-exit"];
 
-test("restart: a lead's pane is held through its close, so a kill of its root process cannot take the window or the session", async () => {
+test("restart: a lead's pane is held through its close and let go of after the start, so a kill of its root process cannot take the window or the session", async () => {
   const w = world({ snap: [snapLead], newPane: "%1", root: "/repo" });
   await panes.restart(w.ctx, "%1", w.t);
-  assert.deepEqual(w.keys[0], HOLD, "held before the first /exit");
-  assert.equal(w.keys.filter((k) => k[0] === "set-option").length, 1, "the start (_launch) lets go of it, not restart");
-  const holdAt = w.log.findIndex((l) => l.includes("remain-on-exit on"));
-  const exitAt = w.log.findIndex((l) => l.includes("/exit"));
-  const dryAt = w.log.findIndex((l) => l.startsWith("dry "));
-  assert.ok(dryAt < holdAt && holdAt < exitAt, `dry run, hold, close: ${w.log.join(" | ")}`);
+  assert.deepEqual(w.keys.filter((k) => k[0] === "set-option"), [HOLD, UNHOLD], "restart holds and lets go; nothing else does");
+  const at = (text) => w.log.findIndex((l) => l.includes(text));
+  const order = [w.log.findIndex((l) => l.startsWith("dry ")), at("remain-on-exit on"), at("/exit"), w.log.findIndex((l) => l.startsWith("launch ")), at("-u -t %1 remain-on-exit")];
+  assert.ok(order.every((x, k) => x >= 0 && (k === 0 || order[k - 1] < x)), `dry run, hold, close, start, let go: ${w.log.join(" | ")}`);
+});
+
+test("restart: a lead with no root pid in the snapshot is not held: its close never kills, and a held pane that leaves on /exit would read as still there", async () => {
+  const w = world({ snap: [], newPane: "%1", root: "/repo" });
+  pt.upsertPane(w.db, { pane: "%1", project: "p", session: "s", window: "claude", role: "lead", name: "claude", started_at: 1 });
+  const r = await panes.restart(w.ctx, "%1", w.t);
+  assert.equal(r.outcome, "exited");
+  assert.deepEqual(w.keys, [], "no hold and no key: the pane was already gone");
+  assert.equal(real(w).length, 1);
+});
+
+test("restart: when tmux refuses the hold, the lead is not closed", async () => {
+  const w = world({ snap: [snapLead] });
+  const rec = w.ctx.tmux;
+  w.ctx.tmux = (argv) => { rec(argv); return argv[0] === "set-option" ? { status: 1 } : { status: 0 }; };
+  await assert.rejects(panes.restart(w.ctx, "%1", w.t), /could not hold pane %1/);
+  assert.equal(w.keys.some((k) => k.includes("/exit")), false, "nothing was asked to exit");
+  assert.equal(real(w).length, 0);
+  assert.deepEqual(kinds(w), []);
+});
+
+test("restart: a lead in the window claude-next restarts in claude-next", async () => {
+  const w = world({ snap: [{ ...snapLead, window: "claude-next", name: "claude-next" }], newPane: "%1", root: "/repo" });
+  const r = await panes.restart(w.ctx, "%1", w.t);
+  assert.deepEqual(real(w)[0].argv, ["tmux-ctl", "_launch", "--role", "lead", "--window", "claude-next"]);
+  assert.equal(r.window, "claude-next");
 });
 
 test("restart: a lead whose close is not verified is let go of again, and nothing starts", async () => {

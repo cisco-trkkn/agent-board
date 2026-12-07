@@ -2,7 +2,7 @@
 // Pane lifecycle: start (one launch path, `tmux-ctl _launch`), a verified close (ask, check the process is gone, retry
 // once, kill by PID), restart (that close, then that start) and the health read.
 // Every outside effect goes through a ctx seam so tests run on an injected clock:
-//   ctx = { db, project, caps, run, clock:{now, sleep(s)}, tmux(argv), hasPane(pane), pidCommand(pid), kill(pid, sig),
+//   ctx = { db, project, caps, run, clock:{now, sleep(s)}, tmux(argv) -> {status} or nothing, hasPane(pane), pidCommand(pid), kill(pid, sig),
 //           launch(argv, env) -> {status, stdout, stderr} }
 const cp = require("node:child_process");
 const path = require("node:path");
@@ -22,7 +22,7 @@ const realClock = { now: () => Date.now() / 1000, sleep: (s) => new Promise((r) 
 const tmuxBase = () => (process.env.TMUX_DASH_TMUX_ARGS || "").split(/\s+/).filter(Boolean);
 const defaults = {
   clock: realClock,
-  tmux: (argv) => { cp.spawnSync("tmux", [...tmuxBase(), ...argv], { env: cleanEnv(), encoding: "utf8", timeout: 10000 }); },
+  tmux: (argv) => { const r = cp.spawnSync("tmux", [...tmuxBase(), ...argv], { env: cleanEnv(), encoding: "utf8", timeout: 10000 }); return { status: r.error ? -1 : r.status }; },
   hasPane: (pane) => {
     const r = cp.spawnSync("tmux", [...tmuxBase(), "display-message", "-p", "-t", pane, "#{pane_id}"], { env: cleanEnv(), encoding: "utf8", timeout: 10000 });
     return r.status === 0 && r.stdout.trim() === pane;
@@ -170,7 +170,9 @@ function askLead(ctx, snap, row, tab, reason) {
 // retries it and gives it its ENGINE_* variables), so a second owner here would start a pane the job does not know.
 // A lead's pane is held (remain-on-exit) through its close: the claude window can be its session's only one, and a
 // close that ends in a kill of the pane's root process would take the window and the session with it. Held, the dead
-// pane stays for the start to respawn; _launch lets go of it then.
+// pane stays for the start to respawn, and restart lets go of it on every way out. A hold tmux refuses closes nothing.
+// Only a pane with a root pid in the snapshot is held: without one the close never kills, and it reads "gone" from
+// the pane no longer being there, which a held pane would never show.
 async function restart(ctx, pane, now, opts = {}) {
   const snap = snapshot.read(ctx, now);
   const row = (snap && snap.panes.find((p) => p.pane === pane)) || null;
@@ -186,20 +188,21 @@ async function restart(ctx, pane, now, opts = {}) {
   const dir = (tab && tab.worktree) || (role !== "lead" && row && row.cwd) || undefined;
   const o = { role, window, session: live("session") || undefined, dir, brief: (tab && tab.brief) || undefined, name: live("name") || undefined, resume: resume || undefined };
   start(ctx, { ...o, dryRun: true }, now);
-  // held from here until the start has respawned the pane (_launch lets go of it); on every other way out, let go here
-  const hold = role === "lead" ? seam(ctx, "tmux") : null;
-  if (hold) hold(["set-option", "-p", "-t", pane, "remain-on-exit", "on"]);
-  let started = false;
+  const tmux = seam(ctx, "tmux");
+  const held = role === "lead" && !!row && Number.isInteger(row.pid) && row.pid > 0;
+  if (held) {
+    const h = tmux(["set-option", "-p", "-t", pane, "remain-on-exit", "on"]);
+    if (h && h.status !== 0) throw new Error(`could not hold pane ${pane} (tmux set-option -p remain-on-exit, status ${h.status}): its close could take the window, so nothing was closed`);
+  }
   try {
     const c = await close(ctx, pane, now);
     if (!c.verified) return { old: pane, pane: null, window, outcome: c.outcome, verified: false, resume };
     const t = seam(ctx, "clock").now();
     const st = start(ctx, o, t);
-    started = true;
     edb.event(ctx.db, { kind: "pane_restart", ts: t, pane: st.pane, old: pane, outcome: c.outcome, resume });
     return { old: pane, pane: st.pane, window, outcome: c.outcome, verified: true, resume };
   } finally {
-    if (hold && !started) hold(["set-option", "-p", "-u", "-t", pane, "remain-on-exit"]);
+    if (held) tmux(["set-option", "-p", "-u", "-t", pane, "remain-on-exit"]);
   }
 }
 
