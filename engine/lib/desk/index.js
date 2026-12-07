@@ -13,7 +13,7 @@ const { ACTIONS, never, NEVER_REPLY } = require("./schema");
 const actions = require("./actions");
 
 const parse = (s) => { if (s && typeof s === "object") return s; try { return JSON.parse(s); } catch (_) { return null; } };
-const TAP = /^ab:desk:(c[0-9]{1,9}):(?:(confirm|cancel):([0-9a-f]{12})|opt:([0-9]{1,2}))$/;
+const TAP = /^ab:desk:(c[0-9]{1,9}):(?:(confirm|cancel):([0-9a-f]{12})|opt:([0-9]{1,2})|hold:(approve|deny):([0-9a-f]{12}))$/;
 
 const specIds = (db) => db.prepare("SELECT id FROM specs ORDER BY position, created_at").all().map((r) => r.id);
 const cardRow = (db, id) => (id ? db.prepare("SELECT * FROM desk_cards WHERE id=?").get(String(id)) || null : null);
@@ -93,6 +93,17 @@ function onTap(dctx, row, p) {
   const card = cardRow(db, m[1]);
   const t = now();
   const use = (c) => ["desk_cards", { ...c, used_at: t }];
+  if (m[5] !== undefined) { // a hold card's Approve or Deny: only for the open wait and call the card was made for
+    const w = card && card.type === "question" && card.used_at === null ? inbox.openWaitFor(db, card.spec) : null;
+    const full = w && w.id === card.wait ? actions.holdHash(db, w) : null;
+    if (!full || full.slice(0, 12) !== m[6] || String(card.hash || "").slice(0, 12) !== m[6]) {
+      reply(dctx, "answer", "state changed; ask again", { row: row.id });
+      return undefined;
+    }
+    emit("desk", { step: "answer", row: row.id, spec: card.spec, rows: [use(card)], option: m[5], hold: w.step.slice("core:hold:".length) });
+    reply(dctx, "answer", actions.run(dctx, "answer", { spec: card.spec, option: m[5], hold: m[6] }, p).text, { row: row.id });
+    return undefined;
+  }
   if (m[4] !== undefined) { // a question card's option: the tap is the confirm
     const w = card && card.type === "question" ? inbox.openWaitFor(db, card.spec) : null;
     const option = card ? String(card.options || "").split("|")[Number(m[4])] : undefined;
@@ -137,7 +148,9 @@ function questionCards(dctx) {
   const { db } = dctx;
   const open = db.prepare("SELECT w.* FROM waits w WHERE w.answered_at IS NULL AND NOT EXISTS (SELECT 1 FROM desk_cards c WHERE c.type='question' AND c.wait=w.id) ORDER BY w.asked_at").all();
   for (const w of open) {
-    dctx.atomic(() => post(dctx, "question", (id) => cards.question(id, w), { spec: w.spec, wait: w.id, options: w.options || "approve|deny|fail" },
+    const hash = actions.holdHash(db, w); // an approval hold: Approve and Deny bound to this wait and call
+    dctx.atomic(() => post(dctx, "question", (id) => cards.question(id, w, hash && hash.slice(0, 12)),
+      { spec: w.spec, wait: w.id, options: hash ? "approve|deny" : w.options || "approve|deny|fail", ...(hash ? { hash } : {}) },
       { spec: w.spec.startsWith("lead:") ? null : w.spec, wait: w.id }));
   }
 }

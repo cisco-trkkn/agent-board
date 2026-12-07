@@ -179,16 +179,20 @@ test("a parked spec gets a question card; a tap on an option answers it through 
   } finally { h.done(); }
 });
 
-leadsOn("an approval hold is never answered from Discord", async () => {
+leadsOn("typed text and an option tap never answer an approval hold", async () => {
   const h = mk();
   try {
     h.spec(A, { runner: "engine", state: "awaiting_you" });
     inbox.openWait(h.db, { spec: A, step: "core:hold:h1", question: "git push origin main?", kind: "stop_class", recommendation: { option: "deny", why: "w", confidence: "medium" } }, h.clock.t);
     await h.eng.tick();
-    assert.deepEqual(h.cardsOut().find((c) => c.type === "question").buttons, []);
-    h.say("answer alpha approve");
+    const q = h.cardsOut().find((c) => c.type === "question");
+    assert.deepEqual(q.buttons.map((b) => b.label), ["Approve", "Deny"]); // bound to the call: desk_hold.test.js
+    h.say("answer alpha approve"); // a typed answer gets its Confirm card; confirmed, it is still refused
     await h.eng.tick();
     h.tap(h.last().buttons[0].custom_id);
+    await h.eng.tick();
+    assert.equal(h.last().text, "not from Discord; use the terminal");
+    h.tap(`ab:desk:${q.id}:opt:0`); // an old-style option button
     await h.eng.tick();
     assert.equal(h.last().text, "not from Discord; use the terminal");
     assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE kind='signal'").get().n, 0);

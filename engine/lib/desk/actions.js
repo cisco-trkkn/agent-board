@@ -3,6 +3,7 @@
 // summary, and `run`, which applies a confirmed action. Everything here runs inside the caller's transaction (the
 // drain's, or dctx.atomic): it writes through dctx.emit and inbox inserts only, never tx() or inbox.openWait/answerWait.
 const cp = require("node:child_process");
+const crypto = require("node:crypto");
 const paths = require("../engine/paths");
 const inbox = require("../engine/inbox");
 const queue = require("../engine/queue");
@@ -111,6 +112,16 @@ function enqueueCheck(repo, spec) {
   return null;
 }
 
+// The full sha256 binding a hold card to its wait and the call it was parked for: "<wait id>\n<call_hash>", where call_hash is
+// the `stored.call_hash` of the park's `awaiting_you` event. A card's button carries its first 12 hex digits. null: not a hold wait.
+function holdHash(db, w) {
+  if (!w || !String(w.step || "").startsWith("core:hold:")) return null;
+  const ev = db.prepare("SELECT detail FROM events WHERE spec=? AND kind='awaiting_you' AND json_extract(detail, '$.step')=? ORDER BY seq DESC LIMIT 1").get(w.spec, w.step);
+  const stored = (ev && (parse(ev.detail) || {}).stored) || {};
+  return crypto.createHash("sha256").update(`${w.id}\n${stored.call_hash === undefined || stored.call_hash === null ? "" : stored.call_hash}`).digest("hex");
+}
+const holdTag = (db, w) => { const h = holdHash(db, w); return h && h.slice(0, 12); };
+
 // Applies a confirmed (or tapped) action. dctx: {db, now, emit, repo, tmuxCtl, env, effects, lead}; src: the source inbox
 // row's payload ({message_id}) or null. -> {text, react?, react_to?}
 function run(dctx, action, args, src) {
@@ -119,7 +130,8 @@ function run(dctx, action, args, src) {
   if (action === "answer") {
     const w = inbox.openWaitFor(db, args.spec);
     if (!w) return { text: "state changed; ask again" };
-    if (String(w.step || "").startsWith("core:hold:")) return { text: NEVER_REPLY };
+    // an approval hold is answered only by a hold button whose tag is this wait's own (desk index onTap), never by text
+    if (String(w.step || "").startsWith("core:hold:") && !(args.hold && args.hold === holdTag(db, w))) return { text: NEVER_REPLY };
     if (String(args.spec).startsWith("lead:")) return { text: require("./lead").answer(dctx, w, args.option, null) };
     const r = inbox.signal(db, args.spec, args.option, "from Discord", t);
     return { text: r.rc === 0 ? `answered ${slug(args.spec)}: ${args.option}` : r.msg };
@@ -184,4 +196,4 @@ function run(dctx, action, args, src) {
   throw new Error(`not a change action: ${action}`);
 }
 
-module.exports = { SKIPPED, stopLine, mergedAlready, tooLate, paused, activeAsk, readText, statusText, stateKey, summary, run, enqueueCheck };
+module.exports = { SKIPPED, stopLine, mergedAlready, tooLate, paused, activeAsk, readText, statusText, stateKey, summary, run, enqueueCheck, holdHash, holdTag };

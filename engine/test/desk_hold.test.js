@@ -1,0 +1,190 @@
+"use strict";
+// tier: fast
+// A hold's card has Approve and Deny buttons (engine-keeps-going Task 9). A real park: the `approval` row the hook writes,
+// drained by the core on the fake backend, with the desk on. Taps are `button` inbox rows, as the bridge writes them.
+//
+// Mutations run against these tests (each made the named test fail; see the task report):
+//   skip the tag comparison in onTap     fails "a tap on an old hold card after the call changed approves nothing"
+//   skip the used_at check in onTap      fails "two taps on one card answer once"
+process.env.TC_DESK_LEADS = "";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { tmpEnv, homeChannel } = require("./engine_helpers");
+const core = require("../lib/engine/core");
+const fake = require("../lib/engine/backend/fake");
+const inbox = require("../lib/engine/inbox");
+const paths = require("../lib/engine/paths");
+const actions = require("../lib/desk/actions");
+const schema = require("../lib/desk/schema");
+
+const SPEC = "docs/superpowers/specs/2026-01-01-demo-design.md";
+const PLAN = "docs/superpowers/plans/2026-01-01-demo.md";
+const HELD = "demo:implement1:1";
+const RESUMED = "demo:implement1:2";
+const STALE = "state changed; ask again";
+const BUSY = [{ status: "busy", at: 1 }];
+const tagOf = (waitId, callHash) => crypto.createHash("sha256").update(`${waitId}\n${callHash}`).digest("hex");
+
+function mk(t) {
+  const env = tmpEnv();
+  homeChannel("demo");
+  const wt = fs.mkdtempSync(path.join(os.tmpdir(), "edeskhold-"));
+  fs.mkdirSync(path.join(wt, "docs/superpowers/plans"), { recursive: true });
+  fs.writeFileSync(path.join(wt, `${PLAN}.tasks.json`), JSON.stringify({ tasks: [{ subject: "T1",
+    description: "Do T1.\n\n```json:metadata\n" + JSON.stringify({ verifyCommand: "true", modelTier: "standard", files: ["a.js"] }) + "\n```" }] }));
+  const ctl = path.join(env.root, "tmux-ctl");
+  fs.writeFileSync(ctl, `#!/bin/sh\necho "$@" >> "${env.root}/ctl.log"\necho fresh\nexit 0\n`, { mode: 0o755 });
+  const clock = { t: Math.floor(Date.now() / 1000) };
+  const eng = core.start({ project: "demo", repo: wt, backend: fake.createBackend({ script: { implement1: BUSY }, now: () => clock.t }), tmuxCtl: ctl,
+    now: () => clock.t, integrate: async () => ({ outcome: "merged" }), revert: async () => {}, finalize: async () => {}, tell: () => {}, notify: () => {},
+    transcriptRoot: path.join(env.root, "transcripts"), sleep: async () => { clock.t += 5; }, desk: true });
+  const db = eng.db;
+  let n = 0;
+  const h = { env, wt, clock, eng, db,
+    async step(k = 1) { for (let i = 0; i < k; i++) { clock.t += 5; await eng.tick(); } },
+    async until(pred, max = 200) { for (let i = 0; i < max; i++) { if (pred()) return; await h.step(); } assert.fail("not reached"); },
+    q: (sql, ...a) => db.prepare(sql).all(...a),
+    running: (id) => { const j = db.prepare("SELECT state FROM jobs WHERE id=?").get(id); return !!j && j.state === "running"; },
+    // the row the hook writes for a stop-class call of the running job
+    hold(job, call) {
+      const id = crypto.randomUUID();
+      inbox.insert(db, { source: "approval", source_id: id, spec: SPEC, job, kind: "hold",
+        payload: { hold_id: id, tool: call.tool, input: call.input, call_hash: crypto.createHash("sha256").update(JSON.stringify(call)).digest("hex"),
+          rule: call.rule, ...(call.path ? { path: call.path } : {}) } }, clock.t);
+      return id;
+    },
+    tap(custom_id, source_id) { inbox.insert(db, { source: "button", source_id: source_id || String(900000 + ++n), kind: "tap",
+      payload: { custom_id, message_id: "m", author_id: "1" } }, clock.t); },
+    say(text) { inbox.insert(db, { source: "user", source_id: String(100000 + ++n), kind: "message",
+      payload: { text, message_id: String(500 + n), author_id: "1", reply_card: null } }, clock.t); },
+    cards: () => { try { return fs.readFileSync(paths.feedPath("demo"), "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => l.kind === "card").map((l) => l.card); } catch (_) { return []; } },
+    questions: () => h.cards().filter((c) => c.type === "question"),
+    last: () => h.cards().at(-1),
+    signals: () => h.q("SELECT * FROM inbox WHERE kind='signal'"),
+  };
+  eng.addSpec({ id: SPEC, plan: PLAN, worktree: wt, branch: "spec-demo", integration: "keep", push: 0, batch: "b1" });
+  t.after(() => { eng.stop(); env.restore(); fs.rmSync(wt, { recursive: true, force: true }); });
+  return h;
+}
+const WRITE = { tool: "Write", input: { file_path: "/elsewhere/x.txt", content: "x" }, rule: "write_outside", path: "/elsewhere/x.txt" };
+const BASH = { tool: "Bash", input: { command: "rm -rf /elsewhere" }, rule: "rm_recursive_outside" };
+const OTHER = { tool: "Write", input: { file_path: "/elsewhere/y.txt", content: "y" }, rule: "write_outside", path: "/elsewhere/y.txt" };
+
+async function parked(t, call = WRITE) {
+  const h = mk(t);
+  await h.until(() => h.running(HELD));
+  const id = h.hold(HELD, call);
+  await h.until(() => h.questions().length === 1);
+  return { h, id, card: h.questions()[0] };
+}
+const wait = (h) => inbox.openWaitFor(h.db, SPEC);
+const callHash = (h) => JSON.parse(h.q("SELECT detail FROM events WHERE kind='awaiting_you' ORDER BY seq DESC")[0].detail).stored.call_hash;
+
+test("a hold card carries Approve and Deny bound to the wait and the call hash", async (t) => {
+  const { h, card } = await parked(t);
+  const w = wait(h);
+  const full = tagOf(w.id, callHash(h));
+  assert.deepEqual(card.buttons.map((b) => [b.label, b.style, b.custom_id]), [
+    ["Approve", 3, `ab:desk:${card.id}:hold:approve:${full.slice(0, 12)}`],
+    ["Deny", 2, `ab:desk:${card.id}:hold:deny:${full.slice(0, 12)}`]]);
+  assert.ok(!card.text.includes("not from Discord"), card.text);
+  assert.match(card.text, /Write: \/elsewhere\/x\.txt/);
+  const row = h.db.prepare("SELECT * FROM desk_cards WHERE id=?").get(card.id);
+  assert.deepEqual({ hash: row.hash, wait: row.wait, options: row.options, type: row.type }, { hash: full, wait: w.id, options: "approve|deny", type: "question" });
+});
+
+test("Approve on a write hold answers at once", async (t) => {
+  const { h, card } = await parked(t);
+  h.tap(card.buttons[0].custom_id);
+  await h.step();
+  assert.equal(h.last().text, "answered demo: approve");
+  const sigs = h.signals();
+  assert.equal(sigs.length, 1);
+  assert.deepEqual(JSON.parse(sigs[0].payload), { answer: "approve", note: "from Discord" });
+  assert.notEqual(h.db.prepare("SELECT used_at FROM desk_cards WHERE id=?").get(card.id).used_at, null);
+  await h.step(3);
+  assert.equal(h.q("SELECT COUNT(*) AS n FROM holds")[0].n, 1); // the pass, as for `engine signal`
+});
+
+test("Deny answers at once with no pass", async (t) => {
+  const { h, card } = await parked(t, BASH);
+  h.tap(card.buttons[1].custom_id);
+  await h.step();
+  assert.equal(h.last().text, "answered demo: deny");
+  assert.deepEqual(JSON.parse(h.signals()[0].payload), { answer: "deny", note: "from Discord" });
+  await h.step(3);
+  assert.equal(h.q("SELECT COUNT(*) AS n FROM holds")[0].n, 0);
+});
+
+test("two taps on one card answer once", async (t) => {
+  const { h, card } = await parked(t);
+  h.tap(card.buttons[0].custom_id);
+  h.tap(card.buttons[1].custom_id);
+  await h.step();
+  assert.equal(h.signals().length, 1);
+  assert.deepEqual(JSON.parse(h.signals()[0].payload).answer, "approve");
+  assert.equal(h.last().text, STALE);
+  assert.equal(h.q("SELECT COUNT(*) AS n FROM events WHERE kind='signal'")[0].n, 1);
+});
+
+test("a tap on an old hold card after the call changed approves nothing", async (t) => {
+  const { h, card: first } = await parked(t);
+  h.signal = () => inbox.signal(h.db, SPEC, "deny", "terminal", h.clock.t);
+  assert.equal(h.signal().rc, 0);
+  await h.until(() => h.running(RESUMED)); // the denied worker goes on and makes a different held call
+  h.hold(RESUMED, OTHER);
+  await h.until(() => h.questions().length === 2);
+  const second = h.questions()[1];
+  const before = h.signals().length;
+  h.tap(first.buttons[0].custom_id);
+  await h.step();
+  assert.equal(h.last().text, STALE);
+  // another card's tag on the first card's id
+  const tag2 = second.buttons[0].custom_id.split(":").pop();
+  h.tap(`ab:desk:${first.id}:hold:approve:${tag2}`);
+  await h.step();
+  assert.equal(h.last().text, STALE);
+  // the second card's own tag on the second card's id, but the first card's tag on it
+  const tag1 = first.buttons[0].custom_id.split(":").pop();
+  h.tap(`ab:desk:${second.id}:hold:approve:${tag1}`);
+  await h.step();
+  assert.equal(h.last().text, STALE);
+  assert.equal(h.signals().length, before);
+  assert.equal(h.db.prepare("SELECT used_at FROM desk_cards WHERE id=?").get(second.id).used_at, null);
+});
+
+test("a redelivered interaction is one row", async (t) => {
+  const { h, card } = await parked(t);
+  h.tap(card.buttons[0].custom_id, "777");
+  h.tap(card.buttons[0].custom_id, "777");
+  assert.equal(h.q("SELECT COUNT(*) AS n FROM inbox WHERE source='button'")[0].n, 1);
+  await h.step();
+  assert.equal(h.signals().length, 1);
+  h.tap(card.buttons[0].custom_id, "778");
+  await h.step();
+  assert.equal(h.last().text, STALE);
+  assert.equal(h.signals().length, 1);
+});
+
+test("typed text never answers a hold", async (t) => {
+  const { h } = await parked(t);
+  assert.equal(schema.never("approve the hold on git-safety"), true);
+  h.say("answer demo approve");
+  await h.step();
+  assert.equal(h.signals().length, 0);
+  // an opt: tap on an old-style card, and the action itself without a valid hold tag
+  const w = wait(h);
+  assert.equal(actions.run({ db: h.db, now: () => h.clock.t, emit: () => {} }, "answer", { spec: SPEC, option: "approve" }, null).text, schema.NEVER_REPLY);
+  assert.equal(actions.run({ db: h.db, now: () => h.clock.t, emit: () => {} }, "answer", { spec: SPEC, option: "approve", hold: "0".repeat(12) }, null).text, schema.NEVER_REPLY);
+  assert.ok(w);
+  assert.equal(h.signals().length, 0);
+});
+
+test("leak check: the real engine directory was not touched", () => {
+  const real = path.join(os.homedir(), ".local/state/agent-board/engine");
+  assert.equal(fs.existsSync(real) && fs.readdirSync(real).some((f) => f.startsWith("demo.")), false);
+});
