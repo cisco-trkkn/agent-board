@@ -92,25 +92,31 @@ awake_cmd() {
   local f="$(_aw_file)" cur cp since
   case "$sub" in
     on)
-      local pid="" lid=0 queue=0 old="" usage="usage: tmux-ctl awake on [--queue | --pid N] [--lid]"
+      local pid="" lid=0 queue=0 lead=0 old="" usage="usage: tmux-ctl awake on [--queue | --pid N] [--lid] [--lead]"
       while (( $# )); do
-        case "$1" in --pid) pid="$2"; shift 2 ;; --lid) lid=1; shift ;; --queue) queue=1; shift ;; *) print -u2 -r -- "$usage"; return 2 ;; esac
+        case "$1" in --pid) pid="$2"; shift 2 ;; --lid) lid=1; shift ;; --queue) queue=1; shift ;; --lead) lead=1; shift ;; *) print -u2 -r -- "$usage"; return 2 ;; esac
       done
       (( queue )) && [[ -n "$pid" ]] && { print -u2 -r -- "$usage"; return 2 }
+      (( queue && lead )) && { print -u2 -r -- "$usage"; return 2 }
       [[ -z "$pid" || "$pid" == <-> ]] || { print -u2 -r -- "$usage"; return 2 }   # before anything is killed or written
       if (( queue )); then   # the tmux server outlives every lead of the queue
         pid="$(tc_tmux display -p '#{pid}' 2>/dev/null)"
         [[ "$pid" == <-> ]] || { print -r -- "awake: no tmux server; run on without --queue"; return 1 }
       fi
+      if (( lead )) && [[ -z "$pid" ]]; then   # the lead pid is recorded, so it is known before the hold is looked at
+        pid="$(_aw_claude_pid)" || { print -r -- "awake: no claude ancestor; pass --pid"; return 1 }
+      fi
       if cur="$(_aw_current)"; then
         local -a c=("${(@ps:\t:)cur}")
         if _aw_queue_recorded; then   # a queue hold is never re-pointed
+          (( lead )) && _aw_edit '.lead = $pid' --argjson pid "$pid"   # but it learns who the lead is: off falls back to it
           print -r -- "awake: already on (queue)"
           (( lid )) && _aw_lid_on
           _aw_stale_warn; return 0
         fi
         [[ -n "$pid" ]] || pid="$(_aw_claude_pid)"   # no claude ancestor: the caller is unknown, so the hold is kept
         if (( ! queue )) && [[ -z "$pid" || "$pid" == "$c[2]" ]]; then
+          (( lead )) && _aw_edit '.lead = $pid' --argjson pid "$pid"
           print -r -- "awake: already on (pid $c[1], since $c[3])"
           (( lid )) && _aw_lid_on
           _aw_stale_warn; return 0
@@ -122,9 +128,9 @@ awake_cmd() {
       cp=$!
       since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
       if [[ -n "$old" ]]; then   # keep lid and watchdogPid as they are; the watchdog reads .pid each tick
-        _aw_edit ".pid = \$pid | .caffeinatePid = \$cp | .since = \$since | $( (( queue )) && print -r -- '.queue = true' || print -r -- 'del(.queue)' )" --argjson pid "$pid" --argjson cp "$cp" --arg since "$since"
+        _aw_edit ".pid = \$pid | .caffeinatePid = \$cp | .since = \$since | $( (( queue )) && print -r -- '.queue = true' || print -r -- 'del(.queue)' )$( (( lead )) && print -r -- ' | .lead = $pid' )" --argjson pid "$pid" --argjson cp "$cp" --arg since "$since"
       else
-        jq -n --argjson pid "$pid" --argjson cp "$cp" --arg since "$since" --argjson q "$queue" '{pid:$pid, caffeinatePid:$cp, since:$since} + (if $q == 1 then {queue:true} else {} end)' > "$f"
+        jq -n --argjson pid "$pid" --argjson cp "$cp" --arg since "$since" --argjson q "$queue" --argjson l "$lead" '{pid:$pid, caffeinatePid:$cp, since:$since} + (if $q == 1 then {queue:true} else {} end) + (if $l == 1 then {lead:$pid} else {} end)' > "$f"
       fi
       _aw_on_battery && print -r -- "awake: on battery: idle sleep is held, but a closed lid still sleeps; plug in for the night"
       if [[ -n "$old" ]]; then print -r -- "awake: on (re-pointed from $old to $pid)"
@@ -132,7 +138,28 @@ awake_cmd() {
       (( lid )) && _aw_lid_on
       _aw_stale_warn; return 0 ;;
     off)
-      local lidwas=0 wd
+      local lidwas=0 wd keep="" ld lcp
+      [[ "$1" == --all ]] && { keep=all; shift }
+      (( $# )) && { print -u2 -r -- "usage: tmux-ctl awake off [--all]"; return 2 }
+      if [[ -f "$f" && -z "$keep" ]]; then   # a live claude lead keeps its hold: only the queue and lid parts go
+        ld="$(jq -r '.lead // empty' "$f" 2>/dev/null)"
+        [[ "$ld" == <-> ]] && _aw_is_claude "$ld" "${TC_AWAKE_ANCESTOR:-claude}" && keep="$ld"
+      fi
+      if [[ -f "$f" && "$keep" == <-> ]]; then
+        cp="$(jq -r '.caffeinatePid // empty' "$f" 2>/dev/null)"
+        wd="$(jq -r '.watchdogPid // empty' "$f" 2>/dev/null)"
+        _aw_lid_recorded && lidwas=1
+        if (( lidwas )); then
+          if _aw_release; then _aw_is_watchdog "$wd" && kill "$wd" 2>/dev/null
+          else print -u2 -r -- "$_AW_RELFAIL"; return 1; fi   # keep the record and the watchdog, as a full off does
+        fi
+        [[ -n "$cp" ]] && _aw_alive "$cp" caffeinate && kill "$cp" 2>/dev/null
+        caffeinate -i -s -w "$keep" >/dev/null 2>&1 </dev/null &!
+        lcp=$!
+        jq -n --argjson pid "$keep" --argjson cp "$lcp" --arg since "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{pid:$pid, caffeinatePid:$cp, since:$since, lead:$pid}' > "$f"
+        print -r -- "awake: queue hold dropped; lead hold kept (pid $keep)"
+        return 0
+      fi
       if [[ -f "$f" ]]; then
         cp="$(jq -r '.caffeinatePid // empty' "$f" 2>/dev/null)"
         wd="$(jq -r '.watchdogPid // empty' "$f" 2>/dev/null)"
@@ -154,6 +181,7 @@ awake_cmd() {
         local -a c=("${(@ps:\t:)cur}")
         print -r -- "on (pid $c[1], watching $c[2], since $c[3])"
         _aw_queue_recorded && print -r -- "queue: on"
+        jq -er '.lead // empty | "lead: \(.)"' "$f" 2>/dev/null
       else print -r -- "off"; fi
       if _aw_lid_recorded; then print -r -- "lid: on"; else print -r -- "lid: off"; fi
       _aw_stale_warn
@@ -215,6 +243,6 @@ awake_cmd() {
       done
       [[ -n "$pstart" ]] && print -r -- "$pstart – … $preason"
       return 0 ;;
-    *) print -u2 "usage: tmux-ctl awake on [--queue | --pid N] [--lid] | off | status | sleeps <since> [--all] | lid-setup"; return 2 ;;
+    *) print -u2 "usage: tmux-ctl awake on [--queue | --pid N] [--lid] [--lead] | off [--all] | status | sleeps <since> [--all] | lid-setup"; return 2 ;;
   esac
 }

@@ -133,6 +133,38 @@ out="$("$S/real/lnk/claude" -c "$C awake on; true")"
 check "claude by comm, exe elsewhere (symlink named claude) found"  zsh -c '[[ $1 == "awake: on (pid "*", watching "[0-9]*")" ]]' _ "$out"
 $C awake off >/dev/null
 
+# --- lead hold (spec remote-no-lost-messages §1): on --lead marks the hold; off keeps it; off --all drops it
+"$S/real/claude/versions/9.9.9" -c 'sleep 300; true' & LEAD=$!
+sleep 0.3
+lead_alive() { kill -0 $LEAD 2>/dev/null }
+$C awake off >/dev/null
+out="$($C awake on --pid $LEAD --lead)"; rc=$?
+cpl="$(jq -r .caffeinatePid "$AF" 2>/dev/null)"
+check "on --lead records the lead pid"         test "$(jq -r .lead "$AF")" = "$LEAD" -a "$out" = "awake: on (pid $cpl, watching $LEAD)" -a $rc -eq 0
+$C awake on --queue --lead >/dev/null 2>&1; check "on --lead --queue is a usage error"  test $? -eq 2   # mutation: drop the --queue/--lead check -> exit 0
+$C awake on --queue >/dev/null
+check "on --queue after on --lead keeps lead"  test "$(jq -r .lead "$AF")" = "$LEAD" -a "$(jq -r .queue "$AF")" = true -a "$(jq -r .pid "$AF")" = "$(tt display -p "#{pid}")"
+out="$($C awake status)"
+check "status shows lead"                      zsh -c '[[ $1 == *$'"'"'\nlead: '"'"'$2$'"'"'\n'"'"'* ]]' _ "$out" $LEAD   # mutation: drop the status line -> fails
+: > "$S/caffeinate.args"
+out="$($C awake off)"; rc=$?
+cpq="$(jq -r .caffeinatePid "$AF" 2>/dev/null)"
+check "off with a live lead re-points to it: output"   test "$out" = "awake: queue hold dropped; lead hold kept (pid $LEAD)" -a $rc -eq 0
+check "off with a live lead re-points to it: record"   test "$(jq -r '[.lead,.pid,(.queue // "none")]|join(",")' "$AF")" = "$LEAD,$LEAD,none"
+check "off with a live lead re-points to it: caffeinate watches the lead"  test "$(tail -1 "$S/caffeinate.args")" = "-i -s -w $LEAD" -a "$(nstub)" = 1 -a "$(basename "$(ps -o comm= -p $cpq)")" = caffeinate
+# mutation: drop the lead branch of off -> record removed, test fails
+$C awake off --all >/dev/null
+check "off --all releases a lead hold"         test ! -e "$AF" -a "$(nstub)" = 0
+kill $LEAD 2>/dev/null; wait $LEAD 2>/dev/null
+$C awake on --pid $W >/dev/null
+jq --argjson l $LEAD '.lead = $l' "$AF" > "$AF.t" && mv "$AF.t" "$AF"
+out="$($C awake off)"
+check "off with a dead lead pid is a full off" test "$out" = "awake: off" -a ! -e "$AF" -a "$(nstub)" = 0   # mutation: drop the liveness check -> record kept
+$C awake on --pid $W >/dev/null
+jq --argjson l $W '.lead = $l' "$AF" > "$AF.t" && mv "$AF.t" "$AF"   # $W is the zsh test shell: alive but not claude
+out="$($C awake off)"
+check "off with a live non-claude lead is a full off"  test "$out" = "awake: off" -a ! -e "$AF"   # mutation: drop the _aw_is_claude check -> record kept
+
 # --- sleeps
 out="$($C awake sleeps '2026-11-07 10:28' --all)"
 check "sleeps --all local: first line"         test "$(print -r -- "$out" | head -1)" = "2026-11-07 10:28:22 DarkWake Deep Idle"
@@ -338,7 +370,7 @@ out="$($C awake on --queue)"
 check "queue on twice: already on (queue)"      test "$out" = "awake: already on (queue)"
 check "queue hold unchanged by all three"       test "$(lidfile .pid)" = "$SRV" -a "$(lidfile .caffeinatePid)" = "$cpq" -a "$(nstub)" = 1
 out="$($C awake on --queue --pid $W 2>&1)"; rc=$?
-check "--queue with --pid: usage, exit 2"       test $rc -eq 2 -a "$out" = "usage: tmux-ctl awake on [--queue | --pid N] [--lid]"
+check "--queue with --pid: usage, exit 2"       test $rc -eq 2 -a "$out" = "usage: tmux-ctl awake on [--queue | --pid N] [--lid] [--lead]"
 check "--queue with --pid: hold unchanged"      test "$(lidfile .caffeinatePid)" = "$cpq"
 $C awake off >/dev/null
 out="$(TMUX="$S/no-such-socket,1,0" $C awake on --queue 2>/dev/null)"; rc=$?
@@ -365,7 +397,7 @@ out="$($C awake on --pid $W)"
 check "same owner again: already on, no re-point"  zsh -c '[[ $1 == "awake: already on (pid "* ]]' _ "$out"
 before="$(<"$AF")"; cpb="$(lidfile .caffeinatePid)"
 out="$($C awake on --pid abc 2>&1 >/dev/null)"; rc=$?
-check "on --pid abc over a live hold: usage on stderr, exit 2"  test "$out" = "usage: tmux-ctl awake on [--queue | --pid N] [--lid]" -a $rc -eq 2
+check "on --pid abc over a live hold: usage on stderr, exit 2"  test "$out" = "usage: tmux-ctl awake on [--queue | --pid N] [--lid] [--lead]" -a $rc -eq 2
 check "on --pid abc: awake.json byte-identical"  test "$(<"$AF")" = "$before"
 check "on --pid abc: the live caffeinate is not killed"  kill -0 $cpb
 $C awake off >/dev/null
