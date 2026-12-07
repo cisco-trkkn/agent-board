@@ -58,34 +58,14 @@ loads them only when a queue or an ideas round is in play. Every other lead rule
 
      Exit 0 or 4 from `tmux-ctl engine start` means the engine has the queue; any other exit: run the queue as steps 2 to 5 say.
 
-     A lead that starts while `tmux-ctl engine status --unfinished` exits 0 skips (1) to (3) and waits for `[Engine]` lines.
+     A lead that starts while `tmux-ctl engine status --unfinished` exits 0 skips (1) to (3) and loads `agent-board:engine-queue`.
+
+     Once the engine has the queue, its `[Engine]` lines and the night watch's `[Watch]` lines are answered as `agent-board:engine-queue` says.
 
      On the engine path the `metrics batch start` of (1) replaces step 1's seq-sdd `batch start` and the up-front planning's batch start, and the engine writes `metrics start` for engine-run specs (the planners do not).
 
-     The engine types six lines into your window. None asks you to judge a task:
-     - `[Engine] your turn: <spec>`: run that spec as step 2 says, up to its finishing step, metrics record and ledger archive; then `tmux-ctl engine done <spec> --outcome "<the task's metadata.outcome>"` and end your turn. A second `your turn` line for a spec you are running or have finished is ignored.
-     - `[Engine] awaiting you: <spec>: <question>`: the spec is parked and the queue goes on. When remote, relay the line to the user; never answer it, and run `tmux-ctl engine signal` only with the answer the user's own message gives.
-     - `[Engine] still awaiting you (<n> min): <spec>: <question>`: a reminder of a park already relayed; nothing to do unless remote, then relay the line to the user; never answer it.
-     - `[Engine] paused: usage limit until <time>`: nothing to do; the engine dispatches again at that time.
-     - `[Engine] stopped: <reason>`: run `tmux-ctl engine start` once. If it stops again, tell the user the reason in one line and wait; do not change engine state by hand.
-     - `[Engine] queue finished: <report path>`: the engine wrote the morning report and, when it could, committed it. When the path is `(no report)`, write the report as step 5 says. When a `report_uncommitted` event says the report was left uncommitted, commit the report together with the rulings below. Under each lead-run spec of that report append its `Ruling:` lines with what each costs if wrong, update the Status table as step 5 says, and commit both path-scoped. Mark each `Plan & run:` task completed with the outcome the report lists; for each `ask` spec run the `tmux-ctl discord merge-request` flow of step 2. Then leave queue mode and run the ideas steps, then run `tmux-ctl awake off` (the engine skips it when the queue holds a lead-run or `keep` spec; it is safe to run twice).
-
-     While the engine runs the queue the lead does not write the morning report, does not dispatch, review or merge an engine-run spec, and keeps that spec's `Plan & run:` task pending until the report. A handoff during the queue does not touch the engine; the doc's State of the work says `Engine: running` and lists `tmux-ctl engine status`.
 - **Scout approvals.** A line `[Scout] approved: <spec path>`, or at a Next steps round each line of `~/.local/state/agent-board/scout/approved.jsonl` (`TC_SCOUT_DIR` overrides) with `"consumed": false`: create a pending `Plan & run: <spec path>` task blocked by the last queued `Plan & run:` task (TaskCreate without `metadata`), then write `metadata.queue = {"integration": "<integration>", "push": <push>, "answeredAt": "<approved_at>"}` on it with TaskUpdate (plus the running batch id in Queue mode; `<integration>` is the first of the project's `docs/superpowers/engine.json` `integrations`, or `merge` without that key; `<push>` is true only for `mr`, which implies push), then rewrite that line with `"consumed": true`. Ask nothing: the Approve is the user's queue answer. When the line has `"protected": true`, post one `decision` line before the spec runs: `scout spec <title> changes protected files; approved by you at <time>`.
 
 ## Spec boundary handoff
 
 In queue mode a handoff on yourself is required at every spec boundary (step 2): the hook message `Spec boundary: hand off now (agent-board:handoff) before the next Plan & run task.` is that trigger, not a judgment call. The message arrives as soon as you mark the `Plan & run:` task completed: finish the boundary order of step 2 first (metrics `record`, its commit, the ledger archive), then hand off. The "Not now" cases of the lead rules still win.
-
-## `[Watch]` lines
-
-- A line starting `[Watch]` is the night watch of the Agent Board (queue mode only), not the user: act on it and do not
-  reply to it. `teammate <name> window is gone`: replace that teammate as "Replacing a stalled teammate" (Rules) says;
-  `teammate <name> has been idle`: read its report, then nudge it with SendMessage if the task is not done;
-  `you have been idle`: continue the queue; `the awake hold dropped`: nothing to do when it ends `ok`, else put the
-  line in the morning report.
-  `killed <name>'s <cmd> after <n> min`: the board killed that teammate's run.
-  It had run past its cap in `docs/superpowers/run-caps.json`, and its CPU time had not risen, with the same processes, on two overviews in a row and for at least 2 minutes.
-  The board sent TERM to the run and its descendants by PID; KILL 10 s later goes only to a PID still in the current ps sample with the same command.
-  The pane's root process is never a run.
-  The teammate got `[Watch] killed <cmd> …: report to the lead` in its own pane. Read its report and decide the task's next step.
