@@ -964,3 +964,28 @@ test('a retryable edit failure is tried again and applied once; a restart does n
   await again.tick();
   assert.strictEqual(s.client.callsOf('edit').length, done);
 });
+
+test('an edit that keeps failing retryably leaves the offset and sends nothing; a later tick applies it once', async () => {
+  const s = setup();
+  await s.bridge.tick();
+  s.feed(question());
+  await s.bridge.tick();
+  const shown = Object.entries(s.st().desk_msgs).find(([, c]) => c === 'c2')[0];
+  const before = s.st().card_offset;
+  // withRetry only gives up when the bridge is closing: close it on the first back-off, as a shutdown mid-retry does
+  let first;
+  first = createBridge({ dir: s.dir, client: s.client, log: () => {}, now: () => s.clock.t, sleep: async () => { first.close(); }, desk: { feedFile: deskLib.feedFile(s.dir), add: async () => ({ running: true }), start: async () => {} } });
+  s.client.failNext('edit', { status: 500 }, 2); // the second failure, after the close, is the one that gives up
+  s.feed(editOf());
+  await first.tick();
+  assert.strictEqual(s.st().card_offset, before); // the offset stays before the line
+  assert.strictEqual(s.sends().length, 1); // nothing posted in its place
+  assert.notStrictEqual(s.client.messages.get(shown).content, EDITED);
+  await s.bridge.tick(); // a later tick (a restarted bridge)
+  assert.strictEqual(s.client.messages.get(shown).content, EDITED);
+  assert.ok(s.st().card_offset > before);
+  assert.strictEqual(s.client.callsOf('edit').length, 3); // two failed, one applied
+  await s.bridge.tick();
+  assert.strictEqual(s.client.callsOf('edit').length, 3); // nothing more
+  assert.strictEqual(s.sends().length, 1);
+});

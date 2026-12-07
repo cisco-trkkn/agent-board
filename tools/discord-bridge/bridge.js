@@ -615,11 +615,12 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   async function editShown(ch, card) {
     const ids = Object.keys(st.desk_msgs).filter((k) => st.desk_msgs[k] === card.id);
     if (!ids.length) return false;
-    const mid = ids[ids.length - 1];
+    const mid = ids[ids.length - 1]; // newest: desk_msgs keeps insertion order (snowflake keys are not array indices)
     try {
       await withRetry(async () => {
         const msg = await ch.messages.fetch(mid);
-        await msg.edit({ ...deskLib.render(card, null), components: deskLib.render(card, null).components || [] });
+        const r = deskLib.render(card, null);
+        await msg.edit({ ...r, components: r.components || [] });
       });
       return true;
     } catch (e) {
