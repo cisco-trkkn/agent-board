@@ -688,30 +688,34 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   const seen = new Set(); // ids onMessage has handled (the newest 200): a message delivered live during a catch-up is not caught up again
   let catching = null;
   let lastMissedTs = 0;
+  // The gap cursor moves only after a message is fully handled (for the lead: its event is written).
+  function advance(id) { if (st.gap_after && newer(id, st.gap_after)) { st.gap_after = String(id); save(); } }
   function catchUp(snapshot) {
     if (catching) return catching;
-    if (ops || !st.home_last_id) return Promise.resolve();
+    if (ops || !st.gap_after) return Promise.resolve();
     catching = (async () => {
       try {
         const ch = await home();
         const floor = snowflake(now() - MISSED_MAX_AGE_MS); // ids older than 24 h are skipped anyway: do not let 50 of them fill the page
-        const after = newer(floor, st.home_last_id) ? floor : st.home_last_id;
+        const after = newer(floor, st.gap_after) ? floor : st.gap_after;
         const got = [...(await ch.messages.fetch({ after, limit: MISSED_FETCH })).values()]
           .sort((a, b) => (newer(a.id, b.id) ? 1 : -1));
         let lead = 0; let old = 0;
         for (const m of got) {
           if (seen.has(String(m.id))) continue; // delivered live while the fetch was pending
           if (newer(m.id, snapshot)) continue; // live traffic after the reconnect handles it
-          if (now() - Number(m.createdTimestamp) > MISSED_MAX_AGE_MS) { old++; continue; }
+          if (now() - Number(m.createdTimestamp) > MISSED_MAX_AGE_MS) { old++; advance(m.id); continue; }
           const forLead = leadsText(m) && !st.missed_sent.includes(String(m.id)); // before onMessage: it may disarm a reply
           await onMessage(m);
-          if (!forLead) continue;
+          if (!forLead) { advance(m.id); continue; }
           const created = Number.isFinite(m.createdTimestamp) ? new Date(m.createdTimestamp).toISOString() : new Date(now()).toISOString();
           lastMissedTs = Math.max(now(), lastMissedTs + 1); // events sort by file name (ts first): two in one millisecond keep id order
           writeEvent({ type: 'missed', text: String(m.content).trim().slice(0, 4000), message_id: String(m.id), channel_id: String(m.channel?.id ?? m.channelId), user: String(m.author.id), created, ts: lastMissedTs });
           st.missed_sent.push(String(m.id)); st.missed_sent.splice(0, Math.max(0, st.missed_sent.length - DIALOGS_KEEP)); save();
           lead++;
+          advance(m.id);
         }
+        delete st.gap_after; save(); // finished without error: the gap is closed (a fetch error leaves it for the next onReady)
         say(`catch-up: ${got.length} fetched, ${lead} to the lead, ${old} too old${got.length >= MISSED_FETCH ? ', cap hit' : ''}`);
       } catch (e) { say(`catch-up failed: ${snip(e?.message)}`); } finally { catching = null; }
     })();
@@ -720,6 +724,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
 
   async function onReady() {
     const snapshot = snowflake(now()); // a Discord snowflake for now: later ids are live traffic's
+    if (!st.gap_after && st.home_last_id) { st.gap_after = st.home_last_id; save(); } // the gap starts at the last id seen before this reconnect; live traffic moves home_last_id, not this
     let ch = null;
     try { ch = await home(); } catch (e) { say(`ready: home channel fetch failed: ${snip(e?.message)}`); }
     st.connected = true; save();

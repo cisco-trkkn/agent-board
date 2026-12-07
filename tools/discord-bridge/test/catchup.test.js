@@ -150,3 +150,39 @@ test('an outage over 24 h with more than 50 old messages still catches up the re
   await s.bridge.onReady();
   assert.deepStrictEqual(s.missed().map((e) => e.message_id), [recent]);
 });
+
+test('a live message handled while onReady is pending does not erase the gap', async () => {
+  const s = await setup();
+  const gap = sf(T0 - 2 * HOUR);
+  s.ch.history.push(s.mk({ id: gap, text: 'sent while asleep' }));
+  const ready = s.bridge.onReady(); // takes its gap cursor synchronously
+  await s.bridge.onMessage(s.mk({ id: sf(T0 + 1000), text: 'Update?', user: 'U9' })); // live, newer than the snapshot: moves home_last_id
+  await ready;
+  assert.deepStrictEqual(s.missed().map((e) => e.message_id), [gap]);
+  assert.strictEqual(s.st().gap_after, undefined, 'a finished catch-up clears the gap cursor');
+});
+
+test('a failed fetch keeps the gap cursor: a live message and a second onReady still catch up the gap', async () => {
+  const s = await setup();
+  const gap = sf(T0 - 2 * HOUR);
+  s.ch.history.push(s.mk({ id: gap, text: 'sent while asleep' }));
+  s.client.failNext('fetchMessages', { status: 500, message: 'boom' });
+  await s.bridge.onReady();
+  assert.strictEqual(s.st().gap_after, SEED, 'left as it was for the retry');
+  await s.bridge.onMessage(s.mk({ id: sf(T0 + 1000), text: 'live', user: 'U9' }));
+  await s.bridge.onReady();
+  assert.deepStrictEqual(s.missed().map((e) => e.message_id), [gap]);
+});
+
+test('the gap cursor advances to a message only after its missed event is written', async () => {
+  const s = await setup();
+  const a = sf(T0 - 3 * HOUR); const b = sf(T0 - 2 * HOUR);
+  s.ch.history.push(s.mk({ id: a, text: 'one' }), s.mk({ id: b, text: 'two' }));
+  let n = 0; // the second event's write dies (disk full, crash): its message must stay in the gap
+  const origWrite = fs.writeFileSync;
+  fs.writeFileSync = function (p, ...rest) { if (String(p).includes(`${path.sep}events${path.sep}`) && ++n === 2) throw new Error('disk'); return origWrite.call(this, p, ...rest); };
+  try { await s.bridge.onReady(); } finally { fs.writeFileSync = origWrite; }
+  assert.ok(s.logs.some((l) => l.startsWith('catch-up failed: disk')), s.logs.join('|'));
+  assert.deepStrictEqual(s.missed().map((e) => e.message_id), [a]);
+  assert.strictEqual(s.st().gap_after, a, 'cursor stopped at the last written event');
+});
