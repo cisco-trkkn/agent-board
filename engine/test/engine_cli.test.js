@@ -470,24 +470,32 @@ test("enqueue: a symlink inside the repo that leads outside is refused, also wit
   }
 });
 
-// Mutation: the spec resolved against the repo's top level instead of the cwd -> `../specs/…` from docs/superpowers/plans
-// lands outside the repo and is refused.
-test("enqueue: a relative path, the same file from a subfolder, a #part and a spec not written yet are accepted", (t) => {
+// Mutation: the spec stored as typed -> the subfolder-relative, ../-relative and absolute forms are stored as typed.
+test("enqueue: a relative path, the same file from a subfolder, a #part and a spec not written yet are stored relative to the checkout", (t) => {
   const p = project(t);
   const cases = [
-    [SPEC, p.repo.dir],
-    ["superpowers/specs/2026-01-01-demo-design.md", path.join(p.repo.dir, "docs")],
-    ["../specs/2026-01-01-demo-design.md", path.join(p.repo.dir, "docs/superpowers/plans")],
-    [`${SPEC}#part-3`, p.repo.dir],
-    ["docs/superpowers/specs/not-yet.md", p.repo.dir],
-    [path.join(real(p.repo.dir), SPEC), p.repo.dir],
+    [SPEC, p.repo.dir, SPEC],
+    ["superpowers/specs/2026-01-01-demo-design.md", path.join(p.repo.dir, "docs"), SPEC],
+    ["../specs/2026-01-01-demo-design.md", path.join(p.repo.dir, "docs/superpowers/plans"), SPEC],
+    [`${SPEC}#part-3`, p.repo.dir, `${SPEC}#part-3`],
+    ["docs/superpowers/specs/not-yet.md", p.repo.dir, "docs/superpowers/specs/not-yet.md"],
+    [path.join(real(p.repo.dir), SPEC), p.repo.dir, SPEC],
   ];
-  for (const [spec, cwd] of cases) {
-    const r = enqueue(p, spec, [], { cwd });
+  cases.forEach(([spec, cwd, stored], i) => {
+    const r = enqueue(p, spec, ["--batch", `b${i}`], { cwd });
     assert.equal(r.code, 0, `${spec}: ${r.err}`);
-    assert.equal(r.out, `queued ${spec} (lead)\n`);
-  }
-  assert.deepEqual(enqueued(p), cases.map(([spec]) => spec));
+    assert.equal(r.out, `queued ${stored} (lead)\n`);
+  });
+  assert.deepEqual(enqueued(p), cases.map(([, , stored]) => stored));
+});
+
+// Mutation: the spec checked against the worktree with the cwd-relative path -> `no such spec file`, runner lead.
+test("enqueue --runner engine from a subfolder finds the spec and its plan", (t) => {
+  const p = project(t);
+  const r = enqueue(p, "superpowers/specs/2026-01-01-demo-design.md", ["--runner", "engine"], { cwd: path.join(p.wt, "docs") });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out, `queued ${SPEC} (engine)\n`);
+  assert.doesNotMatch(r.err, /no such spec file/);
 });
 
 // The scratch worktree lives outside the main checkout's folder, as `git worktree add ../x` makes one.
@@ -496,18 +504,18 @@ test("enqueue: a relative path, the same file from a subfolder, a #part and a sp
 test("enqueue --worktree <linked worktree>: its specs and the main checkout's are accepted, from the main checkout or from outside git", (t) => {
   const p = project(t);
   const cases = [
-    [path.join(real(p.wt), SPEC), p.repo.dir],
-    [SPEC, p.repo.dir],
-    [path.join(real(p.wt), `${SPEC}#part-3`), p.env.root],
-    [path.join(real(p.repo.dir), SPEC), p.env.root],
+    [path.join(real(p.wt), SPEC), p.repo.dir, SPEC],
+    [SPEC, p.repo.dir, SPEC],
+    [path.join(real(p.wt), `${SPEC}#part-3`), p.env.root, `${SPEC}#part-3`],
+    [path.join(real(p.repo.dir), SPEC), p.env.root, SPEC],
   ];
-  for (const [spec, cwd] of cases) {
-    const r = enqueue(p, spec, ["--worktree", p.wt], { cwd });
+  cases.forEach(([spec, cwd], i) => {
+    const r = enqueue(p, spec, ["--worktree", p.wt, "--batch", `b${i}`], { cwd });
     assert.equal(r.code, 0, `${spec} from ${cwd}: ${r.err}`);
-  }
+  });
   const fromWorktree = enqueue(p, `${SPEC}#part-4`); // no --worktree, cwd = the linked worktree
   assert.equal(fromWorktree.code, 0, fromWorktree.err);
-  assert.deepEqual(enqueued(p), [...cases.map(([spec]) => spec), `${SPEC}#part-4`]);
+  assert.deepEqual(enqueued(p), [...cases.map(([, , stored]) => stored), `${SPEC}#part-4`]);
 });
 
 // Mutation: every worktree of the repo counts -> the third worktree's spec is accepted.

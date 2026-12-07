@@ -417,14 +417,16 @@ function realPath(file, hops = 0) {
   return path.join(realPath(up, hops), path.basename(file));
 }
 
-// Why `file` is not a spec of this project, or null. The repo is the main checkout of `dir`; `checkout` is the checkout
-// `dir` is in, which for a linked worktree may lie outside the main checkout's folder. A `dir` outside git owns no spec.
-function foreignSpec(dir, checkout, file) {
+// Why `file` is not a spec of this project (`{why}`), or its path relative to the top level of the checkout that holds
+// it (`{rel}`). The repo is the main checkout of `dir`; `checkout` is the checkout `dir` is in, which for a linked
+// worktree may lie outside the main checkout's folder, and comes first so its spec is relative to that worktree. A `dir`
+// outside git owns no spec.
+function specOf(dir, checkout, file) {
   const inGit = git(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) !== null;
   const repo = inGit ? mainRoot(dir) : dir;
   const target = realPath(file);
-  const inside = inGit && [repo, checkout].some((root) => root && target.startsWith(realPath(root) + path.sep));
-  return inside ? null : `${file} is outside ${repo}: enqueue it in its own project`;
+  const root = inGit ? [checkout, repo].find((r) => r && target.startsWith(realPath(r) + path.sep)) : null;
+  return root ? { rel: path.relative(realPath(root), target) } : { why: `${file} is outside ${repo}: enqueue it in its own project` };
 }
 
 // Writes one inbox row and nothing else. A spec of this repo that the engine cannot run is queued for the lead, never
@@ -445,29 +447,30 @@ function cmdEnqueue(args, io) {
   const from = f.worktree ? path.resolve(io.cwd, f.worktree) : io.cwd;
   const worktree = git(from, ["rev-parse", "--show-toplevel"]);
   if (f.worktree && !worktree) { io.err(`engine: enqueue: --worktree ${f.worktree} is not a git checkout\n`); return 2; }
-  const foreign = foreignSpec(from, worktree, path.resolve(io.cwd, spec.split("#")[0]));
-  if (foreign) { io.err(`engine: enqueue: ${foreign}\n`); return 2; }
+  const found = specOf(from, worktree, path.resolve(io.cwd, spec.split("#")[0]));
+  if (found.why) { io.err(`engine: enqueue: ${found.why}\n`); return 2; }
+  const stored = found.rel + (spec.includes("#") ? spec.slice(spec.indexOf("#")) : "");
   let runner = f.runner;
   let why = null;
   let plan = null;
   if (runner === "engine") {
     if (f.gate) why = "a gated spec runs under the lead";
     else if (!worktree) why = "not inside a git checkout";
-    else if (!fs.existsSync(path.resolve(worktree, spec.split("#")[0]))) why = `no such spec file: ${spec.split("#")[0]}`;
-    else ({ why = null, plan = null } = planCheck(worktree, spec));
+    else if (!fs.existsSync(path.resolve(worktree, found.rel))) why = `no such spec file: ${found.rel}`;
+    else ({ why = null, plan = null } = planCheck(worktree, stored));
     if (why) runner = "lead";
   }
   const d = db.open(project);
   try {
     const bad = repoStore.check(d, worktree || from, "enqueue");
-    if (bad) { io.err(`engine: enqueue: ${spec} is not in ${project}'s repo ${repoStore.shown(bad.stored || "")}\n`); return 2; }
-    const have = d.prepare("SELECT state FROM specs WHERE id=?").get(spec);
-    if (have) { io.err(`engine: enqueue: ${spec} is already in the database (${have.state})\n`); return 1; }
-    queue.enqueue(d, spec, { runner, integration: f.integration, push: f.push ? 1 : 0, batch: f.batch, gate: f.gate || null, worktree: worktree || null,
+    if (bad) { io.err(`engine: enqueue: ${stored} is not in ${project}'s repo ${repoStore.shown(bad.stored || "")}\n`); return 2; }
+    const have = d.prepare("SELECT state FROM specs WHERE id=?").get(stored);
+    if (have) { io.err(`engine: enqueue: ${stored} is already in the database (${have.state})\n`); return 1; }
+    queue.enqueue(d, stored, { runner, integration: f.integration, push: f.push ? 1 : 0, batch: f.batch, gate: f.gate || null, worktree: worktree || null,
       branch: (worktree && git(worktree, ["branch", "--show-current"])) || null, plan, ...budget, ...(why ? { reason: why } : {}) }, Date.now() / 1000);
   } finally { d.close(); }
   if (why) io.err(`engine: enqueue: ${why}: queued for the lead\n`);
-  io.out(`queued ${spec} (${runner})`);
+  io.out(`queued ${stored} (${runner})`);
   return 0;
 }
 
