@@ -5,4 +5,8 @@
    {"match": "unittest discover -s board/tests", "cap_s": 1080},
    {"match": "tools/tests/all.zsh", "cap_s": 1620},
    {"match": "tools/tests/run-all.zsh", "cap_s": 1620}],
- "stall": {"warn_s": 900, "interrupt_s": 1800, "esc_grace_s": 600, "standstill_s": 3600}}
+ "stall": {"warn_s": 900, "interrupt_s": 1800, "esc_grace_s": 600, "standstill_s": 3600},
+ "watchdog": {"tick_s": 15, "r1_idle_s": 900, "r1_ask_s": 900, "r2_teammate_s": 1800,
+   "r3_warn_s": 900, "r3_escape_s": 1800, "r3_ask_s": 3600,
+   "r4_flat_samples": 2, "r4_flat_s": 120, "r4_kill_grace_s": 10, "r5_close_s": 30, "r6_transcript_s": 60,
+   "r8_progress_s": 3600, "r9_mcp_s": 120, "swap_soft_tokens": 250000, "swap_hard_tokens": 350000, "swap_dialog_s": 900}}
