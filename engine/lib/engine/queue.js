@@ -75,6 +75,13 @@ function drop(db, spec, outcome, now) {
   return { rc: 0 };
 }
 
+// Why `engine stop` may not end the engine now, or null when it may: a spec at work, integrating or queued. The command
+// and the core's drain ask the same question; parked and finished specs never refuse it.
+function stopRefusal(db) {
+  const s = db.prepare("SELECT id, state FROM specs WHERE state IN ('running', 'integrating', 'queued') ORDER BY position, created_at LIMIT 1").get();
+  return s ? `${s.id} is ${s.state}: stop ends an idle engine; skip or drop it first` : null;
+}
+
 // One tick, then the lead lines of whatever it wrote. A line that cannot be appended now is appended after a later
 // tick (the cursor is the file itself); each failure is one stderr line.
 async function publish(eng, project, err = (s) => process.stderr.write(s)) {
@@ -95,7 +102,9 @@ async function run(eng, { project }) {
   for (;;) {
     await step(eng, project);
     if (eng.halted) return 1;
-    if (await eng.finish()) {
+    const forced = eng.stopAsked; // `engine stop`: end now, with the parked specs failed and their waits kept
+    if (await eng.finish({ force: forced })) {
+      if (forced) eng.recordStop(); // after queue_finished, before the last lead lines
       await publish(eng, project); // the queue finished line
       return 0;
     }
@@ -104,4 +113,4 @@ async function run(eng, { project }) {
   }
 }
 
-module.exports = { reportHooks, enqueue, done, drop, dropRefusal, dropPending, openSpecs, unfinished, pendingEnqueue, step, run };
+module.exports = { reportHooks, enqueue, done, drop, dropRefusal, dropPending, stopRefusal, openSpecs, unfinished, pendingEnqueue, step, run };

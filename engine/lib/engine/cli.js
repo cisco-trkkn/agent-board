@@ -5,6 +5,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const cp = require("node:child_process");
+const crypto = require("node:crypto");
 const paths = require("./paths");
 const feed = require("./feed");
 const { compile } = require("./compile");
@@ -25,7 +26,7 @@ const desk = lazy("../desk");
 const deskLead = lazy("../desk/lead");
 
 const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "schedule", "wake", "merge-branch",
-  "inbox-add", "ask", "say", "note"];
+  "inbox-add", "ask", "say", "note", "stop"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
 const ANSWERS = ["approve", "deny", "fail"];
 const OK_OUTCOME = /^(merged|mr|kept)/;
@@ -569,6 +570,24 @@ function cmdDrop(args, io) {
   return 0;
 }
 
+// `engine stop`: one inbox row asking the running engine to end its idle queue on purpose. Refused with no engine, or
+// while a spec is at work, integrating or queued (the core asks the same question again when it drains the row).
+function cmdStop(args, io) {
+  const p = parseArgs(args);
+  if (p.error || p.pos.length) { io.err(`engine: stop: ${p.error || "usage: engine stop [--project P]"}\n`); return 2; }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  if (!dbExists(project) || !engineRunning(project)) { io.err(`engine: stop: no engine is running for ${project}\n`); return 1; }
+  const d = db.open(project);
+  try {
+    const why = queue.stopRefusal(d);
+    if (why) { io.err(`engine: stop: ${why}\n`); return 1; }
+    inbox.insert(d, { source: "user", source_id: `stop:${crypto.randomUUID()}`, kind: "stop", payload: {} }, Date.now() / 1000);
+  } finally { d.close(); }
+  io.out("stop asked");
+  return 0;
+}
+
 const SCHEDULE_USAGE = "usage: engine schedule add <name> --rule \"<rule>\" [--skip-if-weekly-usage <0-100|none>] -- <command...> | list | rm <name> | run-now <name> | migrate [--dry-run]";
 const lt = (n) => String(n).padStart(2, "0");
 // Local time as YYYY-MM-DD HH:MM.
@@ -866,6 +885,7 @@ async function main(argv, io0) {
       case "ask": return cmdAsk(rest, io);
       case "say": return cmdSay(rest, io);
       case "note": return cmdNote(rest, io);
+      case "stop": return cmdStop(rest, io);
       default: return cmdRebuild(rest, io);
     }
   } catch (e) {

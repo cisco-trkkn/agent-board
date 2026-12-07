@@ -256,6 +256,8 @@ function start(opts) {
   const integrating = new Map(); // `integrate` step key -> its run in flight {spec, ctl, tick, promise, settled, res, err} (memory only)
   const reverting = new Set(); // specs whose revert waits for the main lock (memory only: the next pump says it again)
   let ticks = 0;
+  const startedAt = now(); // an `engine stop` row received before it is stale
+  let stopAsked = false; // a stop row was accepted: queue.run ends the queue with finish({ force: true })
   const graceMs = opts.integrateGraceMs === undefined ? INTEGRATE_GRACE_MS : opts.integrateGraceMs;
   const effects = []; // actions to run after the drain's transaction commits (a tell)
   let inTx = false;
@@ -825,6 +827,16 @@ function start(opts) {
   // An open question of the spec's on-demand lead (`lead:<ask>`) is moot and closed too: left open, it keeps the desk
   // from wrapping that lead up, and no other lead starts. The desk closes one asked later (desk/lifecycle.js). A lead at
   // work on the spec only learns of the drop from a lead line, as with the desk's skip.
+  // `engine stop` (Task 6): a row older than this start was written for an earlier engine; one that finds a spec at work
+  // is dropped (the command refuses it up front, but a spec may have become active since). Accepted, it makes the loop
+  // end with finish({ force: true }).
+  function onStop(row) {
+    if (row.received_at < startedAt) return { drop: "stale stop" };
+    if (queue.stopRefusal(db)) return { drop: "not idle" };
+    stopAsked = true;
+    return undefined;
+  }
+
   function onDrop(row) {
     const why = queue.dropRefusal(db, row.spec) || (reverting.has(row.spec) ? "the revert of its red merge is waiting" : null);
     if (why) return { drop: why };
@@ -890,6 +902,7 @@ function start(opts) {
       if (row.kind === "enqueue") return onEnqueue(row);
       if (row.kind === "done") return onDone(row);
       if (row.kind === "drop") return onDrop(row);
+      if (row.kind === "stop") return onStop(row);
       return { drop: `unknown user row kind ${row.kind}` };
     }
     return { drop: `no handler for source ${row.source}` };
@@ -1767,6 +1780,9 @@ function start(opts) {
   const E = {
     db,
     get halted() { return halted; },
+    get stopAsked() { return stopAsked; },
+    // the end written by a stop (after queue_finished): the lead's `[Engine] stopped: by the user`
+    recordStop() { emit("engine_stopped", { by: "user", text: "by the user" }); flush(); },
 
     addSpec(s) {
       const row = specRow(s);
