@@ -290,6 +290,16 @@ for (const outcome of ["failed — implement1: gone", "failed", "denied: user ga
   });
 }
 
+// The core records metrics itself, off the tick (Task 8): its ctx carries noMetrics, and finalize spawns no record.
+test("finalize with ctx.noMetrics spawns no metrics record; the other callers' default still records", () => {
+  const s = setup({ remoteUrl: null });
+  integrate.finalize({ ...s.ctx, noMetrics: true }, s.spec, "kept feat-a");
+  assert.ok(!s.calls().some((c) => c.startsWith("tmux-ctl")), s.calls().join("|"));
+  assert.ok(!s.keys().some((k) => k.key.startsWith("metrics_record")));
+  integrate.finalize(s.ctx, s.spec, "kept feat-a");
+  assert.equal(s.calls().filter((c) => c.startsWith("tmux-ctl metrics record")).length, 1);
+});
+
 // Measurement never blocks a spec: no batch -> no `metrics record`; a failing record leaves its step failed.
 for (const integration of ["keep", "mr", "merge"]) {
   test(`${integration} with no batch: metrics record is not run, the outcome is reached`, async () => {

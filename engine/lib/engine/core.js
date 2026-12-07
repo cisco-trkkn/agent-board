@@ -242,11 +242,11 @@ function start(opts) {
   let tickWaiters = [];
   const nextTick = () => new Promise((r) => { if (stopped) r(); else tickWaiters.push(r); });
   const wakeWaiters = () => { for (const r of tickWaiters.splice(0)) r(); };
-  const ictx = (spec, signal = stopping.signal) => ({ db, repo, worktree: wtOf(spec), tmuxCtl, tasks: plan(spec).tasks, env: opts.env, now, sleep: nextTick, signal });
+  const ictx = (spec, signal = stopping.signal) => ({ db, repo, worktree: wtOf(spec), tmuxCtl, tasks: plan(spec).tasks, env: opts.env, now, sleep: nextTick, signal, noMetrics: true }); // noMetrics: the core records (recordMetrics), off the tick
   // `skip` is one run's own signal (a desk skip); the engine's stop ends every run
   const integrateFn = opts.integrate || ((spec, skip) => realIntegrate.run(ictx(spec, AbortSignal.any([stopping.signal, skip])), spec));
   const revertFn = opts.revert || ((spec) => realIntegrate.revert(ictx(spec), spec));
-  const finalizeFn = opts.finalize || ((spec, outcome) => realIntegrate.finalize(ictx(spec), spec, outcome));
+  const finalizeFn = opts.finalize || ((spec, outcome) => realIntegrate.finalize({ ...ictx(spec), noMetrics: true }, spec, outcome)); // the core records the metrics itself (recordMetrics)
 
   const status = new Map(); // job id -> the latest status event (memory only)
   const lastState = new Map(); // job id -> the state of the last worker row offered
@@ -852,6 +852,7 @@ function start(opts) {
       rows.push(["waits", { ...w, answered_at: t, answer: "dropped", note: null }]);
     }
     emit("spec_dropped", { spec: spec.id, rows, outcome, by: "user", text: outcome });
+    if (spec.runner !== "lead") effects.push(() => recordMetrics(spec, outcome, `metrics_record:${spec.id}`)); // after the drain commits: the step has its own transaction
     if (spec.runner === "lead" && spec.state === "running") {
       emit("desk", { step: "drop", spec: spec.id, lead_line: stopLine(`[Engine] drop: ${spec.id} was dropped by the user (${outcome}).`) });
     }
@@ -1101,6 +1102,7 @@ function start(opts) {
       // every terminal outcome, failed and denied included, gets its ledger archive and metrics record. This runs before
       // the event commits; finalize's steps are keyed per spec, so a replay after a crash runs none of them twice.
       await finalizeFn(spec, c.outcome);
+      if (spec.runner !== "lead") recordMetrics(spec, c.outcome, `metrics_record:${spec.id}`);
       const rows = [["specs", { ...spec, state: "done", outcome: c.outcome === undefined ? null : c.outcome, updated_at: t }]];
       const wait = inbox.openWaitFor(db, spec.id);
       if (wait) rows.push(["waits", { ...wait, answered_at: t, answer: "closed", note: "the spec ended" }]);
@@ -1538,6 +1540,46 @@ function start(opts) {
     backoff_s: JSON.stringify(r.backoff_s === undefined ? [] : r.backoff_s), timeout_min: r.timeout_min === undefined ? null : r.timeout_min,
     no_retry_on: JSON.stringify(r.no_retry_on || []), on_exhausted: r.on_exhausted || null }]);
 
+  // `metrics record` of a spec's end, once per key, as a child the tick does not wait for (Task 8). The step is begun at
+  // once (intent, with the outcome as a fact, so a kill leaves what resume needs); the child's exit writes its result in
+  // its own transaction, and a kill timer fails a record that runs past the limit. It never blocks or parks a spec.
+  const recording = new Map(); // step key -> { child, timer, settled } of a record in flight (memory only)
+  const spawnMetrics = opts.spawnMetrics || cp.spawn;
+  const metricsLimitMs = opts.metricsTimeoutMs === undefined ? 300000 : opts.metricsTimeoutMs;
+  function recordMetrics(spec, outcome, key, kind = "metrics_record") {
+    if (spec.batch === null || spec.batch === undefined || spec.batch === "") return;
+    const have = steps.getRow(db, key);
+    if ((have && have.state === "done") || recording.has(key)) return;
+    const desc = { key, spec: spec.id, kind };
+    const result = { spec: spec.id, batch: spec.batch, outcome };
+    try { steps.begin(db, { ...desc, facts: result }, { now }); } catch (_) { return; }
+    const entry = { child: null, timer: null, over: false };
+    recording.set(key, entry);
+    entry.settled = new Promise((resolve) => {
+      let err = "";
+      const end = (error) => {
+        if (entry.over) return;
+        entry.over = true;
+        clearTimeout(entry.timer);
+        recording.delete(key);
+        try { if (error) steps.fail(db, steps.getRow(db, key) || desc, `metrics record: ${error}`, { now }); else steps.finish(db, desc, result, { now }); } catch (_) { /* the engine stopped: the step stays at intent for resume */ }
+        resolve();
+      };
+      try {
+        entry.child = spawnMetrics(tmuxCtl, realIntegrate.metricsRecordArgv({ db, repo }, spec, outcome), { cwd: repo, env, stdio: ["ignore", "ignore", "pipe"] });
+      } catch (e) { end(String((e && e.message) || e).split("\n")[0]); return; }
+      const c = entry.child;
+      if (c.stderr) c.stderr.on("data", (d) => { if (err.length < 4096) err += String(d); });
+      c.on("error", (e) => end(String((e && e.message) || e).split("\n")[0]));
+      c.on("exit", (code, sig) => end(code === 0 ? null : err.trim().split("\n")[0] || (sig ? `killed by ${sig}` : `exit ${code}`)));
+      entry.timer = setTimeout(() => {
+        try { c.kill("SIGKILL"); } catch (_) { /* already gone */ }
+        end(`timed out after ${metricsLimitMs / 1000} s`);
+      }, metricsLimitMs);
+    });
+  }
+  const recordsSettled = () => Promise.all([...recording.values()].map((e) => e.settled));
+
   // One `ask` metrics line per user answer (spec 8a). The step row makes a replay run the command once; a failed
   // command is a failed step and the spec goes on. The ask_recorded event always follows (the pump's one command, one event).
   function metricsAsk(spec, c, base) {
@@ -1613,15 +1655,7 @@ function start(opts) {
       const g = gateOf(spec);
       if (g.rc !== 0) {
         const outcome = `failed — gate ${g.gate}: ${g.line}`;
-        if (spec.batch !== null && spec.batch !== undefined && spec.batch !== "") { // measurement never blocks: a failed record is a failed step
-          try {
-            steps.run(db, { key: `metrics_record:${spec.id}`, spec: spec.id, kind: "metrics_record", facts: { spec: spec.id, batch: spec.batch } }, () => {
-              const r = cp.spawnSync(tmuxCtl, realIntegrate.metricsRecordArgv({ db, repo }, spec, outcome), { cwd: repo, env, encoding: "utf8", timeout: 60000 });
-              if (r.error || r.status !== 0) throw new Error(`metrics record: ${(r.stderr || (r.error && r.error.message) || "").trim().split("\n")[0]}`);
-              return { spec: spec.id, batch: spec.batch, outcome };
-            }, { now });
-          } catch (_) { /* recorded as a failed step */ }
-        }
+        recordMetrics(spec, outcome, `metrics_record:${spec.id}`); // the lead never started: nobody else records it
         emit("fail_spec", { spec: spec.id, rows: [["specs", { ...spec, state: "done", outcome, updated_at: now() }]], outcome, text: outcome });
         return;
       }
@@ -1691,15 +1725,7 @@ function start(opts) {
       const wait = inbox.openWaitFor(db, spec.id);
       if (!wait) continue;
       const outcome = `failed — awaiting you: ${wait.question}`;
-      if (spec.batch !== null && spec.batch !== undefined && spec.batch !== "") {
-        try {
-          steps.run(db, { key: `metrics_record:${spec.id}:parked:${wait.id}`, spec: spec.id, kind: "metrics_record_parked", facts: { spec: spec.id, batch: spec.batch } }, () => {
-            const r = cp.spawnSync(tmuxCtl, realIntegrate.metricsRecordArgv({ db, repo }, spec, outcome), { cwd: repo, env, encoding: "utf8", timeout: 60000 });
-            if (r.error || r.status !== 0) throw new Error(`metrics record: ${(r.stderr || (r.error && r.error.message) || "").trim().split("\n")[0]}`);
-            return { spec: spec.id, batch: spec.batch, outcome };
-          }, { now });
-        } catch (_) { /* recorded as a failed step */ }
-      }
+      recordMetrics(spec, outcome, `metrics_record:${spec.id}:parked:${wait.id}`, "metrics_record_parked");
       emit("parked_failed", { spec: spec.id, rows: [["specs", { ...spec, outcome, updated_at: now() }]], question: wait.question, outcome, text: outcome });
     }
   }
@@ -1837,6 +1863,7 @@ function start(opts) {
       try {
         if (!atEnd() || (!force && parked())) return false;
         failParked();
+        await recordsSettled(); // the engine does not exit with a record in flight (each is bounded by its limit)
         staleWaits(); // the specs just failed leave stale.json here: no tick follows
         if (queueOpen()) {
           const report = await queueReport();
@@ -1879,6 +1906,10 @@ function start(opts) {
         for (const r of rec.rerun) {
           const sp = r.kind === "metrics_start" && r.spec ? get("specs", r.spec) : null;
           if (sp) metricsStart(sp); // the start never ran
+          if (r.kind === "metrics_record" && r.spec && (r.result || {}).outcome !== undefined) { // the record never ran
+            const rs = get("specs", r.spec);
+            if (rs) recordMetrics(rs, r.result.outcome, r.key);
+          }
           if (r.kind === "plist_remove") require("./launchd").rerunPlistRemove(db, r); // the unlink never ran
         }
         for (const p of rec.park) {
@@ -1932,6 +1963,7 @@ function start(opts) {
     stop() {
       if (stopped) return;
       stopped = true;
+      for (const e of recording.values()) { clearTimeout(e.timer); e.over = true; try { e.child && e.child.kill("SIGKILL"); } catch (_) { /* gone */ } } // the step stays at intent: resume runs it again
       stopping.abort(); // a run in flight ends at its next await: its suite is killed and nothing more is written
       wakeWaiters();
       try { flush(); } catch (_) { /* best effort */ }

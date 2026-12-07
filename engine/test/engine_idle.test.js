@@ -115,7 +115,7 @@ function mk(t, o = {}) {
     // nothing of a queue's end is in the database
     noEnd() {
       assert.deepEqual(h.events().map((e) => e.kind).filter((k) => /^(parked_failed|queue_finished)$/.test(k)), []);
-      assert.deepEqual(h.eng.db.prepare("SELECT key FROM steps WHERE kind LIKE 'metrics_record%'").all().map((r) => r.key), []);
+      assert.deepEqual(h.eng.db.prepare("SELECT key FROM steps WHERE kind='metrics_record_parked' OR (kind='metrics_record' AND spec IN (SELECT id FROM specs WHERE state<>'done'))").all().map((r) => r.key), []); // a park records nothing; a spec that ended (answered) is recorded
     },
   });
   t.after(async () => {
