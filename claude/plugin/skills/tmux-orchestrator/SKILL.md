@@ -34,6 +34,7 @@ The user watches agent runs in the Agent Board's Activity drawer and plans, spec
 | `tmux-ctl agent <name> [--force] "<task>"` or `--brief FILE` | Start a worker Claude: new window plus `claude -w <name>` (worktree `.claude/worktrees/<name>`, branch `claude/<name>`, cut from the default branch, not yours) |
 | `tmux-ctl tell <agent> "<msg>"` | Send a follow-up message to a worker. Refused while it is waiting on the user |
 | `tmux-ctl agents` | Each worker's state (working / WAITING ON USER / exited) and last lines |
+| `tmux-ctl wait-gone <name>...` | After shutdown_requests, wait until those teammates' `✦` windows are gone (default 300 s, `--timeout <s>`); at the timeout it kills the ones left and exits 3 |
 | `tmux-ctl artifact <path>` | Show a file in the board's artifacts panel |
 | `tmux-ctl idea "<text>"` | File an idea for later |
 | `tmux-ctl context show \| path \| add <section> "<entry>"` | The project's shared context file (sections `Map`, `How to run`, `Gotchas`, `Decisions`). The lead curates it; teammates propose `Context learned` items in their reports |
