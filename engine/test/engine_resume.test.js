@@ -128,6 +128,17 @@ st.finish = (d, desc, ...rest) => { if (String(desc.key).startsWith("start_worke
       return child;
     },
     resume: (script = scriptFile) => p.run(["resume", "--backend", "fake", "--script", script]),
+    // `engine resume` as a child that is not waited for: with a spec parked it idles until the answer
+    spawnResume(script = scriptFile) {
+      const child = cp.spawn("node", [ENGINE, "resume", "--backend", "fake", "--script", script], { cwd: wt, env: childEnv, stdio: ["ignore", "pipe", "pipe"] });
+      t.after(() => { try { child.kill("SIGKILL"); } catch (_) { /* gone */ } });
+      let out = "";
+      child.stdout.on("data", (b) => { out += b; });
+      child.stderr.on("data", (b) => { out += b; });
+      child.out = () => out;
+      child.exited = new Promise((r) => child.once("exit", r));
+      return child;
+    },
     dbExists: () => fs.existsSync(path.join(env.engineDir, "demo.sqlite")),
     // a read-only look at the database; null while the engine has not created it
     peek(fn) {
@@ -340,8 +351,9 @@ test("without adopt a worker running at the kill gets a second attempt; jobs wit
 
 // ---- signals (acceptance 2) ------------------------------------------------------------------------------------
 
-// Part 2: `engine resume` runs the queue's loop, so it no longer waits on a parked spec nobody has answered: it fails
-// it with its wait kept and exits; the second answer and a second resume finish the spec.
+// `engine resume` runs the queue's loop: while the spec waits on the user it idles (engine-keeps-going A1), fails
+// nothing, and the second answer, given to the live resume, finishes the spec.
+// Mutation: "the loop fails a parked spec when nothing is runnable" -> the resume exits before the second answer.
 test("a signal written before the kill and one written after the resume are each applied once", async (t) => {
   const script = {
     implement1: worker(BLOCKED), implement2: worker(BLOCKED),
@@ -364,17 +376,22 @@ test("a signal written before the kill and one written after the resume are each
   await child.exited;
 
   // resume applies signal one (whether or not the dead engine had drained it), parks again at the second task, and
-  // with nothing runnable ends: the spec is failed as awaiting you, its wait kept
-  const r1 = p.resume(sf);
-  assert.equal(r1.code, 0, r1.err + r1.out);
-  assert.match(r1.out, /^awaiting you: \S+: /m);
-  assert.equal(p.peek((d) => d.prepare("SELECT COUNT(*) AS n FROM waits WHERE answered_at IS NOT NULL").get().n), 1, "signal one answered the first wait");
-  assert.equal(p.peek((d) => d.prepare("SELECT COUNT(*) AS n FROM waits WHERE answered_at IS NULL").get().n), 1, "the second park's wait is open");
-  assert.match(p.peek((d) => d.prepare("SELECT state || ' ' || outcome AS s FROM specs").get().s), /^awaiting_you failed — awaiting you: /);
+  // with nothing runnable idles: the spec stays awaiting you with no outcome, its wait open
+  const r1 = p.spawnResume(sf);
+  let code = null;
+  r1.exited.then((c) => { code = c; });
+  const counts = () => p.peek((d) => [d.prepare("SELECT COUNT(*) AS n FROM waits WHERE answered_at IS NOT NULL").get().n, d.prepare("SELECT COUNT(*) AS n FROM waits WHERE answered_at IS NULL").get().n]);
+  await until(() => code !== null || String(counts()) === "1,1", "the second park");
+  await sleep(1500); // many ticks with nothing runnable
+  assert.equal(code, null, `engine resume exited while the spec waits on the user: ${r1.out()}`);
+  assert.deepEqual(counts(), [1, 1], "signal one answered the first wait; the second park's wait is open");
+  assert.equal(p.peek((d) => d.prepare("SELECT state || ' ' || COALESCE(outcome, '-') AS s FROM specs").get().s), "awaiting_you -");
+  assert.equal(p.peek((d) => d.prepare("SELECT COUNT(*) AS n FROM events WHERE kind IN ('parked_failed','queue_finished')").get().n), 0);
   const s2 = p.run(["signal", SPEC, "approve", "--note", "two"]);
   assert.equal(s2.code, 0, s2.err);
-  const r2 = p.resume(sf);
-  assert.equal(r2.code, 0, r2.err + r2.out);
+  assert.doesNotMatch(s2.out, /no engine is running/, "signal two reaches the idling resume");
+  assert.equal(await r1.exited, 0, r1.out());
+  assert.match(r1.out(), /^outcome: /m);
 
   const sig = p.peek((d) => d.prepare("SELECT detail FROM events WHERE kind='signal' ORDER BY seq").all().map((e) => JSON.parse(e.detail).note));
   assert.deepEqual(sig, ["one", "two"], "each signal applied once, in order");

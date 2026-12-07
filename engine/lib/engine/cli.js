@@ -330,7 +330,8 @@ function cmdEvents(args, io) {
 // ---- resume, signal, rebuild -----------------------------------------------------------------------------------
 
 // The foreground loop of `engine start` and `engine resume`: resume (spec section 9), then tick until nothing is
-// runnable. The lead lines are published after every tick. Resolves to queue.run's code.
+// runnable and no spec waits on the user (while one does, the engine idles: queue.run). The lead lines are published
+// after every tick. Resolves to queue.run's code.
 async function runLoop(eng, project) {
   const stop = () => { eng.stop(); process.exit(130); };
   process.once("SIGINT", stop);
@@ -368,7 +369,9 @@ async function cmdResume(args, io) {
       io.out(`reconciled ${intents} step(s)`);
       return 0;
     }
-    // the queue's loop: every runnable spec goes to its outcome; a parked spec nobody answered ends as `failed — awaiting you` with a metrics record, and `engine signal` plus `engine resume` resumes it
+    // the queue's loop: every runnable spec goes to its outcome, and while a parked spec waits on the user the engine
+    // idles until `engine signal` answers it. A spec still `awaiting_you` in the summary below was failed by an earlier
+    // forced end (`engine stop`) with its wait kept, or the loop stopped on an error: it is listed with its question.
     let rc = await runLoop(eng, project);
     for (const s of open) {
       const cur = eng.db.prepare("SELECT state, outcome FROM specs WHERE id=?").get(s.id);

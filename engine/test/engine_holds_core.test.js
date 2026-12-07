@@ -465,11 +465,14 @@ test("fail with a note fails the spec and the held job is not resumed", async (t
   h.check();
 });
 
-test("a hold left unanswered at the end of the queue fails the spec as awaiting you, with its wait kept", async (t) => {
+// An unanswered hold keeps the engine up (engine_idle.test.js); only a forced end (`engine stop`) fails its spec.
+test("a hold left unanswered: the engine idles for it, and a forced end fails the spec as awaiting you, with its wait kept", async (t) => {
   const { h, id } = await held(t);
   await stopWorker(h, HELD, id);
   await h.step();
-  assert.equal(await h.eng.finish(), true);
+  assert.equal(await h.eng.finish(), false);
+  assert.deepEqual([h.spec().state, h.spec().outcome], ["awaiting_you", null]);
+  assert.equal(await h.eng.finish({ force: true }), true);
   assert.equal(h.spec().outcome, "failed — awaiting you: Bash: git push origin main");
   assert.equal(h.spec().state, "awaiting_you");
   assert.equal(h.wait().step, `core:hold:${id}`);

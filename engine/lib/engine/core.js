@@ -936,7 +936,7 @@ function start(opts) {
 
   // Posts every spec, engine-run or lead-run, that has waited for the user for STALE_S since the question or since the
   // held answer, then every STALE_REPEAT_S. The wait row keeps the last post's time, so a restart posts nothing twice.
-  // An open wait whose spec a queue's end failed (failParked: only it gives a parked spec an outcome) is over: the
+  // An open wait whose spec a forced end failed (failParked: only it gives a parked spec an outcome) is over: the
   // morning report lists it. An answer to it that is held is posted like any other.
   function staleWaits() {
     const t = now();
@@ -1659,6 +1659,10 @@ function start(opts) {
   // is queued, no parked spec has an answer waiting, no revert waits for its lock and the inbox is empty.
   const atEnd = () => !reverting.size && !active().length && !db.prepare("SELECT 1 FROM specs WHERE state='queued' LIMIT 1").get() && !heldSpecs().length
     && !db.prepare("SELECT 1 FROM inbox WHERE state='new' LIMIT 1").get();
+  // A spec of the engine's own that waits on the user and that no end has failed keeps the engine up (engine-keeps-going,
+  // decision A1): nothing is runnable, yet the ticks go on (inbox, desk, timers, stale_wait reminders) and an answer
+  // resumes the spec within one tick. A lead-run spec is the lead's to end, as for failParked and heldSpecs.
+  const parked = () => !!db.prepare(`SELECT 1 FROM specs WHERE state='awaiting_you' AND outcome IS NULL AND ${NOT_LEAD} LIMIT 1`).get();
   // Desk work (a waiting lead ask, an open confirm card, the linger) keeps the engine running after the queue's end; it
   // never holds that end back: the report and the awake off it brings run as soon as nothing of the queue's is left.
   const queueOpen = () => {
@@ -1666,8 +1670,9 @@ function start(opts) {
     return !!db.prepare("SELECT 1 FROM events WHERE kind='spec_added' AND seq>? AND json_extract(detail, '$.queued')=1 LIMIT 1").get(fin);
   };
 
-  // A spec still parked at the end is completed as failed, but its state, wait, worktree and windows stay: a later
-  // signal resumes it, and finalize records it again (R6: this record is its own step kind, with no check).
+  // A spec still parked at a forced end (finish({ force: true }): the user stopped the engine) is completed as failed,
+  // but its state, wait, worktree and windows stay: a later signal resumes it, and finalize records it again (R6: this
+  // record is its own step kind, with no check). An end that is not forced finds no such spec: it idles instead.
   function failParked() {
     for (const spec of all(`SELECT * FROM specs WHERE state='awaiting_you' AND outcome IS NULL AND ${NOT_LEAD} ORDER BY position, created_at`)) {
       const wait = inbox.openWaitFor(db, spec.id);
@@ -1805,13 +1810,15 @@ function start(opts) {
       }
     },
 
-    // The end of the queue, when nothing is runnable (else false): parked specs are failed with their waits kept, and
-    // an open queue gets its report (opts.report) and its queue_finished. A queue that already has one gets no second.
-    // True when the engine may stop too: the desk has no work left.
-    async finish() {
+    // The end of the queue, when nothing is runnable and no spec waits on the user (else false, and nothing is written:
+    // the engine idles): an open queue gets its report (opts.report) and its queue_finished. A queue that already has
+    // one gets no second. True when the engine may stop too: the desk has no work left.
+    // force (`engine stop`): the end is written with specs still parked, each failed with its wait kept. A spec at
+    // work, integrating or queued still answers false.
+    async finish({ force = false } = {}) {
       if (halted || stopped) return false;
       try {
-        if (!atEnd()) return false;
+        if (!atEnd() || (!force && parked())) return false;
         failParked();
         staleWaits(); // the specs just failed leave stale.json here: no tick follows
         if (queueOpen()) {

@@ -62,6 +62,14 @@ function mk(t) {
     alerts: (id) => h.of("stale_wait", id).map((e) => e.detail.text),
     spec: (id) => h.eng.db.prepare("SELECT * FROM specs WHERE id=?").get(id),
     wait: (id) => h.eng.db.prepare("SELECT * FROM waits WHERE spec=? ORDER BY asked_at DESC LIMIT 1").get(id),
+    // the forced end (`engine stop`, core finish({ force: true })): a parked spec keeps the engine up otherwise
+    async end() {
+      for (let i = 0; i < 200; i++) {
+        await h.at(clock.t + 5);
+        if (await h.eng.finish({ force: true })) return;
+      }
+      assert.fail("the queue did not reach its end");
+    },
     signal: (id, answer = "approve") => assert.deepEqual(inbox.signal(h.eng.db, id, answer, undefined, clock.t), { rc: 0 }),
     // the file the tasks window reads; no half-written copy is ever left beside it
     stale() {
@@ -276,15 +284,18 @@ test("a stale.json that cannot be written does not stop the engine, and is writt
   assert.deepEqual(h.stale(), { [S1]: { since: t0, min: 30 } });
 });
 
-// The queue's end fails a spec still parked (failParked): its open wait is over for D14, and no tick follows to say so.
+// A forced end fails a spec still parked (failParked): its open wait is over for D14, and no tick follows to say so.
+// Until then the spec keeps its entry: the engine idles and the reminders go on (engine_idle.test.js).
 // Mutations: "do not rewrite the file at the queue's end" -> the entry stays; "list a failed spec's open wait" -> a
 // later engine lists and posts it again.
-test("a queue that ends with a spec still parked drops its entry, and a later engine does not post it", async (t) => {
+test("a forced end with a spec still parked drops its entry, and a later engine does not post it", async (t) => {
   const h = mk(t);
   const t0 = await h.parkOne();
   await h.at(t0 + 30 * MIN);
   assert.deepEqual(h.stale(), { [S1]: { since: t0, min: 30 } });
-  assert.equal(await queue.run(h.eng, { project: "demo" }), 0);
+  assert.equal(await h.eng.finish(), false, "not forced: it idles");
+  assert.deepEqual(h.stale(), { [S1]: { since: t0, min: 30 } });
+  await h.end();
   assert.equal(h.of("parked_failed", S1).length, 1);
   assert.deepEqual(h.stale(), {});
   h.clock.t = t0 + 100 * MIN;
@@ -295,10 +306,10 @@ test("a queue that ends with a spec still parked drops its entry, and a later en
 });
 
 // Mutation: "skip every spec a queue's end has failed" -> its held answer, given in a later queue, is never posted.
-test("a failed parked spec answered in a later queue, the answer held, is posted again", async (t) => {
+test("a parked spec a forced end failed, answered in a later queue, the answer held, is posted again", async (t) => {
   const h = mk(t);
   await h.parkOne();
-  assert.equal(await queue.run(h.eng, { project: "demo" }), 0);
+  await h.end();
   h.enqueue("two", { runner: "lead", batch: "b2" });
   await h.until(() => (h.spec(S2) || {}).state === "running", "the lead's turn");
   h.signal(S1);

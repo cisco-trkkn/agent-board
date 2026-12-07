@@ -1829,9 +1829,14 @@ function assertRedPark(p) {
   assert.deepEqual(p.merges(), ["spec-demo"], "B did not merge onto the red main");
   assert.equal(p.waitingText(SPEC_B), null);
 }
-const end = async (p) => { for (let i = 0; i < 40; i++) { if (await p.engine.finish()) return; await p.ticks(1); } assert.fail("the queue did not reach its end"); };
+// The forced end (`engine stop`): with a spec still parked the engine idles, so the end is reached through force.
+const end = async (p) => {
+  assert.equal(await p.engine.finish(), false, "not forced: a parked spec keeps the engine up");
+  for (let i = 0; i < 40; i++) { if (await p.engine.finish({ force: true })) return; await p.ticks(1); }
+  assert.fail("the queue did not reach its end");
+};
 
-test("A parked red, then B approved: B parks naming A's merge, again on each approve, and the queue reaches its end", async (t) => {
+test("A parked red, then B approved: B parks naming A's merge, again on each approve, and a forced end closes the queue", async (t) => {
   const p = redPair(t);
   p.flag("red-spec-other"); // B's pre-merge run parks it, which makes it integrate-only
   p.addB();
@@ -1848,7 +1853,7 @@ test("A parked red, then B approved: B parks naming A's merge, again on each app
   }
   await end(p);
   assert.match(p.spec(SPEC_B).outcome, /^failed — awaiting you: main is red after /);
-  assert.equal(p.of("parked_failed", SPEC).length, 1, "A is closed by the queue's end without a decision");
+  assert.equal(p.of("parked_failed", SPEC).length, 1, "A is closed by the forced end without a decision");
   // A ended as failed while it waits for the user is still undecided: B approved parks again
   p.signal(SPEC_B, "approve");
   await p.until(() => p.of("awaiting_you", SPEC_B).length === 4 && p.spec(SPEC_B).state === "awaiting_you", "B parks behind the ended A");

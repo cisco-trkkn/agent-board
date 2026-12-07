@@ -89,7 +89,15 @@ function mk(t, o = {}) {
         return n("SELECT COUNT(*) AS n FROM specs") === h.enqueued && n("SELECT COUNT(*) AS n FROM specs WHERE state IN ('done','awaiting_you')") === h.enqueued;
       }, "every spec at rest");
       if (jump) clock.t = Date.UTC(2026, 0, 2, 0, 20, 0) / 1000;
-      assert.equal(await queue.run(eng, { project: "demo" }), 0);
+      // queue.run's loop with a forced end (`engine stop`): a spec still parked keeps the engine up otherwise
+      for (let i = 0; ; i++) {
+        await queue.step(eng, "demo");
+        assert.equal(eng.halted, null);
+        if (await eng.finish({ force: true })) break;
+        assert.ok(i < 600, "the queue did not reach its end");
+        clock.t += 5;
+      }
+      require("../lib/engine/lead").publish("demo", eng.db); // the queue finished line
     },
   };
   t.after(() => { eng.stop(); env.restore(); repo.cleanup(); });

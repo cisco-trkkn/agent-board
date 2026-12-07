@@ -12,8 +12,9 @@ const queueReport = require("./queue_report");
 // gets its commit, its artifact and its awake off.
 const reportHooks = { report: queueReport.write };
 
-// A spec that still needs the engine: not done, and not a parked spec the end of a queue already failed (it keeps its
-// wait and resumes on a signal: spec section 11).
+// A spec that still needs the engine: not done, and not a parked spec a forced end (`engine stop`) already failed (it
+// keeps its wait and resumes on a signal: spec section 11). A parked spec no end has failed is open: the engine idles
+// for it, and a start after a kill has it to wait on.
 // One that has an answer waiting (stored on its wait with no new open wait, or a signal still in the inbox) or a drop
 // still in the inbox is open: the restore path must apply it.
 const OPEN = "state!='done' AND NOT (state='awaiting_you' AND outcome IS NOT NULL" +
@@ -86,8 +87,10 @@ async function step(eng, project, err) {
   await publish(eng, project, err);
 }
 
-// The loop of `engine start` and `engine resume`: ticks until nothing is runnable and the core has written the queue's
-// end (0), or the engine stopped on an internal error (1).
+// The loop of `engine start` and `engine resume`: ticks until nothing is runnable, no spec waits on the user and the
+// core has written the queue's end (0), or the engine stopped on an internal error (1). While a spec is parked with
+// nothing else to run, eng.finish() answers false and the loop idles at the tick's pace: the inbox, the desk, the timers
+// and the stale_wait reminders go on, and an answer is applied by the next tick.
 async function run(eng, { project }) {
   for (;;) {
     await step(eng, project);

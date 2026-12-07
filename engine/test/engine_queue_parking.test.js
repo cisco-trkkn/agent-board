@@ -17,6 +17,7 @@ const fake = require("../lib/engine/backend/fake");
 const inbox = require("../lib/engine/inbox");
 const rebuild = require("../lib/engine/rebuild");
 const queue = require("../lib/engine/queue");
+const lead = require("../lib/engine/lead");
 const steps = require("../lib/engine/steps");
 
 const ENGINE = path.resolve(__dirname, "../bin/engine.js");
@@ -79,8 +80,19 @@ function mkq(t, o = {}) {
     },
     // a new engine on the same database: nothing the old one kept in memory survives
     async restart() { eng.stop(); eng = start(); h.eng = eng; await eng.resume(); },
-    // the loop of `engine start`, on the injected clock
+    // the loop of `engine start`, on the injected clock. With a spec still parked it idles (engine_idle.test.js) and
+    // never resolves here: such a queue is ended with h.end().
     run: () => queue.run(eng, { project: "demo" }),
+    // the forced end (`engine stop`, core finish({ force: true })): the loop's ticks until nothing is runnable, then
+    // the end with the specs still parked failed, and its lead line
+    async end() {
+      for (let i = 0; i < 600; i++) {
+        await h.step();
+        assert.equal(eng.halted, null);
+        if (await eng.finish({ force: true })) { lead.publish("demo", eng.db); return 0; }
+      }
+      return assert.fail(`the queue did not reach its end; events: ${h.kinds().join(" ")}`);
+    },
     events: () => eng.db.prepare("SELECT * FROM events ORDER BY seq").all().map((e) => ({ ...e, detail: JSON.parse(e.detail) })),
     kinds: () => h.events().map((e) => e.kind).filter((k) => !/^(inbox_|timer_fired$|deadline$|step_|job_session$)/.test(k)),
     of: (kind, id) => h.events().filter((e) => e.kind === kind && (id === undefined || e.spec === id)),
@@ -218,17 +230,25 @@ test("a spec that parks on its budget cap gives the turn away like any other par
   assert.equal(asked[0].detail.step, "core:budget:cap");
   assert.ok(asked[0].seq < h.seq("spec_started", S2));
   assert.equal(h.spec(S1).state, "awaiting_you");
-  assert.equal(await h.run(), 0);
+  await h.step();
+  assert.equal(await h.eng.finish(), false, "the engine idles for it");
+  assert.equal(h.spec(S1).outcome, null);
+  assert.equal(await h.end(), 0);
   assert.match(h.spec(S1).outcome, /^failed — awaiting you: budget reached: attempts 1\/1/);
 });
 
 // Mutations: "parked_failed ignores an existing outcome" -> a second parked_failed and record; "finish does not check
-// that a queue is open" -> a second queue_finished; "parked_failed closes the wait" -> the wait assertion.
-test("the end of the queue: an unanswered parked spec is failed with its wait kept, recorded once, and queue_finished is written once", async (t) => {
+// that a queue is open" -> a second queue_finished; "parked_failed closes the wait" -> the wait assertion; "a spec a
+// forced end failed keeps the engine up" -> the second h.run() never resolves.
+test("a forced end of the queue: an unanswered parked spec is failed with its wait kept, recorded once, and queue_finished is written once", async (t) => {
   const h = mkq(t, { specs: { one: { tasks: GATED }, two: {} } });
   h.enqueue("one");
   h.enqueue("two");
-  assert.equal(await h.run(), 0);
+  await h.until(() => h.done(S2), "the second spec");
+  await h.step();
+  assert.equal(await h.eng.finish(), false, "not forced: the engine idles and fails nothing");
+  assert.deepEqual([h.spec(S1).outcome, h.of("parked_failed").length, h.of("queue_finished").length], [null, 0, 0]);
+  assert.equal(await h.end(), 0);
   assert.deepEqual([h.spec(S1).state, h.spec(S1).outcome], ["awaiting_you", "failed — awaiting you: user gate: task 1 T1"]);
   assert.equal(h.wait(S1).question, "user gate: task 1 T1", "the wait is still open");
   assert.equal(h.spec(S2).outcome, "kept spec-two");
@@ -318,15 +338,15 @@ test("a kill between the report hook's start and its report: the hook runs again
 });
 
 // Minor 1. Mutation: "key the parked record per spec" -> one call, with the first park's question.
-test("a spec parked twice is recorded once per wait, the last record carrying the second park's outcome", async (t) => {
+test("a spec parked twice, each park ended by a forced end, is recorded once per wait, the last record carrying the second park's outcome", async (t) => {
   const h = mkq(t, { specs: { one: { tasks: [task({ userGate: true }), task({ userGate: true })] } } });
   h.enqueue("one");
-  assert.equal(await h.run(), 0);
+  assert.equal(await h.end(), 0);
   const first = h.wait(S1);
   const rec = () => h.ctlLog().filter((l) => l.startsWith(`metrics record ${S1} --batch b1 --outcome failed — awaiting you: `));
   assert.equal(rec().length, 1);
   assert.deepEqual(h.signal(S1), { rc: 0 });
-  assert.equal(await h.run(), 0);
+  assert.equal(await h.end(), 0); // it parks again, on the second gate: a second forced end
   const second = h.wait(S1);
   assert.ok(second && second.id !== first.id, "parked again on a new wait");
   assert.equal(rec().length, 2);
@@ -335,12 +355,12 @@ test("a spec parked twice is recorded once per wait, the last record carrying th
 });
 
 // Mutation: "parked_failed closes the wait" -> the answer 26 hours later finds no open wait (signal rc 2).
-test("aged state: a spec parked on needs-you, the queue ended, answered 26 hours later across a day boundary: its timers fire once each, the parked job is not failed, and the spec runs to its outcome", async (t) => {
+test("aged state: a spec parked on needs-you, the queue ended by a forced end, answered 26 hours later across a day boundary: its timers fire once each, the parked job is not failed, and the spec runs to its outcome", async (t) => {
   const late = 26 * 3600 + 1500; // seconds after the job's start: the worker leaves its prompt well after the answer
   const prompt = [{ status: "needs-you", at: 1 }, { status: "busy", at: late }, { report: DONE, at: late + 2 }, { status: "ready", at: late + 4 }];
   const h = mkq(t, { specs: { one: { script: { ...GOOD(1), implement1: prompt } }, two: {}, three: {} } });
   for (const n of ["one", "two", "three"]) h.enqueue(n);
-  assert.equal(await h.run(), 0);
+  assert.equal(await h.end(), 0);
   assert.deepEqual([S1, S2, S3].map((s) => [h.spec(s).state, h.spec(s).outcome]),
     [["awaiting_you", `failed — awaiting you: permission prompt in one·implement1`], ["done", "kept spec-two"], ["done", "kept spec-three"]]);
   const parkedJob = h.jobs(S1)[0];
@@ -353,8 +373,11 @@ test("aged state: a spec parked on needs-you, the queue ended, answered 26 hours
   assert.equal(h.spec(S1).state, "awaiting_you");
   assert.deepEqual(h.signal(S1), { rc: 0 });
   // approve re-arms the prompt's 10 minutes; the worker is still at its prompt when they run out, so the spec parks
-  // again and, with nothing else runnable, the loop ends once more
-  assert.equal(await h.run(), 0);
+  // again and, with nothing else runnable, the engine idles: a second forced end
+  await h.until(() => h.of("needs_you_parked", S1).length === 2, "parked again after the late answer");
+  await h.step();
+  assert.equal(await h.eng.finish(), false);
+  assert.equal(await h.end(), 0);
   assert.equal(h.of("signal", S1).length, 1);
   assert.equal(h.spec(S1).state, "awaiting_you");
   assert.equal(h.of("job_failed", S1).length, 0);
@@ -418,6 +441,7 @@ function project(t, o = {}) {
     runA(args) {
       return new Promise((resolve) => {
         const c = cp.spawn("node", [ENGINE, ...args], { cwd: wt, env: childEnv, stdio: ["ignore", "pipe", "pipe"] });
+        children.push(c);
         let out = "";
         let err = "";
         c.stdout.on("data", (b) => { out += b; });
@@ -440,6 +464,9 @@ function project(t, o = {}) {
       return { child, out: () => out.split("\n").slice(-12).join("\n"), exit: new Promise((r) => child.once("exit", (code) => r(code))) };
     },
     resume: (opts) => p.run(["resume", "--backend", "fake", "--script", scriptFile], opts),
+    // `engine resume` without blocking: with a spec still parked it idles, as `engine start` does
+    resumeA: () => p.runA(["resume", "--backend", "fake", "--script", scriptFile]),
+    state: (id) => (p.peek((d) => d.prepare("SELECT state FROM specs WHERE id=?").get(id)) || {}).state,
     ctlLog: () => (fs.existsSync(path.join(env.root, "ctl.log")) ? fs.readFileSync(path.join(env.root, "ctl.log"), "utf8").split("\n").filter(Boolean) : []),
     lines: () => readLines(path.join(env.engineDir, "demo.lead.jsonl")).map((l) => l.text),
     // several projects live in this process at once (the kill matrix): each read names its own engine dir
@@ -468,61 +495,83 @@ function project(t, o = {}) {
   return p;
 }
 
-// Mutation: "engine resume ends the queue again" -> a second queue_finished; "finalize is skipped for a spec that was
-// parked-failed" -> no second record.
-test("no answer: engine start exits 0 with the first spec failed — awaiting you and its wait open; a later signal and engine resume complete and re-record it", async (t) => {
+// Mutations: "the engine fails a parked spec when nothing else is runnable" (before A1) -> engine start exits, with a
+// parked_failed and a metrics record of the failure; "the idle engine ends the queue" -> a queue_finished while it waits.
+test("no answer: engine start stays up with the first spec awaiting you and nothing failed; a signal completes it and the engine exits 0", async (t) => {
   const p = project(t);
   p.enqueueAll();
   const s = p.start();
-  assert.equal(await s.exit, 0, s.out());
+  let code = null;
+  s.exit.then((c) => { code = c; });
+  await p.until(() => (p.state(S2) === "done" && p.state(S3) === "done") || code !== null, "the two runnable specs done");
+  await sleep(1500); // many ticks of the fake backend's loop with nothing runnable
+  assert.equal(code, null, `engine start exited while a spec waits on the user: ${s.out()}`);
   const gate = "user gate: task 1 T1";
-  assert.deepEqual([p.spec(S1).state, p.spec(S1).outcome], ["awaiting_you", `failed — awaiting you: ${gate}`]);
+  assert.deepEqual([p.spec(S1).state, p.spec(S1).outcome], ["awaiting_you", null]);
   assert.deepEqual([S2, S3].map((x) => p.spec(x).outcome), ["kept spec-demo", "kept spec-demo"]);
-  assert.equal(p.read((d) => d.prepare("SELECT COUNT(*) AS n FROM waits WHERE spec=? AND answered_at IS NULL").get(S1).n), 1, "its wait is still open");
+  assert.equal(p.read((d) => d.prepare("SELECT COUNT(*) AS n FROM waits WHERE spec=? AND answered_at IS NULL").get(S1).n), 1, "its wait is open");
   const records = () => p.ctlLog().filter((l) => l.startsWith(`metrics record ${S1} `));
+  assert.equal(records().length, 0, "nothing recorded for a spec that only waits");
+  assert.equal(p.events("parked_failed").length + p.events("queue_finished").length, 0);
+  assert.deepEqual(p.lines(), [`[Engine] awaiting you: ${S1}: ${gate}`]);
+  assert.equal(p.run(["status", "--unfinished"]).code, 0, "the queue is unfinished");
+  assert.equal(p.run(["start", "--preflight"]).code, 4, "an engine is running");
+  const waiting = p.run(["status", "--waiting"]);
+  assert.match(waiting.out, new RegExp(`answer: {3}tmux-ctl engine signal ${S1} approve`), "the parked spec is listed with its signal command");
+
+  assert.equal(p.run(["signal", S1, "approve"]).code, 0);
+  assert.equal(await s.exit, 0, s.out());
+  assert.deepEqual([p.spec(S1).state, p.spec(S1).outcome], ["done", "kept spec-demo"]);
   assert.equal(records().length, 1);
-  assert.ok(records()[0].startsWith(`metrics record ${S1} --batch b1 --outcome failed — awaiting you: ${gate} --budget `), records()[0]);
-  assert.equal(p.events("queue_finished").length, 1);
+  assert.ok(records()[0].startsWith(`metrics record ${S1} --batch b1 --outcome kept spec-demo --budget `), records()[0]);
+  assert.equal(p.events("queue_finished").length, 1, "exactly one queue_finished");
   assert.deepEqual(p.lines(), [`[Engine] awaiting you: ${S1}: ${gate}`,
     `[Engine] queue finished: docs/superpowers/reports/${new Date(p.events("spec_added")[0].ts * 1000).toISOString().slice(0, 10)}-queue.md`]);
   assert.equal(p.run(["status", "--unfinished"]).code, 1, "queue_finished closed the queue");
   assert.equal(p.run(["start", "--preflight"]).code, 1);
-  const waiting = p.run(["status", "--waiting"]);
-  assert.match(waiting.out, new RegExp(`answer: {3}tmux-ctl engine signal ${S1} approve`), "the parked spec is still listed with its signal command");
-
-  assert.equal(p.run(["signal", S1, "approve"]).code, 0);
-  const r = p.resume();
-  assert.equal(r.code, 0, r.err + r.out);
-  assert.match(r.out, new RegExp(`^outcome: kept spec-demo$`, "m"));
-  assert.deepEqual([p.spec(S1).state, p.spec(S1).outcome], ["done", "kept spec-demo"]);
-  assert.equal(records().length, 2);
-  assert.ok(records()[1].startsWith(`metrics record ${S1} --batch b1 --outcome kept spec-demo --budget `), records()[1]);
-  assert.equal(p.events("queue_finished").length, 1, "still exactly one queue_finished");
-  assert.equal(p.lines().length, 2);
   assert.equal(p.run(["rebuild", "--check"]).code, 0);
 });
 
-// Mutation: "engine resume waits for every open spec's outcome" (part 1's loop) -> the 30 s limit kills it.
-test("engine resume with one answered and one unanswered parked spec finishes the answered one and exits within 30 s", async (t) => {
+// Mutations: "the engine ends once the answered spec is done" -> engine start exits with the first still parked;
+// "engine resume fails what is still parked and exits" (before A1) -> the resume exits before the answer; "a restart
+// asks again" -> a second awaiting_you line.
+test("two parked specs: an answer finishes one and the engine stays up for the other; killed, engine resume idles again and ends on the last answer", async (t) => {
   const p = project(t, { gated: ["one", "two"] });
   p.enqueueAll();
-  assert.equal(await p.start().exit, 0);
-  assert.deepEqual([S1, S2].map((x) => p.spec(x).state), ["awaiting_you", "awaiting_you"]);
+  const s = p.start();
+  let code = null;
+  s.exit.then((c) => { code = c; });
+  await p.until(() => (p.state(S1) === "awaiting_you" && p.state(S2) === "awaiting_you" && p.state(S3) === "done") || code !== null, "two parked, the third done");
+  assert.equal(code, null, s.out());
   assert.equal(p.run(["signal", S2, "approve"]).code, 0);
-  const t0 = Date.now();
-  const r = p.resume({ timeout: 30000 });
-  assert.equal(r.signal, null, `engine resume was still running after 30 s: ${r.out}`);
-  assert.ok(Date.now() - t0 < 30000);
-  assert.equal(r.code, 0, r.err + r.out);
+  await p.until(() => p.state(S2) === "done" || code !== null, "the answered spec done");
+  await sleep(1000);
+  assert.equal(code, null, `engine start exited while the first spec waits: ${s.out()}`);
   assert.deepEqual([p.spec(S2).state, p.spec(S2).outcome], ["done", "kept spec-demo"]);
-  assert.deepEqual([p.spec(S1).state, p.spec(S1).outcome], ["awaiting_you", "failed — awaiting you: user gate: task 1 T1"]);
-  assert.match(r.out, new RegExp(`^awaiting you: ${S1}: user gate: task 1 T1$`, "m"));
+  assert.deepEqual([p.spec(S1).state, p.spec(S1).outcome], ["awaiting_you", null]);
+  assert.equal(p.events("parked_failed").length + p.events("queue_finished").length, 0);
+  s.child.kill("SIGKILL"); // by pid, never a pattern
+  await s.exit;
+  assert.equal(p.run(["start", "--preflight"]).code, 0, "a database whose only open spec is parked has work for an engine");
+
+  let r = null;
+  p.resumeA().then((x) => { r = x; });
+  await sleep(1500);
+  assert.equal(r, null, `engine resume exited with a spec still parked: ${r && r.out}${r && r.err}`);
+  assert.deepEqual([p.spec(S1).state, p.spec(S1).outcome], ["awaiting_you", null]);
+  assert.equal(p.events("awaiting_you").filter((e) => e.spec === S1).length, 1, "the wait is not asked again");
+  assert.equal(p.lines().filter((l) => l.startsWith(`[Engine] awaiting you: ${S1}`)).length, 1);
+  assert.equal(p.run(["signal", S1, "approve"]).code, 0);
+  await p.until(() => r !== null, "engine resume to exit");
+  assert.equal(r.code, 0, r.err + r.out);
   assert.match(r.out, /^outcome: kept spec-demo$/m);
+  assert.doesNotMatch(r.out, /^awaiting you: /m);
+  assert.deepEqual([p.spec(S1).state, p.spec(S1).outcome], ["done", "kept spec-demo"]);
   assert.equal(p.events("queue_finished").length, 1);
-  assert.equal(p.events("parked_failed").length, 2, "no second parked_failed for the one still waiting");
-  // an unanswered parked spec alone: resume has nothing runnable and exits at once
+  assert.equal(p.events("parked_failed").length, 0);
+  // every spec done: resume has nothing left
   const again = p.resume({ timeout: 30000 });
-  assert.deepEqual([again.signal, again.code], [null, 0], again.err + again.out);
+  assert.deepEqual([again.signal, again.code, again.out.trim()], [null, 0, "nothing to resume"], again.err + again.out);
   assert.equal(p.run(["rebuild", "--check"]).code, 0);
 });
 

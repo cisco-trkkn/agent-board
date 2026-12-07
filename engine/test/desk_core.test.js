@@ -351,15 +351,22 @@ test("a skip that cannot end yet (its revert waits for the main lock) keeps its 
   } finally { env.restore(); }
 });
 
-// mutation: drop the uncarded-wait term from desk.busy -> finish() is true before any card and this test fails
-test("the queue does not end before a new wait has its question card", async () => {
+// A parked spec keeps the engine up by itself now (engine_idle.test.js); the desk's own term still decides for a forced
+// end (`engine stop`, finish({ force: true })), which fails the spec and would otherwise let the engine go at once.
+// mutation: drop the uncarded-wait term from desk.busy -> finish({ force: true }) is true before any card and this test fails
+test("a forced end does not let the engine stop before a new wait has its question card", async () => {
   const h = mk({ paused: false });
   try {
     h.spec(A, { runner: "engine", state: "awaiting_you" });
     inbox.openWait(h.db, { spec: A, step: "integrate", question: "tests red before the merge", kind: "stop_class", recommendation: REC }, h.clock.t);
-    assert.equal(await h.eng.finish(), false);
+    assert.equal(await h.eng.finish(), false); // not forced: it idles, and nothing is failed
+    assert.equal(outcomeOf(h, A).outcome, null);
+    assert.equal(await h.eng.finish({ force: true }), false);
+    assert.equal(outcomeOf(h, A).outcome, "failed — awaiting you: tests red before the merge");
     await h.eng.tick();
     assert.equal(h.cardsOut().filter((c) => c.type === "question").length, 1);
+    h.clock.t += desk.LINGER_S() + 1; // the card's own desk event lingers; then nothing of the desk's is left
+    assert.equal(await h.eng.finish({ force: true }), true);
   } finally { h.done(); }
 });
 
