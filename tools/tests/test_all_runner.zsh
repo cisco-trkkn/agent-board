@@ -623,7 +623,10 @@ check "engine full: each file ran exactly once" [ "$(names)" = "a.test.js b.test
 run2 $ENGROOT zsh $ALL --tier fast
 check "engine fast: engine-fast + the quarantined fast file; c and d not run" [ $rc -eq 0 -a "$(names)" = "a.test.js b.test.js " -a "$(tail -1 <<<"$out" | cut -c1-15)" = "ALL PASS 2 jobs" ]
 run2 $ENGROOT zsh $ALL --list --tier fast
-check "engine fast --list: engine-fast runs only a.test.js" grep -qx "engine-fast	cd engine && node --test test/a.test.js" <<<"$out"
+check "engine fast --list: engine-fast runs only a.test.js" grep -qx "engine-fast	cd engine && node --test --test-timeout=600000 test/a.test.js" <<<"$out"
+run2 $ENGROOT zsh $ALL --list
+# mutation: drop --test-timeout from a job command → a stuck engine file is never failed and named
+check "engine full --list: engine and quarantined jobs carry the test timeout" [ "$(grep -c $'^engine.*\tcd engine && node --test --test-timeout=600000 ' <<<"$out")" = 3 ]
 # engine-fast limit is 2 s per file: one 2.5 s file among two (limit 4 s) is not slow; alone (limit 2 s) it is
 E2ROOT="$SCR/e2root"; mkdir -p $E2ROOT/engine/test; print -r -- '{}' > $E2ROOT/engine/package.json
 jstub $E2ROOT a.test.js 2500 1 '// tier: fast'
