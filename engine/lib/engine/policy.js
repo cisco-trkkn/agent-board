@@ -33,6 +33,8 @@ const SITE_RECS = {
   trust: { option: "approve", why: "approve trusts the folder and starts the job again", confidence: "low" },
   // a merge behind another spec's red merge that waits for the user
   red_main: { option: "approve", why: "decide that spec first; approve then tries the merge again", confidence: "medium" },
+  // a revert of a red merge the engine may not start or finish in the main checkout
+  revert_blocked: { option: "approve", why: "approve tries the revert again once the main checkout is clean; fail leaves the red merge on main", confidence: "low" },
 };
 const DEFAULT_BUDGET = { attempts: 60, tokens: 5000000 };
 const PR_WATCH_TIMEOUT_MIN = 60; // how long a PR's checks may stay pending before the engine asks

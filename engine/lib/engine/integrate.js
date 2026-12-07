@@ -778,20 +778,33 @@ function revertHead(ctx) {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
-// `git revert` of the merge and its commit. A revert in progress is the engine's own only when it is of this merge and
-// `own`: the step row was at intent before this attempt (the engine was killed before its commit), and it is finished.
-// A user's revert looks the same to git, so any other one halts, as staged changes do: nothing is started or aborted. A
-// failure aborts the revert of this merge it leaves, and nothing else: `--abort` also drops staged changes, and after a
+// `git revert` of the merge and its commit. It throws; `revert` turns the throw into the revert park. A revert in progress
+// is the engine's own only when it is of this merge and `own`: the step row was at intent before this attempt (the engine
+// was killed before its commit). It is then finished only when the staged tree is exactly the revert's. Any other start
+// needs a checkout that is the engine's to change: no operation under way, nothing staged or dirty, on the target branch.
+// A failure aborts the revert of this merge it leaves, and nothing else: `--abort` also drops staged changes, and after a
 // revert git refused to start it would end the user's cherry-pick.
 function revertMerge(ctx, sha, key, own) {
-  const underWay = revertHead(ctx);
-  if (underWay && !(own && underWay === sha)) throw new Error("git revert failed: another revert is in progress in the main checkout");
-  if (!underWay && git(ctx, ctx.repo, ["diff", "--cached", "--quiet"]).status !== 0) {
-    throw new Error("git revert failed: the main checkout has staged changes");
+  const theirs = revertHead(ctx);
+  const commit = () => must(git(ctx, ctx.repo, ["commit", "-q", "-m", `Revert merge ${sha12(sha)}\n\nEngine-Step: ${key}`]), "git commit");
+  if (own && theirs === sha) {
+    const m = git(ctx, ctx.repo, ["merge-tree", "--write-tree", `--merge-base=${sha}`, "HEAD", `${sha}^1`]);
+    const w = git(ctx, ctx.repo, ["write-tree"]);
+    const want = m.status === 0 ? m.stdout.split("\n")[0].trim() : null;
+    if (!want || w.status !== 0 || w.stdout.trim() !== want) {
+      throw new Error(`a revert of ${sha12(sha)} is under way with changes it did not make: ${leftState(ctx)}`);
+    }
+    commit();
+    return { merge: sha, revert: must(git(ctx, ctx.repo, ["rev-parse", "HEAD"]), "rev-parse") };
   }
+  const why = checkoutRefusal(ctx);
+  if (why) throw new Error(`the main checkout is mid-change: ${why}`);
+  const cur = git(ctx, ctx.repo, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  const branch = cur.status === 0 ? cur.stdout.trim() : "?";
+  if (branch !== target(ctx)) throw new Error(`the main checkout is on ${branch}, not ${target(ctx)}`);
   try {
     must(git(ctx, ctx.repo, ["revert", "-m", "1", "--no-commit", sha]), "git revert");
-    must(git(ctx, ctx.repo, ["commit", "-q", "-m", `Revert merge ${sha.slice(0, 12)}\n\nEngine-Step: ${key}`]), "git commit");
+    commit();
   } catch (e) {
     if (revertHead(ctx) === sha) git(ctx, ctx.repo, ["revert", "--abort"]);
     throw e;
@@ -799,8 +812,9 @@ function revertMerge(ctx, sha, key, own) {
   return { merge: sha, revert: must(git(ctx, ctx.repo, ["rev-parse", "HEAD"]), "rev-parse") };
 }
 
-// Reverts the spec's merge under the main lock. -> {outcome: "reverted"}, or {outcome: "waiting"} while another spec
-// holds the lock: the caller tries again on a later tick.
+// Reverts the spec's merge under the main lock. -> {outcome: "reverted"}; {outcome: "waiting"} while another spec holds
+// the lock (the caller tries again on a later tick); or the revert park {outcome: "parked", question, recommendation,
+// options: "approve|fail", merge}, never a throw for a git failure.
 function revert(ctx, spec) {
   const row = ctx.db.prepare("SELECT key FROM steps WHERE spec=? AND kind='merge' AND state='done' ORDER BY created_at DESC LIMIT 1").get(spec.id);
   if (!row) return parked("no merge to revert");
@@ -812,6 +826,8 @@ function revert(ctx, spec) {
   try {
     const r = run(ctx, spec, "revert", key, { merge: sha }, () => revertMerge(ctx, sha, key, was === "intent"));
     return { outcome: "reverted", merge: sha, revert: r.result.revert };
+  } catch (e) {
+    return { ...parked(`revert of ${spec.id}'s merge ${sha12(sha)} not done: ${e.message}`, SITE_RECS.revert_blocked), options: "approve|fail", merge: sha };
   } finally {
     locks.release(ctx.db, locks.MAIN, spec.id);
   }
