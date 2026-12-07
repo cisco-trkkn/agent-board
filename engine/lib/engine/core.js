@@ -746,7 +746,15 @@ function start(opts) {
     // a denied hold goes on too (spec 13): the spec leaves the park with the signal itself, as an approve does, so a
     // crash before the resume job is created cannot hand the turn to another spec
     const goesOn = wait.answer === "approve" || (wait.answer === "deny" && String(wait.step).startsWith("core:hold:"));
-    if (goesOn) rows.push(["specs", { ...spec, state: asked.prev_state || "running", outcome: null, updated_at: now() }]);
+    if (goesOn) {
+      const next = { ...spec, state: asked.prev_state || "running", outcome: null, updated_at: now() };
+      // a policy approval stamps the policy the question named, in this event: no later tick asks the same question again
+      if (wait.step === "core:policy" && wait.answer === "approve" && asked.stored && asked.stored.policy_version !== undefined) {
+        next.policy_version = asked.stored.policy_version;
+        next.policy_hash = asked.stored.policy_hash;
+      }
+      rows.push(["specs", next]);
+    }
     emit("signal", { spec: spec.id, rows, answer: wait.answer, note: wait.note, step: wait.step, question: wait.question, wait: wait.id, kind: wait.kind,
       recommendation: parse(wait.recommendation), stored: asked.stored, short_question: asked.short_question, answered_at: wait.answered_at,
       text: `${wait.answer}: ${wait.question}` });
@@ -975,7 +983,7 @@ function start(opts) {
     }
     if (what === "gate" && d.stored) return [{ ...d.stored, gate_ok: true }];
     if (what === "refused" && d.stored) return [{ ...d.stored, refusal: undefined }];
-    if (what === "policy") return [{ type: "restamp" }];
+    if (what === "policy") return [{ type: "restamp", stored: d.stored }];
     if (what === "step") return [{ type: "step_retry", key: id }];
     if (what === "exhausted") return [{ type: "retry_job", job: id }];
     if (what === "needs_you") return [{ type: "needs_you_again", job: id }];
@@ -1093,7 +1101,9 @@ function start(opts) {
       const { type, kind, ...fields } = c;
       emit(kind, { ...base, ...fields });
     } else if (c.type === "restamp") {
-      const rows = [["specs", { ...spec, policy_version: policy.POLICY_VERSION, policy_hash: hash, updated_at: t }], ...retryRows()];
+      // a park that named its policy was stamped by the signal itself; an older park (no stored) stamps the current one
+      const stamp = !c.stored && (spec.policy_version !== policy.POLICY_VERSION || spec.policy_hash !== hash);
+      const rows = [...(stamp ? [["specs", { ...spec, policy_version: policy.POLICY_VERSION, policy_hash: hash, updated_at: t }]] : []), ...retryRows()];
       emit("policy_restamped", { ...base, rows });
     } else if (c.type === "step_retry") {
       const s = get("steps", c.key);
@@ -1705,7 +1715,7 @@ function start(opts) {
     for (const s of all(`SELECT * FROM specs WHERE state NOT IN ('queued','done','awaiting_you') AND policy_version IS NOT NULL AND ${NOT_LEAD}`)) {
       if (s.policy_version === policy.POLICY_VERSION && s.policy_hash === hash) continue;
       const tag = (v, h) => `${v}:${String(h).slice(0, 8)}`;
-      park(s, `engine rules changed (${tag(s.policy_version, s.policy_hash)}→${tag(policy.POLICY_VERSION, hash)}): continue under the new rules?`, "core:policy", { kind: "policy_change" });
+      park(s, `engine rules changed (${tag(s.policy_version, s.policy_hash)}→${tag(policy.POLICY_VERSION, hash)}): continue under the new rules?`, "core:policy", { kind: "policy_change", stored: { policy_version: policy.POLICY_VERSION, policy_hash: hash } });
     }
   }
 
