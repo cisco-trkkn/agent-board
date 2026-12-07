@@ -266,6 +266,17 @@ def _waiting(tail_rows):
     return bool(WAITING_RE.search("\n".join(tail_rows)) or WAITING_RE.search("\n".join(_wrap_joined(tail_rows))))
 
 
+PERMISSION_RE = re.compile(r"Do you want|Would you like")   # the permission text tools/lib/dialog.zsh tests
+
+
+def dialog_kind(rows):
+    """`permission` when the open dialog is a `Do you want…`/`Would you like…` prompt, `question` for any other open dialog, None when none is open."""
+    tail_rows = _above_tasklist(rows)[-12:]
+    if not _waiting(tail_rows):
+        return None
+    return "permission" if PERMISSION_RE.search("\n".join(tail_rows)) else "question"
+
+
 def classify(cmd, rows, bell, mod=None):
     """kind: claude | shell | program ; status: waiting | working | ready | idle | running.
     mod: the pane's fresh agent-status state (mod_states()), preferred over pane text for a claude pane."""

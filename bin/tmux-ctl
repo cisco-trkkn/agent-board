@@ -62,6 +62,7 @@
 #                                          orchestrator that starts from <doc> (handoff skill only)
 #   tmux-ctl overview [project] [--json]   the overseer digest: one line per open project (plan, in-progress
 #                                          tasks, needs-you, lead, last run, spend, alerts), or the JSON
+#   tmux-ctl panes --json                  the engine's pane snapshot: one row per Claude pane of the project (state, role, tokens, procs)
 #   tmux-ctl discord token|pair|deny|policy|allow|remove|forget|status [--project <name>]  the project's Discord bot (token read from stdin, never printed)
 #   tmux-ctl discord ... --ops  the same on the ops bot (state dir _ops); ops-channels <command center id> <approvals id>  its two channels
 #   tmux-ctl discord channel <id>|bridge install|start|stop|audit [--since <ISO>] [--project <name>]  the home channel, the bridge process (window discord in <project>-bg) and its audit log
@@ -816,6 +817,9 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
       done
     fi
     print -r -- "${${(f)lr_out}[1]}; bot: $lr_bot" ;;
+
+  panes)
+    exec python3 -I "${0:A:h:h}/board/panes.py" --project "$FEEDKEY" "$@" ;;
 
   overview)
     proj=""; jflag=()
