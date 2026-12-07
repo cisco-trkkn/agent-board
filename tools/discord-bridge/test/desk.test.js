@@ -92,6 +92,33 @@ test('a desk tap from an allowlisted user is one button row; from anyone else No
   assert.match(String(j.replies[0]?.content), /Not authorized/);
 });
 
+test('a hold button tap is one button row; a malformed hold id and a stranger write none', async () => {
+  const s = setup();
+  const ok = 'ab:desk:c7:hold:approve:0123456789ab';
+  const i = fakeInteraction({ customId: ok, user: 'U1', messageId: 'm9', id: '3100001' });
+  await s.bridge.onInteraction(i);
+  assert.strictEqual(i.deferred, 1);
+  assert.deepStrictEqual(s.rows, [{ source: 'button', source_id: '3100001', payload: { custom_id: ok, message_id: 'm9', author_id: 'U1' } }]);
+  await s.bridge.onInteraction(fakeInteraction({ customId: 'ab:desk:c7:hold:deny:0123456789ab', user: 'U1', messageId: 'm9', id: '3100002' }));
+  assert.strictEqual(s.rows.length, 2);
+  for (const bad of ['ab:desk:c7:hold:fail:0123456789ab', 'ab:desk:c7:hold:approve:0123', 'ab:desk:c7:hold:approve:0123456789ab:x']) {
+    await s.bridge.onInteraction(fakeInteraction({ customId: bad, user: 'U1', messageId: 'm9', id: `x${bad.length}` }));
+  }
+  assert.strictEqual(s.rows.length, 2);
+  const j = fakeInteraction({ customId: ok, user: 'U9', id: '3100003' });
+  await s.bridge.onInteraction(j);
+  assert.strictEqual(s.rows.length, 2);
+  assert.match(String(j.replies[0]?.content), /Not authorized/);
+});
+
+test('TAP_RE takes the hold shape and still takes the old ones', () => {
+  assert.ok(deskLib.TAP_RE.test('ab:desk:c7:hold:approve:0123456789ab'));
+  assert.ok(deskLib.TAP_RE.test('ab:desk:c7:hold:deny:0123456789ab'));
+  assert.ok(!deskLib.TAP_RE.test('ab:desk:c7:hold:fail:0123456789ab'));
+  assert.ok(deskLib.TAP_RE.test('ab:desk:c2:opt:1'));
+  assert.ok(deskLib.TAP_RE.test('ab:desk:c2:confirm:0123456789ab'));
+});
+
 // ---- engine not running: the user confirms the start (final review I8, user decision: Start / Not now).
 const PROMPT = 'engine not running; start it?';
 const EXPIRED = [{ content: 'this prompt has expired', allowedMentions: { parse: [] }, flags: 64 }];
