@@ -15,6 +15,9 @@ const actions = require("./actions");
 const parse = (s) => { if (s && typeof s === "object") return s; try { return JSON.parse(s); } catch (_) { return null; } };
 const TAP = /^ab:desk:(c[0-9]{1,9}):(?:(confirm|cancel):([0-9a-f]{12})|opt:([0-9]{1,2})|hold:(approve|deny):([0-9a-f]{12}))$/;
 
+// Rules whose Approve tap only asks for a Confirm tap: the call cannot be taken back (engine-keeps-going Task 10)
+const CONFIRM_FIRST = ["git_push", "pr_merge", "git_reset_hard", "git_branch_force_delete", "git_clean"];
+
 const specIds = (db) => db.prepare("SELECT id FROM specs ORDER BY position, created_at").all().map((r) => r.id);
 const cardRow = (db, id) => (id ? db.prepare("SELECT * FROM desk_cards WHERE id=?").get(String(id)) || null : null);
 
@@ -38,7 +41,7 @@ function respond(dctx, a, srcRow, modelReply) {
     return reply(dctx, "action", text, { row: srcRow, action: a.action, args: a.args });
   }
   const hash = pass.hashOf(a.action, a.args);
-  return post(dctx, "confirm", (id) => cards.confirm(id, actions.summary(a.action, a.args), pass.tag(hash)),
+  return post(dctx, "confirm", (id) => cards.confirm(id, actions.summary(a.action, a.args, dctx.db), pass.tag(hash)),
     { src_row: srcRow, action: a.action, args: JSON.stringify(a.args), hash, state_key: actions.stateKey(dctx.db, a.action, a.args),
       expires_at: dctx.now() + pass.PASS_S }, { row: srcRow, action: a.action, args: a.args });
 }
@@ -100,8 +103,14 @@ function onTap(dctx, row, p) {
       reply(dctx, "answer", "state changed; ask again", { row: row.id });
       return undefined;
     }
-    emit("desk", { step: "answer", row: row.id, spec: card.spec, rows: [use(card)], option: m[5], hold: w.step.slice("core:hold:".length) });
-    reply(dctx, "answer", actions.run(dctx, "answer", { spec: card.spec, option: m[5], hold: m[6] }, p).text, { row: row.id });
+    const args = { spec: card.spec, option: m[5], hold: m[6] };
+    if (m[5] === "approve" && CONFIRM_FIRST.includes(actions.holdRule(db, w))) { // the card stays usable until the Confirm tap
+      respond(dctx, { action: "answer", args }, row.id);
+      return undefined;
+    }
+    const res = actions.run(dctx, "answer", args, p);
+    if (res.ok) emit("desk", { step: "answer", row: row.id, spec: card.spec, rows: [use(card)], option: m[5], hold: w.step.slice("core:hold:".length) });
+    reply(dctx, "answer", res.text, { row: row.id });
     return undefined;
   }
   if (m[4] !== undefined) { // a question card's option: the tap is the confirm
@@ -111,8 +120,10 @@ function onTap(dctx, row, p) {
       reply(dctx, "answer", "state changed; ask again", { row: row.id });
       return undefined;
     }
-    emit("desk", { step: "answer", row: row.id, spec: card.spec, rows: [use(card)], option });
-    reply(dctx, "answer", actions.run(dctx, "answer", { spec: card.spec, option }, p).text, { row: row.id });
+    // a hold card answers only through its hold buttons; the card is used only once the answer went through
+    const res = actions.run(dctx, "answer", { spec: card.spec, option }, p);
+    if (res.ok) emit("desk", { step: "answer", row: row.id, spec: card.spec, rows: [use(card)], option });
+    reply(dctx, "answer", res.text, { row: row.id });
     return undefined;
   }
   const bad = pass.check(card, m[3], t);
@@ -126,6 +137,14 @@ function onTap(dctx, row, p) {
   if (actions.stateKey(db, card.action, args) !== card.state_key) {
     emit("desk", { step: "confirm", row: row.id, rows: [use(card)], action: card.action, args, stale: true });
     reply(dctx, "confirm", "state changed; ask again", { row: row.id });
+    return undefined;
+  }
+  if (card.action === "answer" && args.hold) { // the Confirm of a destructive git hold: it answers the hold and uses its card too
+    const w = inbox.openWaitFor(db, args.spec);
+    const hc = w ? db.prepare("SELECT * FROM desk_cards WHERE type='question' AND wait=? AND used_at IS NULL").get(w.id) : null;
+    const res = hc && String(hc.hash || "").startsWith(args.hold) ? actions.run(dctx, "answer", args, p) : { text: "state changed; ask again" };
+    if (res.ok) emit("desk", { step: "confirm", row: row.id, rows: [use(card), use(hc)], action: card.action, args });
+    reply(dctx, "confirm", res.text, { row: row.id });
     return undefined;
   }
   emit("desk", { step: "confirm", row: row.id, rows: [use(card)], action: card.action, args });

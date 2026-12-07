@@ -175,12 +175,140 @@ test("typed text never answers a hold", async (t) => {
   h.say("answer demo approve");
   await h.step();
   assert.equal(h.signals().length, 0);
-  // an opt: tap on an old-style card, and the action itself without a valid hold tag
-  const w = wait(h);
-  assert.equal(actions.run({ db: h.db, now: () => h.clock.t, emit: () => {} }, "answer", { spec: SPEC, option: "approve" }, null).text, schema.NEVER_REPLY);
-  assert.equal(actions.run({ db: h.db, now: () => h.clock.t, emit: () => {} }, "answer", { spec: SPEC, option: "approve", hold: "0".repeat(12) }, null).text, schema.NEVER_REPLY);
-  assert.ok(w);
+  // the action itself without a valid hold tag
+  const dctx = { db: h.db, now: () => h.clock.t, emit: () => {} };
+  assert.equal(actions.run(dctx, "answer", { spec: SPEC, option: "approve" }, null).text, schema.NEVER_REPLY);
+  assert.equal(actions.run(dctx, "answer", { spec: SPEC, option: "approve", hold: "0".repeat(12) }, null).text, schema.NEVER_REPLY);
+  assert.notEqual(wait(h), null); // the hold is still open
   assert.equal(h.signals().length, 0);
+});
+
+test("an opt: tap on a hold card answers nothing and leaves the card usable", async (t) => {
+  const { h, card } = await parked(t);
+  h.tap(`ab:desk:${card.id}:opt:0`);
+  await h.step();
+  assert.equal(h.last().text, schema.NEVER_REPLY);
+  assert.equal(h.signals().length, 0);
+  assert.equal(h.db.prepare("SELECT used_at FROM desk_cards WHERE id=?").get(card.id).used_at, null);
+});
+
+test("the hold ruling records the Discord choice", async (t) => {
+  const { h, card } = await parked(t);
+  h.tap(card.buttons[0].custom_id);
+  await h.step(3);
+  const rulings = h.q("SELECT detail FROM events WHERE kind='ruling'").map((r) => JSON.parse(r.detail)).filter((d) => d.by === "user");
+  assert.equal(rulings.length, 1);
+  assert.equal(rulings[0].text, "approve (from Discord): Write: /elsewhere/x.txt");
+  assert.equal(rulings[0].answer, "approve");
+});
+
+const GITS = [
+  ["git_push", "git push origin x"], ["pr_merge", "gh pr merge 5"], ["git_reset_hard", "git reset --hard HEAD~1"],
+  ["git_branch_force_delete", "git branch -D old"], ["git_clean", "git clean -fd"]];
+const gitCall = (rule, command) => ({ tool: "Bash", input: { command }, rule });
+const confirmTap = (c) => c.buttons[0].custom_id;
+const used = (h, id) => h.db.prepare("SELECT used_at FROM desk_cards WHERE id=?").get(id).used_at;
+
+test("Approve on git push asks for a confirm and only the confirm answers", async (t) => {
+  const { h, card } = await parked(t, gitCall("git_push", "git push origin x"));
+  h.tap(card.buttons[0].custom_id);
+  await h.step();
+  const c = h.last();
+  assert.equal(c.type, "confirm");
+  assert.equal(c.text, "Confirm: approve demo: Bash: git push origin x");
+  assert.equal(h.signals().length, 0);
+  assert.equal(used(h, card.id), null);
+  h.tap(confirmTap(c));
+  await h.step();
+  assert.equal(h.signals().length, 1);
+  assert.deepEqual(JSON.parse(h.signals()[0].payload), { answer: "approve", note: "from Discord" });
+  assert.notEqual(used(h, card.id), null);
+  assert.notEqual(used(h, c.id), null);
+});
+
+for (const [rule, command] of GITS) {
+  test(`confirm-first rule ${rule}: approve needs the confirm tap`, async (t) => {
+    const { h, card } = await parked(t, gitCall(rule, command));
+    h.tap(card.buttons[0].custom_id);
+    await h.step();
+    assert.equal(h.last().type, "confirm");
+    assert.equal(h.signals().length, 0);
+    h.tap(confirmTap(h.last()));
+    await h.step();
+    assert.equal(h.signals().length, 1);
+  });
+}
+
+test("Cancel leaves the hold card usable and sends no signal", async (t) => {
+  const { h, card } = await parked(t, gitCall("git_push", "git push origin x"));
+  h.tap(card.buttons[0].custom_id);
+  await h.step();
+  h.tap(h.last().buttons[1].custom_id);
+  await h.step();
+  assert.equal(h.last().text, "cancelled");
+  assert.equal(h.signals().length, 0);
+  assert.equal(used(h, card.id), null);
+  h.tap(card.buttons[0].custom_id);
+  await h.step();
+  assert.equal(h.last().type, "confirm");
+});
+
+test("Deny on git push answers at once", async (t) => {
+  const { h, card } = await parked(t, gitCall("git_push", "git push origin x"));
+  h.tap(card.buttons[1].custom_id);
+  await h.step();
+  assert.equal(h.last().text, "answered demo: deny");
+  assert.equal(h.signals().length, 1);
+});
+
+test("a confirm after the hold was answered elsewhere changes nothing", async (t) => {
+  const { h, card } = await parked(t, gitCall("git_push", "git push origin x"));
+  h.tap(card.buttons[0].custom_id);
+  await h.step();
+  const c = h.last();
+  assert.equal(inbox.signal(h.db, SPEC, "deny", "terminal", h.clock.t).rc, 0);
+  const before = h.signals().length;
+  h.tap(confirmTap(c));
+  await h.step();
+  assert.equal(h.last().text, STALE);
+  assert.equal(h.signals().length, before);
+});
+
+test("a confirm after 600 s is expired", async (t) => {
+  const { h, card } = await parked(t, gitCall("git_push", "git push origin x"));
+  h.tap(card.buttons[0].custom_id);
+  await h.step();
+  const c = h.last();
+  h.clock.t += 700;
+  h.tap(confirmTap(c));
+  await h.step();
+  assert.equal(h.last().text, "expired; ask again");
+  assert.equal(h.signals().length, 0);
+});
+
+test("two approve taps then two confirms answer once", async (t) => {
+  const { h, card } = await parked(t, gitCall("git_push", "git push origin x"));
+  h.tap(card.buttons[0].custom_id);
+  h.tap(card.buttons[0].custom_id);
+  await h.step();
+  const cs = h.cards().filter((c) => c.type === "confirm");
+  assert.equal(cs.length, 2);
+  h.tap(confirmTap(cs[0]));
+  h.tap(confirmTap(cs[1]));
+  await h.step();
+  assert.equal(h.signals().length, 1);
+  assert.equal(h.last().text, STALE);
+});
+
+test("the confirm tap twice is one signal", async (t) => {
+  const { h, card } = await parked(t, gitCall("git_push", "git push origin x"));
+  h.tap(card.buttons[0].custom_id);
+  await h.step();
+  const c = h.last();
+  h.tap(confirmTap(c));
+  h.tap(confirmTap(c));
+  await h.step();
+  assert.equal(h.signals().length, 1);
 });
 
 test("leak check: the real engine directory was not touched", () => {
