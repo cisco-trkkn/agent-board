@@ -6,7 +6,7 @@ const paths = require("./paths");
 
 const CRITICAL = new Set(["fail_spec", "engine_error"]);
 const DECISION = new Set(["park", "awaiting_you", "stale_wait"]);
-const PROGRESS = new Set(["job_done", "review", "integrated", "spec_done"]);
+const PROGRESS = new Set(["job_done", "review", "integrated", "spec_done", "spec_dropped"]);
 
 function tier(event) {
   if (CRITICAL.has(event.kind)) return "critical";

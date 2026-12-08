@@ -726,6 +726,7 @@ test("no FAIL n/total line in the output: no rerun, and failed is the last 10 li
   const r = await integrate.run(s.ctx, s.spec);
   assert.equal(r.outcome, "tests_red_before");
   assert.deepEqual(r.rerun, { state: "none", why: "no FAIL line in the output" });
+  assert.equal(r.rerun.log, undefined);
   assert.deepEqual(r.failed, { tail: [...[33, 34, 35, 36, 37, 38, 39, 40].map((i) => `noise ${i} in wt`), "not ok 7 - boom", "stderr of wt"] });
   assert.deepEqual(stub.args(), []);
 });
@@ -735,6 +736,7 @@ test("test_rerun null: no rerun, whatever the output says", async () => {
   const stub = stubSuite(s, { config: { test_rerun: null } });
   const r = await integrate.run(s.ctx, s.spec);
   assert.deepEqual(r.rerun, { state: "none", why: "no test_rerun command" });
+  assert.equal(r.rerun.log, undefined);
   assert.deepEqual(r.failed, { jobs: ["zsh/test_x.zsh"] });
   assert.deepEqual(stub.args(), []);
 });
@@ -747,17 +749,19 @@ test("a rerun that cannot start is `no rerun: …`", async () => {
   assert.equal(r.outcome, "tests_red_before");
   assert.equal(r.rerun.state, "none");
   assert.match(r.rerun.why, /^the rerun did not start: .*ENOENT/);
+  assert.ok(r.rerun.log && fs.existsSync(r.rerun.log), "the rerun's log path");
   assert.deepEqual(stub.args(), []);
 });
 
 // Mutation: no ran check → this test fails (still_red).
 test("a rerun that prints all.zsh's usage line and exits 2 did not run: `no rerun`, never `still red alone`", async () => {
   const r = await redRerun(USAGE_LINE, 2);
-  assert.deepEqual(r.rerun, { state: "none", why: NO_JOB_FLAG });
+  assert.deepEqual(r.rerun, { state: "none", why: NO_JOB_FLAG, log: r.rerun.log });
+  assert.ok(fs.existsSync(r.rerun.log));
   const q = evidence.question("project tests are red before the merge", r, { option: "fail", why: "w", confidence: "low" });
   assert.ok(q.includes(`rerun: no rerun: ${NO_JOB_FLAG}`), q);
   assert.ok(!q.includes("still red alone"), q);
-  assert.ok(q.includes("failing: zsh/test_x.zsh") && q.includes(`logs: ${r.log}`), q);
+  assert.ok(q.includes("failing: zsh/test_x.zsh") && q.includes(`logs: ${r.log}, ${r.rerun.log}`), q);
 });
 
 test("a red rerun whose log names none of the failed jobs did not run", async () => {
@@ -771,7 +775,8 @@ test("a red rerun whose log names none of the failed jobs did not run", async ()
   };
   for (const [name, [body, rc]] of Object.entries(cases)) {
     const r = await redRerun(body, rc);
-    assert.deepEqual(r.rerun, { state: "none", why: NAMES_NONE }, name);
+    assert.deepEqual(r.rerun, { state: "none", why: NAMES_NONE, log: r.rerun.log }, name);
+    assert.ok(fs.existsSync(r.rerun.log), name);
   }
 });
 
@@ -802,7 +807,8 @@ test("with an all.zsh that does not take --job: its real usage line and rc 2 giv
   const r = await integrate.run(s.ctx, s.spec);
   assert.equal(r.outcome, "tests_red_before");
   assert.deepEqual(r.failed, { jobs: ["zsh/test_red.zsh"] });
-  assert.deepEqual(r.rerun, { state: "none", why: NO_JOB_FLAG });
+  assert.deepEqual(r.rerun, { state: "none", why: NO_JOB_FLAG, log: r.rerun.log });
+  assert.ok(fs.existsSync(r.rerun.log));
   const log = fs.readdirSync(logsDir(s)).find((f) => /^s1-tests-rerun-\d+\.log$/.test(f));
   assert.match(read(path.join(logsDir(s), log)), /^usage: all\.zsh /);
 });

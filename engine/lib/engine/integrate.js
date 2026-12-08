@@ -209,10 +209,10 @@ function testsWithRerun(ctx, cwd, spec, phase) {
     const jobs = evidence.summaryJobs(first.output);
     if (!jobs) return red({ state: "none", why: "no FAIL line in the output" });
     const again = await logged(ctx, cwd, spec, "rerun", [evidence.rerunArgv(cfg.test_rerun, jobs)], cfg.test_ok);
-    if (again.error) return red({ state: "none", why: `the rerun did not start: ${again.error}` });
+    if (again.error) return red({ state: "none", why: `the rerun did not start: ${again.error}`, log: again.log });
     if (!again.ok) {
       const { ran, why } = evidence.rerunRan(again.output, jobs, again.rc);
-      return red(ran ? { state: "still_red", log: again.log, rc: again.rc } : { state: "none", why });
+      return red(ran ? { state: "still_red", log: again.log, rc: again.rc } : { state: "none", why, log: again.log });
     }
     const logs = [first.log, again.log];
     specEvent(ctx, spec, "flake", { phase, jobs, logs, text: `flaky: ${jobs.join(", ")}` });
