@@ -174,6 +174,32 @@ function questionCards(dctx) {
   }
 }
 
+// The spec a held answer waits for, as `engine status` names it (cli.js waitsFor): the first spec in queue order that is
+// at work. With none (the turn just freed, the answer not applied yet) it is the one the lead line named.
+function holderOfTurn(db, text) {
+  const h = db.prepare("SELECT id FROM specs WHERE state NOT IN ('queued','done','awaiting_you') ORDER BY position, created_at LIMIT 1").get();
+  return h ? h.id : /; resumes after (.*?)(?: \(replaces [^)]*\))?$/.exec(text)[1];
+}
+
+// Every answer held since the cursor (desk_state `answered_seq`: the last `answer_held` event handled) edits its wait's
+// question card and uses it, so a later tap on it is stale. The edit and the cursor are one event.
+function answeredCards(dctx) {
+  const { db, now, emit } = dctx;
+  const cursor = db.prepare("SELECT value FROM desk_state WHERE key='answered_seq'").get();
+  for (const e of db.prepare("SELECT seq, detail FROM events WHERE kind='answer_held' AND seq > ? ORDER BY seq").all(cursor ? Number(cursor.value) : 0)) {
+    const d = JSON.parse(e.detail);
+    const c = db.prepare("SELECT * FROM desk_cards WHERE type='question' AND wait=?").get(d.wait);
+    if (!c) continue; // an answered wait gets no card later: nothing to come back for
+    // the wait row as this event wrote it: a later answer has its own event, and its own time
+    const w = d.rows.find((r) => r.table === "waits").row;
+    const t = now();
+    const card = cards.edited(c.id, c.text.split("\n")[0], d.answer, w.answered_at, holderOfTurn(db, d.text));
+    dctx.atomic(() => emit("desk", { step: "answered", spec: c.spec, wait: d.wait, card, rows: [
+      ["desk_cards", { ...c, used_at: c.used_at === null ? t : c.used_at }],
+      ["desk_state", { key: "answered_seq", value: String(e.seq), updated_at: t }]] }));
+  }
+}
+
 // A skip of a spec the engine is running: ended through the core's own path (hooks.skip), then the mark is cleared.
 async function skips(dctx, hooks) {
   const { db, now, emit } = dctx;
@@ -194,6 +220,7 @@ async function afterDrain(dctx, hooks) {
   await skips(dctx, hooks);
   if (dctx.readPending) await dctx.readPending(dctx, respond); // read.js (the model's reading), wired by context() with leads on
   if (dctx.leadStep) await dctx.leadStep(dctx); // lifecycle.js (the on-demand lead's window), wired by context() with leads on
+  answeredCards(dctx);
   questionCards(dctx); // last: a wait opened above gets its card in the same tick
 }
 

@@ -37,9 +37,19 @@ function question(id, wait, holdTag) {
   return { id, type: "question", text: cut(lines.join("\n")), buttons };
 }
 
+// An answer stored for its turn (engine-keeps-going): the question card's new text, in place (`edit`), with no buttons.
+// A first line too long for one message is cut, never the answered line.
+function edited(id, firstLine, answer, answeredAt, holder) {
+  const at = new Date(answeredAt * 1000).toISOString().slice(11, 16); // UTC HH:MM
+  const tail = `answered ${answer} at ${at}Z; resumes when ${holder} is done`;
+  const room = TEXT_MAX - tail.length - 1;
+  const head = firstLine.length > room ? `${firstLine.slice(0, room - 1)}…` : firstLine;
+  return { id, type: "question", edit: true, text: `${head}\n${tail}`, buttons: [] };
+}
+
 // phase: started | queued | waiting | done | failed
 function lead(id, phase, ask, more) {
   return { id, type: "lead", text: cut(`on-demand lead ${phase}: ${ask}${more ? ` (${more})` : ""}`), buttons: [] };
 }
 
-module.exports = { reply, confirm, question, lead, TEXT_MAX, STYLE };
+module.exports = { reply, confirm, question, edited, lead, TEXT_MAX, STYLE };
