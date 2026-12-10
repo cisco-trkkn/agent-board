@@ -159,7 +159,7 @@ test("loadConfig, retryFor override and policyHash", () => {
   const g = gitRepo();
   try {
     const none = policy.loadConfig(g.dir);
-    assert.deepEqual(none, { test: null, test_rerun: null, test_ok: [0], retry: {}, holds: [], hold_allow_paths: [], budget: { attempts: 60, tokens: 5000000 }, pr_watch_timeout_min: 60, integrations: ["merge", "mr", "keep"], raw: "{}" });
+    assert.deepEqual(none, { test: null, test_rerun: null, test_ok: [0], retry: {}, holds: [], hold_allow_paths: [], budget: { attempts: 60, tokens: 5000000 }, pr_watch_timeout_min: 60, fix_resume_max_tokens: 100000, integrations: ["merge", "mr", "keep"], raw: "{}" });
     const H = (raw) => crypto.createHash("sha256").update(raw + "\n" + JSON.stringify({ ASK_DEFAULTS: policy.ASK_DEFAULTS, SITE_RECS: policy.SITE_RECS })).digest("hex");
     assert.equal(policy.policyHash(none), H("{}"));
     assert.deepEqual(policy.retryFor(none, "review"), policy.DEFAULT_RETRY.review);

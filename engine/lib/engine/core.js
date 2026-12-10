@@ -1442,6 +1442,25 @@ function start(opts) {
     return { brief: path.join(ws, "briefs", `${fileName(job.id)}.md`), report: path.join(ws, "reports", `${fileName(job.id)}.md`) };
   }
 
+  // A job that names an earlier session (resume_of) resumes it only while that session's context is small: below
+  // engine.json fix_resume_max_tokens; at or above it, or unreadable, the job starts a fresh worker. `note` writes the
+  // job's one fix_session event, which says which and why; a dispatch run again after a crash writes no second one.
+  function resumeCheck(spec, job, prev) {
+    const limit = config.fix_resume_max_tokens === undefined ? 100000 : config.fix_resume_max_tokens;
+    const tokens = prev ? contextTokens(prev, opts.transcriptRoot).context_tokens : null;
+    const small = tokens !== null && tokens < limit;
+    const session = !!(prev && prev.pane && prev.session_id);
+    const note = (resumed) => {
+      if (db.prepare("SELECT 1 FROM events WHERE job=? AND kind='fix_session' LIMIT 1").get(job.id)) return;
+      let why = "context size unknown";
+      if (resumed) why = `${tokens} tokens < ${limit}`;
+      else if (tokens !== null && !small) why = `${tokens} tokens ≥ ${limit}`;
+      else if (small) why = `${session ? "resume refused" : "no session to resume"} (${tokens} tokens < ${limit})`;
+      emit("fix_session", { spec: spec.id, job: job.id, resumed, tokens, limit, text: `${label(job)} ${resumed ? "resumed" : "fresh"}: ${why}` });
+    };
+    return { resume: session && small, note };
+  }
+
   async function dispatch() {
     // concurrency 1 for the spec that holds the turn; a parked spec's worker still at its prompt does not block the next spec (A3)
     if (db.prepare("SELECT 1 FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='running' AND s.state!='awaiting_you' LIMIT 1").get()) return;
@@ -1490,11 +1509,14 @@ function start(opts) {
         brief: ready.brief, report: ready.report, worktree: wt, window: ready.window };
       const trialEnv = improve.envFor(variantsOf(spec.id), job); // Code Mode: mechanical-tier implement jobs of a trial spec
       if (trialEnv) fresh.env = trialEnv;
-      // fix rounds and answered holds resume the worker's own session when it can be resumed; the session is told the
-      // brief, or after a hold the answer alone. The new job goes along (A6): the window gets its ENGINE_JOB.
-      if (prev && prev.pane && prev.session_id) {
+      // fix rounds and answered holds resume the worker's own session when it can be resumed and is still small; the
+      // session is told the brief, or after a hold the answer alone. The new job goes along (A6): the window gets its
+      // ENGINE_JOB.
+      const check = d.resume_of ? resumeCheck(spec, job, prev) : null;
+      if (check && check.resume) {
         try { handle = await backend.resume(handleOf(prev), d.hold ? `${d.resume_text}\n\n${reportSection(ready.report, ["review", "re_review", "final_review"].includes(job.kind))}` : text, fresh); how = "resume"; } catch (_) { handle = null; }
       }
+      if (check) check.note(how === "resume");
       if (!handle) handle = await backend.start(fresh);
     } catch (e) {
       const t = now();

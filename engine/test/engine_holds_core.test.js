@@ -51,6 +51,15 @@ const task = (subject) => ({
   description: `Do ${subject}.\n\n\`\`\`json:metadata\n${JSON.stringify({ verifyCommand: "true", modelTier: "standard", files: ["a.js"] })}\n\`\`\``,
 });
 
+// A session is resumed only while its transcript shows a small context (engine_fix_session.test.js): a canned one,
+// where Claude Code would keep it.
+function smallSession(root, session) {
+  const dir = path.join(root, "-scratch-slug");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${session}.jsonl`),
+    JSON.stringify({ type: "assistant", isSidechain: false, requestId: "r1", message: { usage: { input_tokens: 1000 } } }) + "\n");
+}
+
 // The fake backend plus the test's seams: raw events pushed by the test, a start that returns no session id
 // (o.noSession), and reports for resumed sessions (fake.resume plays no script): the next text in resumeReports is
 // written to the resume job's report path, then the session goes ready.
@@ -62,6 +71,7 @@ function wrap(inner, clock, o = {}) {
     async start(job) {
       const h = await inner.start(job);
       if (o.noSession) delete h.session_id;
+      else smallSession(o.transcripts, h.session_id);
       return h;
     },
     close: (h) => inner.close(h),
@@ -107,7 +117,7 @@ function mk(t, o = {}) {
   const h = { env, wt, outside, clock, script, ctl, tells: [], finals: [], kill: null, backends: [] };
   // One engine process on this test's database. `now` is also the crash seam: it throws while h.kill() says so.
   h.engine = () => {
-    const backend = wrap(fake.createBackend({ script, now: () => clock.t }), clock, o);
+    const backend = wrap(fake.createBackend({ script, now: () => clock.t }), clock, { ...o, transcripts: path.join(env.root, "transcripts") });
     h.backends.push(backend);
     const eng = core.start({
       project: PROJECT, repo: wt, backend, tmuxCtl: ctl,
@@ -518,6 +528,7 @@ test("unresumable (no session id), deny: no resume is tried and the fresh worker
 test("the session id the hook saw is the one resumed when the backend gave none", async (t) => {
   const { h, id } = await held(t, { noSession: true }, { ...PUSH, session_id: "sess-from-hook" });
   assert.equal(h.job(HELD).session_id, "sess-from-hook");
+  smallSession(path.join(h.env.root, "transcripts"), "sess-from-hook");
   await stopWorker(h, HELD, id);
   h.signal("approve");
   await h.until(() => h.running(RESUMED));
