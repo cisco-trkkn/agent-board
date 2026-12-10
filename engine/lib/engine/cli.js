@@ -992,4 +992,4 @@ async function main(argv, io0) {
   }
 }
 
-module.exports = { main, eventLine, QUIET, USAGE };
+module.exports = { main, eventLine, QUIET, USAGE, startCore };

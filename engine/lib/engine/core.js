@@ -319,6 +319,7 @@ function start(opts) {
       return { status: r.error ? -1 : r.status, stdout: r.stdout || "", stderr: r.stderr || (r.error ? r.error.message : "") };
     },
     card: deskOn ? (wait) => watchWaits.card(dctx, wait) : null,
+    carded: (wait) => watchWaits.hasCard(db, wait),
     ...(typeof opts.watchdog === "object" ? opts.watchdog : {}),
   };
 
@@ -1803,8 +1804,9 @@ function start(opts) {
         schedule.finishRuns(db, sctx);
         await closeWindows();
         await dispatch();
-        // last, on its own pace (at most once per tick_s): a close it awaits holds up no job of this tick. Its error is
-        // one stderr line and never the engine's: the queue goes on with a watchdog that failed a tick.
+        // last, on its own pace (at most once per tick_s), so a close it awaits (up to ~80 s; the next tick, with its
+        // inbox and holds, waits for it) holds up nothing of this tick. Its error is one stderr line and never the
+        // engine's: the queue goes on with a watchdog that failed a tick.
         if (wctx) {
           try { await watchdog.tick(wctx, now()); } catch (e) { process.stderr.write(`watchdog: ${String((e && e.message) || e).split("\n")[0]}\n`); }
         }

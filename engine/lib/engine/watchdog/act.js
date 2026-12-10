@@ -19,8 +19,11 @@
 //   status     (an answer) the `engine status` lines of the item's spec, as a post
 //   drop       (an answer) the spec's drop, through the queue's own drop row
 //
-// What the executor never does, whatever a rule says: type or Escape into a pane with a permission or question dialog
-// open (the keys would answer the dialog), or signal a pane's root process as a run (it is never one: spec S1 anti-goal).
+// What the executor never does, whatever a rule says: act on a pane that is not in this project's snapshot (a pane id
+// says nothing of whose pane it is now), type or Escape into a pane with a permission or question dialog open (the
+// keys would answer the dialog), or signal a pane's root process as a run (it is never one: spec S1 anti-goal). The
+// user's answer about a pane is carried out only while the pane holds the agent the question was about (same root
+// PID; with none recorded, the same session id): a pane id outlives its agent.
 // A close or a restart of a pane with a dialog open skips the typed `/exit` (its Enter would accept the dialog) and
 // goes straight to the close's own last step, the root PID.
 // ctx: panes.js's seams ({ db, project, caps, clock, tmux, kill, launch, ... }), and { post(text, action), card(wait),
@@ -45,6 +48,20 @@ const firstLine = (s) => String(s || "").split("\n").map((l) => l.trim()).find(B
 const msg = (e) => firstLine(e && e.message ? e.message : e) || "failed";
 const rowOf = (snap, pane) => (snap && snap.panes.find((p) => p.pane === pane)) || null;
 const dialogAt = (snap, pane) => { const r = rowOf(snap, pane); return r && DIALOG.has(r.state) ? r.state : null; };
+const KEYED = new Set(["type", "escape", "mcp"]);            // keys go into the target pane
+const ON_PANE = new Set([...KEYED, "close", "restart"]);     // the target is a pane
+
+// Why `action` must not touch its target pane, or null: the pane is not in the snapshot (for keys: or is gone), or
+// it is an answer and the pane no longer holds the agent that was asked about.
+function refusal(snap, action) {
+  if (!ON_PANE.has(action.kind)) return null;
+  const row = rowOf(snap, action.target);
+  if (!row || (KEYED.has(action.kind) && row.state === "gone")) return `${action.target} is not in this project's snapshot`;
+  const who = action.answer ? action.asked : null;
+  if (!who) return null;
+  const same = Number.isInteger(who.pid) ? row.pid === who.pid : who.session_id ? row.session_id === who.session_id : true;
+  return same ? null : `${action.target} is no longer the agent that was asked about`;
+}
 
 // The tmux-ctl of this install, with a Claude session's variables removed: the default of the `ctl` seam.
 function defaultCtl(argv) {
@@ -73,9 +90,15 @@ function closeCtx(ctx, snap, pane) {
   return quiet;
 }
 
+// Who a question about `subject` asks about: the pane's root PID and session id in this snapshot.
+function identity(snap, subject) {
+  const row = waits.isPane(subject) ? rowOf(snap, String(subject)) : null;
+  return row ? { pid: Number.isInteger(row.pid) ? row.pid : null, session_id: row.session_id || null } : null;
+}
+
 // One ask, and its firing when it is a new one (an ask that asks nothing is no firing). Synchronous: swap.js asks through it.
-function ask(ctx, action, now) {
-  const a = waits.ask(ctx, action, now);
+function ask(ctx, snap, action, now) {
+  const a = waits.ask(ctx, action, now, identity(snap, action.subject));
   if (a.created) record(ctx, action, { ok: true, wait: a.id });
   return a;
 }
@@ -98,6 +121,8 @@ async function execute(ctx, snap, action, now) {
   const tmux = panes.seam(ctx, "tmux");
   const target = action.target;
   try {
+    const no = refusal(snap, action);
+    if (no) return { ok: false, skipped: no };
     switch (action.kind) {
       case "type": {
         const d = dialogAt(snap, target);
@@ -138,7 +163,7 @@ async function execute(ctx, snap, action, now) {
         return { ok: r.verified, outcome: r.outcome, ...(r.pane ? { new_pane: r.pane } : {}) };
       }
       case "ask": {
-        const a = waits.ask(ctx, action, now);
+        const a = waits.ask(ctx, action, now, identity(snap, action.subject));
         return a.created ? { ok: true, wait: a.id } : { ok: false, quiet: true }; // already asked, or its spec is parked: no firing
       }
       case "post":
@@ -147,6 +172,8 @@ async function execute(ctx, snap, action, now) {
       case "tell_lead": {
         const lead = leadFor(snap, action);
         if (!lead) return { ok: true, outcome: "feed" };
+        const lrow = rowOf(snap, lead);
+        if (!lrow || lrow.state === "gone") return { ok: false, skipped: `${lead} is not in this project's snapshot` };
         const d = dialogAt(snap, lead);
         if (d) return { ok: false, skipped: `the lead (${lead}) has a ${d} dialog open` };
         panes.typeLine(ctx, lead, String(action.text));
@@ -191,6 +218,7 @@ async function run(ctx, snap, action, now) {
 // action's text (an outcome line).
 function record(ctx, action, res) {
   const { text: resText, as, quiet: _q, spec: resSpec, ...rest } = res;
+  for (const k of ["error", "skipped"]) if (typeof rest[k] === "string") rest[k] = redact(rest[k]);
   const t = panes.seam(ctx, "clock").now();
   edb.event(ctx.db, { kind: "watchdog", spec: action.spec || resSpec || null, ts: t, rule: action.rule, ...waits.who(action.subject), cond: action.cond,
     action: as || action.kind, target: action.target === undefined ? null : action.target, text: redact(resText !== undefined ? resText : String(action.text || "")),

@@ -142,6 +142,15 @@ test("a rule that throws, or returns a malformed action, is one warning: the oth
   assert.match(w.warns[0], /rule 4.*boom/);
 });
 
+test("an action's error is redacted in its watchdog event too", async (t) => {
+  const w = world(t, { rules: [always(7, [{ subject: "%3", cond: "c", kind: "type", target: "%3", text: "hello" }])] });
+  w.ctx.tmux = () => { throw new Error("send-keys failed: curl --token abc123 https://x"); };
+  await tick(w);
+  const f = fired(w);
+  assert.deepEqual(f.map((e) => [e.action, e.ok]), [["type", false]]);
+  assert.equal(f[0].error, "send-keys failed: curl --token *** https://x");
+});
+
 test("a rule cannot act under another rule's number", async (t) => {
   const w = world(t, { rules: [always(5, [{ rule: 1, subject: "%1", cond: "c", kind: "feed", text: "x" }])] });
   await tick(w);
@@ -227,6 +236,45 @@ test("the tick adopts the snapshot's panes into the pane table", async (t) => {
   const w = world(t);
   await tick(w);
   assert.deepEqual(pt.livePanes(w.db, P).map((r) => [r.pane, r.role, r.window]), [["%1", "lead", "claude"], ["%3", "worker", "w1"]]);
+});
+
+test("nothing is typed, Escaped, closed or restarted in a pane that is not in this project's snapshot", async (t) => {
+  const a = (kind, extra = {}) => ({ subject: "%77", cond: kind, kind, target: "%77", text: `${kind} it`, ...extra });
+  const w = world(t, { rules: [always(7, [a("type"), a("escape"), a("mcp"), a("close"), a("restart"), a("tell_lead", { subject: "%3" })])] });
+  await tick(w);
+  // mutation: check only for a dialog -> keys go to %77, which may be another project's pane or a bare shell
+  assert.deepEqual(w.keys, []);
+  assert.deepEqual(w.kills, []);
+  assert.deepEqual(w.launches, []);
+  assert.deepEqual(fired(w).map((e) => [e.action, e.ok, /%77 is not in this project's snapshot/.test(e.skipped || "")]),
+    ["type", "escape", "mcp", "tell_lead", "close", "restart"].map((k) => [k, false, true]));
+  assert.equal(events(w, "pane_close").length, 0);
+});
+
+test("a second close in one tick runs on a fresh snapshot: a dialog that opened during the first close is not typed into", async (t) => {
+  const other = worker({ pane: "%4", pid: 44, window: "w2", name: "w2", session_id: "sid-w2" });
+  const close = (pane) => ({ subject: pane, cond: "c", kind: "close", target: pane, text: `close ${pane}` });
+  const w = world(t, { panes: [lead(), worker(), other], rules: [always(5, [close("%3"), close("%4")])] });
+  const tmux = w.ctx.tmux;
+  // while %3 is being closed, %4 opens a permission prompt
+  w.ctx.tmux = (argv) => { if (argv[2] === "%3" && argv.includes("/exit")) other.state = "permission"; return tmux(argv); };
+  await tick(w);
+  // mutation: both closes on the tick's first snapshot -> `/exit` and Enter go into %4's prompt (Enter accepts it)
+  assert.deepEqual(w.keys.filter((k) => k[2] === "%4"), []);
+  assert.deepEqual(w.kills, [[44, "SIGTERM"]]);
+  assert.deepEqual(events(w, "pane_close").map((e) => [e.pane, e.outcome]), [["%3", "exited"], ["%4", "killed"]]);
+  assert.equal(w.spawns, 2, "one snapshot for the tick, one more before the second close");
+});
+
+test("a second close whose pane is gone from the fresh snapshot is not run", async (t) => {
+  const close = (pane) => ({ subject: pane, cond: "c", kind: "close", target: pane, text: `close ${pane}` });
+  const w = world(t, { panes: [lead(), worker(), worker({ pane: "%4", pid: 44, window: "w2", name: "w2" })], rules: [always(5, [close("%3"), close("%4")])] });
+  const tmux = w.ctx.tmux;
+  w.ctx.tmux = (argv) => { if (argv[2] === "%3" && argv.includes("/exit")) w.panes = w.panes.filter((x) => x.pane !== "%4"); return tmux(argv); };
+  await tick(w);
+  assert.deepEqual(w.keys.filter((k) => k[2] === "%4"), []);
+  assert.deepEqual(w.kills, []);
+  assert.deepEqual(fired(w).map((e) => [e.pane, e.action, e.ok]), [["%3", "close", true], ["%4", "close", false]]);
 });
 
 // ---- the context swap rides the tick ---------------------------------------------------------------------------
@@ -385,6 +433,84 @@ test("engine signal pane:<id> close answers the wait and the next tick runs a ve
   assert.equal(events(w, "pane_close").length, 1, "an answer is executed once");
 });
 
+test("an answer is acted on only while the pane still holds the agent that was asked about", async (t) => {
+  for (const [option, change] of [
+    ["close", (w) => { w.panes = [lead(), worker({ pid: 999, session_id: "sid-fresh", state: "spinner" })]; }],   // the pane id, respawned with a fresh agent
+    ["nudge", (w) => { w.panes = [lead(), worker({ pid: 999, session_id: "sid-fresh" })]; }],
+    ["restart", (w) => { w.panes = [lead(), worker({ pid: 999, session_id: "sid-fresh" })]; }],
+    ["close", (w) => { w.panes = [lead()]; }],                                                                  // the pane left the project
+    ["nudge", (w) => { w.panes = [lead()]; }],
+  ]) {
+    const w = world(t, { rules: [always(1, [{ ...ASK, options: ["nudge", "close", "restart", "leave"] }])] });
+    await tick(w);
+    assert.equal((await signal(["pane:%3", option])).rc, 0);
+    change(w);
+    w.rules = [];
+    await tick(w);
+    // mutation: act on the pane id alone -> a late `close` types /exit into, then TERMs, the fresh agent (pid 999)
+    assert.deepEqual(w.keys, [], option);
+    assert.deepEqual(w.kills, [], option);
+    assert.deepEqual(w.launches, [], option);
+    const f = fired(w).filter((e) => e.option);
+    assert.deepEqual(f.map((e) => [e.option, e.ok]), [[option, false]]);
+    assert.match(f[0].skipped, /not in this project's snapshot|no longer the agent that was asked about/);
+    await tick(w);
+    assert.equal(fired(w).filter((e) => e.option).length, 1, "and it is not tried again");
+    w.db.close(); w.env.restore();
+  }
+});
+
+test("the ask records who was asked: the pane's pid and session id are in its watch_ask event", async (t) => {
+  const w = world(t, { rules: [always(1, [ASK])] });
+  await tick(w);
+  assert.deepEqual(events(w, "watch_ask").map((e) => [e.pane, e.pid, e.session_id]), [["%3", 33, "sid-w"]]);
+});
+
+test("an answer whose condition cleared before the engine acted on it does nothing", async (t) => {
+  const w = world(t, { rules: [always(1, [ASK])] });
+  await tick(w);
+  assert.equal((await signal(["pane:%3", "close"])).rc, 0);
+  waits.clear(w.db, 1, "%3", "idle", w.t);   // the agent went back to work before the next tick
+  w.rules = [];
+  await tick(w);
+  // mutation: act on a cleared wait's answer -> a working agent is closed
+  assert.deepEqual(w.keys, []);
+  assert.equal(events(w, "pane_close").length, 0);
+  assert.deepEqual(fired(w).filter((e) => e.option).map((e) => [e.option, e.ok, e.skipped]), [["close", false, "the condition cleared before the answer was acted on"]]);
+});
+
+test("one answer for a pane with two questions open is acted on once", async (t) => {
+  const w = world(t, { rules: [always(1, [ASK]), always(3, [{ ...ASK, cond: "flat", options: ["escape", "close", "leave"] }])] });
+  await tick(w);
+  assert.equal(waitRows(w).length, 2);
+  assert.equal((await signal(["pane:%3", "close"])).rc, 0);
+  assert.deepEqual(waitRows(w).map((r) => r.answer), ["close", "close"], "both questions are answered");
+  w.rules = [];
+  await tick(w);
+  // mutation: one close per answered wait -> two verified closes of the same pane
+  assert.equal(events(w, "pane_close").length, 1);
+  assert.equal(fired(w).filter((e) => e.option).length, 1);
+  await tick(w);
+  assert.equal(events(w, "pane_close").length, 1);
+});
+
+test("a card that was not posted is posted on a later tick, once", async (t) => {
+  const w = world(t, { rules: [always(1, [ASK])] });
+  let down = true;
+  w.ctx.card = (wait) => { if (down) throw new Error("desk down"); w.cards.push(wait); };
+  w.ctx.carded = (wait) => w.cards.some((c) => c.id === wait.id);
+  await tick(w);
+  assert.equal(w.cards.length, 0);
+  assert.match(w.warns.join("\n"), /card for ww-.*desk down/);
+  down = false;
+  await tick(w);
+  // mutation: post the card only when the wait is created -> with the desk on the user never sees the question
+  assert.equal(w.cards.length, 1);
+  await tick(w);
+  assert.equal(w.cards.length, 1);
+  assert.equal(waitRows(w).length, 1);
+});
+
 test("engine signal pane:<wait id> answers that wait; with no database it exits 2", async (t) => {
   const w = world(t, { rules: [always(6, [{ subject: "%3", cond: "no-transcript", kind: "ask", target: "%3", text: "w1 has no transcript", options: ["restart", "close", "leave"] }])] });
   await tick(w);
@@ -435,6 +561,19 @@ test("rule 8's options: status posts the spec's engine status lines, drop queues
   assert.deepEqual(fired(w).filter((e) => e.option).map((e) => [e.action, e.option, e.ok]), [["post", "status", true], ["drop", "drop", true]]);
 });
 
+test("the status option with no status seam posts what `engine status <spec>` prints", async (t) => {
+  const w = world(t, { rules: [always(8, [{ subject: "spec:docs/a.md", cond: "no-progress", kind: "ask", text: "docs/a.md: no progress for 61 min", options: ["status", "leave"] }])] });
+  edb.put(w.db, "specs", { id: "docs/a.md", position: 0, runner: "engine", state: "queued", integration: "keep", push: 0, created_at: 1, updated_at: 1 });
+  await tick(w);
+  assert.equal((await signal(["pane:spec:docs/a.md", "status"])).rc, 0);
+  // what the CLI says of the spec now (afterwards the post itself is one of the spec's last events)
+  const said = await (async () => { const out = []; await cli.main(["status", "docs/a.md", "--project", P], { out: (x) => out.push(x), err: (x) => out.push(String(x).trimEnd()), cwd: process.cwd() }); return out.join("\n"); })();
+  assert.match(said, /^docs\/a\.md {2}queued/);
+  await tick(w);
+  assert.deepEqual(w.posts, [said]);
+  assert.deepEqual(fired(w).filter((e) => e.option).map((e) => [e.action, e.option, e.ok, e.text]), [["post", "status", true, said]]);
+});
+
 // ---- the usage-limit hold --------------------------------------------------------------------------------------
 
 test("test_limit_hold_holds_rules_1_to_3: under limit_hold, rules 1-3 and an escape from rule 4 execute nothing; rule 5's close still runs", async (t) => {
@@ -458,6 +597,38 @@ test("test_limit_hold_holds_rules_1_to_3: under limit_hold, rules 1-3 and an esc
   w.rules = [];
   await tick(w);
   assert.equal(w.keys.filter((k) => k.includes("Escape")).length, 0);
+});
+
+test("time under a usage-limit hold counts toward nothing: the timers of rules 1-3 start again when it lifts", async (t) => {
+  // rule 3's shape: flat since `since`; one Escape once it has been flat for 30 s
+  const rule3 = { n: 3, check: (snap, mem, now) => {
+    const m = mem.get("%3", "flat");
+    if (!m) { mem.set("%3", "flat", { since: now, stage: 0 }); return []; }
+    if (m.stage === 0 && now - m.since >= 30) { mem.set("%3", "flat", { ...m, stage: 1 }); return [{ subject: "%3", cond: "flat", kind: "escape", target: "%3", text: "esc" }]; }
+    return [];
+  } };
+  const escapes = (w) => w.keys.filter((k) => k[3] === "Escape").length;
+  const w = world(t, { panes: [lead(), worker({ state: "spinner" })], rules: [rule3] });
+  await tick(w);                                        // flat since now
+  w.limit_hold = true;
+  for (let i = 0; i < 10; i++) await tick(w);           // 150 s under the hold
+  assert.equal(escapes(w), 0);
+  w.limit_hold = false;
+  await tick(w);
+  // mutation: only skip rules 1-3 under the hold -> the timer still says "flat for 165 s" and the Escape lands on
+  // an agent the moment its limit lifts
+  assert.equal(escapes(w), 0, "the first tick after the hold starts the timer again");
+  await tick(w);
+  assert.equal(escapes(w), 0);
+  await tick(w);
+  assert.equal(escapes(w), 1, "30 s flat after the hold");
+  // a rule the hold does not hold keeps its timer through it
+  const w2 = world(t, { rules: [{ n: 5, check: (snap, mem, now) => { if (!mem.get("%3", "c")) mem.set("%3", "c", { since: now, stage: 0 }); return []; } }] });
+  await tick(w2);
+  const since = pt.timer(w2.db, 5, "%3", "c").since;
+  w2.limit_hold = true;
+  await tick(w2);
+  assert.equal(pt.timer(w2.db, 5, "%3", "c").since, since);
 });
 
 test("under limit_hold an answered nudge or escape is dropped, not sent later; an answered close still runs", async (t) => {
@@ -516,7 +687,8 @@ test("test_restart_keeps_waits_and_timers: a fresh engine object on the same db 
 
 // ---- the feed --------------------------------------------------------------------------------------------------
 
-test("feed.line redacts its text before the 300-char cut", () => {
+test("feed.line redacts its text before the 300-char cut", (t) => {
+  const env = tmpEnv(); t.after(() => env.restore());
   const ev = (text, kind = "job_done") => ({ ts: 1, spec: "docs/superpowers/specs/2026-01-01-a-design.md", job: "a:implement1:1", kind, detail: JSON.stringify({ text }) });
   assert.equal(feed.line(P, ev("ran GITHUB_TOKEN=x make deploy")).text, "job_done: ran GITHUB_TOKEN=*** make deploy");
   // a 310-char text whose secret straddles the cut: redacted after the cut, the token's first half is no token shape and stays
@@ -531,7 +703,10 @@ test("feed.line redacts its text before the 300-char cut", () => {
   assert.match(feed.line(P, ev("Bash: curl -H 'Authorization: Bearer abc.def' https://x — answer with: tmux-ctl engine signal s approve|deny|fail", "awaiting_you")).text, /Bearer \*\*\*/);
 });
 
-test("feed.line: the watchdog's lines and tiers", () => {
+test("feed.line: the watchdog's lines and tiers", (t) => {
+  const env = tmpEnv(); t.after(() => env.restore());
+  const old = process.env.TC_DESK; process.env.TC_DESK = "0";
+  t.after(() => { if (old === undefined) delete process.env.TC_DESK; else process.env.TC_DESK = old; });
   const ev = (kind, d) => ({ ts: 5, spec: null, job: null, kind, detail: JSON.stringify(d) });
   const nudge = feed.line(P, ev("watchdog", { rule: 1, pane: "%3", action: "type", text: "[Engine] idle 15 min with work pending: 2 open tasks", ok: true }));
   assert.deepEqual([nudge.kind, nudge.tier, nudge.text], ["watchdog", "progress", "watchdog rule 1 type %3: [Engine] idle 15 min with work pending: 2 open tasks"]);
@@ -652,4 +827,47 @@ test("with the desk on, the option word in a reply to the card answers it too", 
   inbox.insert(w.db, { source: "user", source_id: "m1", kind: "message", payload: { text: "Leave", reply_card: card.id, message_id: "m1" } }, w.t);
   await w.step();
   assert.equal(waitRows(w)[0].answer, "leave");
+});
+
+test("with the desk on, an open question with no card gets its card on the next tick", async (t) => {
+  const old = process.env.TC_DESK; delete process.env.TC_DESK;
+  t.after(() => { if (old !== undefined) process.env.TC_DESK = old; });
+  const w = mkCore(t, { desk: true });
+  // a wait whose card was never posted (the engine died between the two, or the desk was off when it was asked)
+  const made = pt.openWait(w.db, { rule: 1, subject: "%3", cond: "idle", question: ASK.text, options: "nudge|close|leave" }, w.t);
+  await w.step(); await w.step();
+  const cards = feedLines().filter((l) => l.kind === "card" && l.card.type === "question");
+  // mutation: post a card only when the wait is created -> none
+  assert.deepEqual(cards.map((l) => l.card.text), [`pane:%3: ${ASK.text}`]);
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM desk_cards WHERE wait=?").get(made.id).n, 1);
+});
+
+// The engine as the CLI starts it: the watchdog is on for a backend with panes and reads its snapshot with the
+// engine's own tmux-ctl (`panes --json`, the session in TC_SESSION); a fake backend's engine has no watchdog.
+test("the CLI's engine: the watchdog is on for claude-tmux and reads `tmux-ctl panes --json`; off for the fake backend", async (t) => {
+  const env = tmpEnv(); t.after(() => env.restore());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wdcli-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, "ctl.log");
+  const stub = path.join(dir, "tmux-ctl");
+  fs.writeFileSync(stub, `#!/bin/sh\necho "$TC_SESSION|$*" >> "${log}"\nif [ "$1" = panes ]; then echo '{"ts": 1015, "project": "p", "limit_hold": false, "panes": [], "runs": []}'; fi\n`, { mode: 0o755 });
+  const keep = {}; for (const k of ["TC_TMUX_CTL", "TC_SESSION", "TC_DESK"]) keep[k] = process.env[k];
+  t.after(() => { for (const [k, v] of Object.entries(keep)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  process.env.TC_TMUX_CTL = stub; process.env.TC_SESSION = "sess-1"; process.env.TC_DESK = "0";
+  const calls = () => { try { return fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean); } catch (_) { return []; } };
+  let now = 1000;
+  const start = (kind) => cli.startCore({ project: P, repo: dir, out: () => {} }, {}, kind,
+    { backend: fake.createBackend({ script: {}, now: () => now }), now: () => now, sleep: async () => {}, tell: () => {} });
+  const fakeEng = start("fake");
+  now += 15; await fakeEng.tick();
+  fakeEng.stop();
+  assert.deepEqual(calls().filter((c) => c.includes("panes")), [], "a fake backend's engine reads no snapshot");
+  assert.deepEqual(feedLines().filter((l) => l.kind === "watchdog_beat"), []);
+  const eng = start("claude-tmux");
+  t.after(() => eng.stop());
+  now += 15; await eng.tick();
+  // mutation: startCore passes no watchdog option, or core spawns another argv -> no `panes --json` call, no beat
+  assert.deepEqual(calls().filter((c) => c.includes("panes")), ["sess-1|panes --json"]);
+  assert.deepEqual(feedLines().filter((l) => l.kind === "watchdog_beat").map((l) => l.text), ["tick 1 panes 0"]);
+  assert.equal(eng.halted, null);
 });

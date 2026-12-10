@@ -54,7 +54,9 @@ function parkedSpec(db, action) {
 // One ask. -> { id, created: true } for a new wait (its card is posted through ctx.card and its `watch_ask` event is
 // written); { id, created: false } when a wait already covers the condition; { created: false, suppressed } when the
 // subject's spec is parked. action = { rule, subject, cond, text (the question), options: [..] }.
-function ask(ctx, action, now) {
+// `identity` ({ pid, session_id } of the pane asked about, from the snapshot) goes into the event: the answer is acted
+// on only while the pane still holds that agent (a pane id outlives its agent: a swapped lead keeps its pane).
+function ask(ctx, action, now, identity = null) {
   const { db } = ctx;
   const { rule, cond } = action;
   const subject = String(action.subject);
@@ -70,17 +72,36 @@ function ask(ctx, action, now) {
   const w = edb.tx(db, () => {
     const made = pt.openWait(db, { rule, subject, cond, question, options: options.join("|") }, now);
     if (made.created) {
-      edb.event(db, { kind: "watch_ask", ts: now, rule, ...who(subject), cond, wait: made.id, question, options, command, text: `${question} — answer with: ${command}` });
+      edb.event(db, { kind: "watch_ask", ts: now, rule, ...who(subject), cond, wait: made.id, question, options, command,
+        ...(identity ? { pid: identity.pid ?? null, session_id: identity.session_id ?? null } : {}), text: `${question} — answer with: ${command}` });
     }
     return made;
   });
   if (!w.created) return { id: w.id, created: false };
   // the card comes after the wait's own transaction (the core's card writer opens its own): a card that fails to post
-  // leaves the wait and its feed line, and is one warning
-  if (ctx.card) {
-    try { ctx.card(get(db, w.id)); } catch (e) { (ctx.warn || ((m) => process.stderr.write(`watchdog: ${m}\n`)))(`card for ${w.id}: ${String(e && e.message ? e.message : e).split("\n")[0]}`); }
-  }
+  // is one warning, and the next tick's sweep (sweepCards) posts it
+  postCard(ctx, get(db, w.id));
   return { id: w.id, created: true };
+}
+
+function postCard(ctx, wait) {
+  if (!ctx.card) return;
+  try { ctx.card(wait); } catch (e) { (ctx.warn || ((m) => process.stderr.write(`watchdog: ${m}\n`)))(`card for ${wait.id}: ${String(e && e.message ? e.message : e).split("\n")[0]}`); }
+}
+
+// Every open question has its card: one whose card was never posted (the post failed, the engine died between the
+// wait and the card, the desk was off when it was asked) gets it now. ctx.carded(wait) says whether a wait has one;
+// without that seam nothing is swept.
+function sweepCards(ctx) {
+  if (!ctx.card || !ctx.carded) return;
+  for (const w of pt.openWaits(ctx.db)) if (!ctx.carded(w)) postCard(ctx, w);
+}
+
+// Who a wait asked about: { pid, session_id } from its `watch_ask` event, or null (an item, or an ask with no pane row).
+function asked(db, id) {
+  const e = db.prepare("SELECT detail FROM events WHERE kind='watch_ask' AND json_extract(detail, '$.wait')=? ORDER BY seq DESC LIMIT 1").get(id);
+  if (!e) return null;
+  try { const d = JSON.parse(e.detail); return "pid" in d || "session_id" in d ? { pid: d.pid ?? null, session_id: d.session_id ?? null } : null; } catch (_) { return null; }
 }
 
 // The condition is over: every wait of the key that is not cleared yet is, answered or not, so a later return asks again.
@@ -129,9 +150,9 @@ const finish = (db, wait) => pt.dropTimer(db, ANSWER_RULE, wait.id, ANSWER_COND)
 
 // What an answer does, as the executor's actions ([] for `leave`: the wait stays answered and covers its condition).
 // `answer: true` marks them the user's own (a usage-limit hold drops only what types or Escapes), `wait` and `option`
-// go into their events.
-function actionsFor(wait, option) {
-  const base = { rule: wait.rule, subject: wait.subject, cond: wait.cond, target: wait.subject, answer: true, wait: wait.id, option };
+// go into their events, and `asked` is who the question was about (the executor checks the pane still holds them).
+function actionsFor(wait, option, identity = null) {
+  const base = { rule: wait.rule, subject: wait.subject, cond: wait.cond, target: wait.subject, answer: true, wait: wait.id, option, asked: identity };
   switch (option) {
     case "nudge": return [{ ...base, kind: "type", text: `[Engine] nudge from the user: ${wait.question}` }];
     case "escape": return [{ ...base, kind: "escape", text: "one Escape (the user's answer)" }];
@@ -155,6 +176,7 @@ function card(dctx, wait) {
     { spec: like.spec, wait: wait.id, options: wait.options }, { wait: wait.id }));
 }
 
+const hasCard = (db, wait) => !!db.prepare("SELECT 1 FROM desk_cards WHERE wait=? LIMIT 1").get(wait.id);
 const isWatchCard = (c) => !!c && c.type === "question" && String(c.wait || "").startsWith("ww-");
 
 // A desk row (inside the core's drain) that is a watch card's: a tap on one of its buttons, or one of its option words
@@ -188,4 +210,4 @@ function deskRow(dctx, row) {
   return true;
 }
 
-module.exports = { ask, answer, answerWait, clear, covering, parkedSpec, pending, finish, actionsFor, card, deskRow, who, isPane, signalKey, OPTIONS };
+module.exports = { ask, answer, answerWait, asked, clear, covering, parkedSpec, pending, finish, actionsFor, card, hasCard, sweepCards, deskRow, who, isPane, signalKey, OPTIONS };

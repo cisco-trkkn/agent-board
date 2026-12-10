@@ -412,7 +412,8 @@ test("render: every command the report prints is redacted: a kill's command, and
   const d = dbm.open("demo");
   dbm.put(d, "specs", { id: "docs/s.md", position: 0, runner: "engine", state: "awaiting_you", integration: "keep", push: 0, batch: null, created_at: 1, updated_at: 1 });
   dbm.event(d, { spec: "docs/s.md", kind: "spec_added", ts: T_START, queued: true, rows: [] });
-  const rec = JSON.stringify({ option: "deny", confidence: "low", why: "w" });
+  const rec = JSON.stringify({ option: "deny", confidence: "low", why: "it runs curl --token why123 https://x" });
+  dbm.event(d, { spec: "docs/s.md", kind: "ruling", ts: T_START, text: "kept export API_KEY=rule123 out of the script", cost_if_wrong: "a leak of API_KEY=rule123", rows: [] });
   dbm.put(d, "waits", { id: "docs/s.md@1", spec: "docs/s.md", step: "core:hold:h1", question: "Bash: curl -H 'Authorization: Bearer abc.def' https://x", asked_at: T_START, kind: "user_gate", recommendation: rec });
   const kills = [JSON.stringify({ at: "2026-01-02T00:10:00Z", project: "demo", window: "✦ impl-3", pid: 42, cmd: "curl --token abc123 https://x/deploy", elapsed_s: 1700, cap_s: 1620 })];
   const md = qr.render({ db: d, project: "demo", outputs: { kills }, now: () => T_START });
@@ -422,6 +423,8 @@ test("render: every command the report prints is redacted: a kill's command, and
   // mutation: print a wait's question as stored -> the bearer value is in the report, under the spec and under Awaiting you
   assert.ok(!md.includes("abc.def"), md);
   assert.equal(md.split("Bearer ***").length - 1, 2, md);
+  // a recommendation's reason and a ruling quote commands too
+  assert.ok(!md.includes("why123") && !md.includes("rule123"), md);
 });
 
 test("write: the kills file under TC_STATE/watch is read into the report's Seen section", async (t) => {

@@ -18,13 +18,22 @@
 // Its writes are buffered, read back within the tick, and committed after the tick's actions have run: a rule
 // advances its timer's `stage` with the action it returns, and that stage is what keeps a firing from repeating. An
 // engine that dies between an action and the commit repeats that action once (never loses one). A rule that throws
-// keeps none of its writes and none of its actions.
+// keeps none of its writes and none of its actions. The stage is committed whether or not the action took effect (a
+// nudge refused for an open dialog is not sent later): a rule whose next step depends on how the last one ended
+// reads it with lastFiring.
 //
 // One engine per project (the lock) means no two ticks at once; an out-of-order snapshot is ignored by snapshot.js.
-// While the project is over its usage limit (snap.limit_hold) rules 1-3 are not run, so their timers stay as they are,
-// and every Escape, from any rule or answer, is dropped: not kept for later, when it would land on an agent at work.
-// Of the user's answers only what types into the pane (a nudge) is dropped with it; a close or a restart still runs.
+// While the project is over its usage limit (snap.limit_hold) rules 1-3 are not run and their timers are dropped, so
+// time under the hold counts toward nothing: when it lifts each of them starts from stage 0 on what it sees then,
+// and no Escape lands on an agent the moment its limit is over. Every Escape, from any rule or answer, is dropped
+// under the hold, not kept for later. Of the user's answers only what types into the pane (a nudge) is dropped with
+// it; a close or a restart still runs.
+//
+// A close or a restart is awaited (up to 2 x r5_close_s + 2 x r4_kill_grace_s), and the snapshot is that old when
+// it is over: they run last in a tick, each one after the first on a snapshot read again, and the swap is left to
+// the next tick. The engine's own tick (inbox, holds, jobs) waits for them.
 const pt = require("../panetable");
+const panes = require("../panes");
 const snapshot = require("../snapshot");
 const feed = require("../feed");
 const act = require("./act");
@@ -116,21 +125,31 @@ async function tick(ctx, now) {
   if (now - st.last < ctx.caps.tick_s) return null;
   st.last = now;
   const warn = warner(ctx);
-  ctx.tick = `wd-${st.n + 1}@${now}`;   // the key the snapshot is cached under: one read for everything this tick does
+  const key = `wd-${st.n + 1}@${now}`;
+  ctx.tick = key;   // the key the snapshot is cached under: one read for everything this tick does (but after a close)
   const snap = snapshot.read(ctx, now);
   if (!snap) return null;   // snapshot.js said why: no rule runs on no snapshot
   if (snap.project !== ctx.project) { warn(`the snapshot is ${snap.project}'s, not ${ctx.project}'s: nothing is done on it`); return null; }
   st.n += 1;
   const db = ctx.db;
   snapshot.adopt(db, snap, now);
-  if (!ctx.ask) ctx.ask = (action, at) => act.ask(ctx, action, at);   // swap.js asks through the same path: one wait, one card, one firing
+  ctx.ask = (action, at) => act.ask(ctx, snap, action, at);   // swap.js asks through the same path: one wait, one card, one firing
+  if (snap.limit_hold) db.prepare(`DELETE FROM watch_timers WHERE rule IN (${[...HELD_RULES].join(",")})`).run();
 
   // what the user answered since the last tick
   const queue = [];   // [{ action, done? }]
+  const answered = new Set();   // kind + target: one answer for a pane with two questions is one close, one line
   for (const { wait, option } of waits.pending(db)) {
-    const todo = waits.actionsFor(wait, option);
-    if (!todo.length) { waits.finish(db, wait); continue; }
-    todo.forEach((action, i) => queue.push({ action, done: i === todo.length - 1 ? () => waits.finish(db, wait) : null }));
+    const todo = waits.actionsFor(wait, option, waits.asked(db, wait.id));
+    if (wait.cleared_at !== null && todo.length) {
+      // the rule said the condition is over (the agent went back to work) before the engine got to the answer
+      act.record(ctx, todo[0], { ok: false, skipped: "the condition cleared before the answer was acted on" });
+      waits.finish(db, wait);
+      continue;
+    }
+    const fresh = todo.filter((a) => { const k = `${a.kind}\0${a.target}`; if (answered.has(k)) return false; answered.add(k); return true; });
+    if (!fresh.length) { waits.finish(db, wait); continue; }
+    fresh.forEach((action, i) => queue.push({ action, done: i === fresh.length - 1 ? () => waits.finish(db, wait) : null }));
   }
 
   // the rules
@@ -146,20 +165,37 @@ async function tick(ctx, now) {
 
   // the actions: what is awaited (a close, a restart) last, so nothing is typed from a snapshot a close made old
   let done = 0;
-  let closed = false;   // a close or a restart ran: the snapshot no longer says what the panes are
+  let closes = 0;     // closes and restarts run: after the first the snapshot no longer says what the panes are
+  let cur = snap;
   const order = [...queue.filter((q) => !act.BLOCKING.has(q.action.kind)), ...queue.filter((q) => act.BLOCKING.has(q.action.kind))];
   for (const q of order) {
     if (snap.limit_hold && held(q.action)) {
       if (q.action.answer) act.record(ctx, q.action, { ok: false, skipped: "usage limit hold" });   // the user is told why nothing came of the answer
     } else {
-      if (act.BLOCKING.has(q.action.kind)) closed = true;
-      try { const r = await act.run(ctx, snap, q.action, now); if (!r.quiet) done += 1; } catch (e) { warn(`rule ${q.action.rule} ${q.action.kind}: ${line(e)}`); }
+      if (act.BLOCKING.has(q.action.kind)) {
+        if (closes > 0) {
+          // a dialog may have opened, or the pane gone, while the last close was awaited
+          ctx.tick = `${key}+${closes}`;
+          const again = snapshot.read(ctx, panes.seam(ctx, "clock").now());
+          cur = again && again.project === ctx.project ? again : null;
+        }
+        closes += 1;
+        if (!cur) {
+          // no snapshot to act on: an answer stays for the next tick, a rule's action is recorded as not done
+          if (q.action.answer) continue;
+          act.record(ctx, q.action, { ok: false, skipped: "no snapshot after a close in this tick" });
+          continue;
+        }
+      }
+      try { const r = await act.run(ctx, cur, q.action, now); if (!r.quiet) done += 1; } catch (e) { warn(`rule ${q.action.rule} ${q.action.kind}: ${line(e)}`); }
     }
     if (q.done) q.done();
   }
+  const closed = closes > 0;
 
   if (mems.some((m) => m.dirty())) edb.tx(db, () => { for (const m of mems) m.commit(now); });
 
+  waits.sweepCards(ctx);
   feed.append(ctx.project, feed.beat(ctx.project, now, st.n, snap.panes.length));
 
   // the context swap: last, and only on a snapshot no close of this tick made old (the next tick's is seconds away)

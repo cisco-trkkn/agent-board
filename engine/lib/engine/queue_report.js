@@ -120,7 +120,7 @@ function render({ db, project, outputs = {}, now }) {
     else {
       const r = evs(s.id, "ruling");
       if (!r.length) out.push("- Rulings: none");
-      else { out.push("- Rulings:"); for (const e of r) out.push(`  - ${e.d.text} — cost if wrong: ${e.d.cost_if_wrong}`); }
+      else { out.push("- Rulings:"); for (const e of r) out.push(`  - ${redact(e.d.text)} — cost if wrong: ${redact(e.d.cost_if_wrong)}`); }
     }
     const win = [...new Set(evs(s.id, "needs_you").map((e) => (/permission prompt in (.+)$/.exec(e.d.text || "") || [])[1] || e.job).filter(Boolean))];
     out.push(win.length ? `- Permission prompts seen: ${win.join(", ")}` : "- Permission prompts seen: none");
@@ -135,7 +135,7 @@ function render({ db, project, outputs = {}, now }) {
   for (const w of waits) {
     const rec = parse(w.recommendation);
     out.push(`### ${w.spec}`, "");
-    if (rec.option) out.push(`- I recommend: ${rec.option} (${rec.confidence}): ${rec.why}`);
+    if (rec.option) out.push(`- I recommend: ${rec.option} (${rec.confidence}): ${redact(rec.why)}`);
     out.push(`- Question: ${redact(w.question)}`, `- Answer with: tmux-ctl engine signal ${w.spec} ${w.options}`, "");
   }
   out.push("## Metrics", "");
