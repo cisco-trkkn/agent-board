@@ -150,7 +150,7 @@
 - Commits: conventional with scope (`feat(engine): …`, `refactor(board): …`), staged by path, ending with the attribution trailer your harness specifies.
 
 **User decisions (already made):**
-- An approval hold keeps the spec's turn for 10 min before it hands over; only hold parks get this (user, 2026-12-10; Task 47).
+- An approval hold keeps the spec's turn for 10 min before it hands over; only hold parks get this (user, 2026-12-10; Task 44).
 - Rule table as in the spec, approach A, one spec and one merge (user, 2026-12-04).
 - Context swap at 250K at a natural break, at the next idle moment regardless past 350K (user, 2026-12-04).
 - Bg-window runs are killed and their callers told (run-watch spec, user, 2026-12-04).
@@ -163,7 +163,7 @@
 - A3: in a `✦` pane, the candidates are the processes under the Claude Bash-tool child (today's run-watch rule): the agent started them, the user cannot type there. The spec's "only runs with a run record" applies to bg windows, where a user can type.
 - A4: workers started by `tmux-ctl agent` outside the queue have role `worker` (rules treat them like a lead: rules 1, 3, 5, 6 apply). No `thinker` rows in S1.
 - A5: the swap's handoff doc is the newest `.md` in the handoffs dir whose `Project:` line matches the pane's repo toplevel, written after the swap line was typed (the same rule the user's CLAUDE.md gives for "continue the recent handoff").
-- A6: removing the live `com.user.agent-board-discord-watch` plist, installing the per-project keep-alive plists and restarting the engine are lead-only post-merge steps (Task 45), not branch code.
+- A6: removing the live `com.user.agent-board-discord-watch` plist, installing the per-project keep-alive plists and restarting the engine are lead-only post-merge steps (Task 46), not branch code.
 
 ## Review Focus
 
@@ -1554,84 +1554,11 @@ check "handoff: engine swap skips the relay" grep -qF -- '- **Engine swap:** ski
 
 ---
 
-### Task 44: Every suite green on the branch
-
-**Goal:** All suites pass on the finished branch, and a note records each verdict line.
-
-**Depends on:** Task 38, Task 39, Task 40, Task 41, Task 42, Task 43
-
-**Files:** create `docs/superpowers/notes/2026-12-04-s1-suite-run.md`
-
-**Acceptance Criteria:**
-- [ ] The note has one line per suite with its verdict line copied from the runner: `zsh tools/tests/all.zsh` (rc 0, or rc 4 = ALL PASS over budget, accepted here), `cd engine && node --test test/*.test.js` (`# fail 0`), `cd tools/discord-bridge && npm ci && npm test` (`# fail 0`), and the `claude/hooks` shell loop (no `FAIL` line, uncapped `grep -c FAIL` = 0).
-- [ ] Each run goes through `tmux-ctl run -t 2400 tests "<cmd>; echo rc=\$?"`; a red file is rerun alone and compared with `main` before it is blamed on the branch (shared context: some files are red alone on main).
-
-**Verify:** `grep -c '^- ' docs/superpowers/notes/2026-12-04-s1-suite-run.md` → `4`
-
-**Steps:**
-
-- [ ] **Step 1:** `tmux-ctl run -t 2400 tests "zsh tools/tests/all.zsh; echo rc=\$?"` → copy the summary and `rc=` lines.
-- [ ] **Step 2:** `tmux-ctl run -t 1200 tests "cd engine && node --test test/*.test.js 2>&1 | tail -12; echo rc=\$?"` → copy `# pass`/`# fail`.
-- [ ] **Step 3:** `tmux-ctl run -t 600 tests "cd tools/discord-bridge && npm ci && npm test 2>&1 | tail -12; echo rc=\$?"`.
-- [ ] **Step 4:** `tmux-ctl run -t 600 tests "for t in claude/hooks/tests/test-*.sh; do bash \"\$t\" || echo \"FAIL \$t\"; done > \"\$TMPDIR/s1-hooks.log\" 2>&1; grep -c FAIL \"\$TMPDIR/s1-hooks.log\""` → `0`.
-- [ ] **Step 5:** Write the note as four `- <suite>: <verdict line>` lines; commit `git add docs/superpowers/notes/2026-12-04-s1-suite-run.md && git commit -m "docs(notes): S1 suite run"`.
-
-```json:metadata
-{"files": ["docs/superpowers/notes/2026-12-04-s1-suite-run.md"], "verifyCommand": "grep -c '^- ' docs/superpowers/notes/2026-12-04-s1-suite-run.md", "acceptanceCriteria": ["four suite verdict lines copied from the runners", "red files rerun alone and compared with main"], "modelTier": "mechanical"}
-```
-
----
-
-### Task 45: Post-merge (lead only): live launchd and engine restart
-
-**Goal:** After the merge to `main`, the live machine runs the new engine per project under its keep-alive, and the legacy discord-watch job is gone.
-
-**Depends on:** Task 44
-
-**Files:** none (live state; lead-only, after merge)
-
-**Acceptance Criteria:**
-- [ ] `tmux-ctl discord uninstall-watch` ran; `launchctl print gui/$(id -u)/com.user.agent-board-discord-watch` fails and the plist is gone.
-- [ ] Each running engine was restarted (kill -TERM the PID in `~/.local/state/agent-board/engine/<project>.lock`, then `env -u AGENT_BOARD_LEAD tmux-ctl engine start --session <s>`), and `tmux-ctl engine keepalive install --project <p>` ran for each open project; `tmux-ctl engine keepalive status --project <p>` prints `loaded`.
-- [ ] Real state: within 60 s, the live feed shows a `watchdog_beat` line per project and the board status shows `watchdog_age_s` under 60.
-
-**Verify:** `tmux-ctl engine keepalive status --project agent-board` → `loaded`
-
-```json:metadata
-{"files": [], "verifyCommand": "tmux-ctl engine keepalive status --project agent-board", "acceptanceCriteria": ["legacy discord-watch plist booted out and removed", "engines restarted and keep-alive loaded per project", "live feed has watchdog_beat; board watchdog_age_s < 60"], "modelTier": "mechanical", "leadOnly": true}
-```
-
----
-
-### Task 46: Interiors smoke test after merge (lead only)
-
-**Goal:** In the `interiors` project, start a lead through the engine, run one engine command, close it cleanly, and see the close verified in the feed.
-
-> **USER-ORDERED GATE — NON-SKIPPABLE.** This task was requested by the user in the current conversation. It MUST NOT be closed by walking around it, by declaring it "verified inline", or by substituting a cheaper check. Close only after every item in `acceptanceCriteria` has been re-validated independently, with output captured.
-
-**Depends on:** Task 45
-
-**Files:** none (live state; lead-only, after merge)
-
-**Acceptance Criteria:**
-- [ ] `tmux-ctl engine pane start --role lead --session interiors --window claude` prints `started <pane> in claude`, and `tmux-ctl engine pane health <pane>` shows role `lead` with a `session_id` within 60 s.
-- [ ] One engine command run in that lead (`tmux-ctl engine status`) completes; its output is captured.
-- [ ] `tmux-ctl engine pane close <pane>` prints outcome `exited`, and `tmux-ctl engine events --project interiors | grep pane_close` shows that pane with `verified: true`.
-- [ ] Captured output for all three is pasted into the run's report.
-
-**Verify:** `tmux-ctl engine events --project interiors | grep pane_close` → a line naming the pane with `"verified":true`
-
-```json:metadata
-{"files": [], "verifyCommand": "tmux-ctl engine events --project interiors | grep pane_close", "acceptanceCriteria": ["lead started by the engine in interiors, health shows role lead with session_id", "one engine command run and captured", "close outcome exited and pane_close verified:true in the feed"], "modelTier": "mechanical", "leadOnly": true, "userGate": true, "tags": ["user-gate"]}
-```
-
----
-
-### Task 47: An approval hold keeps the turn for 10 min
+### Task 44: An approval hold keeps the turn for 10 min
 
 **Goal:** A hold park keeps the spec's turn for 600 s with the held worker live in its window: an answer in that time is typed to the same worker, and with no answer the spec hands over exactly as before.
 
-**Depends on:** Task 46, and engine-keeps-going merged to `main` (`docs/superpowers/specs/2026-12-07-engine-keeps-going-design.md`, hard)
+**Depends on:** Task 38, Task 39, Task 40, Task 41, Task 42, Task 43, and engine-keeps-going merged to `main` (`docs/superpowers/specs/2026-12-07-engine-keeps-going-design.md`, hard)
 
 **Files:**
 - Modify: `engine/lib/engine/core.js` (grace constant, turn, hold path, timer, restart)
@@ -1946,4 +1873,77 @@ End the message with the attribution trailer your harness specifies.
 
 ```json:metadata
 {"files": ["engine/lib/engine/core.js", "engine/lib/engine/hold.js", "engine/test/engine_hold_turn.test.js", "engine/test/engine_holds_core.test.js", "engine/test/engine_hold.test.js", "engine/test/improve_holds.test.js", "engine/test/engine_file_pass.test.js"], "verifyCommand": "cd engine && node --test test/engine_hold_turn.test.js test/engine_holds_core.test.js test/engine_hold.test.js test/improve_holds.test.js test/engine_file_pass.test.js test/desk_hold.test.js test/engine_queue_parking.test.js", "acceptanceCriteria": ["inside the grace no other spec is dispatched and the held window stays open", "approve inside the grace continues the same worker: no start, no resume, no held_job_ended", "deny and fail inside the grace act as before", "no answer by 600 s parks and hands over; a later answer resumes a new job", "window gone or not adoptable hands over at once; other parks never keep the turn", "answer/expiry order and engine restart apply exactly one outcome", "read-only live-db before-state quoted in the report"], "modelTier": "standard"}
+```
+
+---
+
+### Task 45: Every suite green on the branch
+
+**Goal:** All suites pass on the finished branch, and a note records each verdict line.
+
+**Depends on:** Task 38, Task 39, Task 40, Task 41, Task 42, Task 43, Task 44
+
+**Files:** create `docs/superpowers/notes/2026-12-04-s1-suite-run.md`
+
+**Acceptance Criteria:**
+- [ ] The note has one line per suite with its verdict line copied from the runner: `zsh tools/tests/all.zsh` (rc 0, or rc 4 = ALL PASS over budget, accepted here), `cd engine && node --test test/*.test.js` (`# fail 0`), `cd tools/discord-bridge && npm ci && npm test` (`# fail 0`), and the `claude/hooks` shell loop (no `FAIL` line, uncapped `grep -c FAIL` = 0).
+- [ ] Each run goes through `tmux-ctl run -t 2400 tests "<cmd>; echo rc=\$?"`; a red file is rerun alone and compared with `main` before it is blamed on the branch (shared context: some files are red alone on main).
+
+**Verify:** `grep -c '^- ' docs/superpowers/notes/2026-12-04-s1-suite-run.md` → `4`
+
+**Steps:**
+
+- [ ] **Step 1:** `tmux-ctl run -t 2400 tests "zsh tools/tests/all.zsh; echo rc=\$?"` → copy the summary and `rc=` lines.
+- [ ] **Step 2:** `tmux-ctl run -t 1200 tests "cd engine && node --test test/*.test.js 2>&1 | tail -12; echo rc=\$?"` → copy `# pass`/`# fail`.
+- [ ] **Step 3:** `tmux-ctl run -t 600 tests "cd tools/discord-bridge && npm ci && npm test 2>&1 | tail -12; echo rc=\$?"`.
+- [ ] **Step 4:** `tmux-ctl run -t 600 tests "for t in claude/hooks/tests/test-*.sh; do bash \"\$t\" || echo \"FAIL \$t\"; done > \"\$TMPDIR/s1-hooks.log\" 2>&1; grep -c FAIL \"\$TMPDIR/s1-hooks.log\""` → `0`.
+- [ ] **Step 5:** Write the note as four `- <suite>: <verdict line>` lines; commit `git add docs/superpowers/notes/2026-12-04-s1-suite-run.md && git commit -m "docs(notes): S1 suite run"`.
+
+```json:metadata
+{"files": ["docs/superpowers/notes/2026-12-04-s1-suite-run.md"], "verifyCommand": "grep -c '^- ' docs/superpowers/notes/2026-12-04-s1-suite-run.md", "acceptanceCriteria": ["four suite verdict lines copied from the runners", "red files rerun alone and compared with main"], "modelTier": "mechanical"}
+```
+
+---
+
+### Task 46: Post-merge (lead only): live launchd and engine restart
+
+**Goal:** After the merge to `main`, the live machine runs the new engine per project under its keep-alive, and the legacy discord-watch job is gone.
+
+**Depends on:** Task 45
+
+**Files:** none (live state; lead-only, after merge)
+
+**Acceptance Criteria:**
+- [ ] `tmux-ctl discord uninstall-watch` ran; `launchctl print gui/$(id -u)/com.user.agent-board-discord-watch` fails and the plist is gone.
+- [ ] Each running engine was restarted (kill -TERM the PID in `~/.local/state/agent-board/engine/<project>.lock`, then `env -u AGENT_BOARD_LEAD tmux-ctl engine start --session <s>`), and `tmux-ctl engine keepalive install --project <p>` ran for each open project; `tmux-ctl engine keepalive status --project <p>` prints `loaded`.
+- [ ] Real state: within 60 s, the live feed shows a `watchdog_beat` line per project and the board status shows `watchdog_age_s` under 60.
+
+**Verify:** `tmux-ctl engine keepalive status --project agent-board` → `loaded`
+
+```json:metadata
+{"files": [], "verifyCommand": "tmux-ctl engine keepalive status --project agent-board", "acceptanceCriteria": ["legacy discord-watch plist booted out and removed", "engines restarted and keep-alive loaded per project", "live feed has watchdog_beat; board watchdog_age_s < 60"], "modelTier": "mechanical", "leadOnly": true}
+```
+
+---
+
+### Task 47: Interiors smoke test after merge (lead only)
+
+**Goal:** In the `interiors` project, start a lead through the engine, run one engine command, close it cleanly, and see the close verified in the feed.
+
+> **USER-ORDERED GATE — NON-SKIPPABLE.** This task was requested by the user in the current conversation. It MUST NOT be closed by walking around it, by declaring it "verified inline", or by substituting a cheaper check. Close only after every item in `acceptanceCriteria` has been re-validated independently, with output captured.
+
+**Depends on:** Task 46
+
+**Files:** none (live state; lead-only, after merge)
+
+**Acceptance Criteria:**
+- [ ] `tmux-ctl engine pane start --role lead --session interiors --window claude` prints `started <pane> in claude`, and `tmux-ctl engine pane health <pane>` shows role `lead` with a `session_id` within 60 s.
+- [ ] One engine command run in that lead (`tmux-ctl engine status`) completes; its output is captured.
+- [ ] `tmux-ctl engine pane close <pane>` prints outcome `exited`, and `tmux-ctl engine events --project interiors | grep pane_close` shows that pane with `verified: true`.
+- [ ] Captured output for all three is pasted into the run's report.
+
+**Verify:** `tmux-ctl engine events --project interiors | grep pane_close` → a line naming the pane with `"verified":true`
+
+```json:metadata
+{"files": [], "verifyCommand": "tmux-ctl engine events --project interiors | grep pane_close", "acceptanceCriteria": ["lead started by the engine in interiors, health shows role lead with session_id", "one engine command run and captured", "close outcome exited and pane_close verified:true in the feed"], "modelTier": "mechanical", "leadOnly": true, "userGate": true, "tags": ["user-gate"]}
 ```
