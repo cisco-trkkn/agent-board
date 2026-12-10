@@ -3,9 +3,10 @@
 The bridge turns /sources into a `sources` event (iid, message_id of its public reply) and a button click into a `click`
 event; discord_controls hands both here for an allowlisted user. list_event answers the interaction with page 0 (an
 ireply op); click handles `ab:scout:src-pg:<page>` (show that page) and `ab:scout:src-rm:<page>:<name>` (remove_source,
-then that page with the removed row in place, marked removed, and how to re-add it), both as an `edit` op keyed
+then that page with the removed row in place, marked removed, and the CLI command that re-adds it), both as an `edit` op keyed
 scout-src:<message id> (the bridge noted the reply under that key). Test: tests/test_scout_list.py."""
 import re
+import shlex
 
 import discord_feed
 import scout_sources
@@ -24,9 +25,17 @@ def _line(n, s):
     return f"{n}. {s['name']} · {s['kind']} · {str(s['url'])[:URL_SHOWN]} · {str(s.get('added') or '')[:10]}"
 
 
+def _re_add(s):
+    """The CLI command that restores a removed row. /source cannot: it guesses the kind from the URL and takes no prefix."""
+    argv = ["tmux-ctl", "scout", "source", "add", s["name"], "--kind", s["kind"], "--url", str(s["url"])]
+    if s.get("prefix"):
+        argv += ["--prefix", s["prefix"]]
+    return shlex.join(argv)
+
+
 def render(sources, page, removed=None):
     """(text, rows) for one page of the list. removed: (index, row) of a source just removed, shown at that index as
-    `removed` with how to re-add it, and no button. page is clamped to the pages there are."""
+    `removed` with the command that re-adds it, and no button. page is clamped to the pages there are."""
     items = [dict(s) for s in sources]
     if removed is not None:
         at, row = removed
@@ -38,7 +47,7 @@ def render(sources, page, removed=None):
     lines, buttons = [], []
     for n, s in enumerate(items[page * PAGE:(page + 1) * PAGE], page * PAGE + 1):
         if s.get("_removed"):
-            lines.append(f"{n}. {s['name']} · removed · re-add: /source {str(s['url'])[:URL_SHOWN]}")
+            lines.append(f"{n}. {s['name']} · removed · re-add: {_re_add(s)}")
         else:
             lines.append(_line(n, s))
             buttons.append({"label": f"Remove {s['name']}"[:80], "style": 4, "custom_id": f"ab:scout:src-rm:{page}:{s['name']}"})

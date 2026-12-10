@@ -1,8 +1,11 @@
 """scout_list: /sources in Discord, the board side (spec docs/superpowers/specs/2026-12-04-discord-noise-and-scout-sources-design.md,
 goal 2). Pages of PAGE rows with a Remove button each and Prev / Next; Remove calls remove_source and edits the row to
 `removed`; events of a user outside allowFrom do nothing. Temp TC_STATE and TC_SCOUT_DIR; no network."""
+import contextlib
+import io
 import json
 import os
+import shlex
 import sys
 import tempfile
 import time
@@ -90,7 +93,7 @@ class RenderTest(Base):
 
     def test_removed_row_stays_in_place_without_a_button(self):
         text, rows = scout_list.render([src(1), src(3)], 0, removed=(1, src(2)))
-        self.assertIn("2. src-2 · removed · re-add: /source https://e2.example/feed", text)
+        self.assertIn("2. src-2 · removed · re-add: tmux-ctl scout source add src-2 --kind rss --url https://e2.example/feed", text)
         self.assertEqual(self.ids(rows), [["ab:scout:src-rm:0:src-1", "ab:scout:src-rm:0:src-3"]])
         self.assertTrue(text.endswith("page 1/1 · 2 sources"))
 
@@ -114,6 +117,28 @@ class RemoveSourceTest(Base):
             with self.assertRaises(ss.Busy):
                 ss.remove_source("src-1", wait=0.1)
         self.assertEqual(self.names(), ["src-1"])
+
+
+class ReAddTest(Base):
+    def test_the_shown_command_restores_every_kind(self):
+        # mutation: show `/source <url>`, drop --prefix, or refuse the plugin path in _check_url -> a kind is not restored, this fails
+        rows = ss._defaults()["sources"] + [
+            {"name": "scout", "kind": "discord_channel", "url": "123456789012345678"},
+            {"name": "gh", "kind": "github_releases", "url": "https://api.github.com/repos/o/r/releases"},
+            {"name": "long", "kind": "rss", "url": "https://e.example/feed?a=1&b=" + "x" * 300}]
+        self.assertEqual({r["kind"] for r in rows}, set(ss.scout_fetch.KINDS))
+        for row in rows:
+            with self.subTest(name=row["name"]):
+                ss.save({"sources": [row], "health": {}})
+                text, _ = scout_list.render([], 0, removed=ss.remove_source(row["name"]))
+                [line] = [x for x in text.splitlines() if "re-add: " in x]
+                argv = shlex.split(line.split("re-add: ", 1)[1])
+                self.assertEqual(argv[:3], ["tmux-ctl", "scout", "source"])
+                with mock.patch.object(ss, "_resolve", return_value=["93.184.216.34"]), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(ss.main(argv[2:]), 0)
+                [got] = ss.load(create=False)["sources"]
+                keys = ("name", "kind", "url", "prefix")
+                self.assertEqual([got.get(k) for k in keys], [row.get(k) for k in keys])
 
 
 class ControlsTest(Base):
@@ -143,7 +168,7 @@ class ControlsTest(Base):
         self.put(1, {"type": "click", "custom_id": "ab:scout:src-rm:0:src-2", "user": "U1", "message_id": "777", "channel_id": "555"})
         self.assertEqual(self.names(), ["src-1", "src-3"])
         [op] = self.ops()
-        self.assertIn("2. src-2 · removed · re-add: /source https://e2.example/feed", op["text"])
+        self.assertIn("2. src-2 · removed · re-add: tmux-ctl scout source add src-2 --kind rss --url https://e2.example/feed", op["text"])
         self.assertEqual(self.ids(op["rows"]), [["ab:scout:src-rm:0:src-1", "ab:scout:src-rm:0:src-3"]])
         self.assertEqual(self.audit(), [("U1", "scout-sources", "src-2", "removed")])
         self.put(2, {"type": "click", "custom_id": "ab:scout:src-rm:0:src-2", "user": "U1", "message_id": "777", "channel_id": "555"})
