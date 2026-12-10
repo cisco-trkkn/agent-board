@@ -716,22 +716,10 @@ function start(opts) {
     }
     return out.sort((x, y) => x.wait.answered_at - y.wait.answered_at);
   }
-  // Integrate-only (queue-fixes D10): all the spec has left is its tests and merge. Its newest wait has step `integrate`
-  // (tests red before the merge), or was asked while it was integrating (a park raised by the integrate itself, or
-  // after it), or its PR is open and watched or merged (a `pr_watch` row, D12). An answer to such a parked spec is
-  // applied at once, and while it integrates it does not hold the turn.
-  function integrateOnly(spec) {
-    if (db.prepare("SELECT 1 FROM steps WHERE spec=? AND kind='pr_watch' LIMIT 1").get(spec.id)) return true;
-    const wait = newestWait(spec.id);
-    if (!wait) return false;
-    if (wait.step === "integrate") return true;
-    const asked = lastEvent(spec.id, "awaiting_you");
-    return !!asked && asked.detail.prev_state === "integrating";
-  }
-  // Every spec past `queued` that is neither parked nor done, in queue order.
-  const active = () => all("SELECT * FROM specs WHERE state NOT IN ('queued','done','awaiting_you') ORDER BY position, created_at");
-  // The spec that holds the turn, but for `but`: an integrate-only spec that integrates is skipped.
-  const holder = (but) => active().find((s) => s.id !== but && !(s.state === "integrating" && integrateOnly(s))) || null;
+  // Who is at work and who holds the turn: queue.js, so that `engine status` names the same spec.
+  const integrateOnly = (spec) => queue.integrateOnly(db, spec);
+  const active = () => queue.active(db);
+  const holder = (but) => queue.holder(db, but);
   // Whether a parked spec may go on now: no other spec holds the turn and no other answered spec is ahead of it.
   const turnFreeFor = (specId) => !holder(specId) && !heldSpecs().some((h) => h.spec.id !== specId);
   // A needs-you wait its worker ended while the spec is still parked: the job's end is decided when the spec is unparked.

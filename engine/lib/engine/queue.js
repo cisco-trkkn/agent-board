@@ -75,6 +75,24 @@ function drop(db, spec, outcome, now) {
   return { rc: 0 };
 }
 
+// Integrate-only (queue-fixes D10): all the spec has left is its tests and merge. Its newest wait has step `integrate`
+// (tests red before the merge), or was asked while it was integrating (a park raised by the integrate itself, or
+// after it), or its PR is open and watched or merged (a `pr_watch` row, D12). An answer to such a parked spec is
+// applied at once, and while it integrates it does not hold the turn.
+function integrateOnly(db, spec) {
+  if (db.prepare("SELECT 1 FROM steps WHERE spec=? AND kind='pr_watch' LIMIT 1").get(spec.id)) return true;
+  const wait = db.prepare("SELECT step FROM waits WHERE spec=? ORDER BY asked_at DESC, rowid DESC LIMIT 1").get(spec.id);
+  if (!wait) return false;
+  if (wait.step === "integrate") return true;
+  const asked = db.prepare("SELECT json_extract(detail, '$.prev_state') AS prev FROM events WHERE spec=? AND kind='awaiting_you' ORDER BY seq DESC LIMIT 1").get(spec.id);
+  return !!asked && asked.prev === "integrating";
+}
+
+// Every spec past `queued` that is neither parked nor done, in queue order.
+const active = (db) => db.prepare("SELECT * FROM specs WHERE state NOT IN ('queued','done','awaiting_you') ORDER BY position, created_at").all();
+// The spec that holds the turn, but for the spec id `but`, or null: an integrate-only spec that integrates is skipped.
+const holder = (db, but) => active(db).find((s) => s.id !== but && !(s.state === "integrating" && integrateOnly(db, s))) || null;
+
 // Why `engine stop` may not end the engine now, or null when it may: a spec at work, integrating or queued. The command
 // and the core's drain ask the same question; parked and finished specs never refuse it.
 function stopRefusal(db) {
@@ -115,4 +133,4 @@ async function run(eng, { project }) {
   }
 }
 
-module.exports = { reportHooks, enqueue, done, drop, dropRefusal, dropPending, stopRefusal, openSpecs, unfinished, pendingEnqueue, step, run };
+module.exports = { reportHooks, enqueue, done, drop, dropRefusal, dropPending, integrateOnly, active, holder, stopRefusal, openSpecs, unfinished, pendingEnqueue, step, run };

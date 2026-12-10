@@ -257,10 +257,10 @@ function heldAnswer(d, s) {
   return w && w.answered_at !== null ? w : null;
 }
 
-// `, waits for <spec>`: the turn's holder is the first spec in queue order that is at work. Empty when none is: the
-// tick that applies the answer has not run yet.
+// `, waits for <spec>`, naming the turn's holder. Empty when there is none: the tick that applies the answer has not
+// run yet.
 function waitsFor(d) {
-  const h = d.prepare("SELECT id FROM specs WHERE state NOT IN ('queued','done','awaiting_you') ORDER BY position, created_at LIMIT 1").get();
+  const h = queue.holder(d);
   return h ? `, waits for ${h.id}` : "";
 }
 
