@@ -13,13 +13,10 @@ check "orchestrator uses -file flag"  grep -qxF -- '--append-system-prompt-file'
 check "orchestrator passes path"      grep -qxF -- "$R/claude/orchestrator.md" <<< "$out"
 check "no prompt text in argv"        test -z "$(grep -F 'tmux-ctl run' <<< "$out")"
 check "no default --name: Claude Code titles the session" test -z "$(grep -xF -- '--name' <<< "$out")"
-# a lead starts without tools it never uses: their definitions cost context on every request
-check "lead starts without Chrome"     grep -qxF -- '--no-chrome' <<< "$out"
-deny="$(grep -A1 -xF -- '--disallowedTools' <<< "$out" | tail -1)"
-for t in mcp__claude-artifacts Artifact ArtifactComments ArtifactData ArtifactCheck mcp__claude_ai_Claude_Docs SendFeedback ScheduleWakeup ReportFindings; do
-  check "lead denies $t" grep -qE "(^|,)$t(,|\$)" <<< "$deny"
-done
-check "lead keeps ListAgents and AskUserQuestion" test -z "$(grep -E 'ListAgents|AskUserQuestion' <<< "$deny")"
+# the lead keeps every tool: Claude Code copies a lead's --no-chrome and --disallowedTools onto each teammate, and a lead
+# without Chrome or Artifacts sent the user to a plain `claude`, which has no agent-board plugin, settings or rules (2026-12-10)
+check "lead keeps Chrome"              test -z "$(grep -xF -- '--no-chrome' <<< "$out")"
+check "lead denies no tools"           test -z "$(grep -xE -- '--disallowed-?[Tt]ools' <<< "$out")"
 outn="$(HOME=/nonexistent TC_TMUX=/nonexistent PATH="$stub:$PATH" $R/bin/claude-orchestrator --name mine 2>&1)"
 check "user --name passes through once" test "$(grep -cxF -- '--name' <<< "$outn")" = 1
 check "user --name value kept"          grep -qxF -- 'mine' <<< "$outn"
