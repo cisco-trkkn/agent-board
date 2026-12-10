@@ -314,15 +314,18 @@ def add_source(name, kind, url, why="", prefix=None, now=None, st=None):
     return row
 
 
-def remove_source(name):
-    with _lock():
+def remove_source(name, wait=None):
+    """Remove one source -> (its index in the list before the removal, its row). wait: as _lock (Busy after that many
+    seconds); None blocks. Refusal when no source has that name."""
+    with _lock(wait):
         st = load()
-        keep = [s for s in st["sources"] if s["name"] != name]
-        if len(keep) == len(st["sources"]):
+        at = next((i for i, s in enumerate(st["sources"]) if s["name"] == name), None)
+        if at is None:
             raise Refusal(f"unknown source {name!r}")
-        st["sources"] = keep
+        row = st["sources"].pop(at)
         st["health"].pop(name, None)
         save(st)
+    return at, row
 
 
 def test_source(name):
