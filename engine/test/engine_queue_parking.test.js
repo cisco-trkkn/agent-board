@@ -660,7 +660,7 @@ test("kill at each distinct event kind of the three-spec parking run, then engin
 });
 
 // R18, through the CLI, while a spec holds the turn. Mutation: "status --waiting lists only open waits" -> nothing is waiting.
-test("a held answer: a second engine signal exits 0 and replaces it, and status --waiting lists the spec as answer held", async (t) => {
+test("a held answer: a second engine signal exits 0 and replaces it, and status --waiting lists the spec as answered", async (t) => {
   const p = project(t, { k: 0.6 });
   p.enqueueAll();
   const s = p.start();
@@ -675,7 +675,7 @@ test("a held answer: a second engine signal exits 0 and replaces it, and status 
   assert.equal(p.spec(S2).state !== "done", true, "the second spec still holds the turn");
   const w = p.run(["status", "--waiting"]);
   assert.equal(w.code, 0);
-  assert.match(w.out, new RegExp(`^${S1}\\n {2}answer held: approve \\(go on\\)$`, "m"), w.out);
+  assert.match(w.out, new RegExp(`^${S1}\\n {2}answered: approve \\(go on\\), waits for ${S2}$`, "m"), w.out);
   assert.equal(await s.exit, 0);
   assert.equal(p.spec(S1).outcome, "kept spec-demo");
   assert.deepEqual(p.events("signal").filter((e) => e.spec === S1).length, 1);
