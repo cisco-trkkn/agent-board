@@ -24,12 +24,22 @@ const PROJECT = "desk-answered-test";
 const PLAN = "docs/superpowers/plans/2026-01-01-demo.md";
 const A = "docs/superpowers/specs/2026-01-01-demo-design.md";
 const L = "docs/superpowers/specs/2026-01-03-lead-design.md";
+const E = "docs/superpowers/specs/2025-12-31-early-design.md";
 const STALE = "state changed; ask again";
 // a user gate: an engine spec of this plan parks before its first job
 const GATED = [{ subject: "T1", description: `Do T1.\n\n\`\`\`json:metadata\n${JSON.stringify({ verifyCommand: "true", modelTier: "standard", files: ["a.js"], userGate: true })}\n\`\`\`` }];
 
-// Spec A parked with its question card posted; with `holder`, the lead-run spec L holds the turn.
-async function arrange(t, { holder = true } = {}) {
+// an ungated plan and the jobs that take it to its integrate
+const OPEN_PLAN = "docs/superpowers/plans/2026-01-04-open.md";
+const UNGATED = [{ subject: "T1", description: `Do T1.\n\n\`\`\`json:metadata\n${JSON.stringify({ verifyCommand: "true", modelTier: "standard", files: ["a.js"] })}\n\`\`\`` }];
+const report = (o) => "notes\n\n```json:status\n" + JSON.stringify(o) + "\n```\n";
+const worker = (text) => [{ status: "busy", at: 1 }, { report: text, at: 2 }, { status: "ready", at: 3 }];
+const PASS = report({ verdict: "pass", findings: [] });
+const GREEN = { implement1: worker(report({ status: "done", commits: ["abc1234"], concerns: [] })), review1: worker(PASS), final_review: worker(PASS) };
+
+// Spec A parked with its question card posted; with `holder`, the lead-run spec L holds the turn. With `early`, spec E is
+// queued ahead of both and parked at its first integrate; its next one never ends.
+async function arrange(t, { holder = true, early = false } = {}) {
   const env = tmpEnv();
   homeChannel(PROJECT);
   const repo = gitRepo();
@@ -41,17 +51,23 @@ async function arrange(t, { holder = true } = {}) {
   w(PLAN, `# Demo plan\n\n**Spec:** ${A}\n`);
   w(`${PLAN}.tasks.json`, JSON.stringify({ tasks: GATED }));
   w(A, "# Demo\n\n## Decisions\n\n- D1: keep it small.\n");
+  w(OPEN_PLAN, `# Open plan\n\n**Spec:** ${E}\n`);
+  w(`${OPEN_PLAN}.tasks.json`, JSON.stringify({ tasks: UNGATED }));
+  w(E, "# Early\n\n## Decisions\n\n- D1: keep it small.\n");
+  let runs = 0;
+  const integrate = () => (!early ? Promise.resolve({ outcome: "kept spec-demo" })
+    : ++runs === 1 ? Promise.resolve({ outcome: "parked", question: "live checkout is mid-change" }) : new Promise(() => {}));
   const ctl = path.join(env.root, "tmux-ctl");
   fs.writeFileSync(ctl, "#!/bin/sh\necho fresh\nexit 0\n", { mode: 0o755 });
   const clock = { t: Date.UTC(2026, 0, 1, 15, 50, 0) / 1000 };
   const start = () => core.start({
-    project: PROJECT, repo: wt, backend: fake.createBackend({ script: {}, now: () => clock.t }), now: () => clock.t, tmuxCtl: ctl,
-    integrate: async () => ({ outcome: "kept spec-demo" }), revert: async () => {}, finalize: async () => {},
+    project: PROJECT, repo: wt, backend: fake.createBackend({ script: early ? GREEN : {}, now: () => clock.t }), now: () => clock.t, tmuxCtl: ctl,
+    integrate, revert: async () => {}, finalize: async () => {},
     tell: () => {}, notify: () => {}, transcriptRoot: path.join(env.root, "transcripts"), sleep: async () => { clock.t += 5; }, desk: true,
   });
   let n = 0;
   const h = {
-    clock, eng: start(),
+    clock, eng: start(), integrateRuns: () => runs,
     restart() { h.eng.stop(); h.eng = start(); },
     async step(k = 1) { for (let i = 0; i < k; i++) { clock.t += 5; await queue.step(h.eng, PROJECT); } assert.equal(h.eng.halted, null); },
     q: (sql, ...a) => h.eng.db.prepare(sql).all(...a),
@@ -65,13 +81,15 @@ async function arrange(t, { holder = true } = {}) {
     answeredEvents: () => h.q("SELECT * FROM events WHERE kind='desk' AND json_extract(detail, '$.step')='answered' ORDER BY seq"),
   };
   t.after(() => { h.eng.stop(); env.restore(); repo.cleanup(); });
+  if (early) queue.enqueue(h.eng.db, E, { runner: "engine", integration: "keep", push: 0, batch: "b1", worktree: wt, branch: "spec-demo", plan: OPEN_PLAN }, clock.t);
   queue.enqueue(h.eng.db, A, { runner: "engine", integration: "keep", push: 0, batch: "b1", worktree: wt, branch: "spec-demo", plan: PLAN }, clock.t);
   if (holder) queue.enqueue(h.eng.db, L, { runner: "lead", integration: "keep", push: 0, batch: "b1", worktree: null, branch: null, plan: null }, clock.t);
-  const ready = () => h.spec(A) && h.spec(A).state === "awaiting_you" && h.q("SELECT 1 FROM desk_cards WHERE type='question'").length === 1
-    && (!holder || (h.spec(L) && h.spec(L).state === "running"));
+  const ownCard = () => h.q("SELECT id FROM desk_cards WHERE type='question' AND spec=?", A);
+  const ready = () => h.spec(A) && h.spec(A).state === "awaiting_you" && ownCard().length === 1
+    && (!early || h.spec(E).state === "awaiting_you") && (!holder || (h.spec(L) && h.spec(L).state === "running"));
   for (let i = 0; i < 400 && !ready(); i++) await h.step();
   assert.ok(ready(), "parked with its card");
-  h.card = h.cards().find((c) => c.type === "question");
+  h.card = h.cards().find((c) => c.id === ownCard()[0].id);
   assert.ok(h.card.buttons.length > 1);
   return h;
 }
@@ -139,6 +157,19 @@ test("two answers drained in one tick edit the card twice, in order", async (t) 
   h.signal("deny");
   await h.step();
   assert.deepEqual(h.edits().map((c) => c.text.split("\n")[1].split(" at ")[0]), ["answered approve", "answered deny"]);
+});
+
+// E is integrate-only: answered, it integrates without holding the turn, ahead of L in queue order.
+// Mutation: "the holder is the first spec at work" -> the card names E.
+test("an integrate-only spec that integrates is not the one the card names", async (t) => {
+  const h = await arrange(t, { early: true });
+  assert.deepEqual(inbox.signal(h.eng.db, E, "approve", undefined, h.clock.t), { rc: 0 });
+  for (let i = 0; i < 400 && !(h.spec(E).state === "integrating" && h.integrateRuns() === 2); i++) await h.step();
+  assert.deepEqual([h.spec(E).state, h.integrateRuns(), h.spec(L).state], ["integrating", 2, "running"]);
+  assert.deepEqual(h.edits(), [], "E's answer was applied at once");
+  h.signal("approve");
+  await h.step();
+  assert.deepEqual(h.edits().map((c) => c.text), [editedText(h, "approve", answeredAt(h))]);
 });
 
 test("an answer applied at once edits nothing", async (t) => {

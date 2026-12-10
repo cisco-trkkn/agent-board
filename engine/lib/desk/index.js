@@ -5,6 +5,7 @@
 // drain). Step 3 answers a read action at once and puts a Confirm card in front of a change. Every message, reading,
 // action, confirm and answer is one `desk` event. The core calls handle() inside its drain and afterDrain() after it.
 const inbox = require("../engine/inbox");
+const queue = require("../engine/queue");
 const paths = require("../engine/paths");
 const cards = require("./cards");
 const pass = require("./pass");
@@ -174,10 +175,10 @@ function questionCards(dctx) {
   }
 }
 
-// The spec a held answer waits for, as `engine status` names it (cli.js waitsFor): the first spec in queue order that is
-// at work. With none (the turn just freed, the answer not applied yet) it is the one the lead line named.
+// The spec a held answer waits for: the turn's holder, as `engine status` names it. With none (the turn just freed, the
+// answer not applied yet) it is the one the lead line named.
 function holderOfTurn(db, text) {
-  const h = db.prepare("SELECT id FROM specs WHERE state NOT IN ('queued','done','awaiting_you') ORDER BY position, created_at LIMIT 1").get();
+  const h = queue.holder(db);
   return h ? h.id : /; resumes after (.*?)(?: \(replaces [^)]*\))?$/.exec(text)[1];
 }
 
