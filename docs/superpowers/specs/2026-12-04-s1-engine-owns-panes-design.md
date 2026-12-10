@@ -148,3 +148,19 @@ Today about 12 mechanisms watch for stalls, and about 10 paths restart or hand o
 - The engine tick interval (at most 30 s, so rule 5's 30 s means something), and how the snapshot is cached between ticks.
 - Which `board/server.py` and overview wiring goes with the watch, and what the board UI shows instead (the feed's watchdog rows).
 - Task split and order. Deletes go last, after their replacements' tests are green.
+
+## Added 2026-12-10 (user): an approval hold keeps the turn
+
+**Why.** A worker whose tool call hits a hold parks its spec at once: the engine closes the worker's window and dispatches the next runnable spec. The answer usually lands within seconds (2026-12-10: s1's fix12 was held on an `rm -rf $D`, discord-noise got the turn, s1's approve landed right after and was stored until s1's next turn). Every hold then costs two cold worker starts and the held worker's context. The user: "s1 should not rapidly switch to new specs just because it needs approval for a task. This is incredibly inefficient."
+
+**Decided with the user.** Approach A, 10 minutes:
+- A hold (an approval of one tool call) keeps the spec's turn for 600 s, the same grace `NEEDS_YOU_PARK_S` already gives a worker waiting on the user. In that time the engine dispatches no other spec, and the held worker stays live in its window at the held call.
+- An answer inside the 600 s applies at once: approve lets the call run and the worker carries on in place; deny / fail act as today. No window is closed, no fresh worker starts.
+- No answer by 600 s: the spec parks and hands over the turn exactly as today (the answer is then held until its turn).
+- Questions, failures and every other park keep handing over at once. Only hold parks get the grace.
+
+**Approaches considered.** A (chosen): keep the turn for a fixed time; bounded, so an asleep user stalls the queue by at most 10 min per hold. B: keep the turn until answered; rejected, the queue stalls all night on one hold. C: hand over but keep the held window warm; rejected, it still switches, which is the cost the user objects to.
+
+**Constraints.** Builds on engine-keeps-going (held answers stored with their wait id, idle instead of exit, `[Engine] answered:` line); that branch merges to main first, so this task merges `main` into `s1-engine-owns-panes` before it starts if it has not been already. The grace is a `core.js` constant beside `NEEDS_YOU_PARK_S` (an `engine.json` override is the builder's call). The desk card and `[Engine] awaiting you:` line still go out at hold time so the user can answer within the 600 s.
+
+**Left to the builder.** The event names for "hold kept the turn" and "grace expired, handed over"; how the grace timer is stored (a `timers` row like the existing deadlines is the expected shape).

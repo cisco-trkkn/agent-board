@@ -12,7 +12,8 @@
 
 ```json:manifest
 {"spec": "docs/superpowers/specs/2026-12-04-s1-engine-owns-panes-design.md", "base": "eecaf7d52db6cca8ae805b49ffcac941be9f8903",
- "depends_on": [{"spec": "docs/superpowers/specs/2026-12-04-plan-quality-gates-design.md", "kind": "soft", "interface": "registry validate split warning (runs after it merges; no code shared)"}],
+ "depends_on": [{"spec": "docs/superpowers/specs/2026-12-04-plan-quality-gates-design.md", "kind": "soft", "interface": "registry validate split warning (runs after it merges; no code shared)"},
+  {"spec": "docs/superpowers/specs/2026-12-07-engine-keeps-going-design.md", "kind": "hard"}],
  "writes": [
   {"path": "board/redact.py", "mode": "create"}, {"path": "board/tests/test_redact.py", "mode": "create"},
   {"path": "board/tests/fixtures/redact_table.json", "mode": "create"}, {"path": "board/overview.py", "mode": "modify"},
@@ -92,11 +93,14 @@
   {"path": "tools/tests/test_s1_replay_chained.zsh", "mode": "create"},
   {"path": "tools/tests/test_s1_replay_wrapup_close.zsh", "mode": "create"},
   {"path": "tools/tests/test_s1_replay_no_transcript.zsh", "mode": "create"},
+  {"path": "engine/lib/engine/hold.js", "mode": "modify"}, {"path": "engine/test/engine_hold_turn.test.js", "mode": "create"},
+  {"path": "engine/test/engine_holds_core.test.js", "mode": "modify"}, {"path": "engine/test/engine_hold.test.js", "mode": "modify"},
+  {"path": "engine/test/improve_holds.test.js", "mode": "modify"}, {"path": "engine/test/engine_file_pass.test.js", "mode": "create"},
   {"path": "docs/superpowers/notes/2026-12-04-s1-suite-run.md", "mode": "create"}],
  "reads": ["board/ctxsize.py", "board/tc_env.py", "board/usage.py", "claude/statusline/agent-board-statusline", "tools/lib/dialog.zsh",
   "tools/lib/teammates.zsh", "tools/lib/awake.zsh", "tools/tests/lib.zsh", "tools/tests/all.zsh", "tools/tests/fixtures/fake_claude_tui.zsh",
   "engine/lib/engine/integrate.js", "engine/lib/engine/paths.js", "engine/lib/engine/env.js", "engine/lib/engine/inbox.js",
-  "tools/discord-bridge/lib/liveness.js", "tools/discord-bridge/bridge.js", "engine/test/helpers.js", "engine/test/engine_helpers.js",
+  "tools/discord-bridge/lib/liveness.js", "tools/discord-bridge/bridge.js", "engine/test/helpers.js", "engine/test/engine_helpers.js", "engine/test/desk_hold.test.js",
   ".claude/briefs/2026-12-04-s1-builder-check.md"],
  "produces": ["redact", "tmux-ctl panes --json", "run record pane/kind", "engine pane start|health|close|restart|swap", "engine signal pane:<id>",
   "watchdog rule table", "watch_caps", "panes table", "watch_waits table", "watch_timers table", "lead-state.json (engine)", "board/sessions.py"],
@@ -112,7 +116,8 @@
   "engine/test/lead_state.test.js", "tools/tests/test_pane_start_launchers.zsh", "board/tests/test_sessions.py",
   "tools/tests/test_relay_alias.zsh", "board/tests/test_server_heartbeat.py",
   "tools/tests/test_s1_bg_hung_run.zsh", "tools/tests/test_s1_replay_swap_no_doc.zsh", "tools/tests/test_s1_replay_chained.zsh",
-  "tools/tests/test_s1_replay_wrapup_close.zsh", "tools/tests/test_s1_replay_no_transcript.zsh"]}
+  "tools/tests/test_s1_replay_wrapup_close.zsh", "tools/tests/test_s1_replay_no_transcript.zsh",
+  "engine/test/engine_hold_turn.test.js"]}
 ```
 
 ## Global Constraints
@@ -145,6 +150,7 @@
 - Commits: conventional with scope (`feat(engine): …`, `refactor(board): …`), staged by path, ending with the attribution trailer your harness specifies.
 
 **User decisions (already made):**
+- An approval hold keeps the spec's turn for 10 min before it hands over; only hold parks get this (user, 2026-12-10; Task 47).
 - Rule table as in the spec, approach A, one spec and one merge (user, 2026-12-04).
 - Context swap at 250K at a natural break, at the next idle moment regardless past 350K (user, 2026-12-04).
 - Bg-window runs are killed and their callers told (run-watch spec, user, 2026-12-04).
@@ -1290,7 +1296,7 @@ check "handoff: engine swap skips the relay" grep -qF -- '- **Engine swap:** ski
 **Verify:** `zsh tools/tests/test_relay_alias.zsh` → ends `ALL PASS`
 
 ```json:metadata
-{"files": ["bin/tmux-ctl", "board/relay.py", "board/tests/test_relay.py", "tools/tests/test_ctl_relay.zsh", "board/tests/fixtures/relay/README.md", "board/tests/fixtures/relay/idle-lead-tasklist.txt", "board/tests/fixtures/relay/working-lead.txt", "tools/tests/test_relay_alias.zsh"], "verifyCommand": "zsh tools/tests/test_relay_alias.zsh", "acceptanceCriteria": ["relay calls engine pane swap <own pane> --doc and clears the handoff mark", "no relay.py reference left (count printed)", "board tests import cleanly"], "modelTier": "standard"}
+{"files": ["bin/tmux-ctl", "board/relay.py", "board/tests/test_relay.py", "tools/tests/test_ctl_relay.zsh", "board/tests/fixtures/relay/README.md", "board/tests/fixtures/relay/idle-lead-tasklist.txt", "board/tests/fixtures/relay/working-lead.txt", "tools/tests/test_relay_alias.zsh"], "verifyCommand": "zsh tools/tests/test_relay_alias.zsh", "acceptanceCriteria": ["relay calls engine pane swap <own pane> --doc and clears the handoff mark", "no relay.py reference left (count printed)", "board tests import cleanly"], "modelTier": "standard", "oneDeliverable": "one change: relay.py goes and the relay command becomes the alias that replaces it"}
 ```
 
 ---
@@ -1617,4 +1623,327 @@ check "handoff: engine swap skips the relay" grep -qF -- '- **Engine swap:** ski
 
 ```json:metadata
 {"files": [], "verifyCommand": "tmux-ctl engine events --project interiors | grep pane_close", "acceptanceCriteria": ["lead started by the engine in interiors, health shows role lead with session_id", "one engine command run and captured", "close outcome exited and pane_close verified:true in the feed"], "modelTier": "mechanical", "leadOnly": true, "userGate": true, "tags": ["user-gate"]}
+```
+
+---
+
+### Task 47: An approval hold keeps the turn for 10 min
+
+**Goal:** A hold park keeps the spec's turn for 600 s with the held worker live in its window: an answer in that time is typed to the same worker, and with no answer the spec hands over exactly as before.
+
+**Depends on:** Task 46, and engine-keeps-going merged to `main` (`docs/superpowers/specs/2026-12-07-engine-keeps-going-design.md`, hard)
+
+**Files:**
+- Modify: `engine/lib/engine/core.js` (grace constant, turn, hold path, timer, restart)
+- Modify: `engine/lib/engine/hold.js` (the deny reason)
+- Create: `engine/test/engine_hold_turn.test.js`
+- Modify: `engine/test/engine_holds_core.test.js`, `engine/test/engine_hold.test.js`, `engine/test/improve_holds.test.js`, `engine/test/engine_file_pass.test.js`
+
+**Constraints:**
+- Spec section "Added 2026-12-10 (user): an approval hold keeps the turn".
+- This task builds on engine-keeps-going's `core.js` (held answers stored with their wait id, `answerableWait`, idle instead of exit). If the branch does not have it and `main` does not either, stop and report **BLOCKED: engine-keeps-going is not merged to main** (Step 1).
+- Only hold parks (`park(…, "core:hold:<id>", …)`) get the grace. Questions, failures, `needs_you`, budget, gate and every other park hand over at once, as today.
+- `park()` still runs at hold time, unchanged: the wait row, the desk card and the `[Engine] awaiting you:` line go out before the grace starts.
+- The grace is `const HOLD_KEEP_TURN_S = 600;` in `core.js` on the line after `NEEDS_YOU_PARK_S`, and is exported. No `engine.json` key.
+- The PreToolUse hook still denies the held call at once (its hooks.json timeout is 10 s; it does not block). "The worker stays at the held call" means: it ends its turn and waits at its prompt, and the engine types the answer into that window.
+- Event names: `hold_kept_turn` (detail `{hold, until}`), `hold_resumed_in_place` (detail `{hold, hold_answer}`), `hold_grace_expired` (detail `{hold}`). Timer row: kind `hold_keep`, id `keep:<hold id>`, `due_at` = hold time + `HOLD_KEEP_TURN_S`.
+- The only real-state access is the read-only `sqlite3 -readonly` query in Step 7. Never start, stop or signal the live engine.
+
+**Acceptance Criteria:**
+- [ ] Inside the grace: no other spec is started or dispatched, the held job stays `running`, its window is not closed, and a `ready` status or a report it writes anyway does not end it. `awaiting_you` is emitted at hold time.
+- [ ] Approve inside the grace: the same window is told `approval <id> granted: retry the held call exactly as before`, the hook then allows the call, and there is no backend `start` or `resume`, no `close` and no `held_job_ended`. A report file written during the grace is removed.
+- [ ] Deny inside the grace: the same window is told `denied: <note>. Continue without it, or report blocked.`; no new job. Fail inside the grace: the spec ends `failed — <note>`, its window is closed and the next spec starts.
+- [ ] No answer by 600 s: one `hold_grace_expired`, then `held_job_ended` with `how: "grace_expired"`, the window closes and the next queued spec starts. A later approve is stored (`answer_held`) and resumes a new job at the spec's turn, as before this task.
+- [ ] The held window going away inside the grace (live, or not adoptable after a restart) hands over at once.
+- [ ] A park that is not a hold hands over at once, with no `hold_kept_turn`.
+- [ ] Delivery: an answer and the expiry in the same tick apply exactly one outcome in either order; a restart (before or after the answer is signalled) keeps the same timer row and types the answer exactly once; another spec's stored answer does not get ahead of the kept spec's.
+- [ ] Real state: the read-only query in Step 7 prints the pre-change hand-over of 2026-12-10 (s1 `held` 14:44:49 → discord-noise `signal` 14:44:54 and `dispatched` 14:44:56, s1's own answer only `answer_held` at 14:45:06), and the task report quotes it beside the passing scratch-engine test.
+
+**Verify:** `cd engine && node --test test/engine_hold_turn.test.js test/engine_holds_core.test.js test/engine_hold.test.js test/improve_holds.test.js test/engine_file_pass.test.js test/desk_hold.test.js test/engine_queue_parking.test.js` → `# fail 0`
+
+**Steps:**
+
+- [ ] **Step 1: Get engine-keeps-going onto the branch**
+
+```bash
+if git grep -q answerableWait HEAD -- engine/lib/engine/inbox.js; then echo present
+elif git grep -q answerableWait main -- engine/lib/engine/inbox.js; then echo merge; git merge --no-edit main
+else echo "BLOCKED: engine-keeps-going is not merged to main"; fi
+```
+
+`present`: go on (`git merge-base --is-ancestor engine-keeps-going HEAD` also exits 0 unless main took it as a squash). `merge`: resolve any conflict keeping both sides' behaviour (S1 changed `core.js`, `db.js`, `queue.js`, `cli.js`, `lead.js`; the `fix-merge-conflicts` skill applies), then run `tmux-ctl run -t 1200 tests "(cd $PWD/engine && node --test test/*.test.js 2>&1 | tail -12); echo rc=\$?"` → `# fail 0`, and commit the merge. `BLOCKED`: report status blocked with that line and stop; write no code.
+
+- [ ] **Step 2: Write the failing tests in `engine/test/engine_hold_turn.test.js`**
+
+Copy the harness of `engine_holds_core.test.js` (`mk`, `wrap`, `hook`, `held`, `stopWorker`, `APPROVE_TEXT`, the leak check). Differences that change behaviour: `mk` writes a second plan, and `h.add()` queues spec A (`demo`, id `SPEC`) then spec B (`other`, id `SPEC_B`), both with one task; the script gives both `implement1: BUSY`; `wrap` gets `adopt: async () => o.adopt !== false` (the original has no `adopt`, so a restarted engine reads every window as gone); `HELD_B = "other:implement1:1"`; `mk(t, { budgetA: 0 })` makes `h.add()` pass `budget_attempts: 0` for A; `h.add({ first: "B" })` queues B before A (by `position`); `mk(t, { spentB: true })` makes `h.add()` pass `budget_attempts: 1, spent_attempts: 1` for B (an approve then extends the budget to 2); the file also requires `../lib/engine/steps`; `h.specB()` reads B's row; `h.due()` is `h.q("SELECT due_at FROM timers WHERE kind='hold_keep' AND fired_at IS NULL")[0].due_at`; `PAST = async (h) => { h.clock.t = h.due(); await h.step(3); }`. Every test ends with `h.check()`.
+
+```js
+test("a hold keeps the turn: no other spec starts and the held window stays open", async (t) => {
+  const { h } = await held(t);
+  assert.equal(h.of("awaiting_you").length, 1); // the card and the lead line go out at hold time
+  assert.equal(h.due(), h.of("held")[0].ts + core.HOLD_KEEP_TURN_S);
+  assert.equal(h.of("hold_kept_turn")[0].detail.until, h.due());
+  h.clock.t = h.due() - 10;
+  await h.step();
+  assert.equal(h.specB().state, "queued");
+  assert.equal(h.calls("start").length, 1);
+  assert.equal(h.calls("close").length, 0);
+  assert.equal(h.job(HELD).state, "running");
+});
+// mutation: holder() without the kept spec → B is `running`
+
+test("inside the grace a ready worker, or a blocked report it wrote anyway, ends nothing", async (t) => {
+  const { h, id } = await held(t);
+  await stopWorker(h, HELD, id);
+  await h.step(2);
+  assert.equal(h.job(HELD).state, "running");
+  assert.equal(h.of("held_job_ended").length, 0);
+  assert.equal(h.of("report_nudge").length, 0);
+  assert.deepEqual(h.tells, []);
+});
+// mutations: no `keeping` guard in onWorker → escalated; none in endHeldWithReport → escalated
+
+test("approve inside the grace: the same worker is told and goes on", async (t) => {
+  const { h, id } = await held(t);
+  await stopWorker(h, HELD, id);
+  h.signal("approve");
+  await h.step(2);
+  assert.deepEqual(h.tells, [{ window: h.job(HELD).window, text: APPROVE_TEXT(id) }]);
+  assert.equal(h.calls("start").length, 1);
+  assert.equal(h.calls("resume").length, 0);
+  assert.equal(h.calls("close").length, 0);
+  assert.equal(h.of("held_job_ended").length, 0);
+  assert.equal(h.of("hold_resumed_in_place").length, 1);
+  assert.equal(h.spec().state, "running");
+  assert.equal(h.job(HELD).state, "running");
+  assert.equal(h.detail(HELD).held, undefined);
+  assert.equal(fs.existsSync(h.job(HELD).report), false);
+  assert.equal(h.q("SELECT COUNT(*) AS n FROM timers WHERE kind='hold_keep' AND fired_at IS NULL")[0].n, 0);
+  assert.equal(h.q("SELECT COUNT(*) AS n FROM timers WHERE kind='deadline' AND fired_at IS NULL")[0].n, 1);
+  assert.equal(hook(h, HELD, PUSH).decision, "allow");
+  assert.equal(h.specB().state, "queued");
+});
+// mutation: keep the stale report → the next `ready` finishes the job as blocked and `existsSync` is true
+
+test("deny inside the grace: the note is typed to the same worker", async (t) => {
+  const { h } = await held(t);
+  h.signal("deny", "not on main");
+  await h.step(2);
+  assert.deepEqual(h.tells.map((x) => x.text), ["denied: not on main. Continue without it, or report blocked."]);
+  assert.equal(h.q("SELECT COUNT(*) AS n FROM jobs WHERE spec=?", SPEC)[0].n, 1);
+  assert.equal(h.q("SELECT COUNT(*) AS n FROM holds")[0].n, 0);
+});
+
+test("fail inside the grace fails the spec, closes its window and the next spec starts", async (t) => {
+  const { h } = await held(t);
+  const pane = h.job(HELD).pane;
+  h.signal("fail", "stop here");
+  await h.until(() => h.specB().state === "running");
+  assert.equal(h.spec().outcome, "failed — stop here");
+  assert.ok(h.calls("close").some((c) => c.handle.pane === pane));
+});
+
+test("no answer by the grace: the held job ends, its window closes, the next spec starts; a later approve resumes as before", async (t) => {
+  const { h, id } = await held(t);
+  const pane = h.job(HELD).pane;
+  await PAST(h);
+  assert.equal(h.of("hold_grace_expired").length, 1);
+  assert.equal(h.of("held_job_ended")[0].detail.how, "grace_expired");
+  assert.equal(h.job(HELD).state, "escalated");
+  assert.ok(h.calls("close").some((c) => c.handle.pane === pane));
+  assert.equal(h.specB().state, "running");
+  h.signal("approve");
+  await h.step();
+  assert.equal(h.of("answer_held").length, 1);
+  assert.deepEqual(h.tells, []);
+  assert.equal(h.detail(HELD).held, id);
+});
+// mutation: no `hold_keep` branch in onTimer → B stays `queued`
+
+test("the held window going away inside the grace hands over at once", async (t) => {
+  const { h } = await held(t);
+  const j = h.job(HELD);
+  h.backend.push({ handle: { job: j.id, window: j.window, pane: j.pane }, type: "gone" });
+  await h.step(3);
+  assert.equal(h.job(HELD).state, "escalated");
+  assert.equal(h.specB().state, "running");
+});
+
+test("a park that is not a hold hands over at once", async (t) => {
+  const h = mk(t, { budgetA: 0 }); // h.add() passes budget_attempts: 0 for A: its first dispatch parks it on the budget
+  h.add();
+  await h.until(() => h.specB().state === "running", 5);
+  assert.equal(h.spec().state, "awaiting_you");
+  assert.equal(h.of("hold_kept_turn").length, 0);
+});
+
+test("the answer drained before the expiry wins; the expiry row is dropped", async (t) => {
+  const { h } = await held(t);
+  h.signal("approve"); // its inbox row is older than the timer row the next tick writes
+  h.clock.t = h.due();
+  await h.step(2);
+  assert.equal(h.of("hold_resumed_in_place").length, 1);
+  assert.equal(h.of("hold_grace_expired").length, 0);
+  assert.equal(h.tells.length, 1);
+});
+
+test("the expiry drained before the answer wins; the answer resumes one new job", async (t) => {
+  const { h } = await held(t);
+  h.clock.t = h.due();
+  inbox.moveDueTimers(h.db, h.clock.t);
+  h.signal("approve");
+  await h.until(() => h.running(RESUMED));
+  assert.equal(h.of("hold_grace_expired").length, 1);
+  assert.equal(h.of("hold_resumed_in_place").length, 0);
+  assert.equal(h.q("SELECT COUNT(*) AS n FROM jobs WHERE spec=?", SPEC)[0].n, 2);
+  assert.equal(h.detail(RESUMED).keep, undefined);
+});
+// mutation: `keep`/`held_at` not cleared in the hold_resume job's detail → the new job reads as keeping and keep is defined
+
+test("another spec's stored answer does not get ahead of the kept spec's", async (t) => {
+  // B first (h.add() takes {first: "B"}): B is held, its grace passes, A starts, B is approved (stored: A has the turn)
+  const h = mk(t);
+  h.add({ first: "B" });
+  await h.until(() => h.running(HELD_B));
+  assert.equal(hook(h, HELD_B, PUSH).decision, "deny");
+  await h.step();
+  await PAST(h);
+  await h.until(() => h.running(HELD));
+  assert.equal(inbox.signal(h.db, SPEC_B, "approve", undefined, h.clock.t).rc, 0);
+  await h.step();
+  assert.equal(hook(h, HELD, PUSH).decision, "deny");
+  await h.step();
+  h.signal("approve");
+  await h.step(2);
+  assert.equal(h.of("hold_resumed_in_place")[0].spec, SPEC);
+  assert.equal(h.specB().state, "awaiting_you");
+});
+// mutation: turnFreeFor without the kept-spec clause → A's approve is `answer_held`
+
+test("an integrate-only spec's pending job waits out the grace", async (t) => {
+  const h = mk(t, { spentB: true }); // B parks on its budget before it starts a job
+  h.add({ first: "B" });
+  await h.until(() => h.running(HELD));
+  assert.equal(h.specB().state, "awaiting_you");
+  assert.equal(hook(h, HELD, PUSH).decision, "deny");
+  await h.step();
+  // an open PR makes B integrate-only: its answer applies at once, and creates a pending job
+  steps.begin(h.db, { key: `pr_watch:${SPEC_B}`, spec: SPEC_B, kind: "pr_watch", facts: {} }, { now: () => h.clock.t });
+  assert.equal(inbox.signal(h.db, SPEC_B, "approve", undefined, h.clock.t).rc, 0);
+  await h.step(3);
+  assert.equal(h.q("SELECT state FROM jobs WHERE spec=?", SPEC_B)[0].state, "pending");
+  assert.equal(h.calls("start").length, 1);
+});
+// mutation: dispatch() without the kept-spec return → B's job is `running`
+
+for (const when of ["before", "after"]) {
+  test(`engine restart ${when} the answer: the same timer, and the answer typed exactly once`, async (t) => {
+    const { h } = await held(t);
+    const due = h.due();
+    if (when === "after") h.signal("approve");
+    h.eng.stop();
+    h.engine();
+    await h.eng.resume();
+    assert.equal(h.due(), due); // read before any tick
+    if (when === "before") {
+      await h.step(2);
+      assert.equal(h.specB().state, "queued");
+      assert.equal(h.job(HELD).state, "running");
+      h.signal("approve");
+    }
+    await h.step(3);
+    assert.equal(h.tells.length, 1);
+    assert.equal(h.of("hold_resumed_in_place").length, 1);
+  });
+}
+// mutation: resume() arms a deadline for the adopted held job (deadlineRows cancels its timers) → h.due() throws
+
+test("a restart that cannot adopt the held window hands over at once", async (t) => {
+  const o = {};
+  const { h } = await held(t, o);
+  h.eng.stop();
+  o.adopt = false;
+  h.engine();
+  await h.eng.resume();
+  await h.step(3);
+  assert.equal(h.job(HELD).state, "escalated");
+  assert.equal(h.specB().state, "running");
+});
+```
+
+- [ ] **Step 3: Run them and see them fail**
+
+Run: `cd engine && node --test test/engine_hold_turn.test.js`
+Expected: FAIL; most tests fail with `Cannot read properties of undefined (reading 'due_at')` (there is no `hold_keep` timer). The window-gone, non-hold-park and cannot-adopt tests already pass: they pin behaviour that must not change. Each test ends with `h.check()`.
+
+Each `// mutation:` line was run by the planner against a scratch implementation and made its test fail; after Step 4, run them again and report the failures.
+
+- [ ] **Step 4: Implement in `core.js`**
+
+A held job is *keeping* while its detail has `keep` (the timer's id) and `held_at`:
+
+```js
+const keeping = (job) => !!job && job.state === "running" && !!detailOf(job).keep;
+// the spec whose turn a hold keeps, or null
+const keptSpec = () => {
+  const j = all("SELECT j.* FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='running' AND s.state!='done'").find(keeping);
+  return j ? get("specs", j.spec) : null;
+};
+```
+
+1. **Turn.** `holder(but)` returns the active spec as today, else `keptSpec()` when its id is not `but`. `turnFreeFor(specId)` is true when `keptSpec()?.id === specId`, else today's expression. `dispatch()` returns when `keptSpec()` is set (an integrate-only spec's pending job waits too).
+2. **`onHold`.** After `park(…)` returns true: write the job with `{ ...d, held: id, keep: "keep:<id>", held_at: t, deadline: undefined }` (a deadline row already in the inbox is then "superseded"), rows `[...cancelTimers(job.id), ["timers", { id: "keep:<id>", spec, job, kind: "hold_keep", due_at: t + HOLD_KEEP_TURN_S, payload: null, fired_at: null }]]`, event `hold_kept_turn` `{hold, until, text: "keeping the turn 10 min for the answer"}`. All inside the drain's transaction, with the `held` event and the park.
+3. **`onWorker`.** After the `gone`, limit and `trust_dialog` branches (each still ends the job through `endHeld`), return early when `keeping(job)`. `endHeldWithReport()` skips keeping jobs.
+4. **`onTimer`, kind `hold_keep`.** Drop with `"hold already answered or ended"` unless `keeping(job)` and `row.source_id.split("@")[0] === detailOf(job).keep`. Else emit `hold_grace_expired`, then `endHeld(job, "grace_expired")`.
+5. **`apply`, `hold_resume`.** When `old` is keeping and `detailOf(old).held === c.hold`, go on in place instead of creating a job: remove `old.report` (`fs.rmSync(…, { force: true })`); new detail `{ ...d, held: undefined, keep: undefined, held_at: undefined, resumed_at: t, nudged_at: undefined, told_at: undefined }`; add `t - d.held_at` to `needs_you_total` (held time is not job time); `deadlineRows(job, nd, t + HEARTBEAT_S)` (this cancels the `hold_keep` timer); emit `hold_resumed_in_place` with `...base` (the pump counts it as the command's event); then `tell(handleOf(old), text)` with the same `text` the new-job path builds. The new-job path also sets `keep: undefined, held_at: undefined` in the detail it copies.
+6. **`resume()`.** For a keeping job: adopted → emit `adopted` with no rows (no deadline, so the `hold_keep` timer survives); not adopted → `endHeld(job, "gone")` and no `gone` inbox row.
+7. Export `HOLD_KEEP_TURN_S`.
+
+- [ ] **Step 5: Change the deny reason in `hold.js`**
+
+Exact text:
+
+```js
+reason: `held for approval ${hold_id}: end your turn now and wait at your prompt, writing no report; the answer is typed to you here`
+```
+
+Update every pin of the old text: `engine_hold.test.js` (an `assert.equal` and a regex), `improve_holds.test.js` (a regex) and `engine_holds_core.test.js` (an `assert.equal`). The `engine hold check failed … report status blocked` message of `bin/hold.js` is unchanged.
+
+- [ ] **Step 6: Update the tests that pin the immediate hand-over**
+
+Run the Verify command. Against engine-keeps-going at `677f0614` the planner's scratch implementation broke exactly these: `engine_hold` and `improve_holds` (the old reason text only, fixed in Step 5), `engine_holds_core` and `engine_file_pass` (they expect the held job to end at once). `desk_hold` and `engine_queue_parking` passed unchanged.
+
+In `engine_holds_core` and `engine_file_pass`, a test that expects a held job to end on its report / `ready` / heartbeat, or that answers a hold and expects a backend `resume` or a second job, now moves the clock past the grace first (`h.clock.t += core.HOLD_KEEP_TURN_S; await h.step(2);`), and expects `how: "grace_expired"` where it expected `"report"`, `"ready"` or `"heartbeat_timeout"`. The one test `approve while the held worker is still in its window` becomes the in-place case: assert one tell and no second job. Change no other assertion.
+
+Run: the Verify command → `# fail 0`. Then the whole engine suite: `tmux-ctl run -t 1200 tests "(cd $PWD/engine && node --test test/*.test.js 2>&1 | tail -12); echo rc=\$?"` → `# fail 0`.
+
+- [ ] **Step 7: Read the before-state from the live db (read-only)**
+
+```bash
+sqlite3 -readonly ~/.local/state/agent-board/engine/agent-board.sqlite "SELECT seq, strftime('%H:%M:%S',ts,'unixepoch','localtime'), replace(replace(spec,'docs/superpowers/specs/2026-12-04-',''),'-design.md',''), kind FROM events WHERE seq BETWEEN 4027 AND 4044 AND kind IN ('held','awaiting_you','signal','dispatched','answer_held') ORDER BY seq"
+```
+
+Expected (planner's run, 2026-12-10), five lines:
+
+```
+4027|14:44:49|s1-engine-owns-panes|held
+4028|14:44:49|s1-engine-owns-panes|awaiting_you
+4031|14:44:54|discord-noise-and-scout-sources|signal
+4040|14:44:56|discord-noise-and-scout-sources|dispatched
+4044|14:45:06|s1-engine-owns-panes|answer_held
+```
+
+Quote it in the report as the before-state: the turn was gone 5 s after the hold, and the answer 17 s after it came too late.
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add engine/lib/engine/core.js engine/lib/engine/hold.js engine/test/engine_hold_turn.test.js engine/test/engine_holds_core.test.js engine/test/engine_hold.test.js engine/test/improve_holds.test.js engine/test/engine_file_pass.test.js
+git commit -m "feat(engine): an approval hold keeps the turn for 10 min"
+```
+
+End the message with the attribution trailer your harness specifies.
+
+```json:metadata
+{"files": ["engine/lib/engine/core.js", "engine/lib/engine/hold.js", "engine/test/engine_hold_turn.test.js", "engine/test/engine_holds_core.test.js", "engine/test/engine_hold.test.js", "engine/test/improve_holds.test.js", "engine/test/engine_file_pass.test.js"], "verifyCommand": "cd engine && node --test test/engine_hold_turn.test.js test/engine_holds_core.test.js test/engine_hold.test.js test/improve_holds.test.js test/engine_file_pass.test.js test/desk_hold.test.js test/engine_queue_parking.test.js", "acceptanceCriteria": ["inside the grace no other spec is dispatched and the held window stays open", "approve inside the grace continues the same worker: no start, no resume, no held_job_ended", "deny and fail inside the grace act as before", "no answer by 600 s parks and hands over; a later answer resumes a new job", "window gone or not adoptable hands over at once; other parks never keep the turn", "answer/expiry order and engine restart apply exactly one outcome", "read-only live-db before-state quoted in the report"], "modelTier": "standard"}
 ```
