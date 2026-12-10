@@ -171,7 +171,7 @@ test("a parked spec gets a question card; a tap on an option answers it through 
     h.tap(q.buttons[2].custom_id); // fail
     await h.eng.tick();
     const sig = h.db.prepare("SELECT * FROM inbox WHERE kind='signal'").get();
-    assert.deepEqual(JSON.parse(sig.payload), { answer: "fail", note: "from Discord" });
+    assert.deepEqual(JSON.parse(sig.payload), { answer: "fail", note: "from Discord", wait: h.db.prepare("SELECT id FROM waits WHERE spec=?").get(A).id });
     assert.notEqual(h.db.prepare("SELECT answered_at FROM waits WHERE spec=?").get(A).answered_at, null);
     h.tap(q.buttons[0].custom_id); // a second tap on the same card
     await h.eng.tick();

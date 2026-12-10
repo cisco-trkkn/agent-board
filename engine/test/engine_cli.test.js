@@ -298,7 +298,7 @@ test("signal: an open wait gets an inbox row and exit 0; no wait exits 2; a bad 
   const d = p.open();
   try {
     const row = d.prepare("SELECT * FROM inbox WHERE spec=? AND kind='signal'").get(SPEC);
-    assert.deepEqual(JSON.parse(row.payload), { answer: "deny", note: "not now" });
+    assert.deepEqual(JSON.parse(row.payload), { answer: "deny", note: "not now", wait: d.prepare("SELECT id FROM waits WHERE spec=?").get(SPEC).id });
   } finally { d.close(); }
 });
 

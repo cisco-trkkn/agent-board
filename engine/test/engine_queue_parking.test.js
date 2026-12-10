@@ -128,8 +128,7 @@ test("the first spec parks on a user gate, the second runs; an answer during it 
   assert.equal(h.of("ruling", S1).length, 0, "the ruling is written when the answer is applied");
   const w = h.eng.db.prepare("SELECT * FROM waits WHERE spec=?").get(S1);
   assert.deepEqual([w.answer, w.answered_at], ["approve", heldAt], "the answer is stored on the wait at once");
-  // R18: a held answer closes the wait
-  assert.deepEqual(h.signal(S1), { rc: 2, msg: `no open wait for ${S1}` });
+  assert.equal(h.wait(S1), null, "R18: a held answer closes the wait");
   await h.until(() => h.done(S3), "the queue's last spec");
   assert.deepEqual([S1, S2, S3].map((s) => h.spec(s).outcome), ["kept spec-one", "kept spec-two", "kept spec-three"]);
   const order = [h.seq("spec_started", S2), h.seq("answer_held", S1), h.seq("spec_done", S2), h.seq("signal", S1), h.seq("spec_done", S1), h.seq("spec_started", S3)];
@@ -661,21 +660,25 @@ test("kill at each distinct event kind of the three-spec parking run, then engin
 });
 
 // R18, through the CLI, while a spec holds the turn. Mutation: "status --waiting lists only open waits" -> nothing is waiting.
-test("a held answer: a second engine signal exits 2 with no open wait, and status --waiting lists the spec as answer held", async (t) => {
+test("a held answer: a second engine signal exits 0 and replaces it, and status --waiting lists the spec as answer held", async (t) => {
   const p = project(t, { k: 0.6 });
   p.enqueueAll();
   const s = p.start();
   await p.until(() => p.started(S2), "the second spec to start");
+  const held = () => p.peek((d) => d.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='answer_held'").get().n) || 0;
   assert.equal(p.run(["signal", S1, "approve", "--note", "go"]).code, 0);
-  await p.until(() => (p.peek((d) => d.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='answer_held'").get().n) || 0) === 1, "answer_held");
+  await p.until(() => held() === 1, "answer_held");
+  const second = p.run(["signal", S1, "approve", "--note", "go on"]);
+  assert.equal(second.code, 0, second.err);
+  assert.match(second.out, new RegExp(`^signalled ${S1}: approve$`, "m"));
+  await p.until(() => held() === 2, "the replacing answer_held");
   assert.equal(p.spec(S2).state !== "done", true, "the second spec still holds the turn");
-  const second = p.run(["signal", S1, "approve"]);
-  assert.equal(second.code, 2);
-  assert.match(second.err, new RegExp(`no open wait for ${S1}`));
   const w = p.run(["status", "--waiting"]);
   assert.equal(w.code, 0);
-  assert.match(w.out, new RegExp(`^${S1}\\n {2}answer held: approve \\(go\\)$`, "m"), w.out);
+  assert.match(w.out, new RegExp(`^${S1}\\n {2}answer held: approve \\(go on\\)$`, "m"), w.out);
   assert.equal(await s.exit, 0);
   assert.equal(p.spec(S1).outcome, "kept spec-demo");
+  assert.deepEqual(p.events("signal").filter((e) => e.spec === S1).length, 1);
+  assert.equal(p.lines().filter((l) => l.startsWith(`[Engine] answered: ${S1}: approve; resumes after ${S2}`)).length, 2);
   assert.equal(p.run(["status", "--waiting"]).out.trim(), "nothing is waiting");
 });

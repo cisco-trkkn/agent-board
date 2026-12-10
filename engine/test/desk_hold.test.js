@@ -103,7 +103,7 @@ test("Approve on a write hold answers at once", async (t) => {
   assert.equal(h.last().text, "answered demo: approve");
   const sigs = h.signals();
   assert.equal(sigs.length, 1);
-  assert.deepEqual(JSON.parse(sigs[0].payload), { answer: "approve", note: "from Discord" });
+  assert.deepEqual(JSON.parse(sigs[0].payload), { answer: "approve", note: "from Discord", wait: h.q("SELECT id FROM waits ORDER BY rowid LIMIT 1")[0].id });
   assert.notEqual(h.db.prepare("SELECT used_at FROM desk_cards WHERE id=?").get(card.id).used_at, null);
   await h.step(3);
   assert.equal(h.q("SELECT COUNT(*) AS n FROM holds")[0].n, 1); // the pass, as for `engine signal`
@@ -114,7 +114,7 @@ test("Deny answers at once with no pass", async (t) => {
   h.tap(card.buttons[1].custom_id);
   await h.step();
   assert.equal(h.last().text, "answered demo: deny");
-  assert.deepEqual(JSON.parse(h.signals()[0].payload), { answer: "deny", note: "from Discord" });
+  assert.deepEqual(JSON.parse(h.signals()[0].payload), { answer: "deny", note: "from Discord", wait: h.q("SELECT id FROM waits ORDER BY rowid LIMIT 1")[0].id });
   await h.step(3);
   assert.equal(h.q("SELECT COUNT(*) AS n FROM holds")[0].n, 0);
 });
@@ -221,7 +221,7 @@ test("Approve on git push asks for a confirm and only the confirm answers", asyn
   h.tap(confirmTap(c));
   await h.step();
   assert.equal(h.signals().length, 1);
-  assert.deepEqual(JSON.parse(h.signals()[0].payload), { answer: "approve", note: "from Discord" });
+  assert.deepEqual(JSON.parse(h.signals()[0].payload), { answer: "approve", note: "from Discord", wait: h.q("SELECT id FROM waits ORDER BY rowid LIMIT 1")[0].id });
   assert.notEqual(used(h, card.id), null);
   assert.notEqual(used(h, c.id), null);
 });

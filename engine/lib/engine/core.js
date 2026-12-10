@@ -765,15 +765,21 @@ function start(opts) {
   function onSignal(row) {
     const t = now();
     const spec = row.spec ? get("specs", row.spec) : null;
-    const wait = spec ? inbox.openWaitFor(db, spec.id) : null;
+    const p = parse(row.payload) || {};
+    // a row of an older CLI names no wait: it answers an open one only, and replaces no held answer
+    const wait = !spec ? null : p.wait ? inbox.answerableWait(db, spec.id) : inbox.openWaitFor(db, spec.id);
     if (!spec || spec.state !== "awaiting_you" || !wait) return { drop: "spec is not waiting" };
     if (queue.dropPending(db, spec.id)) return { drop: "spec is being dropped" }; // a signal queued before the drop
-    const p = parse(row.payload) || {};
+    if (p.wait && p.wait !== wait.id) return { drop: "wait changed" };
     if (!String(wait.options || "approve|deny|fail").split("|").includes(p.answer)) return { drop: `unknown answer ${p.answer}` };
     const answered = { ...wait, answered_at: t, answer: p.answer, note: p.note === undefined ? null : p.note };
     if (integrateOnly(spec) || turnFreeFor(spec.id)) { writeSignal(spec, answered); return undefined; }
-    // another spec holds the turn: the answer is stored on the wait at once and applied when the turn is free
-    emit("answer_held", { spec: spec.id, rows: [["waits", answered]], answer: answered.answer, note: answered.note, wait: wait.id, text: `${p.answer} (held): ${wait.question}` });
+    // another spec holds the turn: the answer is stored on the wait at once and applied when the turn is free; until
+    // then a later answer replaces it. With no spec at work, the answered spec ahead of this one goes first.
+    const ahead = holder(spec.id) || heldSpecs().find((h) => h.spec.id !== spec.id).spec;
+    const replaces = wait.answered_at === null ? "" : ` (replaces ${wait.answer})`;
+    emit("answer_held", { spec: spec.id, rows: [["waits", answered]], answer: answered.answer, note: answered.note, wait: wait.id,
+      text: `[Engine] answered: ${spec.id}: ${answered.answer}; resumes after ${ahead.id}${replaces}` });
     return undefined;
   }
 
@@ -923,16 +929,6 @@ function start(opts) {
 
   // ---- stale waits (queue-fixes D14) ----
 
-  // The wait a parked spec is stuck on: its open one, or an answered one stored as `answer_held`. A spec leaves
-  // `awaiting_you` in the tick that applies a held answer, so a held answer found here is not applied yet.
-  function stuckWait(specId) {
-    const open = inbox.openWaitFor(db, specId);
-    if (open) return open;
-    const w = newestWait(specId);
-    if (!w) return null;
-    return db.prepare("SELECT 1 FROM events WHERE spec=? AND kind='answer_held' AND json_extract(detail, '$.wait')=? LIMIT 1").get(specId, w.id) ? w : null;
-  }
-
   // <project>.stale.json, what the tasks window shows red. Best effort: a failed write is tried again next tick.
   function writeStale(listed) {
     const text = `${JSON.stringify(listed)}\n`;
@@ -957,7 +953,7 @@ function start(opts) {
     const t = now();
     const listed = {};
     for (const spec of all("SELECT * FROM specs WHERE state='awaiting_you' ORDER BY position, created_at")) {
-      const wait = stuckWait(spec.id);
+      const wait = inbox.answerableWait(db, spec.id);
       if (!wait || wait.answered_at !== null || spec.outcome !== null) continue;
       const since = wait.asked_at;
       if (t - since < STALE_S) continue;
