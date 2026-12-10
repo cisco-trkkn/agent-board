@@ -198,6 +198,54 @@ test("a dialog under the hard threshold gets no ask", async () => {
   } finally { w.cleanup(); }
 });
 
+// a swap under way does not hide the dialog: [the step, how the lead's swap gets there]
+const AWAITING = [
+  ["want", (w) => { w.snap = [lead({ context_tokens: 365000, state: "spinner" })]; swap.request(w.ctx, "%1", w.t); }],
+  ["doc", async (w) => { w.snap = [lead({ context_tokens: 365000 })]; await tick(w); }],
+  ["ready", (w) => { w.snap = [lead({ context_tokens: 365000, state: "spinner" })]; swap.request(w.ctx, "%1", w.t, { doc: writeDoc(w, "given.md") }); }],
+];
+for (const [at, enter] of AWAITING) {
+  test(`a swap in step ${at}: a dialog open swap_dialog_s past the hard threshold still gets rule 1's ask, once`, async () => {
+    const w = world();
+    try {
+      await enter(w);
+      assert.equal(step(w, "%1"), at);
+      const keys = w.keys.length;
+      const opened = w.t;
+      w.snap = [lead({ context_tokens: 365000, state: "permission", since: opened })];
+      while (w.t + 15 < opened + CAPS.swap_dialog_s) await tick(w);
+      assert.deepEqual(waits(w), [], "none before swap_dialog_s");
+      while (w.t < opened + 3000) await tick(w);   // 50 min at the dialog
+      const ws = waits(w);
+      assert.equal(ws.length, 1, "one ask, however many ticks");
+      assert.deepEqual([ws[0].rule, ws[0].subject, ws[0].cond, ws[0].options], [1, "%1", "swap-dialog", "nudge|close|leave"]);
+      assert.match(ws[0].question, /claude.*365K.*permission/);
+      assert.equal(step(w, "%1"), at, "the swap stays at its step");
+      assert.equal(w.keys.length, keys, "no key reaches the pane");
+      assert.deepEqual(closes(w), []);
+      // the dialog goes: the ask left unanswered is cleared
+      w.snap = [lead({ context_tokens: 365000, state: "spinner", since: w.t })];
+      await tick(w);
+      assert.equal(pt.openWaits(w.db).length, 0);
+    } finally { w.cleanup(); }
+  });
+}
+
+test("a pane whose swap failed gets no swap-dialog ask: the ask says a swap waits for the dialog, and none does", async () => {
+  const w = world({ snap: [worker({ context_tokens: 365000 }), lead()] });
+  try {
+    w.ctx.pidCommand = () => "claude";   // it never leaves: the close is not verified
+    await tick(w);
+    writeDoc(w);
+    await tick(w);
+    assert.equal(step(w, "%3"), "failed");
+    const opened = w.t;
+    w.snap = [worker({ context_tokens: 365000, state: "permission", since: opened }), lead()];
+    while (w.t < opened + CAPS.swap_dialog_s + 60) await tick(w);
+    assert.deepEqual(waits(w), []);
+  } finally { w.cleanup(); }
+});
+
 test("under a usage-limit hold no swap starts and nothing is asked", async () => {
   const w = world({ snap: [lead({ context_tokens: 400000 }), lead({ pane: "%5", context_tokens: 400000, state: "permission", since: 0 }),
     mate({ context_tokens: 400000 })], limit_hold: true });
@@ -337,6 +385,62 @@ test("a pane with a dialog open when its doc is ready is not closed until the di
     w.snap = [lead({ context_tokens: 260000 })];
     await tick(w);
     assert.equal(closes(w).length, 1);
+  } finally { w.cleanup(); }
+});
+
+// The close of the pane with root `pid` takes a minute (it leaves only when killed), and `during()` runs a second into it.
+function slowClose(w, pid, during) {
+  const alive = w.ctx.pidCommand;
+  w.ctx.pidCommand = (p) => (p === pid ? (w.kills.some((k) => k[0] === pid) ? null : "claude") : alive(p));
+  let ran = false;
+  w.ctx.clock = { now: () => w.t, sleep: async (s) => { w.t += s; if (!ran) { ran = true; during(); } } };
+}
+
+test("after a close that took a minute, no swap line is typed by the snapshot read before it", async () => {
+  const w = world({ snap: [worker({ context_tokens: 260000 }), lead()] });
+  try {
+    await tick(w);                                               // the worker gets the swap line
+    const doc = writeDoc(w);
+    w.snap = [worker({ context_tokens: 260000 }), lead({ context_tokens: 360000 })];   // the lead is over the hard threshold, at its prompt
+    slowClose(w, 33, () => { w.snap = [worker({ context_tokens: 260000 }), lead({ context_tokens: 360000, state: "permission", since: w.t })]; });
+    const began = w.t;
+    await tick(w);
+    assert.deepEqual(swaps(w).filter((e) => e.pane === "%3").map((e) => e.outcome), ["asked", "doc", "closed", "started"]);
+    assert.ok(w.t - began >= 60, `the close took ${w.t - began} s`);
+    assert.deepEqual(w.keys.filter((k) => k[2] === "%1"), [], "no key reaches the lead: it opened a permission dialog during the close");
+    assert.equal(step(w, "%1"), null);
+    w.snap = [worker({ pane: "%9", pid: 99, session_id: "sid-new", context_tokens: 30000 }), lead({ context_tokens: 360000, state: "permission", since: began + 16 })];
+    for (let n = 0; n < 3; n++) await tick(w);
+    assert.deepEqual(w.keys.filter((k) => k[2] === "%1"), [], "nor on the ticks after, while the dialog is open");
+    // the dialog is answered: what the engine owes the lead is typed from a snapshot that shows its prompt
+    w.snap = [worker({ pane: "%9", pid: 99, session_id: "sid-new", context_tokens: 30000 }), lead({ context_tokens: 360000 })];
+    await tick(w);
+    assert.deepEqual(typed(w, "%1"), [`[Engine] refreshed w1: fresh agent from ${doc}`, SWAP_LINE]);
+  } finally { w.cleanup(); }
+});
+
+test("after a close that took a minute, no other pane is closed by the snapshot read before it", async () => {
+  const w2 = (o = {}) => worker({ pane: "%4", pid: 44, window: "w2", name: "w2", session_id: "sid-w2", context_tokens: 260000, ...o });
+  const w = world({ snap: [worker({ context_tokens: 260000 }), w2(), lead()] });
+  try {
+    await tick(w);                                               // both get the swap line
+    writeDoc(w, "a.md");
+    writeDoc(w, "b.md");
+    slowClose(w, 33, () => { w.snap = [worker({ context_tokens: 260000 }), w2({ state: "permission", since: w.t }), lead()]; });
+    await tick(w);
+    assert.deepEqual(closes(w).map((e) => e.pane), ["%3"]);
+    assert.deepEqual(w.keys.filter((k) => k[2] === "%4" && k[0] === "send-keys").map((k) => k[k.length - 1]), [SWAP_LINE, "Enter"],
+      "no key reaches the second worker: it opened a permission dialog during the first one's close");
+    assert.equal(step(w, "%4"), "doc", "its step is the next tick's, from a new snapshot");
+    const one = { pane: "%9", pid: 99, session_id: "sid-new", context_tokens: 30000 };
+    w.snap = [worker(one), w2({ state: "permission", since: w.t }), lead()];
+    for (let n = 0; n < 3; n++) await tick(w);
+    assert.deepEqual(closes(w).map((e) => e.pane), ["%3"], "not closed while its dialog is open");
+    assert.equal(w.keys.some((k) => k[2] === "%4" && k.includes("/exit")), false);
+    w.newPane = "%10";
+    w.snap = [worker(one), w2(), lead()];
+    await tick(w);
+    assert.deepEqual(closes(w).map((e) => e.pane), ["%3", "%4"], "the dialog is answered: its swap goes on");
   } finally { w.cleanup(); }
 });
 

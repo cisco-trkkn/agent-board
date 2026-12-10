@@ -18,6 +18,8 @@
 //   failed the close or the start failed; kept so the same agent is not asked again, dropped when it is gone or small
 // Never typed into, closed or replaced: a pane with a permission or question dialog open. While the project is over its
 // usage limit (the snapshot's limit_hold) no step is taken and no swap starts.
+// A close is awaited (up to 2 × r5_close_s + 2 × r4_kill_grace_s), and the tick's snapshot is that old once it is over:
+// the tick ends there. What is typed, closed or asked next is the next tick's, from its own snapshot.
 // ctx: panes.js's seams, and { handoffs, briefDir, rootOf(dir), post(text), ask(action, now), warn(msg) }.
 const fs = require("node:fs");
 const path = require("node:path");
@@ -37,6 +39,7 @@ const COND_DIALOG = "swap-dialog";   // rule 1's ask for a dialog open past the 
 const STEPS = { want: 0, doc: 1, ready: 2, start: 3, tell: 4, failed: 9 };
 const STEP_OF = Object.fromEntries(Object.entries(STEPS).map(([k, v]) => [v, k]));
 const DIALOG = new Set(["permission", "question"]);
+const AWAITS = new Set(["want", "doc", "ready"]);   // the steps in which the pane is still the agent to be swapped
 const ASK_OPTIONS = ["nudge", "close", "leave"];
 
 const SWAP_LINE = "[Engine] context swap: run agent-board:handoff (engine swap, no confirm)";
@@ -204,8 +207,9 @@ function started(ctx, s, st, ts) {
   note(ctx, s, "started", ts, { new_pane: st.pane });
 }
 
-// Goes on with one swap as far as this tick's snapshot allows.
-async function advance(ctx, snap, pane, now) {
+// Goes on with one swap as far as this tick's snapshot allows. `tk.stale` is set when a close begins: the snapshot is
+// older than that close from then on, whatever comes of it.
+async function advance(ctx, snap, pane, now, tk) {
   const clock = panes.seam(ctx, "clock");
   const s = state(ctx.db, pane);
   const p = snap.panes.find((x) => x.pane === pane) || null;
@@ -248,6 +252,7 @@ async function advance(ctx, snap, pane, now) {
     let r;
     try {
       r = await panes.replace(ctx, pane, now, { ...s.o, brief: writeBrief(ctx, s) }, { pid: p && !gone ? p.pid : 0,
+        beforeClose: () => { tk.stale = true; },
         onClosed: (c) => { save(ctx.db, s, "start"); note(ctx, s, "closed", clock.now(), { close: c.outcome }); } });
     } catch (e) {
       fail(ctx, s, s.step === "start" ? "start_failed" : "failed", clock.now(), { error: e.message });
@@ -255,7 +260,7 @@ async function advance(ctx, snap, pane, now) {
     }
     if (!r.verified) { fail(ctx, s, "close_failed", clock.now(), { close: r.outcome }); return; }
     started(ctx, s, r.started, r.at);
-    return;   // the refreshed line is the next tick's: this snapshot is as old as the close took
+    return;   // the refreshed line is the next tick's
   }
   if (s.step === "start") {   // only after an engine restart: the close was verified by the engine before
     let st;
@@ -290,8 +295,10 @@ async function tick(ctx, now) {
   const byId = new Map(snap.panes.map((p) => [p.pane, p]));
   const goneIds = new Set(snap.gone || []);
   const under = rowsOf(db, COND).map((r) => r.subject);
+  const tk = { stale: false };
   for (const pane of under) {
-    try { await advance(ctx, snap, pane, now); } catch (e) { warn(pane, e); }
+    try { await advance(ctx, snap, pane, now, tk); } catch (e) { warn(pane, e); }
+    if (tk.stale) return;   // a close was awaited: every pane of this snapshot may have a dialog open by now
   }
 
   // a fresh pane's mark goes when the snapshot shows its own session, or the pane is gone
@@ -306,7 +313,10 @@ async function tick(ctx, now) {
 
   const handled = new Set(under);
   for (const p of snap.panes) {
-    if (handled.has(p.pane) || from.has(p.pane)) continue;
+    if (from.has(p.pane)) continue;
+    // A pane with a swap under way gets no second one, and its dialog is still looked at while it is the old agent.
+    const mine = handled.has(p.pane);
+    if (mine) { const s = state(db, p.pane); if (!s || !AWAITS.has(s.step)) continue; }
     const d = decide(p, snap, ctx.caps);
     if (p.role === "teammate") {
       const m = pt.timer(db, RULE, p.pane, COND_MATE);
@@ -326,7 +336,7 @@ async function tick(ctx, now) {
       continue;
     }
     if (p.role === "lead" || p.role === "worker") pt.clearWaits(db, 1, p.pane, COND_DIALOG, now);   // the condition cleared
-    if (!d) continue;
+    if (!d || mine) continue;
     try { typeSwapLine(ctx, fresh(ctx, panes.describe(ctx, p.pane, now), p.pane, d.kind, now), now); } catch (e) { warn(p.pane, e); }
   }
 }

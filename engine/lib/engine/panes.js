@@ -188,14 +188,15 @@ const letGo = (ctx, pane) => seam(ctx, "tmux")(["set-option", "-p", "-u", "-t", 
 
 // The verified close of `pane`, then the start `o` in its place: what a restart is, and a context swap with its own
 // brief. Before anything is closed, _launch's own dry run says whether that start would be refused. A close that is
-// not verified starts nothing. `pid` is the pane's root pid in the snapshot; `onClosed(c)` runs after a verified
-// close, before the start. -> { outcome, verified, started: start()'s result or null, at: when it started }.
+// not verified starts nothing. `pid` is the pane's root pid in the snapshot; `beforeClose()` runs when the close is
+// about to begin (from then on time passes: a caller's snapshot is stale), `onClosed(c)` after a verified close,
+// before the start. -> { outcome, verified, started: start()'s result or null, at: when it started }.
 // A lead's pane is held (remain-on-exit) through its close: the claude window can be its session's only one, and a
 // close that ends in a kill of the pane's root process would take the window and the session with it. Held, the dead
 // pane stays for the start to respawn, and it is let go of on every way out. A hold tmux refuses closes nothing.
 // Only a pane with a root pid in the snapshot is held: without one the close never kills, and it reads "gone" from
 // the pane no longer being there, which a held pane would never show.
-async function replace(ctx, pane, now, o, { pid = 0, onClosed } = {}) {
+async function replace(ctx, pane, now, o, { pid = 0, beforeClose, onClosed } = {}) {
   start(ctx, { ...o, dryRun: true }, now);
   const tmux = seam(ctx, "tmux");
   const held = o.role === "lead" && Number.isInteger(pid) && pid > 0;
@@ -204,6 +205,7 @@ async function replace(ctx, pane, now, o, { pid = 0, onClosed } = {}) {
     if (h && h.status !== 0) throw new Error(`could not hold pane ${pane} (tmux set-option -p remain-on-exit, status ${h.status}): its close could take the window, so nothing was closed`);
   }
   try {
+    if (beforeClose) beforeClose();
     const c = await close(ctx, pane, now);
     if (!c.verified) return { ...c, started: null };
     if (onClosed) onClosed(c);
