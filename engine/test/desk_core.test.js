@@ -638,6 +638,22 @@ test("skipping a running lead-run spec tells its lead once; a queued or engine-r
   } finally { h.done(); }
 });
 
+// mutation: no stopLineDue check in actions.run -> a line while another spec's on-demand lead holds window claude
+for (const [what, askSpec, lines] of [["another spec's on-demand lead is active", B, 0], ["its own on-demand lead is active", A, 1], ["no on-demand lead is active", null, 1]]) {
+  leadsOff(`the skip stop line when ${what}: ${lines}`, async () => {
+    const h = mk();
+    try {
+      h.spec(A, { runner: "lead", state: "running" });
+      if (askSpec) h.seed("lead_asks", { id: "L1", ask: "run it", spec: askSpec, state: "running", created_at: 1 });
+      await confirmSaid(h, "skip alpha");
+      await h.eng.tick();
+      assert.deepEqual(outcomeOf(h, A), { state: "done", outcome: SKIP });
+      const told = h.db.prepare("SELECT spec FROM events WHERE json_extract(detail, '$.lead_line') LIKE '[Desk] skip:%'").all().map((r) => r.spec);
+      assert.deepEqual(told, Array(lines).fill(A));
+    } finally { h.done(); }
+  });
+}
+
 // mutation: list the specs before the running/next/lead lines, drop the clip, or list every done spec -> this fails
 test("status keeps running, next and the lead line in the card whatever has piled up", async () => {
   const h = mk();

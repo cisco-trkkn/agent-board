@@ -46,7 +46,7 @@ const specDriven = require("./strategy/spec_driven");
 const queue = require("./queue");
 const improve = require("../improve");
 const desk = require("../desk");
-const { stopLine } = require("../desk/actions");
+const { stopLine, stopLineDue } = require("../desk/actions");
 
 const TICK_S = 5;
 const HEARTBEAT_S = 120; // no status for this long fails the attempt
@@ -785,7 +785,10 @@ function start(opts) {
   // answers `drop_accepted` with the one command that ends the spec (engine git safety).
   function onDrop(row) {
     const why = queue.dropRefusal(db, row.spec) || (reverting.has(row.spec) ? "the revert of its red merge is waiting" : null);
-    if (why) return { drop: why };
+    if (why) { // `engine drop` has returned already: the feed and `engine status` say it was refused
+      emit("drop_refused", { spec: row.spec, why, text: `drop of ${row.spec} refused: ${why}` });
+      return { drop: why };
+    }
     const spec = get("specs", row.spec);
     const t = now();
     const outcome = String((parse(row.payload) || {}).outcome);
@@ -802,7 +805,7 @@ function start(opts) {
       return undefined;
     }
     emit("spec_dropped", { spec: spec.id, rows: [["specs", { ...spec, state: "done", outcome, updated_at: t }], ...answered], outcome, by: "user", text: outcome });
-    if (spec.runner === "lead" && spec.state === "running") {
+    if (spec.runner === "lead" && spec.state === "running" && stopLineDue(db, spec.id)) {
       emit("desk", { step: "drop", spec: spec.id, lead_line: stopLine(`[Engine] drop: ${spec.id} was dropped by the user (${outcome}).`) });
     }
     return undefined;

@@ -14,3 +14,14 @@ test("spec_dropped is a progress line in the feed, its text the outcome", () => 
     assert.equal(l.spec, "x");
   } finally { e.restore(); }
 });
+
+// Mutation: drop_refused removed from PROGRESS -> tier "routine".
+test("drop_refused is a progress line in the feed", () => {
+  const e = tmpEnv();
+  try {
+    const text = "drop of docs/superpowers/specs/x.md refused: it is integrating";
+    const l = feed.line("p", { ts: 1, kind: "drop_refused", spec: "docs/superpowers/specs/x.md", detail: JSON.stringify({ why: "it is integrating", text }) });
+    assert.equal(l.tier, "progress");
+    assert.equal(l.text, `drop_refused: ${text}`);
+  } finally { e.restore(); }
+});

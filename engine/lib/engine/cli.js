@@ -243,6 +243,13 @@ function lockWait(d, s) {
   return text ? `  ${text}` : "";
 }
 
+// `  drop refused: <why>` for a spec whose newest refused drop has no later drop waiting for the engine, else "".
+function dropRefused(d, s) {
+  if (s.state === "done" || d.prepare("SELECT 1 FROM inbox WHERE spec=? AND kind='drop' AND state='new' LIMIT 1").get(s.id)) return "";
+  const e = d.prepare("SELECT json_extract(detail, '$.why') AS why FROM events WHERE spec=? AND kind='drop_refused' ORDER BY seq DESC LIMIT 1").get(s.id);
+  return e ? `  drop refused: ${e.why}` : "";
+}
+
 function cmdStatus(args, io) {
   const p = parseArgs(args);
   if (p.error || p.pos.length > 1) { io.err(`engine: status: ${p.error || "usage: engine status [<spec>] | status --waiting | status --unfinished"}\n`); return 2; }
@@ -286,12 +293,12 @@ function cmdStatus(args, io) {
     if (p.pos.length === 0) {
       const specs = d.prepare("SELECT * FROM specs ORDER BY position, created_at").all();
       if (!specs.length) { io.out("no specs"); return 0; }
-      for (const s of specs) io.out(`${s.id}  ${s.state}  ${s.outcome || "-"}  ${s.integration}${s.push ? "+push" : ""}${lockWait(d, s)}`);
+      for (const s of specs) io.out(`${s.id}  ${s.state}  ${s.outcome || "-"}  ${s.integration}${s.push ? "+push" : ""}${lockWait(d, s)}${dropRefused(d, s)}`);
       return 0;
     }
     const s = d.prepare("SELECT * FROM specs WHERE id=?").get(p.pos[0]);
     if (!s) { io.err(`engine: status: no such spec ${p.pos[0]}\n`); return 1; }
-    io.out(`${s.id}  ${s.state}  ${s.outcome || "-"}${lockWait(d, s)}`);
+    io.out(`${s.id}  ${s.state}  ${s.outcome || "-"}${lockWait(d, s)}${dropRefused(d, s)}`);
     io.out(`  integration ${s.integration}${s.push ? " +push" : ""}  batch ${s.batch || "-"}  branch ${s.branch || "-"}  worktree ${s.worktree || "-"}`);
     const lower = d.prepare("SELECT 1 FROM jobs WHERE spec=? AND ended_at IS NOT NULL AND started_at IS NOT NULL AND tokens IS NULL LIMIT 1").get(s.id);
     io.out(`  attempts ${s.spent_attempts || 0}/${s.budget_attempts == null ? "-" : s.budget_attempts} · tokens ${s.spent_tokens || 0}/${s.budget_tokens == null ? "-" : s.budget_tokens}${lower ? " (lower bound)" : ""}`);
@@ -589,8 +596,8 @@ function cmdDrop(args, io) {
     const r = queue.drop(d, spec, p.flags.outcome, Date.now() / 1000);
     if (r.rc !== 0) { io.err(`engine: drop: ${r.msg}\n`); return r.rc; }
   } finally { d.close(); }
-  io.out(`dropped ${spec}: ${p.flags.outcome}`);
-  if (!engineRunning(project)) io.out("no engine is running: tmux-ctl engine start continues the queue");
+  io.out(`drop of ${spec} sent: the engine applies it at its next tick; engine status and the feed show the result`);
+  if (!engineRunning(project)) io.out("no engine is running: tmux-ctl engine start applies the drop");
   return 0;
 }
 

@@ -19,12 +19,15 @@ const queue = require("../lib/engine/queue");
 const steps = require("../lib/engine/steps");
 const rebuild = require("../lib/engine/rebuild");
 const cli = require("../lib/engine/cli");
+const dbm = require("../lib/engine/db");
 
 const ENGINE = path.resolve(__dirname, "../bin/engine.js");
 const PLAN = "docs/superpowers/plans/2026-01-01-demo.md";
 const A = "docs/superpowers/specs/2026-01-01-demo-design.md";
 const L = "docs/superpowers/specs/2026-01-03-lead-design.md";
 const Q = "docs/superpowers/specs/2026-01-05-next-design.md";
+const SENT = (spec) => `drop of ${spec} sent: the engine applies it at its next tick; engine status and the feed show the result\n`;
+const NO_ENGINE = "no engine is running: tmux-ctl engine start applies the drop\n";
 
 const report = (o) => "notes\n\n```json:status\n" + JSON.stringify(o) + "\n```\n";
 const DONE = report({ status: "done", commits: ["abc1234"], concerns: [] });
@@ -134,7 +137,7 @@ test("drop on a parked spec with a held approve: done with the outcome, the wait
   await heldApprove(h);
   const r = await h.drop(A, "merged by hand (PR 19)");
   assert.deepEqual([r.rc, r.err], [0, ""]);
-  assert.match(r.out, new RegExp(`^dropped ${A}: merged by hand \\(PR 19\\)\\n`));
+  assert.equal(r.out, SENT(A));
   await h.step();
   assertDropped(h, A, "merged by hand (PR 19)");
   assert.deepEqual(h.waits(A).map((w) => [w.answer, w.answered_at !== null]), [["dropped", true]]);
@@ -366,6 +369,84 @@ test("a drop the engine refused does not block a later drop of the same spec", a
   await h.step();
   assertDropped(h, A, "dropped: later");
   assert.equal(rebuild.check("demo").rc, 0);
+});
+
+// ---- what the command and a refusal say ------------------------------------------------------------------------------
+
+// Mutations: "no event on refusal" -> zero drop_refused; "status ignores a waiting drop" -> the line stays after the
+// second drop; "status shows it for a done spec too" -> the line is there at the end.
+test("a drop the engine refuses at its drain writes drop_refused; status shows it until another drop is queued", async (t) => {
+  let locked = true;
+  const h = mk(t, { tasks: [task()], script: { ...GREEN, architect: worker(PARK) }, integrate: async () => ({ outcome: "tests_red", merge: "abc" }),
+    revert: async () => ({ outcome: locked ? "waiting" : "reverted" }) });
+  h.enqueue(A);
+  await h.until(() => h.spec(A) && h.spec(A).state === "awaiting_you");
+  assert.equal(inbox.signal(h.eng.db, A, "fail", undefined, h.clock.t).rc, 0);
+  await h.step(2); // the fail is applied and its revert waits: the CLI's check does not see that, the drain does
+  const first = async (args) => (await h.cli(args)).out.split("\n")[0];
+  const shown = async () => [await first(["status"]), await first(["status", A])].map((l) => l.includes("drop refused:"));
+  assert.deepEqual(await shown(), [false, false], "no drop yet");
+  assert.equal((await h.drop(A, "kept the merge")).rc, 0);
+  await h.step();
+  const why = "the revert of its red merge is waiting";
+  assert.deepEqual(h.of("drop_refused").map((e) => [e.spec, e.detail.why, e.detail.text]), [[A, why, `drop of ${A} refused: ${why}`]]);
+  assert.deepEqual({ ...h.eng.db.prepare("SELECT state, reason FROM inbox WHERE kind='drop'").get() }, { state: "dropped", reason: why });
+  for (const args of [["status"], ["status", A]]) {
+    const line = await first(args);
+    assert.ok(line.startsWith(`${A}  awaiting_you  `) && line.endsWith(`  drop refused: ${why}`), line);
+  }
+  assert.equal((await h.drop(A, "kept the merge")).rc, 0);
+  assert.deepEqual(await shown(), [false, false], "a drop waits in the inbox");
+  await h.step();
+  assert.deepEqual(await shown(), [true, true], "refused again");
+  locked = false;
+  await h.until(() => h.spec(A).state === "done");
+  assert.deepEqual(await shown(), [false, false], "the spec is done");
+  await replays(h);
+});
+
+// Mutation: "the no-engine line whatever runs" -> it follows the sent line with the lock held.
+test("engine drop says the result shows in status and the feed", async (t) => {
+  const h = mk(t);
+  h.lead(L);
+  h.lead(Q);
+  await h.step();
+  const lock = path.join(h.env.engineDir, "demo.lock");
+  assert.equal(fs.readFileSync(lock, "utf8").trim(), String(process.pid), "this process's engine holds the lock");
+  assert.deepEqual(await h.drop(L, "dropped: moot"), { rc: 0, out: SENT(L), err: "" });
+  h.eng.stop();
+  assert.ok(!fs.existsSync(lock));
+  assert.deepEqual(await h.drop(Q, "dropped: moot"), { rc: 0, out: SENT(Q) + NO_ENGINE, err: "" });
+});
+
+// The board types a lead line into window claude: with an on-demand lead for another spec there, it would stop that one.
+// Mutation: "no stopLineDue check" -> a line in the other-spec case.
+test("the drop stop line is skipped only when an on-demand lead for another spec is active", async (t) => {
+  const h = mk(t);
+  const M = "docs/superpowers/specs/2026-01-07-other-design.md";
+  for (const s of [L, Q, M]) h.lead(s);
+  const ask = (row) => dbm.tx(h.eng.db, () => {
+    dbm.put(h.eng.db, "lead_asks", row);
+    dbm.event(h.eng.db, { kind: "test_seed", rows: [{ table: "lead_asks", row }] });
+  });
+  const told = (spec) => h.of("desk", spec).filter((e) => e.detail.step === "drop" && e.detail.lead_line).length;
+  const dropRunning = async (spec) => {
+    await h.until(() => h.spec(spec) && h.spec(spec).state === "running");
+    assert.equal((await h.drop(spec, "merged by hand")).rc, 0);
+    await h.step();
+    assertDropped(h, spec, "merged by hand");
+  };
+  await h.step();
+  ask({ id: "L1", ask: "run it", spec: M, state: "running", created_at: 1 });
+  await dropRunning(L);
+  assert.equal(told(L), 0, "the active lead is another spec's");
+  ask({ id: "L1", ask: "run it", spec: Q, state: "running", created_at: 1 });
+  await dropRunning(Q);
+  assert.equal(told(Q), 1, "the active lead is this spec's");
+  ask({ id: "L1", ask: "run it", spec: Q, state: "done", created_at: 1 });
+  await dropRunning(M);
+  assert.equal(told(M), 1, "no active lead");
+  await replays(h);
 });
 
 // ---- a revert in progress ----------------------------------------------------------------------------------------
@@ -737,7 +818,7 @@ test("a parked spec of an ended queue: engine drop, start --preflight 0, engine 
   assert.equal(run(["start", "--preflight"]).status, 1, "nothing to do before the drop");
   const d = run(["drop", A, "--outcome", "merged (PR 19)"]);
   assert.equal(d.status, 0, d.stderr);
-  assert.match(d.stdout, /no engine is running: tmux-ctl engine start continues the queue/);
+  assert.equal(d.stdout, SENT(A) + NO_ENGINE);
   assert.equal(run(["start", "--preflight"]).status, 0);
   const s = run(["start", "--here", "--backend", "fake"]);
   assert.equal(s.status, 0, `${s.stdout}${s.stderr}`);
