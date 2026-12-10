@@ -95,12 +95,16 @@ function mk(t, o = {}) {
 }
 
 // A canned transcript where Claude Code keeps it, <root>/<slug>/<session id>.jsonl; the tokens split over the three
-// usage fields that make up a context size. `usage: false`: an assistant line that carries none.
-function transcript(h, session, tokens, { usage = true } = {}) {
+// usage fields that make up a context size. `usage: false`: an assistant line that carries none. `synthetic: true`: the
+// line Claude Code writes after a rate limit or API error follows, a "<synthetic>" assistant turn with all-zero usage.
+function transcript(h, session, tokens, { usage = true, synthetic = false } = {}) {
   const dir = path.join(h.transcripts, "-scratch-slug");
   fs.mkdirSync(dir, { recursive: true });
   const message = usage ? { usage: { input_tokens: 7, cache_read_input_tokens: tokens - 12, cache_creation_input_tokens: 5, output_tokens: 999 } } : {};
-  fs.writeFileSync(path.join(dir, `${session}.jsonl`), JSON.stringify({ type: "assistant", isSidechain: false, requestId: "r1", message }) + "\n");
+  const lines = [{ type: "assistant", isSidechain: false, requestId: "r1", message }];
+  if (synthetic) lines.push({ type: "assistant", isSidechain: false, requestId: "r2", isApiErrorMessage: true, error: "rate_limit", apiErrorStatus: 429,
+    message: { model: "<synthetic>", usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } });
+  fs.writeFileSync(path.join(dir, `${session}.jsonl`), lines.map((l) => JSON.stringify(l) + "\n").join(""));
 }
 
 // Runs to the dispatch of fix round 1, the implementer's transcript written while its job still runs.
@@ -162,6 +166,12 @@ test("150,000 tokens: fresh", async (t) => {
   assert.ok(brief.includes("Do T1."), brief);
   assert.ok(brief.includes("## Findings to fix") && brief.includes("wrong in 1"), brief);
   assert.ok(brief.includes(`Earlier work on this task: brief ${prev.brief}, report ${prev.report}`), brief);
+  h.check();
+});
+
+test("150,000 tokens then a rate-limit line: fresh, by the last real turn", async (t) => {
+  const h = await toFix(t, 150000, { synthetic: true });
+  assertFresh(h, 150000, "fix1 fresh: 150000 tokens ≥ 100000");
   h.check();
 });
 
