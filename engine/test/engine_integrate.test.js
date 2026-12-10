@@ -1085,6 +1085,37 @@ test("a staged change of the user's in the main checkout: no revert is started, 
   assert.deepEqual(lockRows(s.db), []);
 });
 
+// The engine's own folders do not make the checkout dirty, but a revert would still take what is staged in them: a clean
+// one commits it, a conflicting one's abort drops it. Mutation: the staged check left to checkoutRefusal, which skips
+// those folders.
+for (const [how, setup] of [
+  ["clean", async () => {
+    const s = redSetup();
+    assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "tests_red");
+    return s;
+  }],
+  ["conflicting", conflicting],
+]) {
+  test(`a file staged under docs/superpowers/metrics/: the ${how} revert is not started, and the file stays staged`, async () => {
+    const s = await setup();
+    const file = "docs/superpowers/metrics/runs.jsonl";
+    fs.mkdirSync(path.join(s.g.dir, path.dirname(file)), { recursive: true });
+    fs.writeFileSync(path.join(s.g.dir, file), "the user's\n");
+    s.g.git("add", "-f", file);
+    const head = s.g.git("rev-parse", "HEAD");
+    const index = s.g.git("ls-files", "-s");
+    const r = integrate.revert(s.ctx, s.spec);
+    assert.equal(s.g.git("rev-parse", "HEAD"), head);
+    assert.equal(s.g.git("ls-files", "-s"), index);
+    assert.equal(status(s), `A  ${file}`);
+    assert.equal(fs.readFileSync(path.join(s.g.dir, file), "utf8"), "the user's\n");
+    assert.equal(r.outcome, "parked"); assert.equal(r.options, "approve|fail"); assert.deepEqual(r.recommendation, policy.SITE_RECS.revert_blocked);
+    assert.match(r.question, /not done: the main checkout is mid-change: staged: docs\/superpowers\/metrics\/runs\.jsonl$/);
+    assert.deepEqual(inProgress(s), []);
+    assert.deepEqual(lockRows(s.db), []);
+  });
+}
+
 // Mutation: the in-progress check removed → the failing revert's abort ends the user's own revert.
 test("another revert in progress in the main checkout is left alone", async () => {
   const s = await conflicting();

@@ -825,6 +825,10 @@ function revertMerge(ctx, sha, key, own) {
   }
   const why = checkoutRefusal(ctx);
   if (why) throw new Error(`the main checkout is mid-change: ${why}`);
+  // checkoutRefusal passes what is staged in the engine's own folders, which the revert would commit or its abort drop
+  const staged = stagedPaths(ctx);
+  if (staged === null) throw new Error("cannot read what is staged in the main checkout");
+  if (staged.length) throw new Error(`the main checkout is mid-change: staged: ${staged.join(", ")}`);
   const cur = git(ctx, ctx.repo, ["rev-parse", "--abbrev-ref", "HEAD"]);
   const branch = cur.status === 0 ? cur.stdout.trim() : "?";
   if (branch !== target(ctx)) throw new Error(`the main checkout is on ${branch}, not ${target(ctx)}`);
