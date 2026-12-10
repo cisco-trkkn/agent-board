@@ -42,6 +42,10 @@ const queue = require("./queue");
 const improve = require("../improve");
 const desk = require("../desk");
 const { stopLine } = require("../desk/actions");
+const { cleanEnv } = require("./env");
+const watchCaps = require("./watch_caps");
+const watchdog = require("./watchdog");
+const watchWaits = require("./watchdog/waits");
 
 const TICK_S = 5;
 const HEARTBEAT_S = 120; // no status for this long fails the attempt
@@ -298,6 +302,25 @@ function start(opts) {
   const atomic = (fn) => (inTx ? fn() : tx(db, () => { inTx = true; try { return fn(); } finally { inTx = false; } }));
   const dctx = deskOn ? desk.context({ db, now, emit, atomic, get, all, project, repo, tmuxCtl, env, effects, session: opts.session,
     tmuxArgs: opts.tmuxArgs, routing: engineRouting, model: opts.deskModel, lead: opts.deskLead }) : null;
+
+  // The watchdog (S1 goal 2): on when opts.watchdog is given (`engine start`, `run` and `resume` give it for a backend
+  // with panes; a caller of core.start that passes none runs none, and reads no snapshot). An object replaces its
+  // seams (tests): panes.js's, the snapshot's `run`, `rules`, `caps`. Its context outlives the ticks: the snapshot's
+  // cache and the watchdog's own pace are kept on it. A question's card goes through the desk's card writer.
+  const wctx = !opts.watchdog ? null : {
+    db, project, repo, caps: watchCaps.load(watchCaps.capsFile(repo)),
+    clock: { now, sleep: (s) => new Promise((r) => setTimeout(r, s * 1000)) },
+    run: (argv) => {
+      const r = cp.spawnSync(tmuxCtl, argv.slice(1), { env: cleanEnv({ ...env, ...(opts.session ? { TC_SESSION: opts.session } : {}) }), encoding: "utf8", timeout: 30000, maxBuffer: 64 * 1024 * 1024 });
+      return { status: r.error ? -1 : r.status, stdout: r.stdout || "" };
+    },
+    ctl: (argv) => {
+      const r = cp.spawnSync(tmuxCtl, argv, { env: cleanEnv(env), encoding: "utf8", timeout: 60000 });
+      return { status: r.error ? -1 : r.status, stdout: r.stdout || "", stderr: r.stderr || (r.error ? r.error.message : "") };
+    },
+    card: deskOn ? (wait) => watchWaits.card(dctx, wait) : null,
+    ...(typeof opts.watchdog === "object" ? opts.watchdog : {}),
+  };
 
   function flush() {
     for (const e of all("SELECT * FROM events WHERE seq>? ORDER BY seq", publishedSeq)) {
@@ -869,6 +892,7 @@ function start(opts) {
     if (row.source === "worker") return onWorker(row);
     if (row.source === "timer") return onTimer(row);
     if (row.source === "button" || row.source === "lead" || (row.source === "user" && row.kind === "message")) {
+      if (deskOn && wctx && watchWaits.deskRow(dctx, row)) return undefined; // a watchdog question's card: its tap, or its option word
       return deskOn ? desk.handle(dctx, row) : { drop: process.env.TC_DESK === "0" ? "desk off (TC_DESK=0)" : "desk off (no home channel)" };
     }
     if (row.source === "user") {
@@ -1779,6 +1803,11 @@ function start(opts) {
         schedule.finishRuns(db, sctx);
         await closeWindows();
         await dispatch();
+        // last, on its own pace (at most once per tick_s): a close it awaits holds up no job of this tick. Its error is
+        // one stderr line and never the engine's: the queue goes on with a watchdog that failed a tick.
+        if (wctx) {
+          try { await watchdog.tick(wctx, now()); } catch (e) { process.stderr.write(`watchdog: ${String((e && e.message) || e).split("\n")[0]}\n`); }
+        }
       } catch (e) {
         fail(e);
       } finally {

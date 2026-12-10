@@ -12,6 +12,7 @@ const db_ = require("./db");
 const integrate = require("./integrate");
 const inbox = require("./inbox");
 const improve = require("../improve");
+const { redact } = require("./redact");
 
 const REPORT_DIR = "docs/superpowers/reports";
 const METRICS_FILES = ["docs/superpowers/metrics/runs.jsonl", "docs/superpowers/metrics/tasks.jsonl"];
@@ -78,7 +79,8 @@ function killsPath(env) {
 }
 
 // The Seen section: this project's kills from the queue's first spec_added on, one line each; `raw` is the file's lines
-// (null: no file). A line that is not a kill record is skipped and counted.
+// (null: no file). A line that is not a kill record is skipped and counted. A kill's command is redacted (redact.js), as
+// is every command this report prints (S1 goal 4): a question can quote the held command.
 function seenLines(raw, project, since) {
   if (!Array.isArray(raw)) return ["none"];
   const out = [];
@@ -89,7 +91,7 @@ function seenLines(raw, project, since) {
     try { k = JSON.parse(l); } catch (_) { bad++; continue; }
     if (!k || typeof k !== "object" || typeof k.at !== "string" || Number.isNaN(Date.parse(k.at))) { bad++; continue; }
     if (k.project !== project || since === null || Date.parse(k.at) / 1000 < Math.floor(since)) continue;
-    out.push(`${k.at} ${k.project} ${k.window}: killed ${k.cmd} after ${Math.floor(Number(k.elapsed_s) / 60)} min (cap ${Math.floor(Number(k.cap_s) / 60)} min)`);
+    out.push(`${k.at} ${k.project} ${k.window}: killed ${redact(k.cmd)} after ${Math.floor(Number(k.elapsed_s) / 60)} min (cap ${Math.floor(Number(k.cap_s) / 60)} min)`);
   }
   if (!out.length) out.push("none");
   if (bad) out.push(`(${bad} unreadable lines)`);
@@ -124,7 +126,7 @@ function render({ db, project, outputs = {}, now }) {
     out.push(win.length ? `- Permission prompts seen: ${win.join(", ")}` : "- Permission prompts seen: none");
     const gates = db.prepare("SELECT question FROM waits WHERE spec=? AND kind='user_gate' AND answered_at IS NULL ORDER BY asked_at").all(s.id);
     if (!gates.length) out.push("- User gates waiting: none");
-    else { out.push("- User gates waiting:"); for (const g of gates) out.push(`  - ${g.question}`); }
+    else { out.push("- User gates waiting:"); for (const g of gates) out.push(`  - ${redact(g.question)}`); }
     out.push("");
   }
   out.push("## Awaiting you", "");
@@ -134,7 +136,7 @@ function render({ db, project, outputs = {}, now }) {
     const rec = parse(w.recommendation);
     out.push(`### ${w.spec}`, "");
     if (rec.option) out.push(`- I recommend: ${rec.option} (${rec.confidence}): ${rec.why}`);
-    out.push(`- Question: ${w.question}`, `- Answer with: tmux-ctl engine signal ${w.spec} ${w.options}`, "");
+    out.push(`- Question: ${redact(w.question)}`, `- Answer with: tmux-ctl engine signal ${w.spec} ${w.options}`, "");
   }
   out.push("## Metrics", "");
   const batches = Object.keys(o.batches);

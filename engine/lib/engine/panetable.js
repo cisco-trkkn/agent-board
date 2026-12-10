@@ -39,8 +39,10 @@ function answerWait(db, id, answer, now) {
   db.prepare("UPDATE watch_waits SET answered_at=?, answer=? WHERE id=?").run(now, answer, id);
 }
 
+// The condition is over. An answered wait is cleared too: until then it covers its condition (watchdog/waits.js), so
+// that an answer is not followed by the same question.
 function clearWaits(db, rule, subject, cond, now) {
-  db.prepare("UPDATE watch_waits SET cleared_at=? WHERE rule=? AND subject=? AND cond=? AND answered_at IS NULL AND cleared_at IS NULL")
+  db.prepare("UPDATE watch_waits SET cleared_at=? WHERE rule=? AND subject=? AND cond=? AND cleared_at IS NULL")
     .run(now, rule, subject, cond);
 }
 

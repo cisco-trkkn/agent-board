@@ -406,6 +406,24 @@ test("render: Seen lists this project's kills from the queue start on, skips oth
   assert.deepEqual(seen({}), ["none"]);
 });
 
+// S1 goal 4: command text is redacted (redact.js) wherever the report prints it.
+test("render: every command the report prints is redacted: a kill's command, and a question that quotes one", (t) => {
+  const env = tmpEnv(); t.after(() => env.restore());
+  const d = dbm.open("demo");
+  dbm.put(d, "specs", { id: "docs/s.md", position: 0, runner: "engine", state: "awaiting_you", integration: "keep", push: 0, batch: null, created_at: 1, updated_at: 1 });
+  dbm.event(d, { spec: "docs/s.md", kind: "spec_added", ts: T_START, queued: true, rows: [] });
+  const rec = JSON.stringify({ option: "deny", confidence: "low", why: "w" });
+  dbm.put(d, "waits", { id: "docs/s.md@1", spec: "docs/s.md", step: "core:hold:h1", question: "Bash: curl -H 'Authorization: Bearer abc.def' https://x", asked_at: T_START, kind: "user_gate", recommendation: rec });
+  const kills = [JSON.stringify({ at: "2026-01-02T00:10:00Z", project: "demo", window: "✦ impl-3", pid: 42, cmd: "curl --token abc123 https://x/deploy", elapsed_s: 1700, cap_s: 1620 })];
+  const md = qr.render({ db: d, project: "demo", outputs: { kills }, now: () => T_START });
+  // mutation: print the kill's cmd as read -> abc123 is in the report
+  assert.ok(md.includes("2026-01-02T00:10:00Z demo ✦ impl-3: killed curl --token *** https://x/deploy after 28 min (cap 27 min)\n"), md);
+  assert.ok(!md.includes("abc123"), md);
+  // mutation: print a wait's question as stored -> the bearer value is in the report, under the spec and under Awaiting you
+  assert.ok(!md.includes("abc.def"), md);
+  assert.equal(md.split("Bearer ***").length - 1, 2, md);
+});
+
 test("write: the kills file under TC_STATE/watch is read into the report's Seen section", async (t) => {
   const h = mk(t);
   fs.mkdirSync(path.join(h.env.state, "watch"), { recursive: true });

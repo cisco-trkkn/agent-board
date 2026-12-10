@@ -23,6 +23,7 @@ const schedule = lazy("./schedule");
 const locks = lazy("./locks");
 const desk = lazy("../desk");
 const deskLead = lazy("../desk/lead");
+const watchWaits = lazy("./watchdog/waits");
 
 const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "schedule", "wake", "merge-branch",
   "inbox-add", "ask", "say", "note", "pane"];
@@ -132,8 +133,9 @@ function startCore(ctx, flags, backendKind, extra = {}) {
   const tmuxCtl = tmuxCtlPath();
   const session = process.env.TC_SESSION || "";
   const { backend, tickMs, tmuxArgs } = makeBackend(backendKind, flags, session, tmuxCtl, ctx.project);
+  // the watchdog watches panes: a fake backend (tests, scripts) has none, and its engine reads no snapshot
   const eng = core.start({
-    project: ctx.project, repo: ctx.repo, backend, tmuxCtl, session, tmuxArgs, tickMs, backendKind, ...queue.reportHooks, ...extra,
+    project: ctx.project, repo: ctx.repo, backend, tmuxCtl, session, tmuxArgs, tickMs, backendKind, watchdog: backendKind !== "fake", ...queue.reportHooks, ...extra,
     notify: notifier(ctx.project, ctx.out),
     onEvent: (e) => { if (!QUIET.test(e.kind)) ctx.out(eventLine(e)); },
   });
@@ -387,10 +389,33 @@ async function cmdResume(args, io) {
   }
 }
 
+const SIGNAL_USAGE = "usage: engine signal <spec> approve|deny|fail [--note <text>] | engine signal pane:<id> <option>";
+
+// `engine signal pane:<id> <option>`: the answer to a watchdog question (S1 settled point 5). <id> is the pane (or the
+// item, or the wait's own id) its card names; the option is one of that question's. The answer is stored at once and
+// the engine's next watchdog tick acts on it. Exit 2: no open question for the id, or not one of its options.
+function cmdSignalPane(p, io) {
+  const [target, option] = p.pos;
+  const key = target.slice("pane:".length);
+  if (!key || p.flags.note !== undefined) { io.err(`engine: signal: ${SIGNAL_USAGE}\n`); return 2; }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  if (!dbExists(project)) { io.err(`engine: signal: no open watchdog question for ${target}\n`); return 2; }
+  const d = db.open(project);
+  try {
+    const r = watchWaits.answer(d, key, option, Date.now() / 1000);
+    if (r.rc !== 0) { io.err(`engine: signal: ${r.msg}\n`); return r.rc; }
+  } finally { d.close(); }
+  io.out(`signalled ${target}: ${option}`);
+  if (!engineRunning(project)) io.out("no engine is running: the answer is acted on when one runs (tmux-ctl engine start)");
+  return 0;
+}
+
 function cmdSignal(args, io) {
   const p = parseArgs(args);
+  if (!p.error && p.pos.length === 2 && p.pos[0].startsWith("pane:")) return cmdSignalPane(p, io);
   if (p.error || p.pos.length !== 2 || !ANSWERS.includes(p.pos[1])) {
-    io.err(`engine: signal: ${p.error || "usage: engine signal <spec> approve|deny|fail [--note <text>]"}\n`);
+    io.err(`engine: signal: ${p.error || SIGNAL_USAGE}\n`);
     return 2;
   }
   const project = resolveProject(p.flags, io);
