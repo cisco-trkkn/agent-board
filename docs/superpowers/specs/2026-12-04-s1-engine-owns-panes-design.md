@@ -164,3 +164,45 @@ Today about 12 mechanisms watch for stalls, and about 10 paths restart or hand o
 **Constraints.** Builds on engine-keeps-going (held answers stored with their wait id, idle instead of exit, `[Engine] answered:` line); that branch merges to main first, so this task merges `main` into `s1-engine-owns-panes` before it starts if it has not been already. The grace is a `core.js` constant beside `NEEDS_YOU_PARK_S` (an `engine.json` override is the builder's call). The desk card and `[Engine] awaiting you:` line still go out at hold time so the user can answer within the 600 s.
 
 **Left to the builder.** The event names for "hold kept the turn" and "grace expired, handed over"; how the grace timer is stored (a `timers` row like the existing deadlines is the expected shape).
+
+## Added 2026-12-10 (user): the engine honours leadOnly tasks
+
+**Why.** The engine runs a plan's tasks in array order and ignores `leadOnly` in their metadata. S1's plan ended with two lead tasks for after the merge, so they would have run as ordinary jobs before it, one of them on the live launchd install. The user: "make the engine honour leadOnly tasks".
+
+**Behaviour.**
+- The engine starts no job for a task whose metadata has `"leadOnly": true`, wherever it sits in the plan, and records one event per skipped task.
+- After the spec's integration finishes (merged, MR opened or kept: any integration outcome other than a failure), the engine sends the lead one line, `[Engine] lead tasks: <spec>: Task <n>, Task <m>`, with the task numbers in plan order. The morning report lists them under that spec as lead tasks to run, with their subjects.
+- The spec's outcome is unchanged: the engine does not wait for them. A spec with no lead-only task sends no line, and a failed spec sends none.
+
+**Approaches considered.** A (chosen): skip them and hand them over after integration. B: hold the spec open until the lead reports each lead task done; rejected, it is heavier, and S1's own lead tasks are post-merge anyway.
+
+**When it goes live.** Only when S1 merges. The live engine that runs S1 still ignores `leadOnly`, so S1's own two lead tasks are not in its plan: they are the checklist below.
+
+### Post-merge checklist (lead)
+
+The lead runs both after S1 merges to `main`, in this order. They were Tasks 46 and 47 of S1's plan.
+
+#### Post-merge (lead only): live launchd and engine restart
+
+**Goal:** After the merge to `main`, the live machine runs the new engine per project under its keep-alive, and the legacy discord-watch job is gone.
+
+**Acceptance Criteria:**
+- [ ] `tmux-ctl discord uninstall-watch` ran; `launchctl print gui/$(id -u)/com.user.agent-board-discord-watch` fails and the plist is gone.
+- [ ] Each running engine was restarted (kill -TERM the PID in `~/.local/state/agent-board/engine/<project>.lock`, then `env -u AGENT_BOARD_LEAD tmux-ctl engine start --session <s>`), and `tmux-ctl engine keepalive install --project <p>` ran for each open project; `tmux-ctl engine keepalive status --project <p>` prints `loaded`.
+- [ ] Real state: within 60 s, the live feed shows a `watchdog_beat` line per project and the board status shows `watchdog_age_s` under 60.
+
+**Verify:** `tmux-ctl engine keepalive status --project agent-board` → `loaded`
+
+#### Interiors smoke test after merge (lead only)
+
+**Goal:** In the `interiors` project, start a lead through the engine, run one engine command, close it cleanly, and see the close verified in the feed.
+
+> **USER-ORDERED GATE — NON-SKIPPABLE.** This task was requested by the user in the current conversation. It MUST NOT be closed by walking around it, by declaring it "verified inline", or by substituting a cheaper check. Close only after every item in `acceptanceCriteria` has been re-validated independently, with output captured.
+
+**Acceptance Criteria:**
+- [ ] `tmux-ctl engine pane start --role lead --session interiors --window claude` prints `started <pane> in claude`, and `tmux-ctl engine pane health <pane>` shows role `lead` with a `session_id` within 60 s.
+- [ ] One engine command run in that lead (`tmux-ctl engine status`) completes; its output is captured.
+- [ ] `tmux-ctl engine pane close <pane>` prints outcome `exited`, and `tmux-ctl engine events --project interiors | grep pane_close` shows that pane with `verified: true`.
+- [ ] Captured output for all three is pasted into the run's report.
+
+**Verify:** `tmux-ctl engine events --project interiors | grep pane_close` → a line naming the pane with `"verified":true`

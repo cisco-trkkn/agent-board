@@ -96,14 +96,16 @@
   {"path": "engine/lib/engine/hold.js", "mode": "modify"}, {"path": "engine/test/engine_hold_turn.test.js", "mode": "create"},
   {"path": "engine/test/engine_holds_core.test.js", "mode": "modify"}, {"path": "engine/test/engine_hold.test.js", "mode": "modify"},
   {"path": "engine/test/improve_holds.test.js", "mode": "modify"}, {"path": "engine/test/engine_file_pass.test.js", "mode": "create"},
+  {"path": "engine/lib/engine/compile.js", "mode": "modify"}, {"path": "engine/lib/engine/strategy/spec_driven.js", "mode": "modify"},
+  {"path": "engine/lib/engine/integrate.js", "mode": "modify"}, {"path": "engine/test/engine_lead_only.test.js", "mode": "create"},
   {"path": "docs/superpowers/notes/2026-12-04-s1-suite-run.md", "mode": "create"}],
  "reads": ["board/ctxsize.py", "board/tc_env.py", "board/usage.py", "claude/statusline/agent-board-statusline", "tools/lib/dialog.zsh",
   "tools/lib/teammates.zsh", "tools/lib/awake.zsh", "tools/tests/lib.zsh", "tools/tests/all.zsh", "tools/tests/fixtures/fake_claude_tui.zsh",
-  "engine/lib/engine/integrate.js", "engine/lib/engine/paths.js", "engine/lib/engine/env.js", "engine/lib/engine/inbox.js",
+  "engine/lib/engine/paths.js", "engine/lib/engine/env.js", "engine/lib/engine/inbox.js",
   "tools/discord-bridge/lib/liveness.js", "tools/discord-bridge/bridge.js", "engine/test/helpers.js", "engine/test/engine_helpers.js", "engine/test/desk_hold.test.js",
   ".claude/briefs/2026-12-04-s1-builder-check.md"],
  "produces": ["redact", "tmux-ctl panes --json", "run record pane/kind", "engine pane start|health|close|restart|swap", "engine signal pane:<id>",
-  "watchdog rule table", "watch_caps", "panes table", "watch_waits table", "watch_timers table", "lead-state.json (engine)", "board/sessions.py"],
+  "watchdog rule table", "watch_caps", "panes table", "watch_waits table", "watch_timers table", "lead-state.json (engine)", "board/sessions.py", "leadOnly tasks", "[Engine] lead tasks line"],
  "consumes": ["paneclass.mod_records", "paneclass.classify", "overview.pane_runs", "ctxsize.context_tokens", "ci_red event", "park/awaiting_you path"],
  "tests": ["board/tests/test_redact.py", "engine/test/redact.test.js", "tools/tests/test_run_summary.zsh", "tools/tests/test_send_record.zsh",
   "board/tests/test_panes.py", "board/tests/test_panes_runs.py", "tools/tests/test_ctl_panes.zsh", "engine/test/watch_caps.test.js",
@@ -117,7 +119,7 @@
   "tools/tests/test_relay_alias.zsh", "board/tests/test_server_heartbeat.py",
   "tools/tests/test_s1_bg_hung_run.zsh", "tools/tests/test_s1_replay_swap_no_doc.zsh", "tools/tests/test_s1_replay_chained.zsh",
   "tools/tests/test_s1_replay_wrapup_close.zsh", "tools/tests/test_s1_replay_no_transcript.zsh",
-  "engine/test/engine_hold_turn.test.js"]}
+  "engine/test/engine_hold_turn.test.js", "engine/test/engine_lead_only.test.js"]}
 ```
 
 ## Global Constraints
@@ -150,6 +152,7 @@
 - Commits: conventional with scope (`feat(engine): …`, `refactor(board): …`), staged by path, ending with the attribution trailer your harness specifies.
 
 **User decisions (already made):**
+- The engine honours `leadOnly` tasks: no job, handed to the lead after integration; S1's own post-merge lead tasks are the spec's "Post-merge checklist (lead)", not plan tasks (user, 2026-12-10; Task 45).
 - An approval hold keeps the spec's turn for 10 min before it hands over; only hold parks get this (user, 2026-12-10; Task 44).
 - Rule table as in the spec, approach A, one spec and one merge (user, 2026-12-04).
 - Context swap at 250K at a natural break, at the next idle moment regardless past 350K (user, 2026-12-04).
@@ -163,7 +166,7 @@
 - A3: in a `✦` pane, the candidates are the processes under the Claude Bash-tool child (today's run-watch rule): the agent started them, the user cannot type there. The spec's "only runs with a run record" applies to bg windows, where a user can type.
 - A4: workers started by `tmux-ctl agent` outside the queue have role `worker` (rules treat them like a lead: rules 1, 3, 5, 6 apply). No `thinker` rows in S1.
 - A5: the swap's handoff doc is the newest `.md` in the handoffs dir whose `Project:` line matches the pane's repo toplevel, written after the swap line was typed (the same rule the user's CLAUDE.md gives for "continue the recent handoff").
-- A6: removing the live `com.user.agent-board-discord-watch` plist, installing the per-project keep-alive plists and restarting the engine are lead-only post-merge steps (Task 46), not branch code.
+- A6: removing the live `com.user.agent-board-discord-watch` plist, installing the per-project keep-alive plists and restarting the engine are lead-only post-merge steps (the spec's "Post-merge checklist (lead)"), not branch code.
 
 ## Review Focus
 
@@ -1877,11 +1880,258 @@ End the message with the attribution trailer your harness specifies.
 
 ---
 
-### Task 45: Every suite green on the branch
+### Task 45: The engine honours leadOnly tasks
+
+**Goal:** A task with `"leadOnly": true` in its json:metadata gets no job: the engine records the skip, and after the spec's integration it hands those tasks to the lead, in one lead line and in the queue report.
+
+**Depends on:** Task 44 (its Step 1 merges `main`, with engine-keeps-going, into the branch; this task edits the merged `core.js` and `lead.js`)
+
+**Files:**
+- Modify: `engine/lib/engine/compile.js` (carry `leadOnly`)
+- Modify: `engine/lib/engine/strategy/spec_driven.js` (no job; the skip event)
+- Modify: `engine/lib/engine/core.js` (the `lead_tasks` event; the final reviewer's brief)
+- Modify: `engine/lib/engine/lead.js` (the lead line)
+- Modify: `engine/lib/engine/queue_report.js` (the list)
+- Modify: `engine/lib/engine/integrate.js` (no lead-only verify command in the project tests)
+- Create: `engine/test/engine_lead_only.test.js`
+
+**Constraints:**
+- Spec section "Added 2026-12-10 (user): the engine honours leadOnly tasks".
+- Runs after Task 44 and needs its merge of `main`: `git grep -q answerableWait HEAD -- engine/lib/engine/inbox.js` must exit 0. If it does not, report **BLOCKED: engine-keeps-going is not on the branch** and write no code.
+- Lead-only means `leadOnly === true`. A missing key, `false` or any other value is an ordinary task. `blockedBy` stays ignored, as today.
+- Two new event kinds, and no existing kind changes: `lead_task_skipped` (detail `{task, text}`) and `lead_tasks` (detail `{tasks: [{n, subject}], text}`). Only `lead_tasks` goes into `lead.js` `TEXT`: `publish` replays every event of a listed kind after the lead file's last seq, which is safe only for a kind with no old events.
+- Exact lead line, task numbers in plan order: `[Engine] lead tasks: <spec id>: Task <n>, Task <m>`. `<n>` is the task's position in `.tasks.json`, counted from 1 (`compile`'s `n`).
+- The spec's outcome, state and turn are unchanged: the engine does not wait for the lead tasks. A spec the lead runs, a failed, denied or dropped spec, and a spec with no lead-only task send no line.
+- A lead-only task with `userGate` parks nothing: the gate is the lead's, with the task.
+- Never start, stop or signal the live engine.
+
+**Acceptance Criteria:**
+- [ ] A lead-only task in the middle of a plan and one at its end start no job; the other tasks are implemented and reviewed in order; one `lead_task_skipped` event each.
+- [ ] After an integration that ends `merged …`, `mr …` or `kept …`: exactly one `lead_tasks` event and one lead line naming both tasks in order, and still one after an engine restart.
+- [ ] A failed spec has no `lead_tasks` event, no lead line and no list in the report.
+- [ ] A plan with no lead-only task, `"leadOnly": false` included, runs every task: no skip event, no line, no list.
+- [ ] The queue report lists, under the spec, `- Lead tasks to run:` and one `  - Task <n>: <subject>` line per task (a leading `Task <k>:` of the subject is not repeated).
+- [ ] The final review and re-review briefs name the lead-only tasks as not on this branch; without `engine.json` `test`, the project tests run no lead-only `verifyCommand`.
+
+**Verify:** `cd engine && node --test test/engine_lead_only.test.js test/engine_strategy.test.js test/engine_compile.test.js test/engine_queue_report.test.js` → `# fail 0`
+
+**Steps:**
+
+- [ ] **Step 1: Write the failing tests in `engine/test/engine_lead_only.test.js`**
+
+```js
+"use strict";
+process.env.TC_DESK = "0";
+// A task with `leadOnly: true` in its json:metadata is the lead's: no job, one skip event, and after an integration that
+// is not a failure one `[Engine] lead tasks:` line and a list in the queue report.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { tmpEnv } = require("./engine_helpers");
+const core = require("../lib/engine/core");
+const fake = require("../lib/engine/backend/fake");
+const queue = require("../lib/engine/queue");
+const dbm = require("../lib/engine/db");
+const qr = require("../lib/engine/queue_report");
+const integrate = require("../lib/engine/integrate");
+
+const SPEC = "docs/superpowers/specs/2026-01-01-demo-design.md";
+const PLAN = "docs/superpowers/plans/2026-01-01-demo.md";
+const report = (o) => "notes\n\n```json:status\n" + JSON.stringify(o) + "\n```\n";
+const worker = (text) => [{ status: "busy", at: 1 }, { report: text, at: 3 }, { status: "ready", at: 5 }, { tokens: 10 }];
+const DONE = worker(report({ status: "done", commits: ["abc1234"], concerns: [] }));
+const PASS = worker(report({ verdict: "pass", findings: [] }));
+// implement2 and implement4 have no script: a job started for a lead-only task would never end
+const SCRIPT = { implement1: DONE, review1: PASS, implement3: DONE, review3: PASS, final_review: PASS };
+const task = (subject, meta = {}) => ({ subject,
+  description: `Do ${subject}.\n\n\`\`\`json:metadata\n${JSON.stringify({ verifyCommand: "true", modelTier: "standard", files: ["a.js"], ...meta })}\n\`\`\`` });
+const MIXED = [task("Task 1: first"), task("Task 2: restart the live engine", { leadOnly: true }),
+  task("Task 3: third"), task("Task 4: smoke test after merge", { leadOnly: true, userGate: true })];
+const LINE = `[Engine] lead tasks: ${SPEC}: Task 2, Task 4`;
+
+function mk(t, o = {}) {
+  const env = tmpEnv();
+  const wt = fs.mkdtempSync(path.join(os.tmpdir(), "elead-"));
+  const w = (rel, text) => { fs.mkdirSync(path.dirname(path.join(wt, rel)), { recursive: true }); fs.writeFileSync(path.join(wt, rel), text); };
+  w(`${PLAN}.tasks.json`, JSON.stringify({ tasks: o.tasks || MIXED }));
+  w(SPEC, "# Demo\n\n## Decisions\n\n- D1: keep it small.\n");
+  const ctl = path.join(env.root, "tmux-ctl");
+  fs.writeFileSync(ctl, "#!/bin/sh\necho fresh\n", { mode: 0o755 });
+  const clock = { t: Date.UTC(2026, 0, 1, 20, 0, 0) / 1000 };
+  const boot = () => core.start({
+    project: "demo", repo: wt, backend: fake.createBackend({ script: o.script || SCRIPT, now: () => clock.t }), now: () => clock.t, tmuxCtl: ctl,
+    integrate: async () => ({ outcome: o.outcome || "merged abc1234" }), revert: async () => {}, finalize: async () => {},
+    tell: () => {}, notify: () => {}, transcriptRoot: path.join(env.root, "transcripts"), sleep: async () => { clock.t += 5; },
+  });
+  const h = {
+    wt, clock, eng: boot(),
+    reboot: async () => { h.eng.stop(); h.eng = boot(); await h.eng.resume(); },
+    async step(n = 1) { for (let i = 0; i < n; i++) { clock.t += 5; await queue.step(h.eng, "demo"); } },
+    async finished() {
+      queue.enqueue(h.eng.db, SPEC, { runner: "engine", integration: "keep", push: 0, batch: "b1", worktree: wt, branch: "spec-demo", plan: PLAN }, clock.t);
+      for (let i = 0; i < 400; i++) {
+        await h.step();
+        if ((h.spec() || {}).state === "done") { await h.step(2); return; }
+      }
+      assert.fail(`spec not done; events: ${h.events().map((e) => e.kind).join(" ")}`);
+    },
+    events: () => h.eng.db.prepare("SELECT * FROM events ORDER BY seq").all().map((e) => ({ ...e, detail: JSON.parse(e.detail) })),
+    of: (kind) => h.events().filter((e) => e.kind === kind),
+    spec: () => h.eng.db.prepare("SELECT * FROM specs WHERE id=?").get(SPEC),
+    jobs: (kind) => h.eng.db.prepare("SELECT * FROM jobs WHERE kind=? ORDER BY rowid").all(kind),
+    leadLines: () => {
+      const f = path.join(env.engineDir, "demo.lead.jsonl");
+      return (fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean) : []).map((l) => JSON.parse(l).text)
+        .filter((x) => x.startsWith("[Engine] lead tasks:"));
+    },
+    report: () => qr.render({ db: h.eng.db, project: "demo", outputs: {}, now: () => clock.t }),
+  };
+  t.after(() => { h.eng.stop(); env.restore(); fs.rmSync(wt, { recursive: true, force: true }); });
+  return h;
+}
+
+test("a lead-only task, in the middle or at the end, starts no job; the others run in order; one skip event each", async (t) => {
+  const h = mk(t);
+  await h.finished();
+  assert.deepEqual(h.jobs("implement").map((j) => j.task), [1, 3]);
+  assert.deepEqual(h.jobs("review").map((j) => j.task), [1, 3]);
+  assert.deepEqual(h.of("lead_task_skipped").map((e) => e.detail.task), [2, 4]);
+  assert.equal(h.of("awaiting_you").length, 0, "a lead-only user gate parks nothing");
+  assert.equal(h.spec().outcome, "merged abc1234");
+});
+// mutation: newModel keeps lead-only tasks (drop the `continue`) -> a job for task 2 starts and the spec never ends
+
+test("the final reviewer is told which tasks are the lead's", async (t) => {
+  const h = mk(t);
+  await h.finished();
+  const brief = fs.readFileSync(h.jobs("final_review")[0].brief, "utf8");
+  assert.ok(brief.includes("## Left to the lead\n\nTask 2, Task 4 are lead-only"), brief);
+});
+// mutation: no "Left to the lead" section in briefFor
+
+for (const outcome of ["merged abc1234", "mr https://github.com/o/r/pull/7 (auto-merge set)", "kept spec-demo"]) {
+  test(`integration "${outcome.split(" ")[0]}": exactly one lead line naming both tasks in order, also after a restart`, async (t) => {
+    const h = mk(t, { outcome });
+    await h.finished();
+    assert.equal(h.spec().outcome, outcome);
+    assert.deepEqual(h.leadLines(), [LINE]);
+    await h.reboot();
+    await h.step(3);
+    assert.deepEqual(h.leadLines(), [LINE]);
+    assert.equal(h.of("lead_tasks").length, 1);
+  });
+}
+// mutations: no `lead_tasks` entry in lead.js TEXT -> no line; lead.js tail() returns seq 0 -> two lines after the restart
+
+test("a failed spec sends no lead line and the report lists no lead task", async (t) => {
+  const h = mk(t, { outcome: "failed — push refused" });
+  await h.finished();
+  assert.equal(h.spec().outcome, "failed — push refused");
+  assert.equal(h.of("lead_task_skipped").length, 2);
+  assert.equal(h.of("lead_tasks").length, 0);
+  assert.deepEqual(h.leadLines(), []);
+  assert.ok(!h.report().includes("Lead tasks to run"));
+});
+// mutation: emit lead_tasks without the isFailure test
+
+test("no lead-only task, or leadOnly false: both tasks run, no skip event, no line, no list", async (t) => {
+  const h = mk(t, { tasks: [task("Task 1: first"), task("Task 2: second", { leadOnly: false })],
+    script: { implement1: DONE, review1: PASS, implement2: DONE, review2: PASS, final_review: PASS } });
+  await h.finished();
+  assert.deepEqual(h.jobs("implement").map((j) => j.task), [1, 2]);
+  assert.equal(h.of("lead_task_skipped").length, 0);
+  assert.deepEqual(h.leadLines(), []);
+  assert.ok(!h.report().includes("Lead tasks to run"));
+  assert.ok(!fs.readFileSync(h.jobs("final_review")[0].brief, "utf8").includes("## Left to the lead"));
+});
+// mutation: compile marks a task lead-only when the key is present (`"leadOnly" in meta`) -> task 2 gets no job
+
+test("the queue report lists the lead tasks under their spec, with their subjects", async (t) => {
+  const h = mk(t);
+  await h.finished();
+  const md = h.report();
+  assert.ok(md.includes("- Lead tasks to run:\n  - Task 2: restart the live engine\n  - Task 4: smoke test after merge\n"), md);
+});
+// mutation: no lead_tasks block in queue_report.render
+
+test("the project tests without an engine.json test command run no lead-only verify command", async (t) => {
+  const env = tmpEnv();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "elead-t-"));
+  const db = dbm.open("demo");
+  t.after(() => { db.close(); env.restore(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const ctx = { db, repo: dir, worktree: dir, tasks: [{ n: 1, verifyCommand: "true" }, { n: 2, verifyCommand: "false", leadOnly: true }] };
+  const r = await integrate.runTests(ctx, dir, { id: SPEC });
+  assert.equal(r.ok, true, JSON.stringify(r));
+});
+// mutation: testCommands without the leadOnly filter -> `false` runs and ok is false
+```
+
+- [ ] **Step 2: Run them and see them fail**
+
+Run: `cd engine && node --test test/engine_lead_only.test.js`
+Expected: `# fail 8`, `# pass 1`. The pass is the no-lead-only test, which pins behaviour that must not change. Most of the others fail with `spec not done` (the engine starts a job for task 2, which no script ends).
+
+- [ ] **Step 3: Implement**
+
+1. `compile.js`: add `...(meta.leadOnly === true ? { leadOnly: true } : {})` to the task object, so an ordinary task's shape is unchanged (`engine_compile.test.js` compares it whole).
+2. `spec_driven.js`: `newModel` skips a task with `leadOnly` (`continue`), so `advance`, the batches and the final review never see it. The `spec_started` handler takes `ctx` and returns, before the stale check, one `{ type: "ledger", kind: "lead_task_skipped", task: t.n, text: `Task ${t.n} is lead-only: no job` }` per lead-only task of `ctx.state.tasks`. The core's `ledger` command already turns that into an event, once per `cause`.
+3. `core.js`: `const leadTasks = (spec) => plan(spec).tasks.filter((t) => t.leadOnly);` beside `retryRow`. In `apply`, the `set_state` / `done` branch, wrap the end in `atomic`, so a kill can neither end the spec without the hand-over nor hand over twice:
+
+```js
+      const failed = realIntegrate.isFailure(c.outcome);
+      const lead = failed ? [] : leadTasks(spec);
+      atomic(() => {
+        emit(failed ? "fail_spec" : "spec_done", { ...base, rows, outcome: c.outcome, text: String(c.outcome) });
+        // no `cause`: pump counts the events that carry it as applied commands
+        if (lead.length) emit("lead_tasks", { spec: spec.id, tasks: lead.map((x) => ({ n: x.n, subject: x.subject })),
+          text: `[Engine] lead tasks: ${spec.id}: ${lead.map((x) => `Task ${x.n}`).join(", ")}` });
+      });
+```
+
+   In `briefFor`, in the reviewer block after "Deferred and parked so far", for a job kind other than `review` and when `leadTasks(spec)` is not empty, add the lines `""`, `"## Left to the lead"`, `""`, and `` `${list} are lead-only (run after integration): their work is not on this branch, and its absence is no finding.` `` where `list` is `Task 2, Task 4`. Without it the final reviewer can report them as unimplemented and a fix wave would run them.
+4. `lead.js` `TEXT`: `lead_tasks: (e, d) => d.text,`.
+5. `queue_report.js` `render`, at the end of each spec's block (before its closing blank line):
+
+```js
+    const lead = evs(s.id, "lead_tasks").pop();
+    if (lead) {
+      out.push("- Lead tasks to run:");
+      for (const t of lead.d.tasks || []) out.push(`  - Task ${t.n}: ${String(t.subject).replace(/^Task \d+:\s*/, "")}`);
+    }
+```
+
+6. `integrate.js` `testCommands`: `(ctx.tasks || []).filter((t) => !t.leadOnly)` before the `map`.
+
+- [ ] **Step 4: Run the tests, then the mutations**
+
+Run the Verify command → `# fail 0`. Run each `// mutation:` line of the test file, see its test fail, undo it, and report the failures (the planner ran all of them against a scratch implementation, and each failed its test).
+
+- [ ] **Step 5: The whole engine suite**
+
+`tmux-ctl run -t 1200 tests "(cd $PWD/engine && node --test test/*.test.js 2>&1 | tail -12); echo rc=\$?"` → `# fail 0`. A test that pins the old behaviour of a plan with `leadOnly` is updated; change no other assertion.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add engine/lib/engine/compile.js engine/lib/engine/strategy/spec_driven.js engine/lib/engine/core.js engine/lib/engine/lead.js engine/lib/engine/queue_report.js engine/lib/engine/integrate.js engine/test/engine_lead_only.test.js
+git commit -m "feat(engine): lead-only tasks start no job and are handed to the lead after integration"
+```
+
+End the message with the attribution trailer your harness specifies.
+
+```json:metadata
+{"files": ["engine/lib/engine/compile.js", "engine/lib/engine/strategy/spec_driven.js", "engine/lib/engine/core.js", "engine/lib/engine/lead.js", "engine/lib/engine/queue_report.js", "engine/lib/engine/integrate.js", "engine/test/engine_lead_only.test.js"], "verifyCommand": "cd engine && node --test test/engine_lead_only.test.js test/engine_strategy.test.js test/engine_compile.test.js test/engine_queue_report.test.js", "acceptanceCriteria": ["lead-only tasks in the middle and at the end start no job; one skip event each; the others run in order", "after merged, mr or kept: exactly one lead line naming them in order, still one after a restart", "a failed spec sends no line and lists nothing", "no lead-only task or leadOnly false: runs as before", "the queue report lists the lead tasks with their subjects", "final review brief names them; project tests run no lead-only verify command"], "modelTier": "standard"}
+```
+
+---
+
+### Task 46: Every suite green on the branch
 
 **Goal:** All suites pass on the finished branch, and a note records each verdict line.
 
-**Depends on:** Task 38, Task 39, Task 40, Task 41, Task 42, Task 43, Task 44
+**Depends on:** Task 38, Task 39, Task 40, Task 41, Task 42, Task 43, Task 44, Task 45
 
 **Files:** create `docs/superpowers/notes/2026-12-04-s1-suite-run.md`
 
@@ -1901,49 +2151,4 @@ End the message with the attribution trailer your harness specifies.
 
 ```json:metadata
 {"files": ["docs/superpowers/notes/2026-12-04-s1-suite-run.md"], "verifyCommand": "grep -c '^- ' docs/superpowers/notes/2026-12-04-s1-suite-run.md", "acceptanceCriteria": ["four suite verdict lines copied from the runners", "red files rerun alone and compared with main"], "modelTier": "mechanical"}
-```
-
----
-
-### Task 46: Post-merge (lead only): live launchd and engine restart
-
-**Goal:** After the merge to `main`, the live machine runs the new engine per project under its keep-alive, and the legacy discord-watch job is gone.
-
-**Depends on:** Task 45
-
-**Files:** none (live state; lead-only, after merge)
-
-**Acceptance Criteria:**
-- [ ] `tmux-ctl discord uninstall-watch` ran; `launchctl print gui/$(id -u)/com.user.agent-board-discord-watch` fails and the plist is gone.
-- [ ] Each running engine was restarted (kill -TERM the PID in `~/.local/state/agent-board/engine/<project>.lock`, then `env -u AGENT_BOARD_LEAD tmux-ctl engine start --session <s>`), and `tmux-ctl engine keepalive install --project <p>` ran for each open project; `tmux-ctl engine keepalive status --project <p>` prints `loaded`.
-- [ ] Real state: within 60 s, the live feed shows a `watchdog_beat` line per project and the board status shows `watchdog_age_s` under 60.
-
-**Verify:** `tmux-ctl engine keepalive status --project agent-board` → `loaded`
-
-```json:metadata
-{"files": [], "verifyCommand": "tmux-ctl engine keepalive status --project agent-board", "acceptanceCriteria": ["legacy discord-watch plist booted out and removed", "engines restarted and keep-alive loaded per project", "live feed has watchdog_beat; board watchdog_age_s < 60"], "modelTier": "mechanical", "leadOnly": true}
-```
-
----
-
-### Task 47: Interiors smoke test after merge (lead only)
-
-**Goal:** In the `interiors` project, start a lead through the engine, run one engine command, close it cleanly, and see the close verified in the feed.
-
-> **USER-ORDERED GATE — NON-SKIPPABLE.** This task was requested by the user in the current conversation. It MUST NOT be closed by walking around it, by declaring it "verified inline", or by substituting a cheaper check. Close only after every item in `acceptanceCriteria` has been re-validated independently, with output captured.
-
-**Depends on:** Task 46
-
-**Files:** none (live state; lead-only, after merge)
-
-**Acceptance Criteria:**
-- [ ] `tmux-ctl engine pane start --role lead --session interiors --window claude` prints `started <pane> in claude`, and `tmux-ctl engine pane health <pane>` shows role `lead` with a `session_id` within 60 s.
-- [ ] One engine command run in that lead (`tmux-ctl engine status`) completes; its output is captured.
-- [ ] `tmux-ctl engine pane close <pane>` prints outcome `exited`, and `tmux-ctl engine events --project interiors | grep pane_close` shows that pane with `verified: true`.
-- [ ] Captured output for all three is pasted into the run's report.
-
-**Verify:** `tmux-ctl engine events --project interiors | grep pane_close` → a line naming the pane with `"verified":true`
-
-```json:metadata
-{"files": [], "verifyCommand": "tmux-ctl engine events --project interiors | grep pane_close", "acceptanceCriteria": ["lead started by the engine in interiors, health shows role lead with session_id", "one engine command run and captured", "close outcome exited and pane_close verified:true in the feed"], "modelTier": "mechanical", "leadOnly": true, "userGate": true, "tags": ["user-gate"]}
 ```
