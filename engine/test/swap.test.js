@@ -231,6 +231,42 @@ for (const [at, enter] of AWAITING) {
   });
 }
 
+test("a swap-dialog ask left unanswered is cleared when the dialog goes and the swap closes the pane in that same tick", async () => {
+  const w = world({ snap: [worker({ context_tokens: 365000 }), lead()] });
+  try {
+    await tick(w);                                               // the swap line is typed
+    const opened = w.t;
+    w.snap = [worker({ context_tokens: 365000, state: "permission", since: opened }), lead()];
+    while (w.t < opened + CAPS.swap_dialog_s + 15) await tick(w);
+    assert.equal(pt.openWaits(w.db).length, 1, "the ask is open");
+    writeDoc(w);
+    w.snap = [worker({ context_tokens: 365000 }), lead()];       // the dialog is answered, and the doc is there
+    await tick(w);
+    assert.deepEqual(closes(w).map((e) => e.pane), ["%3"], "closed in that tick");
+    assert.deepEqual(pt.openWaits(w.db), [], "no ask stays open for a pane that is gone");
+    w.snap = [worker({ pane: "%9", pid: 99, session_id: "sid-new", context_tokens: 30000 }), lead()];
+    for (let n = 0; n < 3; n++) await tick(w);
+    assert.equal(step(w, "%3"), null, "the swap is over");
+    assert.deepEqual(pt.openWaits(w.db), []);
+    assert.equal(waits(w).length, 1, "and it was the one ask");
+  } finally { w.cleanup(); }
+});
+
+test("a swap-dialog ask left unanswered is cleared when the pane leaves with its swap under way", async () => {
+  const w = world({ snap: [worker({ context_tokens: 365000 }), lead()] });
+  try {
+    await tick(w);
+    const opened = w.t;
+    w.snap = [worker({ context_tokens: 365000, state: "permission", since: opened }), lead()];
+    while (w.t < opened + CAPS.swap_dialog_s + 15) await tick(w);
+    assert.equal(pt.openWaits(w.db).length, 1, "the ask is open");
+    w.snap = [lead()];                                           // the worker is closed by hand: no row for it any more
+    for (let n = 0; n < 4; n++) await tick(w);
+    assert.equal(step(w, "%3"), null, "its swap ended");
+    assert.deepEqual(pt.openWaits(w.db), []);
+  } finally { w.cleanup(); }
+});
+
 test("a pane whose swap failed gets no swap-dialog ask: the ask says a swap waits for the dialog, and none does", async () => {
   const w = world({ snap: [worker({ context_tokens: 365000 }), lead()] });
   try {

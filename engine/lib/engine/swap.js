@@ -214,6 +214,9 @@ async function advance(ctx, snap, pane, now, tk) {
   const s = state(ctx.db, pane);
   const p = snap.panes.find((x) => x.pane === pane) || null;
   const gone = (p && p.state === "gone") || (snap.gone || []).includes(pane);
+  // The dialog its ask was about is over (answered, or the pane left with it): the ask goes here, because the tick
+  // may end at this pane's close, and the pane may be in no later snapshot.
+  if (gone || (p && !DIALOG.has(p.state))) pt.clearWaits(ctx.db, 1, pane, COND_DIALOG, now);
 
   if (s.step === "failed") {
     if (gone || (p && !(p.context_tokens > ctx.caps.swap_soft_tokens))) drop(ctx.db, pane);
