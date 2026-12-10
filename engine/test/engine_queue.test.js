@@ -209,7 +209,7 @@ test("an enqueue row of an older batch is dropped as stale batch; only the newes
 // ---- enqueue -----------------------------------------------------------------------------------------------------
 
 // Mutation: "source_id is a fresh uuid" -> two rows for one spec and batch.
-test("enqueue twice for one spec and batch is one inbox row, and writes no table but inbox", (t) => {
+test("enqueue twice for one spec and batch is one inbox row, and writes nothing else but the repo's first record", (t) => {
   const p = project(t);
   p.read(() => null); // creates the schema
   const tables = () => p.read((d) => Object.fromEntries(d.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all()
@@ -219,7 +219,8 @@ test("enqueue twice for one spec and batch is one inbox row, and writes no table
   assert.equal(p.enqueue(SPEC_A, "engine").code, 0);
   const after = tables();
   assert.equal(after.inbox, 1);
-  assert.deepEqual({ ...after, inbox: 0 }, { ...before, inbox: 0 }, "every other table is untouched");
+  // the first enqueue records the project's repo (one settings row and its event); the second writes neither
+  assert.deepEqual({ ...after, inbox: 0 }, { ...before, inbox: 0, settings: 1, events: before.events + 1 }, "every other table is untouched");
   const row = p.read((d) => d.prepare("SELECT * FROM inbox").get());
   assert.deepEqual([row.source, row.source_id, row.spec, row.kind, row.state], ["user", `enqueue:${SPEC_A}@b1`, SPEC_A, "enqueue", "new"]);
   const pl = JSON.parse(row.payload);
@@ -308,6 +309,8 @@ test("start --preflight: 4 while another engine holds the lock, 0 with a pending
   assert.equal(none.code, 1);
   assert.match(none.err, /^engine: start: nothing queued/);
   assert.equal(p.enqueue(SPEC_L, "lead").code, 0);
+  const events = () => p.read((d) => d.prepare("SELECT COUNT(*) AS n FROM events").get().n);
+  const queued = events(); // the enqueue's repo_recorded
   assert.deepEqual(((r) => [r.code, r.out, r.err])(p.run(["start", "--preflight"])), [0, "", ""]);
   fs.writeFileSync(path.join(p.env.engineDir, "demo.lock"), `${process.pid}\n`); // this test process is alive
   // R5: an engine that already runs is exit 4 for the preflight too (the wrapper counts 0 and 4 as started).
@@ -323,7 +326,7 @@ test("start --preflight: 4 while another engine holds the lock, 0 with a pending
   assert.equal(p.read((d) => d.prepare("SELECT COUNT(*) AS n FROM inbox WHERE state='new'").get().n), 1, "the second start drained nothing");
   fs.rmSync(path.join(p.env.engineDir, "demo.lock"));
   assert.equal(p.run(["start", "--preflight"]).code, 0);
-  assert.equal(p.read((d) => d.prepare("SELECT COUNT(*) AS n FROM events").get().n), 0, "preflight only checks");
+  assert.equal(events(), queued, "preflight only checks");
   assert.equal(p.run(["done", SPEC_L]).code, 2, "done without --outcome");
 });
 
