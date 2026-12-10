@@ -241,9 +241,40 @@ function repoFor(worktree) {
 }
 const configFor = (repo) => { try { return repo ? policy.loadConfig(repo) : {}; } catch { return {}; } };
 
+// An engine job starts no agents (engine-keeps-going Task 19): a flat deny, so no inbox row, no wait and no pass.
+const AGENT_DENY = "engine jobs start no agents: the engine reviews your work after this job; do the work yourself and write your report";
+
+// The `agent_denied` event, best effort: without an engine database there is none (and none is made), and a failure to
+// write it never undoes the deny.
+function noteAgentDenied(handle, input, env, now) {
+  let d = handle;
+  try {
+    if (!d && !env.ENGINE_DIR) return;
+    const db = require("./db");
+    if (!d) {
+      process.env.TC_ENGINE_DIR = env.ENGINE_DIR;
+      if (!fs.existsSync(require("./paths").dbPath(env.ENGINE_PROJECT))) return;
+      d = db.open(env.ENGINE_PROJECT);
+    }
+    db.tx(d, () => {
+      const job = d.prepare("SELECT spec FROM jobs WHERE id=?").get(env.ENGINE_JOB);
+      db.event(d, { spec: job ? job.spec : null, job: env.ENGINE_JOB, kind: "agent_denied", ts: now !== undefined ? now : Date.now() / 1000,
+        name: (input && input.name) ?? null, subagent_type: (input && input.subagent_type) ?? null });
+    });
+  } catch (e) {
+    process.stderr.write(`engine hold: agent_denied not recorded: ${e.message}\n`);
+  } finally {
+    if (d && !handle) d.close();
+  }
+}
+
 // `handle` is an open database or null (then it is opened here, after a rule matched, from env).
 function decide(handle, hookInput, env, now) {
   if (!env.ENGINE_JOB) return { decision: "none" };
+  if (hookInput && hookInput.tool_name === "Agent") {
+    noteAgentDenied(handle, hookInput.tool_input, env, now);
+    return { decision: "deny", reason: AGENT_DENY };
+  }
   const worktree = env.ENGINE_WORKTREE || (hookInput && hookInput.cwd) || process.cwd();
   const repo = repoFor(worktree);
   const config = configFor(repo);
@@ -306,4 +337,4 @@ function decide(handle, hookInput, env, now) {
   }
 }
 
-module.exports = { DEFAULT_HOLDS, rulesFor, match, leadingAssignments, isScratch, exemptTarget, allowRoots, callHash, question, decide };
+module.exports = { DEFAULT_HOLDS, rulesFor, match, leadingAssignments, isScratch, exemptTarget, allowRoots, callHash, question, decide, AGENT_DENY };

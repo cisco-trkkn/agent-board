@@ -68,6 +68,13 @@ out="$(e2e "rm -rf $SCR/..")"
 check "e2e rm -rf scratchpad/..: permissionDecision deny" "$(printf '%s' "$out" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["hookSpecificOutput"]["permissionDecision"])')" "deny"
 rm -rf "/tmp/claude-$(id -u)/s/holdtest-$$"
 
+AGENT_IN='{"tool_name":"Agent","tool_input":{"subagent_type":"Explore","prompt":"look"},"session_id":"s1"}'
+out="$(printf '%s' "$AGENT_IN" | ENGINE_JOB=J ENGINE_PROJECT=p ENGINE_DIR="$EDIR" ENGINE_WORKTREE="$WT" AGENT_BOARD_REPO="$ROOT" bash "$H" --scoped 2>&1)"
+check "e2e Agent in an engine job: deny with the fixed reason" "$(printf '%s' "$out" | python3 -I -c 'import json,sys; d=json.load(sys.stdin)["hookSpecificOutput"]; print(d["permissionDecision"], d["permissionDecisionReason"])' 2>&1 | tail -1)" "deny engine jobs start no agents: the engine reviews your work after this job; do the work yourself and write your report"
+out="$(printf '%s' "$AGENT_IN" | env -u ENGINE_JOB ENGINE_PROJECT=p ENGINE_DIR="$EDIR" ENGINE_WORKTREE="$WT" AGENT_BOARD_REPO="$ROOT" bash "$H" --scoped 2>&1)"; rc=$?
+check "e2e Agent outside an engine job: exit 0" "$rc" "0"
+check "e2e Agent outside an engine job: empty stdout" "$out" ""
+
 after="$(ls -la "$REAL_ENGINE" 2>/dev/null | md5 -q 2>/dev/null || ls -la "$REAL_ENGINE" 2>/dev/null | cksum)"
 check "leak check: real engine directory listing unchanged" "$after" "$before"
 rm -rf "$T"

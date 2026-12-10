@@ -435,3 +435,18 @@ test("render: a flake event shows as `- flaky: <jobs>` under its spec", (t) => {
   // mutation: drop the flake loop -> no flaky line
   assert.ok(md.slice(md.indexOf("### docs/s.md"), md.indexOf("## Awaiting you")).includes("- flaky: engine, zsh/test_x.zsh\n"), md);
 });
+
+test("the report counts agent denies per spec", (t) => {
+  const env = tmpEnv(); t.after(() => env.restore());
+  const d = dbm.open("demo");
+  const ids = ["docs/a.md", "docs/b.md"];
+  ids.forEach((id, position) => {
+    dbm.put(d, "specs", { id, position, runner: "engine", state: "done", outcome: "merged", integration: "merge", push: 0, batch: null, created_at: 1, updated_at: 1 });
+    dbm.event(d, { spec: id, kind: "spec_added", ts: 1, queued: true, rows: [] });
+  });
+  for (const name of [null, "reviewer-fix10"]) dbm.event(d, { spec: ids[0], job: "a:implement1:1", kind: "agent_denied", ts: 2, name, subagent_type: null });
+  const md = qr.render({ db: d, project: "demo", outputs: {}, now: () => 1 });
+  const [a, b] = [md.slice(md.indexOf("### docs/a.md"), md.indexOf("### docs/b.md")), md.slice(md.indexOf("### docs/b.md"), md.indexOf("## Awaiting you"))];
+  assert.ok(a.includes("\n- Agent calls denied: 2\n"), a);
+  assert.ok(b.includes("\n- Agent calls denied: 0\n"), b);
+});

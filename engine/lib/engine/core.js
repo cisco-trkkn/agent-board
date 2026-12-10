@@ -91,10 +91,13 @@ const readOr = (p, or = "") => { try { return fs.readFileSync(p, "utf8"); } catc
 
 // ---- the ci_fix brief (testing-model spec §3) -----------------------------------------------------------------------
 
+// An engine job starts no agents (hold.js denies the call): every brief says so, right after its report contract.
+const NO_AGENTS_LINE = "You start no agents (no subagents, teammates or reviewers): the engine reviews this job's work in its own review job.";
+
 // The report contract of one job: the fresh brief and every resume text of that job say it in these words.
 function reportSection(reportPath, reviewer) {
   return ["## Report", "", `Report file: ${reportPath}`, "", "Write your report there. Its last fenced block must be:", "",
-    "```json:status", reviewer ? STATUS_SHAPES.reviewer : STATUS_SHAPES.worker, "```", ""].join("\n");
+    "```json:status", reviewer ? STATUS_SHAPES.reviewer : STATUS_SHAPES.worker, "```", "", NO_AGENTS_LINE, ""].join("\n");
 }
 
 const CI_BRIEF_CHECKS = 6; // red checks a ci_fix brief names; the rest are counted
@@ -1428,12 +1431,13 @@ function start(opts) {
       const run = lastOf("integrated");
       finding += `\n${evidence.question(`The project tests are red after the merge (merge commit ${run.merge || "unknown"}).`, run, null)}`;
     }
-    return architect.build({
+    const caseFile = architect.build({
       kase: d.case, spec: spec.id, job: d.target, task: taskN, finding,
       report: target ? readOr(target.report, "") : "", review: review ? readOr(review.report, "") : "",
       decisions: architect.decisions(readOr(path.resolve(wtOf(spec), String(spec.id).split("#")[0]), "")),
       events: all("SELECT * FROM events WHERE spec=? ORDER BY seq", spec.id), reportPath, refusal: d.refusal,
     });
+    return `${caseFile}\n${NO_AGENTS_LINE}\n`;
   }
 
   // The brief and report paths of a job, the same for a fresh dispatch and for a worker adopted after a crash.
