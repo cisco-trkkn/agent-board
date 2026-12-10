@@ -76,7 +76,7 @@ const ENDED_AT_PROMPT = ["worker_busy", "job_ended"]; // how a needs-you wait cl
 const RED_RUN_FIELDS = ["command", "rc", "log", "failed", "rerun"]; // of an integrate result whose tests are red
 const CI_RED_FIELDS = ["mode", "url", "logs", "round", "checks"]; // of an integrate result whose PR is red (`ci_red`)
 const TEST_LOG_DAYS = 14; // how long a merge test run's log is kept (queue-fixes D2)
-const STALE_S = 1800; // a wait or a held answer this old is posted again (queue-fixes D14)
+const STALE_S = 1800; // an unanswered wait this old is posted again (queue-fixes D14)
 const STALE_REPEAT_S = 3600; // and again this long after the last post, while it stays
 const NOT_LEAD = "COALESCE(runner, 'engine') != 'lead'"; // a lead-run spec never reaches the strategy, a job or the policy check (R7)
 

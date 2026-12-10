@@ -19,6 +19,7 @@ const queue = require("../lib/engine/queue");
 const paths = require("../lib/engine/paths");
 const rebuild = require("../lib/engine/rebuild");
 const cards = require("../lib/desk/cards");
+const desk = require("../lib/desk");
 
 const PROJECT = "desk-answered-test";
 const PLAN = "docs/superpowers/plans/2026-01-01-demo.md";
@@ -203,6 +204,79 @@ test("a restart repeats no edit", async (t) => {
   assert.equal(h.edits().length, 1);
   assert.equal(h.answeredEvents().length, 1);
   assert.equal(rebuild.check(PROJECT).rc, 0);
+});
+
+// ---- the first start after the upgrade (final review C1) -------------------------------------------------------------
+
+// An `answer_held` event as the engine before this branch wrote it (copied from the live db, seq 4435): the whole wait row,
+// no `[Engine] …; resumes after <spec>` line. With `applied`, a `signal` event for the wait follows: the answer is over.
+function oldHeld(h, { applied = false } = {}) {
+  const db = h.eng.db;
+  const w = h.q("SELECT * FROM waits WHERE spec=?", A)[0];
+  const row = { ...w, answered_at: h.clock.t, answer: "approve", note: null };
+  db.prepare("UPDATE waits SET answered_at=?, answer=? WHERE id=?").run(row.answered_at, row.answer, w.id);
+  const add = db.prepare("INSERT INTO events (ts, spec, job, kind, detail) VALUES (?,?,NULL,?,?)");
+  add.run(h.clock.t, A, "answer_held", JSON.stringify({ rows: [{ table: "waits", row }], answer: "approve", note: null, wait: w.id,
+    text: `approve (held): ${w.question}` }));
+  if (applied) add.run(h.clock.t, A, "signal", JSON.stringify({ rows: [], wait: w.id }));
+}
+const cursor = (h) => h.q("SELECT value FROM desk_state WHERE key='answered_seq'").map((r) => Number(r.value));
+const lastSeq = (h, kind) => h.q("SELECT MAX(seq) AS s FROM events WHERE kind=?", kind)[0].s;
+
+// Mutation: "no seed: an absent cursor is 0" -> with a holder the old card is edited.
+for (const holder of [true, false]) {
+  test(`the first start edits no card for an old held answer, ${holder ? "with" : "without"} a holder`, async (t) => {
+    const h = await arrange(t, { holder });
+    oldHeld(h);
+    assert.deepEqual(cursor(h), [], "the old database has no cursor");
+    h.restart();
+    await h.step(3);
+    assert.deepEqual([h.edits(), h.answeredEvents()], [[], []]);
+    assert.ok(cursor(h)[0] >= lastSeq(h, "answer_held"), "the cursor starts past the old events");
+    assert.equal(h.q("SELECT used_at FROM desk_cards WHERE id=?", h.card.id)[0].used_at, null);
+  });
+}
+
+// Mutation: "seed on the first desk tick, after its drain" -> the signal that waited for the engine edits nothing.
+test("an answer given before the first start still edits its card", async (t) => {
+  const h = await arrange(t);
+  h.signal("approve");
+  h.eng.db.prepare("DELETE FROM desk_state WHERE key='answered_seq'").run(); // the old database has none
+  h.restart();
+  await h.step();
+  assert.deepEqual(h.edits().map((c) => [c.id, c.text]), [[h.card.id, editedText(h, "approve", answeredAt(h))]]);
+});
+
+// Mutation: "drop the answerable check" -> the card of an answer long applied is edited.
+test("a held answer that was applied already edits nothing", async (t) => {
+  const h = await arrange(t);
+  h.restart();
+  oldHeld(h, { applied: true });
+  await h.step(3);
+  assert.deepEqual([h.edits(), h.answeredEvents()], [[], []]);
+});
+
+// One desk pass on its own, outside a tick (a tick applies a held answer before the desk when the turn is free): what
+// it would write, and nothing is written.
+async function deskPass(h) {
+  const emitted = [];
+  await desk.afterDrain({ db: h.eng.db, now: () => h.clock.t, atomic: (fn) => fn(), emit: (k, d) => emitted.push(d) }, {});
+  return emitted.filter((d) => d.step === "answered");
+}
+
+// Mutation: "the fallback reads the match without checking it" -> the pass throws, which halts the engine.
+test("an old-format held answer with no holder to name edits nothing and does not throw", async (t) => {
+  const h = await arrange(t, { holder: false });
+  oldHeld(h);
+  assert.deepEqual(await deskPass(h), []);
+});
+
+// Mutation: "ask for the turn's holder without leaving out the card's own spec" -> the card says it resumes after itself.
+test("a card never names its own spec as the one it waits for", async (t) => {
+  const h = await arrange(t);
+  oldHeld(h);
+  h.eng.db.prepare("UPDATE specs SET state='running', position=-1 WHERE id=?").run(A);
+  assert.deepEqual((await deskPass(h)).map((d) => d.card.text.split("; ")[1]), [`resumes when ${L} is done`]);
 });
 
 // A question near the message limit is cut, never the answered line.

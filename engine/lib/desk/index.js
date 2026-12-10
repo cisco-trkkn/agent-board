@@ -105,7 +105,9 @@ function onTap(dctx, row, p) {
       return undefined;
     }
     const args = { spec: card.spec, option: m[5], hold: m[6] };
-    if (m[5] === "approve" && CONFIRM_FIRST.includes(actions.holdRule(db, w))) { // the card stays usable until the Confirm tap
+    // no rule: a hold parked before the rule was stored, which could be any of them
+    const rule = actions.holdRule(db, w);
+    if (m[5] === "approve" && (!rule || CONFIRM_FIRST.includes(rule))) { // the card stays usable until the Confirm tap
       respond(dctx, { action: "answer", args }, row.id);
       return undefined;
     }
@@ -175,15 +177,28 @@ function questionCards(dctx) {
   }
 }
 
-// The spec a held answer waits for: the turn's holder, as `engine status` names it. With none (the turn just freed, the
-// answer not applied yet) it is the one the lead line named.
-function holderOfTurn(db, text) {
-  const h = queue.holder(db);
-  return h ? h.id : /; resumes after (.*?)(?: \(replaces [^)]*\))?$/.exec(text)[1];
+// The spec a held answer of `spec` waits for: the turn's holder, as `engine status` names it, never `spec` itself. With
+// none (the turn just freed, the answer not applied yet) it is the one the lead line named; null when no line names one
+// (an `answer_held` written before that line existed).
+function holderOfTurn(db, spec, text) {
+  const h = queue.holder(db, spec);
+  if (h) return h.id;
+  const named = /; resumes after (.*?)(?: \(replaces [^)]*\))?$/.exec(String(text || ""));
+  return named ? named[1] : null;
+}
+
+// A database with no cursor yet starts it at its newest event, before the engine's first drain (as lead.begin does for
+// the lead file): the cards of answers held before then are history, and an answer drained at that start still counts.
+function beginAnswered({ db, now, emit }) {
+  if (db.prepare("SELECT 1 FROM desk_state WHERE key='answered_seq'").get()) return;
+  const max = db.prepare("SELECT MAX(seq) AS s FROM events").get().s;
+  if (!max) return;
+  emit("desk_cursor", { rows: [["desk_state", { key: "answered_seq", value: String(max), updated_at: now() }]] });
 }
 
 // Every answer held since the cursor (desk_state `answered_seq`: the last `answer_held` event handled) edits its wait's
-// question card and uses it, so a later tap on it is stale. The edit and the cursor are one event.
+// question card and uses it, so a later tap on it is stale. The edit and the cursor are one event. An answer that is no
+// longer the one the spec can be answered on (applied, or a newer question) edits nothing.
 function answeredCards(dctx) {
   const { db, now, emit } = dctx;
   const cursor = db.prepare("SELECT value FROM desk_state WHERE key='answered_seq'").get();
@@ -191,10 +206,14 @@ function answeredCards(dctx) {
     const d = JSON.parse(e.detail);
     const c = db.prepare("SELECT * FROM desk_cards WHERE type='question' AND wait=?").get(d.wait);
     if (!c) continue; // an answered wait gets no card later: nothing to come back for
+    const open = inbox.answerableWait(db, c.spec);
+    if (!open || open.id !== d.wait) continue;
+    const holder = holderOfTurn(db, c.spec, d.text);
+    if (!holder) continue;
     // the wait row as this event wrote it: a later answer has its own event, and its own time
     const w = d.rows.find((r) => r.table === "waits").row;
     const t = now();
-    const card = cards.edited(c.id, c.text.split("\n")[0], d.answer, w.answered_at, holderOfTurn(db, d.text));
+    const card = cards.edited(c.id, c.text.split("\n")[0], d.answer, w.answered_at, holder);
     dctx.atomic(() => emit("desk", { step: "answered", spec: c.spec, wait: d.wait, card, rows: [
       ["desk_cards", { ...c, used_at: c.used_at === null ? t : c.used_at }],
       ["desk_state", { key: "answered_seq", value: String(e.seq), updated_at: t }]] }));
@@ -249,6 +268,7 @@ function leadForSpec(dctx, spec) { return require("./lead").request(dctx, `[Engi
 // plus the seams a test passes (model, lead). With on-demand leads on, read.js adds readPending, lifecycle.js leadStep.
 function context(o) {
   const dctx = { ...o };
+  if (dctx.db) beginAnswered(dctx);
   if (paths.deskLeads()) {
     require("./read").wire(dctx);
     require("./lifecycle").wire(dctx);

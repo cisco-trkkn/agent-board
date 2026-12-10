@@ -268,7 +268,7 @@ function noteAgentDenied(handle, input, env, now) {
   }
 }
 
-// `handle` is an open database or null (then it is opened here, after a rule matched, from env).
+// `handle` is an open database or null (then it is opened here, from env: after a rule matched, or for an Agent deny).
 function decide(handle, hookInput, env, now) {
   if (!env.ENGINE_JOB) return { decision: "none" };
   if (hookInput && hookInput.tool_name === "Agent") {

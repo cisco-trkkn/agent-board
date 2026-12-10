@@ -239,6 +239,22 @@ for (const [rule, command] of GITS) {
   });
 }
 
+// A hold parked by the engine before this branch has no `stored.rule`: it could be a push, so it is confirm-first (I2).
+// Mutation: "only a listed rule is confirm-first" -> one tap approves it.
+test("Approve on a hold with no stored rule asks for a confirm", async (t) => {
+  const { h, card } = await parked(t, { tool: "Bash", input: { command: "git push origin x" } });
+  const stored = JSON.parse(h.q("SELECT detail FROM events WHERE kind='awaiting_you' ORDER BY seq DESC")[0].detail).stored;
+  assert.equal(stored.rule ?? null, null);
+  h.tap(card.buttons[0].custom_id);
+  await h.step();
+  assert.equal(h.last().type, "confirm");
+  assert.equal(h.signals().length, 0);
+  assert.equal(used(h, card.id), null);
+  h.tap(confirmTap(h.last()));
+  await h.step();
+  assert.equal(h.signals().length, 1);
+});
+
 test("Cancel leaves the hold card usable and sends no signal", async (t) => {
   const { h, card } = await parked(t, gitCall("git_push", "git push origin x"));
   h.tap(card.buttons[0].custom_id);
