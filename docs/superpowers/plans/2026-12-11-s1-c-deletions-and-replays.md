@@ -170,11 +170,11 @@ These are S1's old lead Tasks 46 and 47, copied from the parent spec's "Post-mer
 - Discord MCP reconnect is kept as rule 9 and replaces discord-watch. The weekly usage-pace alert and the overseer digest are dropped (user, 2026-12-04).
 - The overseer's chat duty needs no new home (program spec Decision 12): S1 deletes the overseer outright.
 
-**Planner assumptions (sent to the lead 2026-12-11):**
-- C1: `/ideas <project>` goes to that project's lead (the same line, typed through the board's line queue to session `<project>`), and the bridge's ack says `asked the <project> lead, about 1 min`. `/ideas` with no project (the ops bot) answers `name a project: /ideas <project>` and asks no one (Task 6).
-- C2: With `TC_DESK_LEADS` gone, on-demand leads are off for good. The desk's model reading (`engine/lib/desk/read.js`) was wired only with leads on, so it is deleted with the switch, together with any desk code that only the on-demand lead reached (Task 10).
+**Planner assumptions (sent to the lead 2026-12-11; C1, C2 and C4 approved the same day):**
+- C1 (approved by the lead 2026-12-11): `/ideas <project>` goes to that project's lead (the same line, typed through the board's line queue to session `<project>`), and the bridge's ack says `asked the <project> lead, about 1 min`. `/ideas` with no project (the ops bot) answers `name a project: /ideas <project>` and asks no one. When the project has no live lead (its `lead-state.json` missing or stale), it answers `no lead running for <project>` and types nowhere (Task 6).
+- C2 (approved by the lead 2026-12-11): With `TC_DESK_LEADS` gone, on-demand leads are off for good. The desk's model reading (`engine/lib/desk/read.js`) was wired only with leads on, so it is deleted with the switch, together with any desk code that only the on-demand lead reached (Task 10).
 - C3: The board keeps writing `<state>/watch/heartbeat` (moved from `watch.py` to `server.py`), because the Discord bridge's board-down alarm (`tools/discord-bridge/lib/watch.js`) reads it (Task 1).
-- C4: Task 18 keeps the current hold deny-reason text. Its replacement is the lead-side step above, because `hold.js` is protected.
+- C4 (approved by the lead 2026-12-11): Task 18 keeps the current hold deny-reason text. Its replacement is the lead-side step above, because `hold.js` is protected.
 
 ## Review Focus
 
@@ -382,25 +382,26 @@ Run: `python3 -m unittest board.tests.test_server_heartbeat -v`. Expected: FAIL 
 **Files:**
 - Modify: `board/discord_ideas.py` (`request` `:100-111`: `add_line(project, …)` instead of `add_line("overseer", …)`; with `project` `None`, return `"no project"` and write no request file; the timeout text at `:225` becomes `the lead didn't answer /ideas`)
 - Modify: `board/tests/test_discord_ops.py` (next to `test_ideas_slash_from_a_project_bridge_stays_in_that_project` at `:951`)
-- Modify: `tools/discord-bridge/lib/commands.js:227-231` and `tools/discord-bridge/test/commands.test.js:279-291`
+- Modify: `tools/discord-bridge/lib/commands.js:227-231` (uses `readState` and `stale` from `tools/discord-bridge/lib/liveness.js`; the command context already carries the bridge's dir as `ctx.dir`, see `:113`) and `tools/discord-bridge/test/commands.test.js:279-291`
 
 **Acceptance Criteria:**
 - [ ] `test_ideas_goes_to_the_project_lead`: `discord_ideas.request("p", "_ops", add_line, now)` calls `add_line("p", "[Discord] /ideas <rid>: group the open ideas of p, then run tmux-ctl discord ideas-post with the groups JSON")` once and returns `"asked"`. Mutation: keep `"overseer"` as the session → the test fails.
 - [ ] `test_ideas_without_project_asks_no_one`: `discord_ideas.request(None, "_ops", add_line, now)` returns `"no project"`, calls no `add_line`, and writes no `req-*.json`. Mutation: drop the `None` check → `add_line` is called.
 - [ ] The bridge acks at once, before the board sees the event: with a project, `asked the <project> lead, about 1 min`, and the `ideas` slash event is written; with none (the ops bot, no project given), `name a project: /ideas <project>`, and no event is written. The bridge test pins both.
+- [ ] No live lead: when the project's `lead-state.json` (in the project's Discord dir, `path.join(ctx.dir, '..', project, 'lead-state.json')`, which is the bridge's own dir for a project bot) is missing or stale by `liveness.stale()` (the bridge's ⚠️ lead-down rule, 180 s), the bridge answers `no lead running for <project>` and writes no event, so nothing is typed anywhere. Test `ideas: no live lead answers and writes no event` uses a scratch dir with a stale `lead-state.json` and one with none; mutation: skip the liveness check → the ack is `asked the … lead` and an event is written.
 - [ ] `git grep -n -i overseer -- board/discord_ideas.py tools/discord-bridge` prints nothing.
 
 **Verify:** `python3 -m unittest board.tests.test_discord_ops -v && (cd tools/discord-bridge && npm test)`
 
 **Steps:**
 
-- [ ] **Step 1:** Write the two Python tests. Change the bridge test's `ACK` checks to the two new texts: one case with a project and one ops-bot case with none, which also asserts no event. Run them and see them fail.
+- [ ] **Step 1:** Write the two Python tests. Change the bridge test's `ACK` checks to the new texts: one case with a project and a fresh `lead-state.json` (`at` = now), one ops-bot case with no project, and the no-live-lead test; the last two also assert no event. Run them and see them fail.
 - [ ] **Step 2:** Implement in `discord_ideas.py` and `commands.js`. `discord_ops.py` needs no change: it already passes the project or `None` through.
 - [ ] **Step 3:** Run the Verify command (`npm ci` first in a fresh worktree).
 - [ ] **Step 4: Commit** `feat(discord): /ideas asks the project's lead`.
 
 ```json:metadata
-{"files": ["board/discord_ideas.py", "board/tests/test_discord_ops.py", "tools/discord-bridge/lib/commands.js", "tools/discord-bridge/test/commands.test.js"], "verifyCommand": "python3 -m unittest board.tests.test_discord_ops -v && (cd tools/discord-bridge && npm test)", "acceptanceCriteria": ["/ideas <p> types the request to p's lead and returns asked", "/ideas with no project asks no one and writes no request", "bridge acks pinned: the project's lead, or name a project with no event", "no overseer left in discord_ideas or the bridge"], "modelTier": "standard"}
+{"files": ["board/discord_ideas.py", "board/tests/test_discord_ops.py", "tools/discord-bridge/lib/commands.js", "tools/discord-bridge/test/commands.test.js"], "verifyCommand": "python3 -m unittest board.tests.test_discord_ops -v && (cd tools/discord-bridge && npm test)", "acceptanceCriteria": ["/ideas <p> types the request to p's lead and returns asked", "/ideas with no project asks no one and writes no request", "bridge acks pinned: the project's lead, or name a project with no event", "no live lead: no lead running for <project>, no event (test)", "no overseer left in discord_ideas or the bridge"], "modelTier": "standard"}
 ```
 
 ---
@@ -501,7 +502,7 @@ Run: `python3 -m unittest board.tests.test_server_heartbeat -v`. Expected: FAIL 
 **Acceptance Criteria:**
 - [ ] `git grep -n -E 'deskLeads|TC_DESK_LEADS|readPending|leadForSpec' -- engine tools` prints nothing (printed in the report).
 - [ ] Every file left in `engine/lib/desk/` is required by some other file (`for f in engine/lib/desk/*.js; do b=$(basename $f .js); n=$(git grep -l "desk/$b\"\|\./$b\"" -- engine tools/discord-bridge | grep -vc "^$f$"); echo "$b $n"; done` prints no `0`, and it prints one line per file, so the count of files checked is visible).
-- [ ] The report lists each deleted function and test by name.
+- [ ] The report lists each deleted file, function and test by name, and for each deleted file or function an uncapped `git grep -c '<name>' -- engine tools bin board` showing no importer or caller is left (one line per name, so the number checked is visible).
 - [ ] The desk tests, `engine_drop`, `engine_idle`, `engine_stop`, `engine_core` and `engine_cli` pass, and `zsh tools/tests/test_desk_e2e.zsh` passes (a scratch tmux server, through `tmux-ctl run -t 600 tests "(cd <worktree> && zsh tools/tests/test_desk_e2e.zsh); echo rc=\$?"`).
 
 **Verify:** `cd engine && env -u TMUX -u TMUX_PANE -u TMUX_DASH_TMUX_ARGS node --test test/desk_cli.test.js test/desk_core.test.js test/desk_match.test.js test/desk_hold.test.js test/desk_hold_answered.test.js test/engine_drop.test.js test/engine_idle.test.js test/engine_stop.test.js`
