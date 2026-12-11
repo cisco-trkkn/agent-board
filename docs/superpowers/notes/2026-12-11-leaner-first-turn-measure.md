@@ -140,3 +140,19 @@ chrome system section: False
 eager tools: mcp__claude-artifacts__edit_version mcp__claude-artifacts__get_artifact mcp__claude-artifacts__guide mcp__claude-artifacts__list_artifacts mcp__claude-artifacts__publish_files mcp__claude-artifacts__publish_version mcp__claude-artifacts__read_artifact Agent AskUserQuestion Bash Edit ListAgents Read ReportFindings ScheduleWakeup Skill ToolSearch DeferredToolPlaceholder Write advisor
 chrome tools listed: True | chrome MCP instructions: True
 ```
+
+## Teammate first two requests
+
+Plan Task 8, after PR #35 merged (main 2c242376). Probe teammates in tmux windows spawned by the lead, prompt "Run `pwd` with Bash, then reply with the single word ok. Read no files.", measured with `first_turn.py <transcript> 2`. Before used the old `~/.claude/agents/effort-low.md`; after, the four files from `claude/agents/` installed (backups `*.md.bak-20261211`, `cmp` silent). One sample per side; the after probe ran in the same lead session, so the lead did not cache the old agent list.
+
+before: 27490 / 38712 (session de5c96f5-eaa9-4e29-a2fc-a74411d6e7f1, ftprobe-a, effort-low, haiku)
+
+after: 14891 / 23082 (session 8d01c2c2-f672-45c0-90d2-a91efd0fdf4b, ftprobe-b, effort-low, haiku)
+
+Delta: -12599 / -15630 tokens (-46% / -40%).
+
+ftprobe-b's eager tools: `Bash Edit Read Skill ToolSearch DeferredToolPlaceholder Write advisor`: none of Agent, AskUserQuestion, ListAgents, ReportFindings, ScheduleWakeup or `mcp__claude-artifacts__*`. It answered the lead with SendMessage, so the deferred team tools still work. The server-name entry `mcp__claude-artifacts` in `disallowedTools` works; the seven-name fallback was not needed.
+
+effort-medium-full (ftprobe-full, sonnet, session 1aa7f160-b148-48f1-b99b-a111603ae385) passed the routing gate, kept the full set including the seven `mcp__claude-artifacts__` tools, and measured 27493 / 38904. All three probes shut down; `tmux-ctl wait-gone` returned for each.
+
+Summary: lead first request 44545 -> 42550 (-4.5%); effort-low teammate first two requests 27490 / 38712 -> 14891 / 23082 (-46% / -40%).
