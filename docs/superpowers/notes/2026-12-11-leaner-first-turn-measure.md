@@ -4,18 +4,45 @@ Plan: `docs/superpowers/plans/2026-12-11-leaner-first-turn.md`. Claude Code 2.1.
 
 ## Chrome prompt probe
 
-Run by the planner and quoted from the plan's Decided block (spec item 1b). A scratch interactive lead on haiku:
+### Planner's run (superseded)
+
+Quoted from the plan's Decided block (spec item 1b). A scratch interactive lead on haiku:
 
 | Run | Session id | Request 1 tokens | `# Claude in Chrome browser automation` in system prompt |
 |---|---|---|---|
 | with `CLAUDE_CODE_DISABLE_CFC_PROMPT=1` | `ab98a4ce-5338-44d1-9df1-6004c8cbf848` | 45,067 | present |
 | without it | `31eb78ed-de23-476d-8d0e-a480e2c35a93` | 45,067 | present |
 
-The variable is in the binary's env-name table and nowhere else that a search found. No launcher change.
+The planner concluded that the variable does nothing. `bin/claude-orchestrator` runs `unset -m 'CLAUDE_CODE_*'` (`tc_clean_env`), so a `CLAUDE_CODE_*` variable set in front of the launcher never reaches `claude`; two identical totals fit a run in which it never arrived.
 
-One caveat found during the artifacts probe below: `bin/claude-orchestrator` runs `unset -m 'CLAUDE_CODE_*'` (`tc_clean_env`), so a `CLAUDE_CODE_*` variable set in front of the launcher never reaches `claude`. This task did not check how the planner passed the variable and did not re-run the probe.
+### Re-run with the variable in a `--settings` env block
 
-Verdict: drop
+Same method (haiku, `bin/claude-orchestrator`, cwd the main checkout). Both runs passed `--settings` a scratch copy of `claude/session-settings.json`; only the first added `"CLAUDE_CODE_DISABLE_CFC_PROMPT": "1"` to its `env` block. After the first request, each lead was asked to run `printenv CLAUDE_CODE_DISABLE_CFC_PROMPT || echo UNSET`.
+
+| Run | Session id | `printenv` in the lead | Request 1 tokens | Chrome system section |
+|---|---|---|---|---|
+| variable set | `128cc998-df13-4a58-bb02-2778dd7f862a` | `1` | 43,595 | absent |
+| control | `87f6365b-244a-43ac-befc-c6ae4d62e01a` | `UNSET` | 45,183 | present |
+
+The variable removes the section and saves 1,588 tokens on the first request. The Chrome tools stay listed and the `claude-in-chrome` MCP instructions stay.
+
+`first_turn.py` output:
+
+```text
+# variable set (128cc998)
+request 1: 43595
+chrome system section: False
+eager tools: mcp__claude-artifacts__edit_version mcp__claude-artifacts__get_artifact mcp__claude-artifacts__guide mcp__claude-artifacts__list_artifacts mcp__claude-artifacts__publish_files mcp__claude-artifacts__publish_version mcp__claude-artifacts__read_artifact Agent AskUserQuestion Bash Edit ListAgents Read ReportFindings ScheduleWakeup Skill ToolSearch DeferredToolPlaceholder Write advisor
+chrome tools listed: True | chrome MCP instructions: True
+
+# control (87f6365b)
+request 1: 45183
+chrome system section: True
+eager tools: mcp__claude-artifacts__edit_version mcp__claude-artifacts__get_artifact mcp__claude-artifacts__guide mcp__claude-artifacts__list_artifacts mcp__claude-artifacts__publish_files mcp__claude-artifacts__publish_version mcp__claude-artifacts__read_artifact Agent AskUserQuestion Bash Edit ListAgents Read ReportFindings ScheduleWakeup Skill ToolSearch DeferredToolPlaceholder Write advisor
+chrome tools listed: True | chrome MCP instructions: True
+```
+
+Verdict: adopt CLAUDE_CODE_DISABLE_CFC_PROMPT
 
 ## Artifacts deferral probe
 
