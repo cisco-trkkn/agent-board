@@ -488,6 +488,22 @@ class LintTest(SourcedBase):
         self.assertEqual(out, "orphan record oooooo (user user:2026-12-04)\n"
                               f"no record for src:dddddd: {long[:60]}\n")
 
+    def test_deleted_entry_leaves_an_orphan_that_does_not_fail(self):
+        # Mutation: count orphans in the exit code -> one hand delete leaves lint red for good (sources are append-only).
+        line = self.sourced("a fact", words="keep it")
+        rid = context.ids_of(line)[0]
+        self.p.write_text(self.p.read_text().replace(line + "\n", ""))
+        rc, out, err = self.main("lint", "--project", "p")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertRegex(out, rf"^orphan record {rid} \(user user:[0-9-]+\)\n")
+        self.assertTrue(out.endswith("context lint: ok (0 ids cited, 1 records, 1 orphaned)\n"), out)
+
+    def test_dangling_alone_fails(self):
+        # Mutation: drop dangling from the exit code -> rc 0.
+        self.p.write_text("## Map\n- a · 2026-12-01 · src:dddddd\n")
+        self.assertEqual(self.main("lint", "--project", "p"),
+                         (1, "no record for src:dddddd: - a · 2026-12-01 · src:dddddd\n", ""))
+
     def test_malformed_src_is_named(self):
         # Mutation: skip the archive -> `short` is missing; ignore archive suffixes -> the valid cccccc lines are named;
         # accept any line that ends in a date -> then_date and early pass.

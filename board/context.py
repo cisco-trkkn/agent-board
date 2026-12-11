@@ -25,7 +25,8 @@ pruning and rewording are ordinary edits of the file.
                   REF is commit:<sha>, report:<path>[:<line>], session:<id>:<line> or user:<date> (with --words)
   context.py search --project P -- WORD…    entries of the core and the archive containing every word
   context.py recall --project P ID          the evidence stored under src:ID
-  context.py lint --project P               malformed src: lines, records no entry cites, ids with no record (exit 1)
+  context.py lint --project P               malformed src: lines and ids with no record (exit 1); also lists the
+                                            records no entry cites (a deleted entry leaves one), which do not fail
 
 The nightly run condenses the core to CAP bytes and moves the rest to <project>.archive.md beside it (same format).
 Writers wait up to 5 s for the lock, then give up with exit 2.
@@ -276,10 +277,11 @@ def main(argv=None):
                 print(f"orphan record {r['id']} ({r.get('kind')} {r.get('ref')})")
             for rid, line in dangling:
                 print(f"no record for src:{rid}: {line[:60]}")
-            if bad or orphans or dangling:
+            if bad or dangling:   # not orphans: sources are append-only, so a deleted entry's record stays for good
                 return 1
             cited = {i for _, _, line in _all_entries(args.project) for i in ids_of(line)}
-            print(f"context lint: ok ({len(cited)} ids cited, {len(context_sources.load(args.project))} records)")
+            orphaned = f", {len(orphans)} orphaned" if orphans else ""
+            print(f"context lint: ok ({len(cited)} ids cited, {len(context_sources.load(args.project))} records{orphaned})")
         elif args.cmd == "path":
             print(context_path(args.project))
         elif args.cmd == "search":
