@@ -50,8 +50,9 @@ Right root: `/Users/francisco.ruiz/usbank-infra`. Wrong-root dream run: 20261209
 
 ## Lead-run steps after merge
 
-These steps change live state, so the lead runs them after this branch is merged. The worker does not run them.
+These steps change live state, so the lead runs them after this branch is merged. The worker does not run them. Nothing below runs without the user's explicit yes; without a yes, change nothing.
 
-1. Repoint the OTHER stored roots to their suggested roots: `python3 board/root_repair.py fix-root --root /Users/francisco.ruiz/agent-board agent-board` (the `.dream.json` entry; the `discover` entry is already own), then `python3 board/root_repair.py fix-root --root /Users/francisco.ruiz/usbank-infra usbank-infra`.
-2. Restore the two restorable usbank-infra gotchas: `python3 board/root_repair.py restore --root /Users/francisco.ruiz/usbank-infra usbank-infra`.
-3. Show the user this list before running steps 1 and 2, and re-run `python3 board/root_repair.py list` and `roots` afterwards to confirm the result.
+1. Show the user this list, and ask whether to proceed. Wait for the answer.
+2. On a yes, repoint the agent-board stored root only: `python3 board/root_repair.py fix-root --root /Users/francisco.ruiz/agent-board agent-board` (the `.dream.json` entry; the `discover` entry is already own).
+3. On a separate yes for usbank-infra, which names its rows (the two OTHER roots and the two restorable 2026-12-09 gotchas), run `python3 board/root_repair.py fix-root --root /Users/francisco.ruiz/usbank-infra usbank-infra` and then `python3 board/root_repair.py restore --root /Users/francisco.ruiz/usbank-infra usbank-infra`.
+4. Re-run `python3 board/root_repair.py list` and `python3 board/root_repair.py roots` afterwards and report the result to the user.
