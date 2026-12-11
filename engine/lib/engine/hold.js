@@ -101,8 +101,8 @@ const ASSIGN_STMT = /\s*([A-Za-z_][A-Za-z0-9_]*)=(?:'([A-Za-z0-9._@%+=:,\/-]*)'|
 const LN = /(?:^|[\s;&|(`'"])(?:\S*\/)?ln(?=\s|$)/;
 const identAt = (name) => new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`, "g");
 
-// Is `index` inside a quote of `command`? (`'…'` and `"…"`, a backslash escapes outside single quotes.)
-function inQuote(command, index) {
+// The quote (`'` or `"`) that `index` of `command` is inside, or null. A backslash escapes outside single quotes.
+function quoteAt(command, index) {
   let q = null;
   for (let i = 0; i < index; i++) {
     const c = command[i];
@@ -110,7 +110,17 @@ function inQuote(command, index) {
     else if (c === q) q = null;
     else if (c === "\\" && q === '"') i++;
   }
-  return q !== null;
+  return q;
+}
+const inQuote = (command, index) => quoteAt(command, index) !== null;
+
+// Does a `$(` or a backtick at `index` open a command substitution inside double quotes? The shell runs what follows;
+// an escaped one is literal text.
+function substitutesInQuote(command, index) {
+  if (!(command[index] === "`" || command.startsWith("$(", index)) || quoteAt(command, index) !== '"') return false;
+  let escapes = 0;
+  while (command[index - 1 - escapes] === "\\") escapes++;
+  return escapes % 2 === 0;
 }
 
 // The literal assignments `NAME=VALUE;` that open `command`, as name -> value, for the names assigned exactly once whose
@@ -271,18 +281,24 @@ function noteAgentDenied(handle, fields, env, now) {
 // A Bash command that starts `claude` (spec 2026-12-11-engine-jobs-no-agents-gaps): at the start of a simple command
 // (after `;`, `&`, `|`, `(`, `$(`, a backtick or a newline), after `VAR=x` assignments, after `env` with its options and
 // assignments, as a path ending `/claude`, or as `npx [-y|--yes] @anthropic-ai/claude-code[@version]`.
-const CLAUDE_START = new RegExp("(?:^|[;&|(\\n`]|\\$\\()\\s*(?:[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+)*"
-  + "(?:(?:\\S*/)?env(?:\\s+(?:-[A-Za-z]*[uCS]\\s+\\S+|--?[A-Za-z-]+(?:=\\S*)?|[A-Za-z_][A-Za-z0-9_]*=\\S*))*\\s+)?"
+// An assignment word: its value is a run of quoted strings and other non-space characters.
+const ASSIGN_WORD = "[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|[^\\s\"'])*";
+const CLAUDE_START = new RegExp(`(?:^|[;&|(\\n\`]|\\$\\()\\s*(?:${ASSIGN_WORD}\\s+)*`
+  + `(?:(?:\\S*/)?env(?:\\s+(?:-[A-Za-z]*[uCS]\\s+\\S+|-[A-Za-z-]+(?:=\\S*)?|${ASSIGN_WORD}))*\\s+)?`
   + "(?:(?:\\S*/)?claude|npx(?:\\s+(?:-y|--yes))*\\s+@anthropic-ai/claude-code(?:@\\S+)?)(?=\\s|$|[;&|)])", "g");
 const CLAUDE_PASS = new Set(["--version", "-v", "--help"]);
 
 // Does the Bash command start `claude`? Every start is judged; one that is `claude --version`, `-v` or `--help` alone
-// passes. A start inside a quote is not one (`sh -c "claude …"` is out of scope: not a sandbox).
+// passes. A start inside a quote is literal text, not a start, unless a `$(` or backtick inside double quotes opens it
+// (`sh -c "claude …"` is out of scope: not a sandbox).
 function startsClaude(command) {
   if (typeof command !== "string") return false;
-  for (const m of command.matchAll(CLAUDE_START)) {
+  // each search resumes one character after the last match began, not where it ended: a quoted assignment value can
+  // hold a substitution that starts `claude` too
+  const re = new RegExp(CLAUDE_START);
+  for (let m; (m = re.exec(command)); re.lastIndex = m.index + 1) {
     const end = m.index + m[0].length;
-    if (inQuote(command, end)) continue;
+    if (inQuote(command, end) && !substitutesInQuote(command, m.index)) continue;
     const words = bashWords(command, m, leadingAssignments(command, end), { flags: true });
     if (words.length === 1 && !words[0].unsafe && CLAUDE_PASS.has(words[0].text)) continue;
     return true;

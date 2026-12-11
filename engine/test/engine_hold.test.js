@@ -482,22 +482,38 @@ test("outside an engine job a Workflow call is none and writes nothing", () => {
 
 // ---- no `claude` in an engine job's Bash (2026-12-11-engine-jobs-no-agents-gaps)
 // Mutations (each makes the named cases fail):
-//   drop the `(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*` group of CLAUDE_START  -> "FOO=1 claude -p x", "A=1 B=2 claude", the via-bash decide test
+//   drop the `(?:${ASSIGN_WORD}\s+)*` group of CLAUDE_START              -> "FOO=1 claude -p x", "A=1 B=2 claude", the via-bash decide test
 //   drop the `if (inQuote(command, end)) continue;` line                 -> 'echo "a; claude -p"' and the passing-forms decide test
 //   drop `&& CLAUDE_PASS.has(words[0].text)` from the pass check         -> "claude --resume", "echo hi | claude -p", "/usr/bin/env -u X claude -p"
 //   call bashWords without `{ flags: true }`                             -> "claude --version", "claude -v", "claude --help", "claude --help | head -3"
 const CLAUDE_DENIED = ["claude", "claude -p hi", "FOO=1 claude -p x", "A=1 B=2 claude", "env -i A=1 claude", "/usr/bin/env -u X claude -p",
   "~/.local/bin/claude -p x", "./claude", "npx -y @anthropic-ai/claude-code -p x", "npx @anthropic-ai/claude-code@latest",
   "cd x && claude -p y", "echo hi | claude -p", "x; claude", "$(claude -p x)", "git status\nclaude", "claude --version && claude -p x",
-  "claude --version --print", "claude --resume"];
+  "claude --version --print", "claude --resume",
+  // a substitution inside double quotes runs; a quoted assignment value may hold spaces
+  'out="$(claude -p x)"', 'echo "$(claude -p x)"', 'echo "`claude -p x`"', 'FOO="a b" claude -p x', "FOO='a b' claude -p x",
+  'env FOO="a b" claude', 'A="$(claude -p x)" claude --version'];
 const CLAUDE_PASSED = ["claude --version", "claude -v", "claude --help", "claude --help | head -3", "cat claude-notes.md",
   "git add claude-notes.md", "grep claude f", "rg -n claude", "which claude", 'echo "a; claude -p"', "claude-code", "./claude.sh -p",
-  'git commit -m "run claude"'];
+  'git commit -m "run claude"', "'$(claude)'", "echo '`claude -p x`'", 'echo "\\$(claude -p x)"', 'echo "\\`claude -p x\\`"',
+  'FOO="a b claude" ls'];
 
 for (const c of CLAUDE_DENIED) test(`startsClaude denies: ${JSON.stringify(c)}`, () => assert.equal(hold.startsClaude(c), true));
 for (const c of CLAUDE_PASSED) test(`startsClaude passes: ${JSON.stringify(c)}`, () => assert.equal(hold.startsClaude(c), false));
 test("startsClaude: a missing or non-string command passes", () => {
   for (const c of [undefined, null, 3, ""]) assert.equal(hold.startsClaude(c), false, String(c));
+});
+
+test("a long run of env flags before claude is judged without exponential backtracking", () => {
+  const w = decideWorld();
+  try {
+    const started = Date.now();
+    const flags = `env${" --aa".repeat(30)}`;
+    assert.deepEqual(hold.decide(null, w.input(`${flags} claude`), w.env, 1000), { decision: "deny", reason: AGENT_REASON });
+    // the backtracking shows only when the run does not end in claude
+    assert.equal(hold.startsClaude(`${flags} ls`), false);
+    assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
+  } finally { w.done(); }
 });
 
 test("a Bash claude start in an engine job is denied with the agent reason and one agent_denied event via bash", () => {
