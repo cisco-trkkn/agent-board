@@ -55,6 +55,7 @@
 #                                          session is gone; at the timeout kill the ones left (exit 3)
 #   tmux-ctl teammates                     this lead's teammates: name, window alive yes/no, busy/idle, last stop HH:MM, first line
 #                                          (from the Stop-hook status files plus the `✦` windows); `no teammates` when none
+#   tmux-ctl handoff-state [--boundary]     the handoff doc's factual sections (queue, tasks, engine, ledgers, teammates) as Markdown
 #   tmux-ctl handoff-mark [--clear]        a self-started handoff marks this session as not yet relayed (the Stop guard
 #                                          blocks its stops until `relay` runs); --clear removes the mark (handoff skill only)
 #   tmux-ctl lead-restart <project> [--resume | --doc <handoff>]
@@ -746,6 +747,10 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     wg_clear "${wg_done[@]}"
     print -r -- "wait-gone: killed ${(j: :)wg_left} after ${wg_to}s"
     exit 3 ;;
+
+  handoff-state)   # spec 2026-12-04-context-provenance goal 6: the handoff doc's factual sections, from live state
+    [[ $# -eq 0 || ( $# -eq 1 && "$1" == --boundary ) ]] || die "usage: tmux-ctl handoff-state [--boundary]"
+    python3 -I "${TC_SELF:h:h}/board/handoff_state.py" --session "$SESSION" --root "$PWD" "$@" ;;
 
   handoff-mark)   # spec 2026-11-10-queue-reliability §3: read by claude/plugin/scripts/lead-stop-guard.sh
     [[ $# -eq 0 || ( $# -eq 1 && "$1" == --clear ) ]] || die "usage: tmux-ctl handoff-mark [--clear]"
