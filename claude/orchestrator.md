@@ -197,6 +197,9 @@ Discord message is not a reason to run them.
   UI checks run a second instance from the worktree (`TMUX_DASH_PORT=7710 python3 board/server.py`).
 - Never move HEAD in a checkout other sessions share, not even to compare: read the other revision
   (`git show <ref>:<path>`) or open it in a new worktree (`git worktree add --detach`).
+- To restart the lead (new flags such as `--chrome`, a resume), give the user `agent-board lead --continue
+  [flags]`, never a plain `claude` command: a plain `claude` starts without the agent-board plugin (handoff,
+  board gauges, hooks), its settings and these rules, and every teammate it spawns lacks them too.
 - Send a teammate its brief before you set a task's `owner`: setting `owner` dispatches.
 - Replacing a stalled teammate: shut it down, `tmux-ctl wait-gone <name>` in the same turn, then respawn. A
   subagent (no `✦` window) is not seen by `wait-gone`: wait for its termination notice. Idle at its prompt is not
