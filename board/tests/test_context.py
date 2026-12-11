@@ -345,6 +345,13 @@ class SourceIdHelpersTest(unittest.TestCase):
         self.assertEqual(context.with_id("- a · 2026-12-04 · src:aaaaaa · archived 2026-12-05", "abc234"),
                          "- a · 2026-12-04 · src:aaaaaa,abc234 · archived 2026-12-05")
 
+    def test_with_id_uses_the_entry_date_not_a_date_in_the_fact(self):
+        # Mutation: the first date in the line -> the group splits the fact.
+        self.assertEqual(context.with_id("- a · 2026-01-02 b · 2026-12-04 · archived 2026-12-05", "abc234"),
+                         "- a · 2026-01-02 b · 2026-12-04 · src:abc234 · archived 2026-12-05")
+        self.assertEqual(context.with_id("- a · 2026-01-02 b · 2026-12-04 · stale: x.py gone", "abc234"),
+                         "- a · 2026-01-02 b · 2026-12-04 · src:abc234 · stale: x.py gone")
+
     def test_with_id_does_not_repeat_an_id(self):
         line = "- a · 2026-12-04 · src:aaaaaa,abc234"
         self.assertEqual(context.with_id(line, "aaaaaa"), line)
@@ -381,6 +388,24 @@ class SourcedAddTest(SourcedBase):
         rid = context_sources.load("p")[0]["id"]
         self.assertEqual(line, f"- x · 2026-01-02 · src:{rid}")
         self.assertIn(line + "\n", self.p.read_text())
+
+    def test_date_inside_the_fact_keeps_the_id_at_the_end(self):
+        line = self.sourced("release · 2026-01-02 notes")
+        rid = context_sources.load("p")[0]["id"]
+        self.assertEqual(line, f"- release · 2026-01-02 notes · 2026-10-28 · src:{rid}")
+
+    def test_misplaced_or_bad_src_group_is_refused(self):
+        # Mutation: no check in add -> rc 0 and a line that lint has to catch later.
+        for entry in ("x · 2026-01-02 · src:ABC234",                      # bad id
+                      "x · src:aaaaaa",                                   # no date before the group
+                      "x · src:aaaaaa · 2026-01-02",                      # group before the date
+                      "x · src:aaaaaa y · 2026-01-02 · src:bbbbbb"):      # a second occurrence
+            for how in (["--source", "user:2026-12-04", "--words", "w"], ["--internal"]):
+                with self.subTest(entry=entry, how=how[0]):
+                    self.assertEqual(self.main("add", "--project", "p", "--section", "Map", *how, "--", entry),
+                                     (2, "", "context: malformed src group in entry\n"))
+                    self.assertFalse(self.p.exists())
+                    self.assertFalse(self.src.exists())
 
     def test_existing_group_gets_the_new_id(self):
         line = self.sourced("x · 2026-01-02 · src:aaaaaa")
@@ -464,15 +489,19 @@ class LintTest(SourcedBase):
                               f"no record for src:dddddd: {long[:60]}\n")
 
     def test_malformed_src_is_named(self):
-        # Mutation: skip the archive -> the second line is missing; ignore archive suffixes -> the valid one is named.
+        # Mutation: skip the archive -> `short` is missing; ignore archive suffixes -> the valid cccccc lines are named;
+        # accept any line that ends in a date -> then_date and early pass.
         upper = "- " + "w" * 70 + " · 2026-12-01 · src:ABC234"
-        self.p.write_text(f"## Map\n{upper}\n- a prose mention · src: of the form · 2026-12-01\n")
+        then_date = "- d · 2026-12-01 · src:ABC234 · 2026-12-02"
+        early = "- e · src:cccccc · 2026-12-02"
+        twice = "- f · src:cccccc · 2026-12-01 · src:cccccc"
+        self.p.write_text(f"## Map\n{upper}\n{then_date}\n{early}\n{twice}\n- g · 2026-12-01 · src:cccccc\n")
         short = "- b · 2026-11-01 · src:abc23 · archived 2026-12-01"
         self.arch.write_text(f"## Map\n{short}\n"
                              "- c · 2026-11-01 · src:cccccc · archived 2026-12-01 · stale: x.py gone\n")
         self.records("cccccc")
         self.assertEqual(self.main("lint", "--project", "p"),
-                         (1, f"malformed src: {upper[:60]}\nmalformed src: {short[:60]}\n", ""))
+                         (1, "".join(f"malformed src: {l[:60]}\n" for l in (upper, then_date, early, twice, short)), ""))
 
     def test_clean_prints_counts(self):
         # Mutation: skip the archive when collecting cited ids -> cccccc is reported as an orphan.

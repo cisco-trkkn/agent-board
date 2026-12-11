@@ -48,7 +48,9 @@ DATE_PAT = r" · \d{4}-\d{2}-\d{2}"
 SRC_GROUP = r" · src:[a-z2-7]{6}(?:,[a-z2-7]{6})*"
 DATED_RE = re.compile(DATE_PAT + r"(?:" + SRC_GROUP + r")?$")
 SRC_RE = re.compile(r" · src:([a-z2-7]{6}(?:,[a-z2-7]{6})*)")
-SUFFIX_RE = re.compile(r"(?: · archived \d{4}-\d{2}-\d{2})?(?: · stale: .+ gone)?$")   # what archiving appends
+# a whole entry line: `head` ends at the entry's own date, which only the src: group and the archive suffixes may follow
+ENTRY_RE = re.compile(r"^(?P<head>- .+" + DATE_PAT + r")(?P<src>" + SRC_GROUP + r")?"
+                      r"(?: · archived \d{4}-\d{2}-\d{2})?(?: · stale: .+ gone)?$")
 PROJECT_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")   # the same key rule as ideas.ideas_path
 
 
@@ -101,12 +103,22 @@ def ids_of(line):
 
 
 def with_id(line, rid):
-    """`line`, a dated entry, citing `rid`: added to its src: group, else a new group right after the date."""
+    """`line`, a dated entry, citing `rid`: added to its src: group, else a new group right after the entry's date
+    (not after a date inside the fact)."""
     if rid in ids_of(line):
         return line
-    m = SRC_RE.search(line)
-    at, add = (m.end(), f",{rid}") if m else (re.search(DATE_PAT, line).end(), f" · src:{rid}")
+    m = ENTRY_RE.match(line)
+    at, add = (m.end("src"), f",{rid}") if m["src"] else (m.end("head"), f" · src:{rid}")
     return line[:at] + add + line[at:]
+
+
+def _bad_src(line):
+    """True when `line` has a ` · src:` that is not the one well-formed group right after the entry's date."""
+    n = line.count(" · src:")
+    if not n:
+        return False
+    m = ENTRY_RE.match(line)
+    return n > 1 or not (m and m["src"])
 
 
 def _all_entries(project):
@@ -137,10 +149,8 @@ def lint(project):
 
 
 def malformed(project):
-    """Entry lines that try to cite a source but do not parse: ` · src:` in a line that, without its archive
-    suffixes, does not end in a date and a well-formed src: group."""
-    return [line for _, _, line in _all_entries(project)
-            if " · src:" in line and not DATED_RE.search(SUFFIX_RE.sub("", line, count=1))]
+    """Entry lines, core and archive, that try to cite a source but do not parse (see _bad_src)."""
+    return [line for _, _, line in _all_entries(project) if _bad_src(line)]
 
 
 def _today(now=None):
@@ -193,13 +203,15 @@ def append_missing(text, rows):
 
 def add(project, section, entry, now=None, source=None, words=None, cwd=None, home=None):
     """The line added under `section`. With `source` (a context_sources ref), its evidence is stored and the line
-    cites it; ValueError, with nothing written, when that evidence cannot be read."""
+    cites it; ValueError, with nothing written, when that evidence cannot be read or `entry` has a bad src: group."""
     if section not in SECTIONS:
         raise ValueError(f"unknown section {section!r}; one of: {', '.join(SECTIONS)}")
     entry = " ".join(str(entry).split())
     if not entry:
         raise ValueError("empty entry")
     line = f"- {entry}" if DATED_RE.search(entry) else f"- {entry} · {_today(now)}"
+    if _bad_src(line):
+        raise ValueError("malformed src group in entry")
     evidence = context_sources.capture(source, words, cwd, home) if source is not None else None   # before the lock
     with locked(project) as p:
         text = p.read_text() if p.is_file() else ""
