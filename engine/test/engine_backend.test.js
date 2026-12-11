@@ -441,6 +441,41 @@ fs.mkdirSync(require("node:path").dirname(r),{recursive:true});fs.writeFileSync(
     }
   });
 
+  // The limit states of a pane that shows `rows`, polled for the whole window.
+  async function paneLimits(rows) {
+    const env = tmpEnv();
+    const ctx = await makeClaudeTmux(env.root, `printf "${rows.join("\\n")}\\n"; sleep 60`);
+    try {
+      await ctx.backend.start(ctx.job({}));
+      const seen = [];
+      const end = Date.now() + 2500;
+      while (Date.now() < end) { seen.push(...ctx.backend.poll()); await sleep(100); }
+      return limitStates(seen.filter((x) => x.type === "status"));
+    } finally { ctx.cleanup(); env.restore(); }
+  }
+  const LIMIT_ROW = "  ⎿  You've hit your 5-hour limit · resets 5:10pm (America/New_York)";
+  const PROMPT_BOX = ["─".repeat(40), "❯ ", "─".repeat(40)];
+
+  // Mutation: drop the "· resets" tail -> this tool output reports a model limit.
+  test("claude-tmux: a ⎿ tool-output row without '· resets' is not a limit", async () => {
+    assert.deepEqual(await paneLimits(["  ⎿  You've hit your rate limit for this API, retrying"]), []);
+  });
+
+  // Mutation: no later-output check -> a limit line the session has worked past pauses the engine again.
+  test("claude-tmux: a limit line followed by assistant output is not current", async () => {
+    assert.deepEqual(await paneLimits([LIMIT_ROW, "", "⏺ Reading the file."]), []);
+  });
+
+  // Mutation: count the prompt as later output -> a live limit, always drawn above the input box, is missed.
+  test("claude-tmux: a limit line with only the prompt box below it is detected", async () => {
+    assert.deepEqual(await paneLimits([LIMIT_ROW, "", ...PROMPT_BOX]), ["usage_limit"]);
+  });
+
+  // Mutation: judge the first limit line instead of the lowest -> the new limit under old output is missed.
+  test("claude-tmux: a new limit line below older output is detected", async () => {
+    assert.deepEqual(await paneLimits([LIMIT_ROW, "⏺ Reading the file.", LIMIT_ROW, ...PROMPT_BOX]), ["usage_limit"]);
+  });
+
   test("claude-tmux: a busy handle's pane is not captured", async (t) => {
     const env = tmpEnv(); t.after(() => env.restore());
     const ctx = await makeClaudeTmux(env.root, "sleep 60"); t.after(() => ctx.cleanup());

@@ -68,6 +68,16 @@ function transcriptUsage(root, sessionId, since) {
 }
 
 const USAGE_KINDS = new Set(["5-hour", "weekly", "session"]);
+const LIMIT_RE = /^\s*(?:⎿\s*)?You've hit your (\S+(?: \S+)?) limit\s*·\s*resets /gm;
+
+// The match for the lowest limit line in a pane, unless assistant output (a U+23FA row) follows it: then the limit
+// has passed. The input box under a live limit line is not output. Same rule as usage_limit in board/paneclass.py.
+function currentLimit(text) {
+  const m = [...text.matchAll(LIMIT_RE)].pop();
+  if (!m) return null;
+  const below = text.slice(m.index + m[0].length).split("\n").slice(1);
+  return below.some((row) => row.trimStart().startsWith("⏺")) ? null : m;
+}
 
 function createBackend(opts) {
   const { session, tmuxCtl, statusDir, tmuxArgs = [] } = opts;
@@ -239,7 +249,7 @@ function createBackend(opts) {
         const cap = tmux(["capture-pane", "-p", "-J", "-t", h.pane, "-S", "-40"]);
         const text = cap.status === 0 ? cap.stdout : "";
         const quiet = { updatedAt: Math.floor(Date.now() / 1000), tool: null, lastToolAt: null, turnStartedAt: null };
-        const m = wantLimit ? /^\s*(?:⎿\s*)?You've hit your (\S+(?: \S+)?) limit/m.exec(text) : null;
+        const m = wantLimit ? currentLimit(text) : null;
         if (m) {
           e.limitSent = true;
           out.push({ handle: h, type: "status", state: USAGE_KINDS.has(m[1]) ? "usage_limit" : "model_limit", ...quiet });
