@@ -238,6 +238,28 @@ test("the tick adopts the snapshot's panes into the pane table", async (t) => {
   assert.deepEqual(pt.livePanes(w.db, P).map((r) => [r.pane, r.role, r.window]), [["%1", "lead", "claude"], ["%3", "worker", "w1"]]);
 });
 
+// fixtures/watchdog/scratch-snapshot.json is `tmux-ctl panes --json` as a real scratch server printed it (origin: the
+// README beside it), so the runner is held to the producer's own field names, not only to this file's hand-built rows.
+test("a captured scratch-server snapshot drives a tick", async (t) => {
+  const text = fs.readFileSync(path.join(__dirname, "fixtures/watchdog/scratch-snapshot.json"), "utf8");
+  const ids = JSON.parse(text).panes.map((p) => p.pane);
+  assert.equal(ids.length, 2);
+  const drive = async (snapText, onError = (e) => { throw e; }) => {
+    const w = world(t, { rules: [always(4, ids.map((id) => ({ subject: id, cond: "probe", kind: "type", target: id, text: `to ${id}` })))] });
+    await tick(w, engine(w, { project: "tt", run: () => ({ status: 0, stdout: JSON.stringify({ ...JSON.parse(snapText), ts: w.t }) }) })).catch(onError);
+    const seen = { rows: pt.livePanes(w.db, "tt").map((r) => [r.pane, r.role]), typed: ids.map((id) => typed(w, id)), keys: w.keys.length };
+    w.db.close(); w.env.restore();
+    return seen;
+  };
+  const real = await drive(text);
+  assert.deepEqual(real.rows, [[ids[0], "lead"], [ids[1], "teammate"]]);
+  assert.deepEqual(real.typed, ids.map((id) => [`to ${id}`]));
+  // the same capture with the producer's `pane` key renamed: the runner knows no pane by it (today the tick throws
+  // while adopting; either way nothing is adopted and nothing is typed)
+  const renamed = await drive(text.replaceAll('"pane":', '"id":'), () => {});
+  assert.deepEqual([renamed.rows, renamed.keys], [[], 0]);
+});
+
 test("nothing is typed, Escaped, closed or restarted in a pane that is not in this project's snapshot", async (t) => {
   const a = (kind, extra = {}) => ({ subject: "%77", cond: kind, kind, target: "%77", text: `${kind} it`, ...extra });
   const w = world(t, { rules: [always(7, [a("type"), a("escape"), a("mcp"), a("close"), a("restart"), a("tell_lead", { subject: "%3" })])] });
