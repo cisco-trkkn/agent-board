@@ -91,3 +91,18 @@ eager tools: mcp__claude-artifacts__edit_version mcp__claude-artifacts__get_arti
 `enableArtifact: false`, `CLAUDE_CODE_DISABLE_ARTIFACT` and a deny rule on `Artifact`: the binary's own message says each turns Artifacts off and leaves the server unconnected, which is removal, not deferral.
 
 Verdict: no switch
+
+## Chrome prompt adopted
+
+`claude/session-settings.json` now sets `"CLAUDE_CODE_DISABLE_CFC_PROMPT": "1"` in its `env` block; `tools/tests/test_session_settings.zsh` pins it.
+
+Real run with this branch's launcher (`<worktree>/bin/claude-orchestrator --model haiku`, cwd the main checkout, no extra `--settings`), session `37f33136-5913-44b3-bdc6-61beb88c340a`. The process arguments showed `--settings` and `--plugin-dir` pointing into the worktree.
+
+```text
+request 1: 44050
+chrome system section: False
+eager tools: mcp__claude-artifacts__edit_version mcp__claude-artifacts__get_artifact mcp__claude-artifacts__guide mcp__claude-artifacts__list_artifacts mcp__claude-artifacts__publish_files mcp__claude-artifacts__publish_version mcp__claude-artifacts__read_artifact Agent AskUserQuestion Bash Edit ListAgents Read ReportFindings ScheduleWakeup Skill ToolSearch DeferredToolPlaceholder Write advisor
+chrome tools listed: True | chrome MCP instructions: True
+```
+
+The 44,050 total also includes whatever else this branch had changed by then, so it is not an A/B figure for this switch; the isolated saving is the 1,588 tokens measured above.
