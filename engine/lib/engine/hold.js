@@ -149,7 +149,7 @@ function leadingAssignments(command, uptoIndex) {
 // The words of the command after the rule's match, up to the first unquoted `;`, `|`, `&&` or newline: quote-aware
 // (a quoted word with spaces is one word). A word that cannot be resolved here (it holds `$` or a backtick, or a quote
 // is left open) is `unsafe`: the caller treats it as outside the worktree (one approval; fails closed).
-function bashWords(command, m, assigns = new Map()) {
+function bashWords(command, m, assigns = new Map(), { flags = false } = {}) {
   const s = command.slice(m.index + m[0].length);
   const words = [];
   let cur = null;
@@ -178,7 +178,7 @@ function bashWords(command, m, assigns = new Map()) {
     cur.text += c;
   }
   push();
-  return words.filter((w) => !w.raw.startsWith("-")).map((w) => {
+  return words.filter((w) => flags || !w.raw.startsWith("-")).map((w) => {
     let t = w.text;
     if (t === "~" || t.startsWith("~/")) t = path.join(process.env.HOME || "", t.slice(1));
     return { text: t, unsafe: w.unsafe };
@@ -268,6 +268,28 @@ function noteAgentDenied(handle, fields, env, now) {
   }
 }
 
+// A Bash command that starts `claude` (spec 2026-12-11-engine-jobs-no-agents-gaps): at the start of a simple command
+// (after `;`, `&`, `|`, `(`, `$(`, a backtick or a newline), after `VAR=x` assignments, after `env` with its options and
+// assignments, as a path ending `/claude`, or as `npx [-y|--yes] @anthropic-ai/claude-code[@version]`.
+const CLAUDE_START = new RegExp("(?:^|[;&|(\\n`]|\\$\\()\\s*(?:[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+)*"
+  + "(?:(?:\\S*/)?env(?:\\s+(?:-[A-Za-z]*[uCS]\\s+\\S+|--?[A-Za-z-]+(?:=\\S*)?|[A-Za-z_][A-Za-z0-9_]*=\\S*))*\\s+)?"
+  + "(?:(?:\\S*/)?claude|npx(?:\\s+(?:-y|--yes))*\\s+@anthropic-ai/claude-code(?:@\\S+)?)(?=\\s|$|[;&|)])", "g");
+const CLAUDE_PASS = new Set(["--version", "-v", "--help"]);
+
+// Does the Bash command start `claude`? Every start is judged; one that is `claude --version`, `-v` or `--help` alone
+// passes. A start inside a quote is not one (`sh -c "claude …"` is out of scope: not a sandbox).
+function startsClaude(command) {
+  if (typeof command !== "string") return false;
+  for (const m of command.matchAll(CLAUDE_START)) {
+    const end = m.index + m[0].length;
+    if (inQuote(command, end)) continue;
+    const words = bashWords(command, m, leadingAssignments(command, end), { flags: true });
+    if (words.length === 1 && !words[0].unsafe && CLAUDE_PASS.has(words[0].text)) continue;
+    return true;
+  }
+  return false;
+}
+
 // `handle` is an open database or null (then it is opened here, from env: after a rule matched, or for an agent deny).
 function decide(handle, hookInput, env, now) {
   if (!env.ENGINE_JOB) return { decision: "none" };
@@ -277,6 +299,10 @@ function decide(handle, hookInput, env, now) {
     noteAgentDenied(handle, toolName === "Agent"
       ? { via: "Agent", name: toolInput.name ?? null, subagent_type: toolInput.subagent_type ?? null }
       : { via: "Workflow" }, env, now);
+    return { decision: "deny", reason: AGENT_DENY };
+  }
+  if (toolName === "Bash" && startsClaude(toolInput.command)) {
+    noteAgentDenied(handle, { via: "bash", command: toolInput.command }, env, now);
     return { decision: "deny", reason: AGENT_DENY };
   }
   const worktree = env.ENGINE_WORKTREE || (hookInput && hookInput.cwd) || process.cwd();
@@ -341,4 +367,4 @@ function decide(handle, hookInput, env, now) {
   }
 }
 
-module.exports = { DEFAULT_HOLDS, rulesFor, match, leadingAssignments, isScratch, exemptTarget, allowRoots, callHash, question, decide, AGENT_DENY };
+module.exports = { DEFAULT_HOLDS, rulesFor, match, leadingAssignments, isScratch, exemptTarget, allowRoots, callHash, question, startsClaude, decide, AGENT_DENY };
