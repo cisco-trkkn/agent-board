@@ -8,6 +8,14 @@ Lead only. A teammate or worker never runs this skill in either mode: tell the l
 
 Hand the work in this session to a fresh orchestrator. If the user passed arguments, they describe what the next session should focus on; tailor the doc to that.
 
+## When you run it on your own
+
+You run this skill yourself (no `/handoff`) when the context guard warns, when context is heavy at a natural
+boundary, or at a queue spec boundary (`agent-board:queue-mode`); it then relays without asking. Check first:
+- **Not now:** while an AskUserQuestion answer is pending, mid merge, rebase or other git operation, between a
+  teammate's dispatch and its brief, or after the user answered Not yet this session (recommend /handoff).
+  Run it at the first turn after none of these holds.
+
 ## Teammate mode
 
 Arguments that start with `teammate <name>` replace that one teammate; the rest of this skill does not run. No doc, no AskUserQuestion.
@@ -41,7 +49,7 @@ To find "the recent handoff for this project", filter by the `Project:` line fir
 
 - **Project**: the doc's first line is `Project: <path>`, where the path is `git rev-parse --show-toplevel` of the main checkout (for a worktree, the repo it belongs to), or the cwd outside git. Every project's handoffs share one directory, so this line is how the next session finds its own.
 - **Focus**: what the next session is for (the arguments, or your best summary).
-- **Next step**: the first thing the next lead does, ready to dispatch, because it resumes from this doc alone (orchestrator.md "Resume lean": it reads no ledger, plan, spec or source to rebuild context). Give the action, who does it (teammate role and tier), and every input its brief needs as paths with line or section references (the plan task, the findings list, the files to change); add any fact the next lead needs to decide (a review verdict, which findings are open, a pending user answer) here in a line or two instead of pointing at a file for it. With the engine running, say whether there is anything to do besides waiting for `[Engine]` lines.
+- **Next step**: the first thing the next lead does, ready to dispatch, because it resumes from this doc alone (the `agent-board:resume-lead` skill's "Resume lean": it reads no ledger, plan, spec or source to rebuild context). Give the action, who does it (teammate role and tier), and every input its brief needs as paths with line or section references (the plan task, the findings list, the files to change); add any fact the next lead needs to decide (a review verdict, which findings are open, a pending user answer) here in a line or two instead of pointing at a file for it. With the engine running, say whether there is anything to do besides waiting for `[Engine]` lines.
 - **State of the work**: what is done, in progress and next. Reference the plan, spec, branch, MR and commits by path or URL instead of copying them. If the doc names a merge strategy or branch relationship ("merging into main is a fast-forward"), record the SHAs it was computed against (`git rev-parse <base> <branch>`), so the next lead can re-check it before acting. In queue mode, add the line `Queue mode: on`; task lists are per session, so also list each queued spec: spec path, its `metadata.queue`, `metadata.worktree` and `metadata.branch` (and the running plan's `metadata.queue.current`), and its outcome if done. The batch id rides in `metadata.queue.batch`. The next lead treats those lines as already answered, recreates each pending `Plan & run:` task with TaskCreate without `metadata`, writes that metadata on it with TaskUpdate (a TaskCreate that carries `metadata` without a `modelTier` is refused), and asks nothing. In queue mode, also add the line `Awake: on since <since>`, from `tmux-ctl awake status`. When `tmux-ctl engine status --unfinished` exits 0, the doc says `Engine: running` and lists the output of `tmux-ctl engine status`; a handoff never stops or restarts the engine.
 - **Team**: one entry per teammate, built from its checkpoint, so the next lead can respawn it as is. Lead with name, role and model tier, then the checkpoint note: task, files owned, progress, next step, assumptions, risks. Mark teammates without a reply as `no checkpoint` and include their captured output, if any.
 - **Previous session**: its id, so it stays resumable with `claude --resume <id>`. Write a placeholder first and fill it in as below.

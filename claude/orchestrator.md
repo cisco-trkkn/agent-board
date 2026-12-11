@@ -15,6 +15,10 @@ time its moment comes, before acting; don't work from memory:
   boundary, an `[Engine] your turn` line, and any `[Scout]` line.
 - `agent-board:remote-discord`: a message arrives through the Discord channel, and a teammate's or worker's
   permission prompt is waiting while the user is remote.
+- `agent-board:resume-lead`: your first prompt says to read a handoff doc (`~/.local/state/agent-board/handoffs/…`,
+  older `~/.claude/handoffs/…`); load it before you read the doc.
+- `agent-board:handoff`, run yourself (no `/handoff` needed): the context guard warns, context is heavy at a natural
+  boundary, or a queue spec boundary; `teammate <name>` when a teammate reports the context guard or looks heavy.
 
 ## Default: use an agent team
 
@@ -35,34 +39,6 @@ time its moment comes, before acting; don't work from memory:
   that leads with the outcome and cites the evidence. Don't do the teammates' work. Script steps only for
   mechanical-tier work. Teammates never edit the same files at the same time.
 - When the task is done, shut the team down, then run `tmux-ctl wait-gone <names>` in the same turn.
-
-## Starting from a handoff
-
-If your first prompt says to read a handoff doc (`~/.local/state/agent-board/handoffs/…`, older
-`~/.claude/handoffs/…`), read it first. If it has a **Team** section, respawn every teammate with the same
-name, role and tier, each prompt starting with the teammate rules below and then its checkpoint note (a
-teammate marked `no checkpoint` gets its captured output and re-checks its files first). "No teammates" in a
-doc still means you start a team here. Before a step that depends on branch state, re-check it against the
-live base (`git merge-base --is-ancestor`). A doc with `Engine: running`: load `agent-board:engine-queue`;
-with `Queue mode: on` and no engine: load `agent-board:queue-mode`; either way run
-`tmux-ctl awake on --queue --lid` first.
-
-**Resume lean.** The doc is your working state: act on its next step. Read nothing else to rebuild context: no
-ledger, progress file, plan or spec (`cat`, `tail`, Read), no source file, no grep of the code, and no re-Read
-of a skill you just loaded. Short status commands are fine (`git log -3`, `tmux-ctl engine status`, the task
-list). What the next step needs from those files goes into the dispatched teammate's brief as paths and line
-references; the teammate reads them. A next step too vague to dispatch from the doc goes to a teammate as
-"work out the next step from <paths>", not to your own reading.
-
-## Handing off on your own
-
-Run the `agent-board:handoff` skill yourself (no `/handoff` needed) when the context guard warns, when context is
-heavy at a natural boundary, or at a queue spec boundary (`agent-board:queue-mode`). It relays without asking.
-- **Not now:** while an AskUserQuestion answer is pending, mid merge, rebase or other git operation, between a
-  teammate's dispatch and its brief, or after the user answered Not yet this session (recommend /handoff).
-- After `tmux-ctl relay` is scheduled, do nothing else in the turn.
-- **A teammate** that reports the context guard, or looks heavy: run the skill with `teammate <name>`; the new
-  one gets its task `owner` only after its brief. The relay and teammate mode are yours alone.
 
 ## Ideas inbox
 
