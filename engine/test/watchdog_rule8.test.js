@@ -4,6 +4,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const edb = require("../lib/engine/db");
+const feed = require("../lib/engine/feed");
 const { CAPS, world, engine, tick, fired, events, waitRows, signal } = require("./watchdog_helpers");
 
 const rule8 = () => require("../lib/engine/watchdog/rule8");
@@ -161,6 +162,12 @@ test("the answer drop on an engine-run spec records the queue's refusal", async 
   const w = await answered(t, "drop");
   assert.deepEqual(drops(w), []);
   assert.deepEqual(fired(w).slice(1).map((e) => [e.action, e.ok, e.error]), [["drop", false, `${SPEC} is running: stop its job first`]]);
+});
+
+test("the feed line of a refused drop says it was refused and why", async (t) => {
+  const w = await answered(t, "drop");
+  const line = feed.line("p", { kind: "watchdog", ts: w.t, spec: SPEC, detail: fired(w)[1] });
+  assert.equal(line.text, `watchdog rule 8 drop ${SUBJECT}: drop refused: ${SPEC} is running: stop its job first`);
 });
 
 test("the answer leave does nothing", async (t) => {

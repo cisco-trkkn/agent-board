@@ -220,7 +220,8 @@ async function execute(ctx, snap, action, now) {
         const spec = specOf(action);
         if (!spec) return { ok: false, error: `${action.subject} names no spec` };
         const r = require("../queue").drop(ctx.db, spec, String(action.text), now);
-        return r.rc === 0 ? { ok: true, spec } : { ok: false, error: r.msg, spec };
+        // a refusal replaces the action's `dropped: ...` text, which the feed line shows before any error
+        return r.rc === 0 ? { ok: true, spec } : { ok: false, error: r.msg, text: `drop refused: ${r.msg}`, spec };
       }
       default:
         return { ok: false, error: `unknown action kind ${action.kind}` };
