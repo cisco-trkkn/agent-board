@@ -10,10 +10,13 @@
 
 **Spec:** docs/superpowers/specs/2026-12-04-context-provenance-design.md
 
-**Dependency (hard):** spec `docs/superpowers/specs/2026-12-04-run-watch-bg-windows-design.md` must be merged to `main` first. This plan builds on its redactor as its plan defines it (branch `run-watch-bg-windows`, plan Task 2): module `board/overview.py`, the pattern list `_REDACT` (pairs of compiled regex and replacement, applied in order), the value pattern `_VALUE`, and `redact(cmd) -> str`, which applies `_REDACT` to one command line and is called as `overview.redact(…)` by `board/watch.py` and the run-watch tests. The plan cites that interface, not line numbers; the stale check before the run re-reads it.
+**Dependency (hard, merged):** spec `docs/superpowers/specs/2026-12-04-run-watch-bg-windows-design.md` is on `main` (commits ff771aa5, 4c318cbb). This plan builds on its redactor in `board/overview.py` (lines 323-340 at the manifest base): the comment block, the value pattern `_VALUE`, the pattern list `_REDACT` (pairs of compiled regex and replacement, applied in order; four entries: `--token|password|secret=<value>`, `Bearer <value>`, a `…TOKEN|KEY|SECRET|PASS…=<value>` word, and URL userinfo `://user:***@`), and `redact(cmd) -> str`, which applies `_REDACT` to one command line. `overview.redact(…)` is called inside `overview.py` itself and by `board/server.py`, `board/discord_feed.py`, `board/discover_tests.py` and `board/tests/test_watch_runs_fixes.py`.
+
+**Refreshed 2026-12-11** against `main` a0e23416: rebased; `claude/orchestrator.md`'s "Shared project context" is now one paragraph (Task 7 Step 2 rewritten for it); the redactor dependency is merged (Task 1 names its four entries); `tools/tests/all.zsh` has `--tier fast` and `docs/superpowers/engine.json` runs it, so the two new pure-Python test files carry the `# tier: fast` header (A9).
 
 ```json:manifest
-{"spec": "docs/superpowers/specs/2026-12-04-context-provenance-design.md", "base": "2d481e934f5cfa1a4cc6757af55c6c4b4af0914b",
+{"spec": "docs/superpowers/specs/2026-12-04-context-provenance-design.md", "base": "a0e23416f132200e0d40548693098bc5d423aca2",
+ "refreshed_from": {"base": "2d481e934f5cfa1a4cc6757af55c6c4b4af0914b", "stale_paths": ["bin/tmux-ctl", "claude/orchestrator.md", "claude/plugin/skills/handoff/SKILL.md", "claude/worker.md", "engine/lib/engine/cli.js", "tools/lib/awake.zsh", "tools/tests/all.zsh"]},
  "depends_on": [{"spec": "docs/superpowers/specs/2026-12-04-run-watch-bg-windows-design.md", "kind": "hard"}],
  "writes": [
   {"path": "board/redact.py", "mode": "create"}, {"path": "board/overview.py", "mode": "modify"},
@@ -66,6 +69,7 @@
 - A6 (lint in the condense): `dream_check` fails a run that drops an id present in its input or that contains an id it did not have (an invented id). Orphan records and dangling ids (`context lint`) are reported in the run's result (`lint` key, printed by `render`), never a failure: a lead's manual delete makes orphans legitimately.
 - A7 (redactor home): the run-watch redactor moves from `board/overview.py` to `board/redact.py` unchanged, and `overview` re-exports `redact`, `_REDACT` and `_VALUE`, so `context.py` (run by the lead and by launchd's dream) does not import the board server's module graph. The three new patterns join the shared list, so the run watch gets them too.
 - A8 (`context-recall.sh`): the UserPromptSubmit archive hook also strips ids; it injects archive entries, the same "injected copy" goal 5 covers.
+- A9 (fast tier, refresh 2026-12-11): `docs/superpowers/engine.json`'s `test` is `zsh tools/tests/all.zsh --tier fast`, which runs only files with a `# tier: fast` line in their first 5 lines. The two new pure-Python, no-tmux test files `board/tests/test_redact.py` and `board/tests/test_context_sources.py` start with `# tier: fast` (as `board/tests/test_watch.py` does); the scratch-tmux zsh tests do not. Existing test files keep their headers. CI (`.github/workflows/test.yml`) runs `TC_FAST_STRICT=1 zsh tools/tests/all.zsh --tier fast`, where a fast job over 2 s fails: if `python3 -m unittest board.tests.test_context_sources` takes over 2 s on this machine (it shells out to git), leave its header off and say so in the task report.
 
 ## Review Focus
 
@@ -83,7 +87,7 @@
 
 **Files:**
 - Create: `board/redact.py`
-- Modify: `board/overview.py` (the `_VALUE`, `_REDACT`, `redact` block run-watch Task 2 left there)
+- Modify: `board/overview.py:323-340` (the run watch's comment block, `_VALUE`, `_REDACT` and `redact`)
 - Test: `board/tests/test_redact.py`
 
 **Acceptance Criteria:**
@@ -98,6 +102,7 @@
 - [ ] **Step 1: Write the failing test** `board/tests/test_redact.py`:
 
 ```python
+# tier: fast
 import sys
 import unittest
 from pathlib import Path
@@ -145,7 +150,7 @@ class RedactTextTest(unittest.TestCase):
 
 - [ ] **Step 2: Run it to see it fail.** `python3 -m unittest discover -s board/tests -p 'test_redact.py' -v` → `ModuleNotFoundError: No module named 'redact'`.
 
-- [ ] **Step 3: Create `board/redact.py`.** Move the comment block, `_VALUE`, `_REDACT` and `def redact(cmd)` from `board/overview.py` into it **unchanged** (whatever run-watch merged, including its space-flag and secret-shape entries). Then insert the three new entries at the **front** of `_REDACT` (before run-watch's entries: the `Authorization:` pattern must run before the `Bearer` one, or `Authorization: Bearer x` becomes `Authorization: *** ***`), and add `redact_text`:
+- [ ] **Step 3: Create `board/redact.py`.** Move the comment block, `_VALUE`, `_REDACT` and `def redact(cmd)` from `board/overview.py` into it **unchanged** (on `main` a0e23416: the four entries `--token|password|secret=`, `Bearer`, the `…TOKEN|KEY|SECRET|PASS…=` word and the URL userinfo one, in that order). Then insert the three new entries at the **front** of `_REDACT` (before run-watch's entries: the `Authorization:` pattern must run before the `Bearer` one, or `Authorization: Bearer x` becomes `Authorization: *** ***`), and add `redact_text`:
 
 ```python
 """redact: hide secrets in text before it is shown or stored (run watch command lines, shared-context source excerpts).
@@ -182,9 +187,9 @@ def redact_text(text):
     return "\n".join(redact(line) for line in s.split("\n"))
 ```
 
-In `board/overview.py`, where the block was, put `from redact import _REDACT, _VALUE, redact  # noqa: E402,F401  (moved to board/redact.py; re-exported for watch.py and the run-watch tests)`, after the existing `sys.path` insert and board imports.
+In `board/overview.py`, where the block was, put `from redact import _REDACT, _VALUE, redact  # noqa: E402,F401  (moved to board/redact.py; re-exported for overview's own callers, server.py, discord_feed.py, discover_tests.py and the run-watch tests)`; the file's `sys.path.insert(0, …parent)` (line 25) runs before it, so the sibling import resolves under `python3 -I`.
 
-- [ ] **Step 4: Run both test files.** `python3 -m unittest discover -s board/tests -p 'test_redact.py' -v && python3 -m unittest discover -s board/tests -p 'test_watch_runs_fixes.py'` → both `OK`. (The planner ran these patterns, placed before run-watch's `Bearer`, `NAME=`, `--token=` and URL entries, against every row above on 2026-12-04: all matched.)
+- [ ] **Step 4: Run both test files.** `python3 -m unittest discover -s board/tests -p 'test_redact.py' -v && python3 -m unittest discover -s board/tests -p 'test_watch_runs_fixes.py'` → both `OK`. (The planner ran these three patterns plus the PEM pass, placed before `main` a0e23416's `overview._REDACT`, against all 17 rows above on 2026-12-11: `checked 17 bad 0`.)
 
 - [ ] **Step 5: Commit.** `git add board/redact.py board/overview.py board/tests/test_redact.py && git commit -m "feat(board): shared redact module with JSON, Authorization and prose patterns"` (end with your harness's attribution trailer).
 
@@ -213,7 +218,7 @@ In `board/overview.py`, where the block was, put `from redact import _REDACT, _V
 
 **Steps:**
 
-- [ ] **Step 1: Write the failing tests** in `board/tests/test_context_sources.py` (setUp: temp dir as `TC_CONTEXT_DIR`, `HOME` and `CLAUDE_CONFIG_DIR`; a scratch git repo made with `git init -q`, one commit `"first: add a"` touching `a.txt`). Classes and assertions:
+- [ ] **Step 1: Write the failing tests** in `board/tests/test_context_sources.py` (first line `# tier: fast`, A9; setUp: temp dir as `TC_CONTEXT_DIR`, `HOME` and `CLAUDE_CONFIG_DIR`; a scratch git repo made with `git init -q`, one commit `"first: add a"` touching `a.txt`). Classes and assertions:
   - `ParseRefTest.test_accepted_forms`: `parse_ref("commit:abc1234") == ("commit", {"sha": "abc1234"})`; `parse_ref("report:/tmp/r.md:12") == ("report", {"path": "/tmp/r.md", "line": 12})`; `parse_ref("report:/tmp/r.md") == ("report", {"path": "/tmp/r.md", "line": None})`; `parse_ref("session:0a1b-2c:7") == ("session", {"sid": "0a1b-2c", "line": 7})`; `parse_ref("user:2026-12-04") == ("user", {"date": "2026-12-04"})`.
   - `ParseRefTest.test_refused_forms_list_the_accepted_ones`: for each bad ref above, `assertRaises(ValueError)` and `REF_FORMS in str(err)`.
   - `CaptureTest.test_commit`: `kind, ref, ex = capture("commit:" + short_sha, cwd=repo)`; `ref == "commit:" + full_sha`; `ex.splitlines()[0] == f"{full_sha} first: add a"`; `"a.txt" in ex`.
@@ -291,7 +296,7 @@ Capture per kind: commit runs `git -C <cwd or .> rev-parse --verify --quiet <sha
 
 **Files:**
 - Modify: `board/context.py`
-- Modify: `bin/tmux-ctl` (the `context)` case and the header help lines for `context`)
+- Modify: `bin/tmux-ctl` (the `context)` case, line 676 at the manifest base, and the header help line 29 `tmux-ctl context show|path|add …`)
 - Test: `board/tests/test_context.py`, `tools/tests/test_context_cli.zsh` (create)
 
 **Acceptance Criteria:**
@@ -524,7 +529,7 @@ and change its `import json, sys` to `import json, re, sys`. In `context-recall.
 
 **Files:**
 - Create: `board/handoff_state.py`
-- Modify: `bin/tmux-ctl` (new `handoff-state)` case and header help line)
+- Modify: `bin/tmux-ctl` (new `handoff-state)` case beside `handoff-mark)`, line 734 at the manifest base, and a header help line after line 54's `handoff-mark` entry)
 - Test: `tools/tests/test_handoff_state.zsh` (create)
 
 **Acceptance Criteria:**
@@ -578,7 +583,7 @@ def render_boundary(g) -> str
 def main(argv=None) -> int                              # --session S --root DIR [--boundary]; always exit 0 after printing
 ```
 
-`home` is `Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")`; `tmux` is `paneclass.tmux_runner()`. A `Plan & run:` task is one whose subject starts with `Plan & run:`; "queue mode" is any task with a `metadata.queue` dict; its spec path is the subject after the prefix, stripped. Tasks sort with `planview._id_key`. Tier: `planview._tier(t)`. Teammates: `tmux list-windows -t =<session> -F '#{window_name}'`, names starting `✦ `. JSON in queue lines: `json.dumps(q, separators=(",", ":"), sort_keys=True)`. Everything is wrapped so a failing source becomes `none`/`not running`; the exit code is 0.
+`home` is `Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")`; `tmux` is `paneclass.tmux_runner()`. A `Plan & run:` task is one whose subject starts with `Plan & run:`; "queue mode" is any task with a `metadata.queue` dict; its spec path is the subject after the prefix, stripped. Tasks sort with `planview._id_key`. Tier: `planview._tier(t)`. Teammates: `tmux list-windows -t =<session> -F '#{window_name}'`, names starting `✦ `. JSON in queue lines: `json.dumps(q, separators=(",", ":"), sort_keys=True)`. Everything is wrapped so a failing source becomes `none`/`not running`; the exit code is 0. On `main` a0e23416, `tmux-ctl awake status` can print further lines after its first (`queue: on`, one `lead: <pid>` per Discord-lead hold) and `engine status` can show a parked spec as `answered (<answer>), waits for <spec>`: take only the awake status's first line, and paste the engine status output verbatim.
 
 - [ ] **Step 4: Wire `bin/tmux-ctl`.** A new case beside `handoff-mark)`:
 
@@ -609,7 +614,7 @@ def main(argv=None) -> int                              # --session S --root DIR
 
 **Acceptance Criteria:**
 - [ ] `claude/worker.md` has a `## Observer rules` section, placed directly before `## If you are a teammate`, with exactly the four bullets of Step 1; the teammate section's bullet on `Context learned:` ends with "Follow the Observer rules above in each item."
-- [ ] `claude/orchestrator.md`'s "Shared project context" section shows the entry form with `· src:<id>`, the `--source` forms, the keep-ids rule, `context lint`, `context recall` before a risky step, `show --unsourced`, and points at worker.md's Observer rules for the lead's own notes; its teammate rules 1-5 are unchanged (`git diff` shows no change outside that section).
+- [ ] `claude/orchestrator.md`'s "Shared project context" section shows the entry form with `· src:<id>`, the `--source` forms, the keep-ids rule, `context lint`, `context recall` before a risky step, `show --unsourced`, and points at worker.md's Observer rules for the lead's own notes, all inside the section's one paragraph; its teammate rules 1-5 (section "Teammates and workers don't talk to the user") are unchanged (`git diff` shows no change outside that section).
 - [ ] `claude/plugin/skills/handoff/SKILL.md`: the State of the work bullet and the boundary Shape tell the lead to run `tmux-ctl handoff-state` (`--boundary` at a spec boundary) as the last step before writing the doc, paste its output and write only judgment; both `context add` mentions carry `--source <ref>`; outside tmux the skill says to skip `handoff-state`.
 - [ ] `grep -c -- '--source' claude/plugin/skills/handoff/SKILL.md` → at least `2`; `grep -c 'handoff-state' claude/plugin/skills/handoff/SKILL.md` → at least `2`; `grep -c '^## Observer rules$' claude/worker.md` → `1`.
 
@@ -632,10 +637,10 @@ For reports and `Context learned` items (and for the lead's own notes):
 
   In the teammate section's `Context learned:` bullet, append the sentence `Follow the Observer rules above in each item.`
 
-- [ ] **Step 2: `claude/orchestrator.md`, section "Shared project context" only.** Change the entry form in its first paragraph to `- <fact> (files: path/a, path/b) · YYYY-MM-DD · src:<id>` and add "(entries from before 2026-12-04 have no `src:`; they stay valid)". Replace the "At each deliverable" bullet's command with `tmux-ctl context add <section> "<entry>" --source <ref>`, where `<ref>` cites the teammate's report path and line (`report:<path>:<line>`), or `commit:<sha>`, `session:<id>:<line>`, or `user:<YYYY-MM-DD> --words "<the user's words>"`; `add` refuses an entry without a source. Add three bullets after it:
-  - `**Keep ids when editing.** Rewording, re-dating or merging entries by hand keeps every `src:` id (a merge keeps the union); run `tmux-ctl context lint` after a hand edit.`
-  - `**Before a risky step that rests on an entry** (deleting, force-moving, changing shared state because the context says so), run `tmux-ctl context recall <id>` and read the evidence; an entry with no id (`tmux-ctl context show --unsourced`) has no recorded evidence.`
-  - `**Your own notes** (handoff docs, rulings, reports) follow the Observer rules in `claude/worker.md`.`
+- [ ] **Step 2: `claude/orchestrator.md`, section `## Shared project context` only** (on `main` a0e23416 it is one compact paragraph, lines 75-83; keep it a paragraph, not bullets, and as terse as its neighbours). Three edits:
+  - In `` `- <fact> (files: …) · YYYY-MM-DD` `` change the form to `` `- <fact> (files: …) · YYYY-MM-DD · src:<id>` `` and follow it with `(older entries have no `src:`; they stay valid)`.
+  - Replace `` merge durable `Context learned` items with `tmux-ctl context add <section> "<entry>"`; `` with `` merge durable `Context learned` items with `tmux-ctl context add <section> "<entry>" --source <ref>` (`report:<path>:<line>` of the teammate's report, `commit:<sha>`, `session:<id>:<line>`, or `user:<YYYY-MM-DD> --words "<the user's words>"`; `add` refuses an entry without one); ``.
+  - After `re-date, reword or delete with Edit after `tmux-ctl context path`.` insert: `A hand edit keeps every `src:` id (a merge keeps the union); run `tmux-ctl context lint` after it. Before a risky step that rests on an entry (deleting, force-moving, changing shared state because the context says so), run `tmux-ctl context recall <id>` and read the evidence; `tmux-ctl context show --unsourced` lists the entries with none. Your own notes (handoff docs, rulings, reports) follow the Observer rules in `claude/worker.md`.`
 
 - [ ] **Step 3: `claude/plugin/skills/handoff/SKILL.md`.** In section 2's **State of the work** bullet, add after its first sentence: `Inside tmux, run `tmux-ctl handoff-state` as the last step before writing the doc and paste its output as this section's facts (queue lines, open tasks, engine, ledgers, live teammates); write only the judgment yourself: what is done and next, decisions, open questions, risks. Outside tmux, skip it.` In **Shared context**, change the command to `tmux-ctl context add <section> "<entry>" --source <ref>` (the teammate's report path and line, or its checkpoint's session line). In the boundary **Shape**, item 1 and item 2 read: `## Queue state` / `## Live state`: `paste the output of `tmux-ctl handoff-state --boundary` (run last, just before writing), then add what it cannot know: …` keeping the current item text as the "what it cannot know" part. In the Include rule's "Durable knowledge" line, change the command to `tmux-ctl context add … --source <ref>`.
 
@@ -661,6 +666,7 @@ For reports and `Context learned` items (and for the lead's own notes):
 - [ ] On the same copy, the SessionStart hook's output is byte-identical before and after this branch (run `claude/plugin/scripts/context-inject.sh` from `main` and from the branch with `TC_CONTEXT_DIR=<scratch>/ctx` on a scratch tmux session named `agent-board`, and `cmp` the two outputs).
 - [ ] `tmux-ctl run -t 2400 tests "python3 -m unittest discover -s board/tests 2>&1 | tail -3; echo rc=\$?"` ends `OK` (or the only failures also fail on `main` alone, named in the report).
 - [ ] `zsh tools/tests/all.zsh` verdict line shows ALL PASS (rc 0, or rc 4 = all passed over budget, accepted on this machine).
+- [ ] `TC_FAST_STRICT=1 zsh tools/tests/all.zsh --tier fast; echo rc=$?` (the CI fast gate and `docs/superpowers/engine.json`'s `test`) shows ALL PASS, no `SLOW:` line, and `rc=0`.
 
 **Verify:** `zsh tools/tests/all.zsh; echo rc=$?` → `rc=0` or `rc=4` with ALL PASS in its verdict line
 
@@ -670,8 +676,9 @@ For reports and `Context learned` items (and for the lead's own notes):
 - [ ] **Step 2: Hook byte-identity on real state.** Start a scratch server with `~/.local/bin/tmux -L cpchk -f /dev/null new-session -d -s agent-board`, and run each hook copy with `TMUX="$(~/.local/bin/tmux -L cpchk display -p '#{socket_path}'),0,0" TMUX_PANE="$(~/.local/bin/tmux -L cpchk display -p -t '=agent-board:' '#{pane_id}')" TC_CONTEXT_DIR="$S/ctx"`, stdin `echo '{}'`: once with `git show main:claude/plugin/scripts/context-inject.sh > "$S/inject-main.sh"` (bash), once with the branch file. `cmp` the outputs → identical. Kill the scratch server by name (`~/.local/bin/tmux -L cpchk kill-server`) and `rm -rf "$S"`.
 - [ ] **Step 3: Board suite.** `tmux-ctl run -t 2400 tests "python3 -m unittest discover -s board/tests 2>&1 | tail -3; echo rc=\$?"` (shared context: ~35 min under load). A failure: rerun that file alone on this branch and on `main` before blaming the branch.
 - [ ] **Step 4: All suites.** `zsh tools/tests/all.zsh; echo rc=$?` through `tmux-ctl run -t 1800 tests`, reading its verdict line and `rc=`.
-- [ ] **Step 5: Report** the four results with their output lines; no commit unless a fix was needed (then commit it with the owning task's message scope).
+- [ ] **Step 4b: Fast tier.** `TC_FAST_STRICT=1 zsh tools/tests/all.zsh --tier fast; echo rc=$?` through `tmux-ctl run -t 600 tests`; read its verdict line, any `SLOW:` line and `rc=`.
+- [ ] **Step 5: Report** the five results with their output lines; no commit unless a fix was needed (then commit it with the owning task's message scope).
 
 ```json:metadata
-{"files": [], "verifyCommand": "zsh tools/tests/all.zsh; echo rc=$?", "acceptanceCriteria": ["live core and archive copies parse with no problems under the new grammar", "show --unsourced count equals the entry count of both copies; lint ok with 0 ids", "SessionStart hook output on the live copy is byte-identical between main and the branch", "board suite OK (or failures also red on main, named)", "all.zsh ALL PASS (rc 0 or 4)"], "modelTier": "standard"}
+{"files": [], "verifyCommand": "zsh tools/tests/all.zsh; echo rc=$?", "acceptanceCriteria": ["live core and archive copies parse with no problems under the new grammar", "show --unsourced count equals the entry count of both copies; lint ok with 0 ids", "SessionStart hook output on the live copy is byte-identical between main and the branch", "board suite OK (or failures also red on main, named)", "all.zsh ALL PASS (rc 0 or 4)", "TC_FAST_STRICT=1 all.zsh --tier fast ALL PASS, no SLOW line, rc 0"], "modelTier": "standard"}
 ```
