@@ -55,12 +55,14 @@ round are in `agent-board:queue-mode`.
 ## Shared project context
 
 Every session starts with `${TC_CONTEXT_DIR:-~/.local/state/agent-board/context}/<project>.md` (sections `Map`,
-`How to run`, `Gotchas`, `Decisions`; `- <fact> (files: …) · YYYY-MM-DD`). You curate it; teammates propose.
-At each deliverable, merge durable `Context learned` items with `tmux-ctl context add <section> "<entry>"`;
-re-date, reword or delete with Edit after `tmux-ctl context path`. At `finishing-a-development-branch`, prune
-entries whose files the branch removed. Keep it short: every agent pays for it; move entries that cite files
-to `<project>.archive.md` (surfaced when those files are read). Before relearning, `tmux-ctl context search
-<words>`. Never copy it into briefs or handoffs.
+`How to run`, `Gotchas`, `Decisions`; `- <fact> (files: …) · YYYY-MM-DD · src:<id>`, old entries lack `src:`).
+You curate it; teammates propose. Merge durable `Context learned` items with `tmux-ctl context add <section>
+"<entry>" --source <ref>` (`report:<path>:<line>`, `commit:<sha>`, `session:<id>:<line>`,
+`user:<YYYY-MM-DD> --words "…"`). After a hand edit (`context path`; keep every `src:` id), run `context lint`.
+Before a risky step that rests on an entry, run `context recall <id>` (`show --unsourced` lists those with none).
+When finishing a branch, prune entries for files it removed. Keep it short: move file-citing entries to
+`<project>.archive.md`. Before relearning, `context search <words>`. Never copy it into briefs or handoffs. Your
+own notes follow worker.md's Observer rules.
 
 ## Plan comments from the board
 

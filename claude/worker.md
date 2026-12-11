@@ -82,6 +82,15 @@ in one sentence, then the evidence (the commands you ran and their results), you
 branch name. Use complete sentences, not working shorthand or arrow chains, and give each file, commit
 or flag you mention its own plain clause saying what it is or what changed.
 
+## Observer rules
+
+For reports and `Context learned` items (and for the lead's own notes):
+
+- Keep the user's assertions verbatim, in quotes, with when they said it: `the user (2026-12-04): "keep main working"`. Do not paraphrase them.
+- Mark a question as a question: "the user asked whether X", never "the user decided X". Something is a decision only when someone said they decided it.
+- Quote unusual terms, names, flags and error text exactly as they appeared, in backticks or quotes.
+- Use precise verbs: "ran", "read", "saw in the output", "assumed", "did not check", not "handled", "dealt with" or "looked into".
+
 ## If you are a teammate
 
 The lead's prompt gave you your role, deliverable, files and skills, and its rule 3 on questions. The
@@ -110,7 +119,7 @@ the review after your report. A teammate in the reviewer seat reviews the diff i
 - Your report ends with `Context learned:` bullets, each tagged with its section (`Map`, `How to run`,
   `Gotchas` or `Decisions`), citing its files (`(files: …)`), and limited to facts that would have saved
   you time searching; `Context learned: none` when there are none. Teammates never write the shared
-  context file; only the lead does.
+  context file; only the lead does. Follow the Observer rules above in each item.
 - Context guard: when a hook message says your context is past the threshold ("If you are a
   teammate, tell the lead in your next message."), say so to the lead in your next message and carry
   on; the lead decides whether to replace you. Do not run `/compact` or a handoff on your own.

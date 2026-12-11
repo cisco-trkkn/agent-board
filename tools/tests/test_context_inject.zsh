@@ -84,4 +84,43 @@ assert body.rstrip("\n").splitlines()[-1].startswith("- "), body[-200:]     # la
 assert "- straddling entry" not in body, body[-300:]                     # the entry over the boundary went whole
 assert "## How to run" not in body                                           # everything after it went too
 PY
+# spec 2026-12-04-context-provenance goal 5: src ids never reach the injected copy, and cost nothing against the cap
+plain=$'# tt: shared agent context\nLast curated: 2026-12-04\n\n## Map\n- a fact (files: a) · 2026-12-04\n- b fact (files: b) · 2026-12-03 · archived 2026-12-04\n\n## How to run\n\n## Gotchas\n\n## Decisions\n'
+withids=$'# tt: shared agent context\nLast curated: 2026-12-04\n\n## Map\n- a fact (files: a) · 2026-12-04 · src:abc234\n- b fact (files: b) · 2026-12-03 · src:abc234,zz2345 · archived 2026-12-04\n\n## How to run\n\n## Gotchas\n\n## Decisions\n'
+print -rn -- "$plain" > "$f"; run_hook; want="$(ctx)"
+print -rn -- "$withids" > "$f"; run_hook
+check "src ids: injected copy equals the copy without ids"   test "$(ctx)" = "$want"
+# mutation: drop the strip -> the line above fails (the ids appear in additionalContext)
+python3 - "$f" <<'PY'
+import sys
+head = "# tt: shared agent context\nLast curated: 2026-12-04\n\n## Map\n"
+tail = "\n## How to run\n\n## Gotchas\n\n## Decisions\n"
+line = "- " + "x" * 80 + " (files: a) · 2026-12-04"
+body, n = "", 0
+while len((head + body + line + "\n" + tail).encode()) <= 8192:
+    body += line + "\n"; n += 1
+open(sys.argv[1], "w").write(head + body.replace(" · 2026-12-04\n", " · 2026-12-04 · src:abc234\n") + tail)
+PY
+run_hook
+notrunc() { [[ "$(ctx)" != *'truncated, full file at'* ]] }
+check "src ids: a file that fits without ids is not truncated"  notrunc
+# mutation: strip after measuring instead of before -> the file is over 8 KB with ids and gets the truncation note
+
+# recall hooks: an archive entry with a src: group is emitted, without the group (fix round 1, Critical 1 and Important 2).
+# TC_CTXRECALL / TC_CTXRECALLFILE let a mutant copy of a hook stand in for the real one (the RED runs).
+R_PROMPT="${TC_CTXRECALL:-$TT_REPO/claude/plugin/scripts/context-recall.sh}"
+R_FILE="${TC_CTXRECALLFILE:-$TT_REPO/claude/plugin/scripts/context-recall-file.sh}"
+mkdir -p "$TT_DIR/repo" && git -C "$TT_DIR/repo" init -q && : > "$TT_DIR/repo/a.txt"
+print -rn -- $'- sourced fact (files: a.txt) · 2026-12-02 · src:abc234\n' > "$TC_CONTEXT_DIR/tt.archive.md"
+rfile_payload() { print -r -- "{\"session_id\":\"$1\",\"cwd\":\"$TT_DIR/repo\",\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"a.txt\"}}" }
+rprompt_payload() { print -r -- "{\"session_id\":\"$1\",\"cwd\":\"$TT_DIR/repo\",\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"look at a.txt\"}" }
+hook_ctx() { print -r -- "$1" | python3 -c 'import json,sys; sys.stdout.write(json.load(sys.stdin)["hookSpecificOutput"]["additionalContext"])' 2>/dev/null }
+rf_run() { rfile_payload "$1" | TC_TMUX="$TT_BIN" "$R_FILE" >"$TT_DIR/o" 2>"$TT_DIR/e"; rc=$?; out="$(<$TT_DIR/o)"; err="$(<$TT_DIR/e)" }
+rp_run() { rprompt_payload "$1" | TC_TMUX="$TT_BIN" "$R_PROMPT" >"$TT_DIR/o" 2>"$TT_DIR/e"; rc=$?; out="$(<$TT_DIR/o)"; err="$(<$TT_DIR/e)" }
+want_rf=$'Archived project context for a.txt:\n- sourced fact (files: a.txt) · 2026-12-02'
+want_rp=$'Archived project context matching the files in your task:\n- sourced fact (files: a.txt) · 2026-12-02'
+rf_run rf1
+check "recall-file: sourced archive entry is emitted without its src group"  test "$(hook_ctx "$out")" = "$want_rf"
+rp_run rp1
+check "recall (prompt): sourced archive entry is emitted without its src group"  test "$(hook_ctx "$out")" = "$want_rp"
 tt_done

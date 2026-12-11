@@ -17,7 +17,7 @@ sess=$("$tmux_bin" -S "$sock" display -p -t "$TMUX_PANE" '#{session_name}' 2>/de
 [[ "$project" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]] || exit 0
 dir="${TC_CONTEXT_DIR:-$HOME/.local/state/agent-board/context}"
 python3 -I - "$dir/$project.md" <<'PY' 2>/dev/null || exit 0
-import json, sys
+import json, re, sys
 CAP = 8192
 PREFACE = "Shared project context, curated by the lead; propose additions as 'Context learned' in your report."
 try:
@@ -27,6 +27,9 @@ try:
     if not data.strip():
         sys.exit(0)
     body = data.decode("utf-8", "replace")
+    # src: ids are stripped before the cap (spec 2026-12-04-context-provenance goal 5)
+    body = re.sub(r" · src:[a-z2-7]{6}(?:,[a-z2-7]{6})*(?= · |$)", "", body, flags=re.M)
+    data = body.encode()
     if len(data) > CAP:
         lines = body.splitlines(keepends=True)
         keep, used, start = len(lines), 0, 0      # start: where the entry or heading that holds the current line began

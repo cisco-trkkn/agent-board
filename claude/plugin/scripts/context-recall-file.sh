@@ -41,6 +41,8 @@ try:
             text = f.read().decode("utf-8", "replace")
     except OSError:
         text = ""
+    # src: ids are stripped before the entries are matched (spec 2026-12-04-context-provenance goal 5)
+    text = re.sub(r" · src:[a-z2-7]{6}(?:,[a-z2-7]{6})*(?= · |$)", "", text, flags=re.M)
     marker_dir = os.path.join(sys.argv[2], "context-recall")
     os.makedirs(marker_dir, exist_ok=True)
     keep = []
