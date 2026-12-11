@@ -109,7 +109,7 @@ test("live checkout dirty: parked, nothing changed; .claude/ and metrics lines d
   const s = setup();
   fs.writeFileSync(path.join(s.g.dir, "scratch.txt"), "x");
   const r = await integrate.run(s.ctx, s.spec);
-  assert.deepEqual(r, { outcome: "parked", question: "live checkout is mid-change", recommendation: { option: "approve", why: "approve retries once the live checkout is clean", confidence: "low" } });
+  assert.deepEqual(r, { outcome: "parked", question: "live checkout is mid-change: dirty: scratch.txt", recommendation: { option: "approve", why: "approve retries once the live checkout is clean", confidence: "low" } });
   assert.deepEqual(s.keys(), []);
   assert.ok(!fs.existsSync(path.join(s.g.dir, "feature.txt")));
   fs.unlinkSync(path.join(s.g.dir, "scratch.txt"));
@@ -736,6 +736,7 @@ test("no FAIL n/total line in the output: no rerun, and failed is the last 10 li
   const r = await integrate.run(s.ctx, s.spec);
   assert.equal(r.outcome, "tests_red_before");
   assert.deepEqual(r.rerun, { state: "none", why: "no FAIL line in the output" });
+  assert.equal(r.rerun.log, undefined);
   assert.deepEqual(r.failed, { tail: [...[33, 34, 35, 36, 37, 38, 39, 40].map((i) => `noise ${i} in wt`), "not ok 7 - boom", "stderr of wt"] });
   assert.deepEqual(stub.args(), []);
 });
@@ -745,6 +746,7 @@ test("test_rerun null: no rerun, whatever the output says", async () => {
   const stub = stubSuite(s, { config: { test_rerun: null } });
   const r = await integrate.run(s.ctx, s.spec);
   assert.deepEqual(r.rerun, { state: "none", why: "no test_rerun command" });
+  assert.equal(r.rerun.log, undefined);
   assert.deepEqual(r.failed, { jobs: ["zsh/test_x.zsh"] });
   assert.deepEqual(stub.args(), []);
 });
@@ -757,17 +759,19 @@ test("a rerun that cannot start is `no rerun: …`", async () => {
   assert.equal(r.outcome, "tests_red_before");
   assert.equal(r.rerun.state, "none");
   assert.match(r.rerun.why, /^the rerun did not start: .*ENOENT/);
+  assert.ok(r.rerun.log && fs.existsSync(r.rerun.log), "the rerun's log path");
   assert.deepEqual(stub.args(), []);
 });
 
 // Mutation: no ran check → this test fails (still_red).
 test("a rerun that prints all.zsh's usage line and exits 2 did not run: `no rerun`, never `still red alone`", async () => {
   const r = await redRerun(USAGE_LINE, 2);
-  assert.deepEqual(r.rerun, { state: "none", why: NO_JOB_FLAG });
+  assert.deepEqual(r.rerun, { state: "none", why: NO_JOB_FLAG, log: r.rerun.log });
+  assert.ok(fs.existsSync(r.rerun.log));
   const q = evidence.question("project tests are red before the merge", r, { option: "fail", why: "w", confidence: "low" });
   assert.ok(q.includes(`rerun: no rerun: ${NO_JOB_FLAG}`), q);
   assert.ok(!q.includes("still red alone"), q);
-  assert.ok(q.includes("failing: zsh/test_x.zsh") && q.includes(`logs: ${r.log}`), q);
+  assert.ok(q.includes("failing: zsh/test_x.zsh") && q.includes(`logs: ${r.log}, ${r.rerun.log}`), q);
 });
 
 test("a red rerun whose log names none of the failed jobs did not run", async () => {
@@ -781,7 +785,8 @@ test("a red rerun whose log names none of the failed jobs did not run", async ()
   };
   for (const [name, [body, rc]] of Object.entries(cases)) {
     const r = await redRerun(body, rc);
-    assert.deepEqual(r.rerun, { state: "none", why: NAMES_NONE }, name);
+    assert.deepEqual(r.rerun, { state: "none", why: NAMES_NONE, log: r.rerun.log }, name);
+    assert.ok(fs.existsSync(r.rerun.log), name);
   }
 });
 
@@ -812,7 +817,8 @@ test("with an all.zsh that does not take --job: its real usage line and rc 2 giv
   const r = await integrate.run(s.ctx, s.spec);
   assert.equal(r.outcome, "tests_red_before");
   assert.deepEqual(r.failed, { jobs: ["zsh/test_red.zsh"] });
-  assert.deepEqual(r.rerun, { state: "none", why: NO_JOB_FLAG });
+  assert.deepEqual(r.rerun, { state: "none", why: NO_JOB_FLAG, log: r.rerun.log });
+  assert.ok(fs.existsSync(r.rerun.log));
   const log = fs.readdirSync(logsDir(s)).find((f) => /^s1-tests-rerun-\d+\.log$/.test(f));
   assert.match(read(path.join(logsDir(s), log)), /^usage: all\.zsh /);
 });
@@ -1079,7 +1085,9 @@ const status = (s) => s.g.git("status", "--porcelain").replace(/\n$/, "");
 // Mutation: no `git revert --abort` after a failed revert → REVERT_HEAD and an unmerged feature.txt are left.
 test("a conflicting revert fails and leaves no revert in progress: HEAD unmoved, status clean, lock released", async () => {
   const s = await conflicting();
-  assert.throws(() => integrate.revert(s.ctx, s.spec), /^Error: git revert failed: /);
+  const r = integrate.revert(s.ctx, s.spec);
+  assert.equal(r.outcome, "parked"); assert.equal(r.options, "approve|fail"); assert.deepEqual(r.recommendation, policy.SITE_RECS.revert_blocked);
+  assert.match(r.question, /^revert of s1's merge [0-9a-f]{12} not done: git revert failed: /);
   assert.deepEqual(inProgress(s), []);
   assert.equal(status(s), "");
   assert.equal(s.g.git("rev-parse", "HEAD").trim(), s.head);
@@ -1095,7 +1103,9 @@ test("a revert whose commit fails is aborted too", async () => {
   fs.mkdirSync(hooks);
   fs.writeFileSync(path.join(hooks, "pre-commit"), "#!/bin/sh\necho refused >&2\nexit 1\n", { mode: 0o755 });
   s.g.git("config", "core.hooksPath", hooks);
-  assert.throws(() => integrate.revert(s.ctx, s.spec), /^Error: git commit failed: refused/);
+  const r = integrate.revert(s.ctx, s.spec);
+  assert.equal(r.outcome, "parked"); assert.equal(r.options, "approve|fail"); assert.deepEqual(r.recommendation, policy.SITE_RECS.revert_blocked);
+  assert.match(r.question, /not done: git commit failed: refused/);
   assert.deepEqual(inProgress(s), []);
   assert.equal(status(s), "");
 });
@@ -1106,12 +1116,45 @@ test("a staged change of the user's in the main checkout: no revert is started, 
   const s = await conflicting();
   fs.writeFileSync(path.join(s.g.dir, "other.txt"), "the user's\n");
   s.g.git("add", "other.txt");
-  assert.throws(() => integrate.revert(s.ctx, s.spec), /git revert failed: the main checkout has staged changes/);
+  const r = integrate.revert(s.ctx, s.spec);
+  assert.equal(r.outcome, "parked"); assert.equal(r.options, "approve|fail"); assert.deepEqual(r.recommendation, policy.SITE_RECS.revert_blocked);
+  assert.match(r.question, /not done: the main checkout is mid-change: staged: other\.txt$/);
   assert.equal(status(s), "M  other.txt");
   assert.equal(fs.readFileSync(path.join(s.g.dir, "other.txt"), "utf8"), "the user's\n");
   assert.deepEqual(inProgress(s), []);
   assert.deepEqual(lockRows(s.db), []);
 });
+
+// The engine's own folders do not make the checkout dirty, but a revert would still take what is staged in them: a clean
+// one commits it, a conflicting one's abort drops it. Mutation: the staged check left to checkoutRefusal, which skips
+// those folders.
+for (const [how, setup] of [
+  ["clean", async () => {
+    const s = redSetup();
+    assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "tests_red");
+    return s;
+  }],
+  ["conflicting", conflicting],
+]) {
+  test(`a file staged under docs/superpowers/metrics/: the ${how} revert is not started, and the file stays staged`, async () => {
+    const s = await setup();
+    const file = "docs/superpowers/metrics/runs.jsonl";
+    fs.mkdirSync(path.join(s.g.dir, path.dirname(file)), { recursive: true });
+    fs.writeFileSync(path.join(s.g.dir, file), "the user's\n");
+    s.g.git("add", "-f", file);
+    const head = s.g.git("rev-parse", "HEAD");
+    const index = s.g.git("ls-files", "-s");
+    const r = integrate.revert(s.ctx, s.spec);
+    assert.equal(s.g.git("rev-parse", "HEAD"), head);
+    assert.equal(s.g.git("ls-files", "-s"), index);
+    assert.equal(status(s), `A  ${file}`);
+    assert.equal(fs.readFileSync(path.join(s.g.dir, file), "utf8"), "the user's\n");
+    assert.equal(r.outcome, "parked"); assert.equal(r.options, "approve|fail"); assert.deepEqual(r.recommendation, policy.SITE_RECS.revert_blocked);
+    assert.match(r.question, /not done: the main checkout is mid-change: staged: docs\/superpowers\/metrics\/runs\.jsonl$/);
+    assert.deepEqual(inProgress(s), []);
+    assert.deepEqual(lockRows(s.db), []);
+  });
+}
 
 // Mutation: the in-progress check removed → the failing revert's abort ends the user's own revert.
 test("another revert in progress in the main checkout is left alone", async () => {
@@ -1122,7 +1165,9 @@ test("another revert in progress in the main checkout is left alone", async () =
   const theirs = s.g.git("rev-parse", "HEAD~1").trim();
   assert.throws(() => s.g.git("revert", "--no-commit", theirs), /Command failed/);
   const before = status(s);
-  assert.throws(() => integrate.revert(s.ctx, s.spec), /git revert failed: another revert is in progress/);
+  const r = integrate.revert(s.ctx, s.spec);
+  assert.equal(r.outcome, "parked"); assert.equal(r.options, "approve|fail"); assert.deepEqual(r.recommendation, policy.SITE_RECS.revert_blocked);
+  assert.match(r.question, /not done: the main checkout is mid-change: REVERT_HEAD [0-9a-f]{12} in progress$/);
   assert.equal(fs.readFileSync(path.join(s.g.dir, ".git/REVERT_HEAD"), "utf8").trim(), theirs);
   assert.equal(status(s), before);
 });
@@ -1143,11 +1188,51 @@ test("the engine's own half-done revert (killed before the commit) is finished",
   assert.deepEqual(inProgress(s), []);
 });
 
+// Mutation: no branch check before the revert → the revert commit lands on `other`.
+test("a revert while the main checkout is on another branch parks and starts nothing", async () => {
+  const s = redSetup();
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "tests_red");
+  s.g.git("checkout", "-q", "-b", "other");
+  const before = userState(s);
+  const r = integrate.revert(s.ctx, s.spec);
+  assert.match(r.question, /not done: the main checkout is on other, not main$/);
+  assert.deepEqual(userState(s), before);
+  assert.deepEqual(lockRows(s.db), []);
+});
+
+// Mutation: no MERGE_HEAD check → `git revert` refuses and the old code threw; the park must name it.
+test("a user merge under way: the revert parks naming MERGE_HEAD and the merge stays", async () => {
+  const s = redSetup();
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "tests_red");
+  s.g.git("branch", "side"); s.g.git("checkout", "-q", "side"); s.g.git("commit", "-q", "--allow-empty", "-m", "side");
+  const side = s.g.git("rev-parse", "HEAD").trim();
+  s.g.git("checkout", "-q", "main"); s.g.git("merge", "-q", "--no-ff", "--no-commit", "side");
+  const r = integrate.revert(s.ctx, s.spec);
+  assert.match(r.question, new RegExp(`mid-change: MERGE_HEAD ${side.slice(0, 12)} in progress$`));
+  assert.equal(s.g.git("rev-parse", "MERGE_HEAD").trim(), side);
+});
+
+// Mutation: no staged-tree comparison on resume → the extra file is committed into the revert.
+test("the engine's own half-done revert with one more file staged by the user parks and aborts nothing", async () => {
+  const s = redSetup();
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "tests_red");
+  const merge = s.g.git("rev-parse", "HEAD").trim();
+  steps.begin(s.db, { key: `revert:${merge}`, spec: "s1", kind: "revert", facts: { merge } }, { now: 1 });
+  s.g.git("revert", "-m", "1", "--no-commit", merge);
+  fs.writeFileSync(path.join(s.g.dir, "mine.txt"), "m\n"); s.g.git("add", "mine.txt");
+  const before = userState(s);
+  const r = integrate.revert(s.ctx, s.spec);
+  assert.match(r.question, new RegExp(`not done: a revert of ${merge.slice(0, 12)} is under way with changes it did not make: `));
+  assert.deepEqual(userState(s), before);
+  assert.equal(s.g.git("rev-parse", "HEAD").trim(), merge);
+  assert.ok(fs.existsSync(path.join(s.g.dir, ".git/REVERT_HEAD")));
+});
+
 // What the user's own revert (or cherry-pick) holds in the main checkout, byte for byte.
 function userState(s) {
   const bytes = (f) => (fs.existsSync(path.join(s.g.dir, f)) ? fs.readFileSync(path.join(s.g.dir, f), "latin1") : null);
   return { head: s.g.git("rev-parse", "HEAD"), status: s.g.git("status", "--porcelain"), index: s.g.git("ls-files", "-s"),
-    ...Object.fromEntries(["feature.txt", "other.txt", ".git/REVERT_HEAD", ".git/CHERRY_PICK_HEAD", ".git/MERGE_MSG"].map((f) => [f, bytes(f)])) };
+    ...Object.fromEntries(["feature.txt", "other.txt", ".git/MERGE_HEAD", ".git/REVERT_HEAD", ".git/CHERRY_PICK_HEAD", ".git/MERGE_MSG"].map((f) => [f, bytes(f)])) };
 }
 
 // The user reverts the red merge by hand: it leaves the REVERT_HEAD the engine's own revert would. Mutations: a
@@ -1158,7 +1243,7 @@ for (const [how, resolve] of [
   ["conflicted and half resolved", () => {}],
   ["resolved and not committed", (s) => s.g.git("add", "feature.txt")],
 ]) {
-  test(`the user's own revert of the red merge, ${how}, survives byte for byte and the engine throws`, async () => {
+  test(`the user's own revert of the red merge, ${how}, survives byte for byte and the engine parks`, async () => {
     const s = await conflicting();
     assert.throws(() => s.g.git("revert", "-m", "1", s.merge), /Command failed/);
     fs.writeFileSync(path.join(s.g.dir, "feature.txt"), "the user's resolution\n");
@@ -1166,10 +1251,10 @@ for (const [how, resolve] of [
     const before = userState(s);
     assert.equal(before[".git/REVERT_HEAD"].trim(), s.merge);
     for (let i = 0; i < 2; i++) {
-      let said = null;
-      assert.throws(() => integrate.revert(s.ctx, s.spec), (e) => { said = e.message; return true; });
+      const r = integrate.revert(s.ctx, s.spec);
       assert.deepEqual(userState(s), before); // their work first: what the engine said matters less
-      assert.match(said, /^git revert failed: another revert is in progress/);
+      assert.equal(r.outcome, "parked"); assert.equal(r.options, "approve|fail"); assert.deepEqual(r.recommendation, policy.SITE_RECS.revert_blocked);
+      assert.match(r.question, /not done: the main checkout is mid-change: REVERT_HEAD [0-9a-f]{12} in progress$/);
     }
     assert.equal(s.db.prepare("SELECT state FROM steps WHERE key=?").get(`revert:${s.merge}`).state, "failed");
     assert.deepEqual(lockRows(s.db), []);
@@ -1198,7 +1283,9 @@ test("a revert git refuses to start aborts nothing: the user's cherry-pick stays
   const before = userState(s);
   assert.equal(before.status, " M feature.txt\n");
   assert.ok(before[".git/CHERRY_PICK_HEAD"]);
-  assert.throws(() => integrate.revert(s.ctx, s.spec), /^Error: git revert failed: /);
+  const r = integrate.revert(s.ctx, s.spec);
+  assert.equal(r.outcome, "parked"); assert.equal(r.options, "approve|fail"); assert.deepEqual(r.recommendation, policy.SITE_RECS.revert_blocked);
+  assert.match(r.question, /not done: the main checkout is mid-change: CHERRY_PICK_HEAD [0-9a-f]{12} in progress$/);
   assert.deepEqual(userState(s), before);
 });
 
@@ -1297,4 +1384,239 @@ test("a merge waits while the red spec's answer is being applied, and parks when
   assert.equal(s.db.prepare("SELECT COUNT(*) AS n FROM events WHERE spec='s2' AND kind='lock_left'").get().n, 1);
   locks.take(s.db, locks.MAIN, "other", 1);
   assert.equal(locks.waitingText(s.db, "s2"), null);
+});
+
+// ---- engine git safety: the merge ---------------------------------------------------------------------------
+
+const sha12 = (s) => s.slice(0, 12);
+// The user's own operation under way in the main checkout, as git leaves it. -> the sha its head file names.
+function userOp(s, kind) {
+  const commit = (file, text, msg) => { fs.writeFileSync(path.join(s.g.dir, file), text); s.g.git("add", file); s.g.git("commit", "-q", "-m", msg); return s.g.git("rev-parse", "HEAD").trim(); };
+  if (kind === "MERGE_HEAD") { // an empty side commit merged --no-commit: a clean status, a merge under way
+    s.g.git("branch", "side"); s.g.git("checkout", "-q", "side");
+    s.g.git("commit", "-q", "--allow-empty", "-m", "side"); const side = s.g.git("rev-parse", "HEAD").trim();
+    s.g.git("checkout", "-q", "main"); s.g.git("merge", "-q", "--no-ff", "--no-commit", "side");
+    return side;
+  }
+  commit("other.txt", "base\n", "base");
+  if (kind === "CHERRY_PICK_HEAD") {
+    s.g.git("checkout", "-q", "-b", "side"); const side = commit("other.txt", "side\n", "side");
+    s.g.git("checkout", "-q", "main"); commit("other.txt", "main\n", "main");
+    assert.throws(() => s.g.git("cherry-pick", "side"), /Command failed/);
+    return side;
+  }
+  const first = commit("other.txt", "one\n", "one"); // REVERT_HEAD: a revert that conflicts with a later change
+  commit("other.txt", "two\n", "two");
+  assert.throws(() => s.g.git("revert", "--no-edit", first), /Command failed/);
+  return first;
+}
+// the facts a step's newest intent row stored (the row's `result` is JSON text)
+const intentFacts = (s, key) => JSON.parse(JSON.parse(s.db.prepare("SELECT detail FROM events WHERE kind='step_intent' AND json_extract(detail, '$.key')=? ORDER BY seq DESC LIMIT 1").get(key).detail).rows[0].row.result);
+
+// Mutation: drop the underWay check before the merge → the engine's merge runs; for MERGE_HEAD the old abort ends the user's merge.
+for (const kind of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]) {
+  test(`a ${kind} under way before the merge: parked naming it, nothing written, the user's state byte for byte`, async () => {
+    const s = setup();
+    const theirs = userOp(s, kind);
+    const before = userState(s);
+    assert.ok(before[`.git/${kind}`]);
+    const r = await integrate.run(s.ctx, s.spec);
+    assert.deepEqual(r, { outcome: "parked", question: `live checkout is mid-change: ${kind} ${sha12(theirs)} in progress`, recommendation: policy.SITE_RECS.live_checkout });
+    assert.deepEqual(userState(s), before);
+    assert.deepEqual(s.keys(), []);
+  });
+}
+
+// Mutation: `git merge --abort` after every failed merge (the code before this task) → the user's MERGE_HEAD is gone.
+test("a merge the user starts after the checks: the engine's merge is refused and the user's merge is left alone", async () => {
+  const s = setup();
+  let side = null;
+  let theirs = null;
+  s.ctx.beforeMerge = () => { side = userOp(s, "MERGE_HEAD"); theirs = userState(s); };
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.equal(r.outcome, "parked");
+  assert.equal(r.question, `merge failed: merge refused, left as found: MERGE_HEAD ${sha12(side)}: fatal: You have not concluded your merge (MERGE_HEAD exists).`);
+  assert.equal(s.g.git("rev-parse", "MERGE_HEAD").trim(), side);
+  assert.deepEqual(userState(s), theirs);
+});
+
+// Mutation: ownOperation always false → MERGE_HEAD and an unmerged feature.txt are left.
+test("the engine's own conflicted merge is aborted, and its intent facts hold pre and sha", async () => {
+  const s = setup();
+  fs.writeFileSync(path.join(s.g.dir, "feature.txt"), "main's\n");
+  s.g.git("add", "feature.txt"); s.g.git("commit", "-q", "-m", "main's feature");
+  const pre = s.g.git("rev-parse", "HEAD").trim();
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.equal(r.outcome, "parked");
+  assert.match(r.question, /^merge failed: merge conflict: /);
+  assert.deepEqual(inProgress(s), []);
+  assert.equal(status(s), "");
+  assert.deepEqual(intentFacts(s, `merge:feat-a@${s.base}`), { branch: "feat-a", target: "main", pre, sha: s.g.git("rev-parse", "feat-a").trim() });
+});
+
+// An engine killed after `git merge` and before its commit: the intent row and the half-done merge.
+function killedMerge(s, { facts = (f) => f } = {}) {
+  const key = `merge:feat-a@${s.base}`;
+  const pre = s.g.git("rev-parse", "HEAD").trim();
+  const sha = s.g.git("rev-parse", "feat-a").trim();
+  steps.begin(s.db, { key, spec: "s1", kind: "merge", facts: facts({ branch: "feat-a", target: "main", pre, sha }) }, { now: 1 });
+  s.g.git("merge", "-q", "--no-ff", "--no-commit", sha);
+  return { pre, sha };
+}
+const mergeParents = (s) => s.g.git("log", "-1", "--merges", "--format=%P", "main").trim().split(" ");
+
+// Mutation: no own-merge abort on restart → parked `live checkout is mid-change: MERGE_HEAD … in progress`.
+test("killed during its own merge: the restarted engine aborts it under the proof and merges again", async () => {
+  const s = setup();
+  const { pre, sha } = killedMerge(s);
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "merged");
+  assert.deepEqual(mergeParents(s), [pre, sha]);
+});
+
+// main renamed a file the branch changed: the merge stages the new name, which `git diff pre sha` with rename detection
+// does not list. Mutation: the diffs of the proof without --no-renames → its own merge reads as the user's and parks.
+test("killed during its own merge across a rename on main: still proven its own, aborted and merged again", async () => {
+  const s = setup();
+  const lines = Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n");
+  const write = (dir, file, text) => fs.writeFileSync(path.join(dir, file), text);
+  write(s.g.dir, "old.txt", `${lines}\n`);
+  s.g.git("add", "old.txt"); s.g.git("commit", "-q", "-m", "old");
+  cp.execFileSync("git", ["-C", s.wt, "merge", "-q", "--no-edit", "main"], { stdio: "ignore" });
+  write(s.wt, "old.txt", `${lines}\nbranch\n`);
+  cp.execFileSync("git", ["-C", s.wt, "commit", "-q", "-am", "change old"]);
+  s.g.git("mv", "old.txt", "new.txt"); s.g.git("commit", "-q", "-m", "rename");
+  const { pre, sha } = killedMerge(s);
+  assert.equal((await integrate.run(s.ctx, s.spec)).outcome, "merged");
+  assert.deepEqual(mergeParents(s), [pre, sha]);
+});
+
+// Mutation: no staged-path check in ownOperation → the merge is aborted and redone, outcome merged.
+// Mutation: a row whose facts lack pre taken as own → merged.
+for (const [how, arrange, facts] of [
+  ["one more path staged by the user", (s) => { fs.writeFileSync(path.join(s.g.dir, "mine.txt"), "m\n"); s.g.git("add", "mine.txt"); }, (f) => f],
+  ["an intent row with no recorded pre", () => {}, ({ pre, ...f }) => f],
+]) {
+  test(`killed during its own merge, ${how}: parked naming MERGE_HEAD, nothing aborted`, async () => {
+    const s = setup();
+    const { sha } = killedMerge(s, { facts });
+    arrange(s);
+    const before = userState(s);
+    const r = await integrate.run(s.ctx, s.spec);
+    assert.equal(r.question, `live checkout is mid-change: MERGE_HEAD ${sha12(sha)} in progress`);
+    assert.deepEqual(userState(s), before);
+  });
+}
+
+// An engine killed after its merge conflicted and before its abort: main changed the branch's file too.
+function killedConflict(s, { style = null } = {}) {
+  if (style) s.g.git("config", "merge.conflictStyle", style);
+  fs.writeFileSync(path.join(s.g.dir, "feature.txt"), "main's\n");
+  s.g.git("add", "feature.txt"); s.g.git("commit", "-q", "-m", "main's feature");
+  const key = `merge:feat-a@${s.base}`;
+  const pre = s.g.git("rev-parse", "HEAD").trim();
+  const sha = s.g.git("rev-parse", "feat-a").trim();
+  steps.begin(s.db, { key, spec: "s1", kind: "merge", facts: { branch: "feat-a", target: "main", pre, sha } }, { now: 1 });
+  assert.throws(() => s.g.git("merge", "--no-ff", "-m", "m", sha), /Command failed/);
+  return { pre, sha };
+}
+
+// Mutation: the expected merge computed with other labels than git merge's (`pre` for `HEAD`) → the untouched markers
+// read as the user's and the spec parks on MERGE_HEAD.
+for (const style of [null, "diff3"]) {
+  test(`killed during its own conflicted merge, untouched (${style || "default"} markers): aborted and merged again, which conflicts`, async () => {
+    const s = setup();
+    killedConflict(s, { style });
+    const r = await integrate.run(s.ctx, s.spec);
+    assert.match(r.question, /^merge failed: merge conflict: /);
+    assert.deepEqual(inProgress(s), []);
+    assert.equal(status(s), "");
+  });
+}
+
+// main deleted the file the branch changed: unmerged, with no markers. Mutation: conflicted paths expected at stage 0.
+test("killed during its own modify/delete conflict, untouched: aborted and merged again", async () => {
+  const s = setup();
+  const write = (dir, file, text) => fs.writeFileSync(path.join(dir, file), text);
+  write(s.g.dir, "old.txt", "base\n");
+  s.g.git("add", "old.txt"); s.g.git("commit", "-q", "-m", "old");
+  cp.execFileSync("git", ["-C", s.wt, "merge", "-q", "--no-edit", "main"], { stdio: "ignore" });
+  write(s.wt, "old.txt", "branch\n");
+  cp.execFileSync("git", ["-C", s.wt, "commit", "-q", "-am", "change old"]);
+  s.g.git("rm", "-q", "old.txt"); s.g.git("commit", "-q", "-m", "delete old");
+  const key = `merge:feat-a@${s.base}`;
+  const pre = s.g.git("rev-parse", "HEAD").trim();
+  const sha = s.g.git("rev-parse", "feat-a").trim();
+  steps.begin(s.db, { key, spec: "s1", kind: "merge", facts: { branch: "feat-a", target: "main", pre, sha } }, { now: 1 });
+  assert.throws(() => s.g.git("merge", "--no-ff", "-m", "m", sha), /Command failed/);
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.match(r.question, /^merge failed: merge conflict: /);
+  assert.deepEqual(inProgress(s), []);
+  assert.equal(status(s), "");
+});
+
+// The user's work on a file inside the engine's half-done merge: every staged path is still one of the merge's.
+// Mutation: restart abort on the staged path names alone → `git merge --abort` throws the work away.
+const edit = (s) => fs.writeFileSync(path.join(s.g.dir, "feature.txt"), "the user's resolution\n");
+const editAndAdd = (s) => { edit(s); s.g.git("add", "feature.txt"); };
+for (const [how, kill, work] of [
+  ["a conflict the user resolved and did not stage", killedConflict, edit],
+  ["a conflict the user resolved and staged", killedConflict, editAndAdd],
+  ["a conflict the user staged as it was, markers and all", killedConflict, (s) => s.g.git("add", "feature.txt")],
+  ["a merged file the user edited and did not stage", killedMerge, edit],
+  ["a merged file the user edited and staged", killedMerge, editAndAdd],
+  ["a merged file the user staged and then put back in the work tree", killedMerge, (s) => {
+    const merged = fs.readFileSync(path.join(s.g.dir, "feature.txt"));
+    editAndAdd(s);
+    fs.writeFileSync(path.join(s.g.dir, "feature.txt"), merged);
+  }],
+  ["a merged file the user deleted", killedMerge, (s) => fs.unlinkSync(path.join(s.g.dir, "feature.txt"))],
+]) {
+  test(`killed during its own merge, ${how}: parked naming MERGE_HEAD, the work kept`, async () => {
+    const s = setup();
+    const { sha } = kill(s);
+    work(s);
+    const before = userState(s);
+    const r = await integrate.run(s.ctx, s.spec);
+    assert.equal(r.outcome, "parked");
+    assert.equal(r.question, `live checkout is mid-change: MERGE_HEAD ${sha12(sha)} in progress`);
+    assert.deepEqual(userState(s), before);
+  });
+}
+
+// The branch deleted a file, and the user has written one at that path since: untracked, so the proofs pass it and git's
+// own refusal to abort over it keeps it.
+test("killed during its own merge, a file written where the merge deleted one: parked naming MERGE_HEAD, the file kept", async () => {
+  const s = setup();
+  const file = path.join(s.g.dir, "gone.txt");
+  fs.writeFileSync(file, "base\n");
+  s.g.git("add", "gone.txt"); s.g.git("commit", "-q", "-m", "gone");
+  cp.execFileSync("git", ["-C", s.wt, "merge", "-q", "--no-edit", "main"], { stdio: "ignore" });
+  cp.execFileSync("git", ["-C", s.wt, "rm", "-q", "gone.txt"]);
+  cp.execFileSync("git", ["-C", s.wt, "commit", "-q", "-m", "delete it"]);
+  const { sha } = killedMerge(s);
+  fs.writeFileSync(file, "the user's new file\n");
+  const before = userState(s);
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.equal(r.question, `live checkout is mid-change: MERGE_HEAD ${sha12(sha)} in progress`);
+  assert.deepEqual(userState(s), before);
+  assert.equal(fs.readFileSync(file, "utf8"), "the user's new file\n");
+});
+
+// Same, with the user's file gitignored: git's abort overwrites an ignored file, so the proof must see it.
+test("killed during its own merge, a gitignored file written where the merge deleted one: parked naming MERGE_HEAD, the file kept", async () => {
+  const s = setup();
+  const file = path.join(s.g.dir, "gone.txt");
+  fs.writeFileSync(file, "base\n");
+  s.g.git("add", "gone.txt"); s.g.git("commit", "-q", "-m", "gone");
+  cp.execFileSync("git", ["-C", s.wt, "merge", "-q", "--no-edit", "main"], { stdio: "ignore" });
+  cp.execFileSync("git", ["-C", s.wt, "rm", "-q", "gone.txt"]);
+  cp.execFileSync("git", ["-C", s.wt, "commit", "-q", "-m", "delete it"]);
+  const { sha } = killedMerge(s);
+  fs.appendFileSync(path.join(s.g.dir, ".git", "info", "exclude"), "gone.txt\n");
+  fs.writeFileSync(file, "mine\n");
+  const before = userState(s);
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.equal(r.question, `live checkout is mid-change: MERGE_HEAD ${sha12(sha)} in progress`);
+  assert.deepEqual(userState(s), before);
+  assert.equal(fs.readFileSync(file, "utf8"), "mine\n");
 });

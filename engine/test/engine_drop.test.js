@@ -16,14 +16,18 @@ const core = require("../lib/engine/core");
 const fake = require("../lib/engine/backend/fake");
 const inbox = require("../lib/engine/inbox");
 const queue = require("../lib/engine/queue");
+const steps = require("../lib/engine/steps");
 const rebuild = require("../lib/engine/rebuild");
 const cli = require("../lib/engine/cli");
+const dbm = require("../lib/engine/db");
 
 const ENGINE = path.resolve(__dirname, "../bin/engine.js");
 const PLAN = "docs/superpowers/plans/2026-01-01-demo.md";
 const A = "docs/superpowers/specs/2026-01-01-demo-design.md";
 const L = "docs/superpowers/specs/2026-01-03-lead-design.md";
 const Q = "docs/superpowers/specs/2026-01-05-next-design.md";
+const SENT = (spec) => `drop of ${spec} sent: the engine applies it at its next tick; engine status and the feed show the result\n`;
+const NO_ENGINE = "no engine is running: tmux-ctl engine start applies the drop\n";
 
 const report = (o) => "notes\n\n```json:status\n" + JSON.stringify(o) + "\n```\n";
 const DONE = report({ status: "done", commits: ["abc1234"], concerns: [] });
@@ -37,12 +41,16 @@ const task = (meta = {}) => ({
 });
 const GATED = [task({ userGate: true })]; // an engine spec of this plan parks before its first job: an approve creates it
 
+// `o.real`: the spec has its own worktree on its own branch, and the core runs the real integrate.js (no injected
+// integrate, revert or finalize). Else the three are stubs, and `h.calls` records every revert and finalize call.
 function mk(t, o = {}) {
   const env = tmpEnv();
   if (o.deskLead) homeChannel("demo"); // the desk is on for a project with a home channel only
   const desk = o.deskLead ? { desk: true, deskModel: { call: () => ({ error: "none" }) }, deskLead: o.deskLead } : {};
   const repo = gitRepo();
-  const wt = repo.dir;
+  const main = repo.dir;
+  const wt = o.real ? path.join(env.root, "wt") : main;
+  if (o.real) repo.git("worktree", "add", "-q", "-b", "spec-demo", wt, "main");
   const w = (rel, text) => {
     fs.mkdirSync(path.dirname(path.join(wt, rel)), { recursive: true });
     fs.writeFileSync(path.join(wt, rel), text);
@@ -50,34 +58,47 @@ function mk(t, o = {}) {
   w(PLAN, `# Demo plan\n\n**Spec:** ${A}\n`);
   w(`${PLAN}.tasks.json`, JSON.stringify({ tasks: o.tasks || GATED }));
   w(A, "# Demo\n\n## Decisions\n\n- D1: keep it small.\n");
+  if (o.real) {
+    cp.execFileSync("git", ["-C", wt, "add", "docs"]);
+    cp.execFileSync("git", ["-C", wt, "commit", "-q", "-m", "plan"]);
+  }
   const ctl = path.join(env.root, "tmux-ctl");
   fs.writeFileSync(ctl, "#!/bin/sh\necho fresh\nexit 0\n", { mode: 0o755 });
   const clock = { t: Date.UTC(2026, 0, 1, 20, 0, 0) / 1000 };
+  const calls = [];
+  const stubs = o.real ? {} : {
+    integrate: o.integrate || (async () => ({ outcome: "kept spec-demo" })),
+    revert: async (spec) => { calls.push(["revert", spec.id]); return o.revert ? o.revert(spec) : undefined; },
+    finalize: async (spec, outcome, opts) => { calls.push(["finalize", spec.id, outcome, opts]); if (o.finalize) await o.finalize(spec, outcome, opts); },
+  };
   const boot = () => core.start({
-    project: "demo", repo: wt, backend: fake.createBackend({ script: o.script || GREEN, now: () => clock.t }), now: () => clock.t, tmuxCtl: ctl,
-    integrate: o.integrate || (async () => ({ outcome: "kept spec-demo" })), revert: o.revert || (async () => {}), finalize: async () => {},
-    tell: () => {}, notify: () => {}, transcriptRoot: path.join(env.root, "transcripts"), sleep: async () => { clock.t += 5; }, ...desk,
+    project: "demo", repo: main, backend: fake.createBackend({ script: o.script || GREEN, now: () => clock.t }), now: () => clock.t, tmuxCtl: ctl,
+    ...stubs, tell: () => {}, notify: () => {}, transcriptRoot: path.join(env.root, "transcripts"), sleep: async () => { clock.t += 5; }, ...desk,
   });
   const h = {
-    env, wt, ctl, clock, eng: boot(),
-    enqueue: (spec) => queue.enqueue(h.eng.db, spec, { runner: "engine", integration: "keep", push: 0, batch: "b1", worktree: wt, branch: "spec-demo", plan: PLAN }, clock.t),
+    env, wt, ctl, clock, calls, git: repo.git, eng: boot(),
+    enqueue: (spec) => queue.enqueue(h.eng.db, spec, { runner: "engine", integration: o.integration || "keep", push: 0, batch: "b1", worktree: wt, branch: "spec-demo", plan: PLAN }, clock.t),
     lead: (spec) => queue.enqueue(h.eng.db, spec, { runner: "lead", integration: "keep", push: 0, batch: "b1", worktree: null, branch: null, plan: null }, clock.t),
     async step(n = 1, dt = 5) { for (let i = 0; i < n; i++) { clock.t += dt; await queue.step(h.eng, "demo"); } assert.equal(h.eng.halted, null); },
     async until(pred, max = 400) {
       for (let i = 0; i < max; i++) { if (pred()) return; await h.step(); }
       assert.fail(`not reached after ${max} ticks; events: ${h.events().map((e) => e.kind).join(" ")}`);
     },
+    // a new engine process on the same database: the old one is stopped wherever it is
+    async restart() { h.eng.stop(); h.eng = boot(); await h.eng.resume(); },
     events: () => h.eng.db.prepare("SELECT * FROM events ORDER BY seq").all().map((e) => ({ ...e, detail: JSON.parse(e.detail) })),
     of: (kind, spec) => h.events().filter((e) => e.kind === kind && (!spec || e.spec === spec)),
+    called: (what) => calls.filter((c) => c[0] === what),
     spec: (id) => h.eng.db.prepare("SELECT * FROM specs WHERE id=?").get(id),
     jobs: (id) => h.eng.db.prepare("SELECT * FROM jobs WHERE spec=? ORDER BY rowid").all(id),
     waits: (id) => h.eng.db.prepare("SELECT * FROM waits WHERE spec=? ORDER BY rowid").all(id),
+    stepsOf: (id, kinds) => h.eng.db.prepare("SELECT kind, state FROM steps WHERE spec=? ORDER BY created_at, key").all(id).filter((r) => kinds.includes(r.kind)).map((r) => [r.kind, r.state]),
     counts: () => ({ events: h.eng.db.prepare("SELECT COUNT(*) AS n FROM events").get().n, inbox: h.eng.db.prepare("SELECT COUNT(*) AS n FROM inbox").get().n }),
     // the real command line, in this process: {rc, out, err}
     async cli(args) {
       let out = "";
       let err = "";
-      const rc = await cli.main([...args, "--project", "demo"], { out: (s) => { out += `${s}\n`; }, err: (s) => { err += s; }, cwd: wt });
+      const rc = await cli.main([...args, "--project", "demo"], { out: (s) => { out += `${s}\n`; }, err: (s) => { err += s; }, cwd: main });
       return { rc, out, err };
     },
     drop: (spec, outcome) => h.cli(["drop", spec, "--outcome", outcome]),
@@ -116,7 +137,7 @@ test("drop on a parked spec with a held approve: done with the outcome, the wait
   await heldApprove(h);
   const r = await h.drop(A, "merged by hand (PR 19)");
   assert.deepEqual([r.rc, r.err], [0, ""]);
-  assert.match(r.out, new RegExp(`^dropped ${A}: merged by hand \\(PR 19\\)\\n`));
+  assert.equal(r.out, SENT(A));
   await h.step();
   assertDropped(h, A, "merged by hand (PR 19)");
   assert.deepEqual(h.waits(A).map((w) => [w.answer, w.answered_at !== null]), [["dropped", true]]);
@@ -350,6 +371,84 @@ test("a drop the engine refused does not block a later drop of the same spec", a
   assert.equal(rebuild.check("demo").rc, 0);
 });
 
+// ---- what the command and a refusal say ------------------------------------------------------------------------------
+
+// Mutations: "no event on refusal" -> zero drop_refused; "status ignores a waiting drop" -> the line stays after the
+// second drop; "status shows it for a done spec too" -> the line is there at the end.
+test("a drop the engine refuses at its drain writes drop_refused; status shows it until another drop is queued", async (t) => {
+  let locked = true;
+  const h = mk(t, { tasks: [task()], script: { ...GREEN, architect: worker(PARK) }, integrate: async () => ({ outcome: "tests_red", merge: "abc" }),
+    revert: async () => ({ outcome: locked ? "waiting" : "reverted" }) });
+  h.enqueue(A);
+  await h.until(() => h.spec(A) && h.spec(A).state === "awaiting_you");
+  assert.equal(inbox.signal(h.eng.db, A, "fail", undefined, h.clock.t).rc, 0);
+  await h.step(2); // the fail is applied and its revert waits: the CLI's check does not see that, the drain does
+  const first = async (args) => (await h.cli(args)).out.split("\n")[0];
+  const shown = async () => [await first(["status"]), await first(["status", A])].map((l) => l.includes("drop refused:"));
+  assert.deepEqual(await shown(), [false, false], "no drop yet");
+  assert.equal((await h.drop(A, "kept the merge")).rc, 0);
+  await h.step();
+  const why = "the revert of its red merge is waiting";
+  assert.deepEqual(h.of("drop_refused").map((e) => [e.spec, e.detail.why, e.detail.text]), [[A, why, `drop of ${A} refused: ${why}`]]);
+  assert.deepEqual({ ...h.eng.db.prepare("SELECT state, reason FROM inbox WHERE kind='drop'").get() }, { state: "dropped", reason: why });
+  for (const args of [["status"], ["status", A]]) {
+    const line = await first(args);
+    assert.ok(line.startsWith(`${A}  awaiting_you  `) && line.endsWith(`  drop refused: ${why}`), line);
+  }
+  assert.equal((await h.drop(A, "kept the merge")).rc, 0);
+  assert.deepEqual(await shown(), [false, false], "a drop waits in the inbox");
+  await h.step();
+  assert.deepEqual(await shown(), [true, true], "refused again");
+  locked = false;
+  await h.until(() => h.spec(A).state === "done");
+  assert.deepEqual(await shown(), [false, false], "the spec is done");
+  await replays(h);
+});
+
+// Mutation: "the no-engine line whatever runs" -> it follows the sent line with the lock held.
+test("engine drop says the result shows in status and the feed", async (t) => {
+  const h = mk(t);
+  h.lead(L);
+  h.lead(Q);
+  await h.step();
+  const lock = path.join(h.env.engineDir, "demo.lock");
+  assert.equal(fs.readFileSync(lock, "utf8").trim(), String(process.pid), "this process's engine holds the lock");
+  assert.deepEqual(await h.drop(L, "dropped: moot"), { rc: 0, out: SENT(L), err: "" });
+  h.eng.stop();
+  assert.ok(!fs.existsSync(lock));
+  assert.deepEqual(await h.drop(Q, "dropped: moot"), { rc: 0, out: SENT(Q) + NO_ENGINE, err: "" });
+});
+
+// The board types a lead line into window claude: with an on-demand lead for another spec there, it would stop that one.
+// Mutation: "no stopLineDue check" -> a line in the other-spec case.
+test("the drop stop line is skipped only when an on-demand lead for another spec is active", async (t) => {
+  const h = mk(t);
+  const M = "docs/superpowers/specs/2026-01-07-other-design.md";
+  for (const s of [L, Q, M]) h.lead(s);
+  const ask = (row) => dbm.tx(h.eng.db, () => {
+    dbm.put(h.eng.db, "lead_asks", row);
+    dbm.event(h.eng.db, { kind: "test_seed", rows: [{ table: "lead_asks", row }] });
+  });
+  const told = (spec) => h.of("desk", spec).filter((e) => e.detail.step === "drop" && e.detail.lead_line).length;
+  const dropRunning = async (spec) => {
+    await h.until(() => h.spec(spec) && h.spec(spec).state === "running");
+    assert.equal((await h.drop(spec, "merged by hand")).rc, 0);
+    await h.step();
+    assertDropped(h, spec, "merged by hand");
+  };
+  await h.step();
+  ask({ id: "L1", ask: "run it", spec: M, state: "running", created_at: 1 });
+  await dropRunning(L);
+  assert.equal(told(L), 0, "the active lead is another spec's");
+  ask({ id: "L1", ask: "run it", spec: Q, state: "running", created_at: 1 });
+  await dropRunning(Q);
+  assert.equal(told(Q), 1, "the active lead is this spec's");
+  ask({ id: "L1", ask: "run it", spec: Q, state: "done", created_at: 1 });
+  await dropRunning(M);
+  assert.equal(told(M), 1, "no active lead");
+  await replays(h);
+});
+
 // ---- a revert in progress ----------------------------------------------------------------------------------------
 
 // A `fail` already applied, whose revert waits for the main lock: the merge is in main, and a drop must not cancel the
@@ -372,6 +471,259 @@ test("drop does not cancel the revert of a red merge that waits for the main loc
   await h.until(() => h.spec(A).state === "done");
   assert.equal(calls.at(-1), "reverted");
   assert.equal(await h.eng.finish(), true, "the queue ends");
+});
+
+// ---- an engine-run spec that ran: finalize, and the revert of a red merge first (engine git safety, task 5) -------
+//
+// Mutations run for these guards (each made the named tests fail):
+//   onDrop ends every spec in the drain (the code before this task)       fails the 12 other tests of this section
+//   the engine path taken for a queued or a lead-run spec too             fails "a queued spec and a lead-run spec" and 6 of the tests above
+//   the drop's revert asked only for a failed outcome text                fails "parked after its merge went red" and 4 more here
+//   the drop's revert asked for any tests_red result                      fails both "no merge left on main"
+//   heldSpecs without its check for a dropped wait                        fails "waits for the main lock" and both "killed right after the drain"
+//   finalize's ledger where the outcome says (no specBranch)              fails "real finalize" for kept, dropped and merged by hand, and "worktree was removed"
+//   commitLedger without its check of the checkout's branch               fails "after the spec's worktree was removed"
+//   a dropped spec's ledger failure thrown                                fails "after the spec's worktree was removed" and "a parked spec of an ended queue"
+
+const RAN = [task(), task({ userGate: true })]; // task 1 runs to its green review, then the spec parks at task 2's gate
+const MERGE = "0123456789abcdef0123456789abcdef01234567";
+const RED = { ...GREEN, architect: worker(PARK) }; // one task, the red result after its merge, the architect parks
+// The integrate of a spec whose tests go red after its merge, as integrate.js leaves it: the done `merge` step, then the result.
+function redMerge(h, spec) {
+  steps.run(h.eng.db, { key: "merge:spec-demo@base", spec: spec.id, kind: "merge", facts: { branch: "spec-demo", target: "main" } },
+    () => ({ branch: "spec-demo", target: "main", merge: MERGE }), { now: () => h.clock.t });
+  return { outcome: "tests_red", merge: MERGE };
+}
+const REVERTED = { outcome: "reverted", merge: MERGE };
+const parked = (h) => () => !!h.spec(A) && h.spec(A).state === "awaiting_you";
+const replays = async (h) => {
+  const r = await h.cli(["rebuild", "--check"]);
+  assert.deepEqual([r.rc, r.out.trim(), r.err], [0, "replay matches the live tables", ""]);
+};
+
+test("drop on an engine-run spec parked after its jobs ran: finalized once with the drop's outcome, and no revert", async (t) => {
+  const h = mk(t, { tasks: RAN });
+  h.enqueue(A);
+  await h.until(parked(h));
+  assert.deepEqual([h.waits(A).at(-1).step, h.jobs(A).map((j) => `${j.kind} ${j.state}`)], ["core:gate:2", ["implement done", "review done"]]);
+  assert.equal((await h.drop(A, "kept spec-demo")).rc, 0);
+  await h.step();
+  assertDropped(h, A, "kept spec-demo");
+  assert.deepEqual(h.calls, [["finalize", A, "kept spec-demo", { dropped: true }]]);
+  assert.deepEqual(h.waits(A).map((w) => w.answer), ["dropped"]);
+  await h.step(3);
+  assert.equal(h.calls.length, 1, "nothing more on later ticks");
+  await replays(h);
+});
+
+test("drop of a queued spec and of a lead-run spec ends in the drain: no finalize and no revert", async (t) => {
+  const h = mk(t, { tasks: [task()] });
+  h.lead(L);
+  h.enqueue(A);
+  await h.step(2);
+  assert.deepEqual([h.spec(L).state, h.spec(A).state], ["running", "queued"]);
+  assert.equal((await h.drop(A, "failed: not needed")).rc, 0);
+  assert.equal((await h.drop(L, "failed: not needed")).rc, 0);
+  await h.step(3);
+  assertDropped(h, A, "failed: not needed");
+  assertDropped(h, L, "failed: not needed");
+  assert.deepEqual(h.calls, []);
+  assert.equal(h.of("drop_accepted").length, 0, "the drain's own spec_dropped ends them");
+  await replays(h);
+});
+
+// The outcome is not a failed one: the revert of a drop does not depend on its text.
+test("drop on a spec parked after its merge went red: the merge is reverted, then one spec_dropped and one finalize", async (t) => {
+  let h;
+  h = mk(t, { tasks: [task()], script: RED, integrate: (spec) => redMerge(h, spec), revert: async () => REVERTED });
+  h.enqueue(A);
+  await h.until(parked(h));
+  assert.match(h.waits(A).at(-1).step, /^architect:tests_red_after_merge:/);
+  assert.deepEqual(h.calls, []);
+  assert.equal((await h.drop(A, "kept spec-demo")).rc, 0);
+  await h.step();
+  assert.deepEqual(h.calls, [["revert", A], ["finalize", A, "kept spec-demo", { dropped: true }]]);
+  assertDropped(h, A, "kept spec-demo");
+  assert.deepEqual(h.waits(A).map((w) => w.answer), ["dropped"]);
+  await h.step(3);
+  assert.equal(h.calls.length, 2, "nothing more on later ticks");
+  assert.equal(await h.eng.finish(), true, "the queue ends");
+  await replays(h);
+});
+
+// A red result is a merge to revert only while the merge is on main: its `merge` step is done and no revert of it is.
+for (const [what, integrate] of [
+  ["its red result has no merge step", async () => ({ outcome: "tests_red", merge: MERGE })],
+  ["its merge is already reverted", (spec, h) => {
+    const r = redMerge(h, spec);
+    steps.run(h.eng.db, { key: `revert:${MERGE}`, spec: spec.id, kind: "revert", facts: { merge: MERGE } }, () => ({ merge: MERGE, revert: "fedcba9876543210" }), { now: () => h.clock.t });
+    return r;
+  }],
+]) {
+  test(`drop on a red spec with no merge left on main (${what}): no revert, one finalize`, async (t) => {
+    let h;
+    h = mk(t, { tasks: [task()], script: RED, integrate: (spec) => integrate(spec, h), revert: async () => REVERTED });
+    h.enqueue(A);
+    await h.until(parked(h));
+    assert.equal((await h.drop(A, "failed: red on main")).rc, 0);
+    await h.step(2);
+    assert.deepEqual(h.calls, [["finalize", A, "failed: red on main", { dropped: true }]]);
+    assertDropped(h, A, "failed: red on main");
+    await replays(h);
+  });
+}
+
+// The spec stays parked with its wait answered `dropped` while the revert waits: that answer must never be applied as
+// the user's, and the queue must not end.
+test("a drop whose revert waits for the main lock is applied on a later tick; a second drop meanwhile is refused", async (t) => {
+  let locked = true;
+  let h;
+  h = mk(t, { tasks: [task()], script: RED, integrate: (spec) => redMerge(h, spec),
+    revert: async () => (locked ? { outcome: "waiting", merge: MERGE } : REVERTED) });
+  h.enqueue(A);
+  await h.until(parked(h));
+  assert.equal((await h.drop(A, "dropped: red on main")).rc, 0);
+  await h.step(3);
+  assert.deepEqual([h.spec(A).state, h.of("spec_dropped").length, h.called("finalize").length], ["awaiting_you", 0, 0]);
+  assert.ok(h.called("revert").length >= 3, "asked again on every tick");
+  assert.equal(h.of("signal", A).length, 0, "the dropped wait's answer is not applied");
+  assert.equal(await h.eng.finish(), false, "a drop that waits keeps the queue open");
+  assert.equal((await h.drop(A, "kept the merge")).rc, 0);
+  await h.step();
+  assert.match(h.eng.db.prepare("SELECT reason FROM inbox WHERE kind='drop' ORDER BY id DESC LIMIT 1").get().reason, /revert/);
+  locked = false;
+  await h.step();
+  assertDropped(h, A, "dropped: red on main");
+  assert.deepEqual(h.called("finalize"), [["finalize", A, "dropped: red on main", { dropped: true }]]);
+  assert.equal(h.of("signal", A).length, 0);
+  assert.equal(await h.eng.finish(), true, "the queue ends");
+  await replays(h);
+});
+
+// A held answer can be replaced until it is applied (engine-keeps-going). A drop closes that wait: from the drain on, no
+// later signal may take its place, also while the drop's end (here its finalize) is still running.
+// Mutation: answerableWait without its check for a dropped wait -> the signal is accepted.
+test("an accepted drop of a spec with a held answer leaves nothing to answer", async (t) => {
+  let during = null;
+  let h;
+  h = mk(t, { finalize: () => { during = [h.spec(A).state, inbox.signal(h.eng.db, A, "deny", undefined, h.clock.t).rc, inbox.answerableWait(h.eng.db, A)]; } });
+  await heldApprove(h);
+  assert.equal((await h.drop(A, "failed: not needed")).rc, 0);
+  await h.step();
+  assert.deepEqual(during, ["awaiting_you", 2, null]);
+  assertDropped(h, A, "failed: not needed");
+});
+
+// ---- a kill between the drain and the drop's end ---------------------------------------------------------------------
+
+// The drain's transaction is committed, and the engine is killed inside the first call that follows it: that call never
+// returns, and the engine is stopped under it. `kill` runs the tick and waits until the call is reached: a tick that
+// never reaches it fails the test (a pending promise alone would end the whole file).
+function killAt(h, tick) {
+  let reached;
+  const at = new Promise((r) => { reached = r; });
+  return {
+    hang: () => new Promise(() => reached()),
+    async kill() {
+      h.clock.t += 5;
+      let timer;
+      const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error("the tick never reached the call it is killed in")), 10000); });
+      tick().catch(() => {});
+      try { await Promise.race([at, late]); } finally { clearTimeout(timer); }
+    },
+  };
+}
+
+test("an engine killed right after the drain of a drop, in its finalize: the restarted engine finalizes and ends the spec once", async (t) => {
+  let k = null;
+  const h = mk(t, { tasks: RAN, finalize: () => (k ? k.hang() : undefined) });
+  h.enqueue(A);
+  await h.until(parked(h));
+  assert.equal((await h.drop(A, "kept spec-demo")).rc, 0);
+  k = killAt(h, () => h.eng.tick());
+  await k.kill();
+  assert.deepEqual([h.spec(A).state, h.of("spec_dropped").length, h.called("finalize").length], ["awaiting_you", 0, 1]);
+  k = null;
+  await h.restart();
+  await h.step();
+  assertDropped(h, A, "kept spec-demo");
+  assert.equal(h.called("finalize").length, 2, "the killed call, and the restarted engine's one");
+  assert.equal(h.of("signal", A).length, 0, "the dropped wait's answer is not applied");
+  await h.step(3);
+  assert.equal(h.called("finalize").length, 2, "nothing more on later ticks");
+  await replays(h);
+});
+
+test("an engine killed right after the drain of a red spec's drop, in its revert: the restarted engine reverts, finalizes and ends the spec once", async (t) => {
+  let k = null;
+  let h;
+  h = mk(t, { tasks: [task()], script: RED, integrate: (spec) => redMerge(h, spec), revert: () => (k ? k.hang() : REVERTED) });
+  h.enqueue(A);
+  await h.until(parked(h));
+  assert.equal((await h.drop(A, "kept spec-demo")).rc, 0);
+  k = killAt(h, () => h.eng.tick());
+  await k.kill();
+  assert.deepEqual([h.spec(A).state, h.of("spec_dropped").length, h.calls.map((c) => c[0])], ["awaiting_you", 0, ["revert"]]);
+  k = null;
+  await h.restart();
+  await h.step();
+  assertDropped(h, A, "kept spec-demo");
+  assert.deepEqual(h.calls.map((c) => c[0]), ["revert", "revert", "finalize"], "the killed revert, then the restarted engine's revert and finalize");
+  assert.equal(h.of("signal", A).length, 0, "the dropped wait's answer is not applied");
+  await h.step(3);
+  assert.equal(h.calls.length, 3, "nothing more on later ticks");
+  await replays(h);
+});
+
+// ---- the real finalize ---------------------------------------------------------------------------------------------
+
+const hasLedger = (h, ref) => h.git("log", "--format=%B%x00", ref).split("\0").some((m) => m.split("\n").includes(`Engine-Step: commit_ledger:${A}`));
+const FINAL_STEPS = ["commit_ledger", "metrics_record", "worktree_remove"];
+
+// A `merge` spec that ends with an outcome that is no failure has its ledger committed on main and its worktree
+// removed: a dropped one never, whatever its outcome says.
+for (const outcome of ["kept spec-demo", "dropped: not needed", "merged by hand (PR 19)", "failed: gave up"]) {
+  test(`real finalize: a dropped merge spec (${outcome}) has its ledger on the spec branch, main untouched and its worktree kept`, async (t) => {
+    const h = mk(t, { real: true, tasks: RAN, integration: "merge" });
+    h.enqueue(A);
+    await h.until(parked(h));
+    assert.equal(h.waits(A).at(-1).step, "core:gate:2");
+    const mainHead = h.git("rev-parse", "main").trim();
+    assert.equal((await h.drop(A, outcome)).rc, 0);
+    await h.step();
+    assertDropped(h, A, outcome);
+    assert.ok(hasLedger(h, "spec-demo"), "the ledger commit is on the spec branch");
+    assert.ok(!hasLedger(h, "main"), "and not on main");
+    assert.equal(h.git("rev-parse", "main").trim(), mainHead, "main's HEAD is unchanged");
+    assert.equal(h.git("status", "--porcelain"), "", "the main checkout is untouched");
+    assert.ok(fs.existsSync(path.join(h.wt, PLAN)), "the worktree is kept");
+    await h.eng.settled(); // the core records the metrics off the tick
+    assert.deepEqual(h.stepsOf(A, FINAL_STEPS), [["commit_ledger", "done"], ["metrics_record", "done"]]);
+    const head = h.git("rev-parse", "spec-demo").trim();
+    await h.restart();
+    await h.step(2);
+    assert.equal(h.git("rev-parse", "spec-demo").trim(), head, "no second ledger commit");
+    await replays(h);
+  });
+}
+
+// The user merged by hand and removed the worktree before the drop: there is no checkout of the spec branch to commit in.
+test("real finalize: a drop after the spec's worktree was removed commits nothing, writes nothing where it was, and ends the spec", async (t) => {
+  const h = mk(t, { real: true, tasks: RAN, integration: "merge" });
+  h.enqueue(A);
+  await h.until(parked(h));
+  const heads = () => [h.git("rev-parse", "main").trim(), h.git("rev-parse", "spec-demo").trim()];
+  h.git("worktree", "remove", "--force", h.wt);
+  const before = heads();
+  assert.equal((await h.drop(A, "merged by hand (PR 19)")).rc, 0);
+  await h.step();
+  assertDropped(h, A, "merged by hand (PR 19)");
+  assert.deepEqual(heads(), before, "no commit on main or on the spec branch");
+  assert.equal(h.git("status", "--porcelain"), "", "the main checkout is untouched");
+  assert.ok(!fs.existsSync(h.wt), "nothing is written where the worktree was");
+  await h.eng.settled(); // the core records the metrics off the tick
+  assert.deepEqual(h.stepsOf(A, FINAL_STEPS), [["commit_ledger", "failed"], ["metrics_record", "done"]]);
+  await replays(h);
 });
 
 // ---- desk on: the on-demand lead of a lead-run spec --------------------------------------------------------------
@@ -484,7 +836,7 @@ test("a parked spec of an ended queue: engine drop, start --preflight 0, engine 
   assert.equal(run(["start", "--preflight"]).status, 1, "nothing to do before the drop");
   const d = run(["drop", A, "--outcome", "merged (PR 19)"]);
   assert.equal(d.status, 0, d.stderr);
-  assert.match(d.stdout, /no engine is running: tmux-ctl engine start continues the queue/);
+  assert.equal(d.stdout, SENT(A) + NO_ENGINE);
   assert.equal(run(["start", "--preflight"]).status, 0);
   const s = run(["start", "--here", "--backend", "fake"]);
   assert.equal(s.status, 0, `${s.stdout}${s.stderr}`);

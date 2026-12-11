@@ -87,7 +87,7 @@ esac
 
 // engine_integrate.test.js's setup(), with: gh/glab stubs that answer from files, an `mr` spec with push consent, a
 // github.com (or gitlab.com) origin URL that git rewrites to the bare repository, and a fake clock.
-function setup({ remoteUrl = "https://github.com/o/r.git", config = {}, tick = 7 } = {}) {
+function setup({ remoteUrl = "https://github.com/o/r.git", config = {}, tick = 7, pullTimeoutMs } = {}) {
   const e = tmpEnv();
   cleanups.push(() => e.restore());
   const g = gitRepo();
@@ -136,7 +136,7 @@ function setup({ remoteUrl = "https://github.com/o/r.git", config = {}, tick = 7
   };
   // an empty config dir: a call that reached a real gh or glab would have no login
   const env = { PATH: `${bin}:${process.env.PATH}`, GH_CONFIG_DIR: d, GLAB_CONFIG_DIR: d };
-  const ctx = { db, repo: g.dir, worktree: wt, tmuxCtl: tc, tasks: [], now: () => clock.t, sleep, env };
+  const ctx = { db, repo: g.dir, worktree: wt, tmuxCtl: tc, tasks: [], now: () => clock.t, sleep, env, ...(pullTimeoutMs ? { pullTimeoutMs } : {}) };
   const lines = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean) : []);
   const calls = (prefix = "") => lines(log).filter((c) => c.startsWith(prefix));
   const checkedAt = () => lines(path.join(d, "checked_at")).map(Number);
@@ -728,7 +728,7 @@ test("a dirty main checkout: merged on GitHub, local main not moved, and the out
   const origin = realOrigin(s);
   fs.writeFileSync(path.join(s.g.dir, "scratch.txt"), "x");
   const before = s.head();
-  assert.deepEqual(await s.run(), { outcome: `merged ${origin()} (PR #7); local main not pulled: dirty` });
+  assert.deepEqual(await s.run(), { outcome: `merged ${origin()} (PR #7); local main not pulled: dirty: scratch.txt` });
   assert.equal(s.calls("gh pr merge").length, 1);
   assert.equal(s.head(), before);
 });
@@ -800,7 +800,7 @@ test("a merge in progress in the main checkout is left alone", async () => {
   s.g.git("checkout", "-q", "main");
   s.g.git("merge", "-q", "--no-ff", "--no-commit", "-s", "ours", "side");
   assert.equal(s.g.git("status", "--porcelain").trim(), "", "a clean status, a merge under way");
-  assert.deepEqual(await s.run(), { outcome: `merged ${origin()} (PR #7); local main not pulled: a merge is in progress` });
+  assert.deepEqual(await s.run(), { outcome: `merged ${origin()} (PR #7); local main not pulled: MERGE_HEAD ${s.g.git("rev-parse", "MERGE_HEAD").trim().slice(0, 12)} in progress` });
   assert.ok(mergeHead(s));
 });
 
@@ -823,7 +823,24 @@ exec git upload-pack "$@"
   assert.ok(mergeHead(s), "their merge is still under way");
   assert.equal(s.g.git("rev-parse", "MERGE_HEAD").trim(), side);
   assert.equal(r.outcome, `merged ${origin()} (PR #7); local main not pulled: pull failed: `
-    + "fatal: You have not concluded your merge (MERGE_HEAD exists).");
+    + `fatal: You have not concluded your merge (MERGE_HEAD exists).; left as found: MERGE_HEAD ${side.slice(0, 12)}`);
+});
+
+// The constraint's race: a pull killed by its timeout mid-merge. git 2.54 leaves the merged paths staged with no
+// MERGE_HEAD, so nothing proves the merge the engine's own: it is left, and named. Mutations: no timeout on the merge
+// spawn → it waits for the hook and merges; the state not named → the outcome ends at the reason.
+test("a pull killed by its timeout mid-merge: the spec stays merged, the outcome names what was left", async () => {
+  const s = setup({ pullTimeoutMs: 1000 });
+  const origin = realOrigin(s);
+  const mine = localCommit(s, "local.txt", "l\n");
+  s.g.git("config", "core.hooksPath", ".git/hooks");
+  fs.writeFileSync(path.join(s.g.dir, ".git/hooks/pre-merge-commit"), "#!/bin/sh\nsleep 3\n", { mode: 0o755 });
+  // the PR carries the ledger commit the push step made (commitLedger), so the merge stages it too
+  const ledger = "docs/superpowers/ledgers/2026-11-23-demo/progress.md";
+  const r = await s.run();
+  assert.equal(r.outcome, `merged ${origin()} (PR #7); local main not pulled: pull failed: timed out after 1 s; left as found: staged: ${ledger}, feature.txt`);
+  assert.equal(s.head(), mine);
+  assert.deepEqual(s.g.git("diff", "--cached", "--name-only").trim().split("\n"), [ledger, "feature.txt"]);
 });
 
 // Mutation: pull without the main lock → the checkout moves while another spec holds it.

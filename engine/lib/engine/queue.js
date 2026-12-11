@@ -83,7 +83,7 @@ function integrateOnly(db, spec) {
   if (db.prepare("SELECT 1 FROM steps WHERE spec=? AND kind='pr_watch' LIMIT 1").get(spec.id)) return true;
   const wait = db.prepare("SELECT step FROM waits WHERE spec=? ORDER BY asked_at DESC, rowid DESC LIMIT 1").get(spec.id);
   if (!wait) return false;
-  if (wait.step === "integrate") return true;
+  if (wait.step === "integrate" || wait.step === "core:revert") return true; // a revert needs the main lock, never the turn
   const asked = db.prepare("SELECT json_extract(detail, '$.prev_state') AS prev FROM events WHERE spec=? AND kind='awaiting_you' ORDER BY seq DESC LIMIT 1").get(spec.id);
   return !!asked && asked.prev === "integrating";
 }
