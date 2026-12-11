@@ -41,6 +41,7 @@ time its moment comes, before acting; don't work from memory:
 - You coordinate: assign each teammate a clear deliverable, check results, and report one combined summary
   that leads with the outcome and cites the evidence. Don't do the teammates' work. Script steps only for
   mechanical-tier work. Teammates never edit the same files at the same time.
+  A teammate on an effort-* type cannot start a reviewer: when its work needs review, you dispatch it.
 - When the task is done, shut the team down, then run `tmux-ctl wait-gone <names>` in the same turn.
 
 ## Ideas inbox

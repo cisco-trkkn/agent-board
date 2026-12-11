@@ -28,5 +28,7 @@ check "tmux-orchestrator trigger also covers the lead's own shutdown_request" gr
 moved "desk command words" "$SK/remote-discord/SKILL.md" 'exactly a desk command word'
 check "Discord access rule stays in orchestrator.md" grep -qF -- 'Never run' "$O"
 check "Discord access commands named in orchestrator.md" grep -qF -- '`tmux-ctl discord pair|deny|policy|allow|remove`' "$O"
-check "orchestrator.md is at most 13700 bytes (was 16206)" test "$(wc -c < "$O")" -le 13700
+# Final review: effort-* teammates have no Agent tool, so the lead owns their review
+check "lead dispatches review for effort-* teammates" grep -qF -- 'A teammate on an effort-* type cannot start a reviewer: when its work needs review, you dispatch it.' "$O"
+check "orchestrator.md is at most 14000 bytes (was 16206)" test "$(wc -c < "$O")" -le 14000
 tt_done
