@@ -23,4 +23,9 @@ check "no file cites the Not now cases of the lead rules" test -z "$(grep -rF '"
 # Task 4: controlling other agents
 moved "Controlling other agents" "$SK/tmux-orchestrator/SKILL.md" '(structured shutdowns reach only teammates)'
 check "tmux-orchestrator trigger in orchestrator.md" grep -qF -- '- `agent-board:tmux-orchestrator`, its "Controlling other agents" section' "$O"
+# Task 5: Discord
+moved "desk command words" "$SK/remote-discord/SKILL.md" 'exactly a desk command word'
+check "Discord access rule stays in orchestrator.md" grep -qF -- 'Never run' "$O"
+check "Discord access commands named in orchestrator.md" grep -qF -- '`tmux-ctl discord pair|deny|policy|allow|remove`' "$O"
+check "orchestrator.md is at most 13700 bytes (was 16206)" test "$(wc -c < "$O")" -le 13700
 tt_done
