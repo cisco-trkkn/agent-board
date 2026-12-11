@@ -30,18 +30,44 @@ const logName = (id) => {
   return (m ? `${m[1]}-${m[2]}` : id).replace(/[:/]/g, "_") + ".log";
 };
 
+// <root>/*/<sessionId>.jsonl, or null.
+function findTranscript(root, sessionId) {
+  try {
+    for (const d of fs.readdirSync(root)) {
+      const p = path.join(root, d, `${sessionId}.jsonl`);
+      if (fs.existsSync(p)) return p;
+    }
+  } catch { /* no projects directory */ }
+  return null;
+}
+
+// Whether the session's transcript has a limit message (a `<synthetic>` assistant row) dated at or after `sinceMs`.
+// null when it cannot say: no transcript, unreadable, or no dated row. Never throws.
+function limitSince(root, sessionId, sinceMs) {
+  const file = sessionId && findTranscript(root, sessionId);
+  if (!file) return null;
+  let text;
+  try { text = fs.readFileSync(file, "utf8"); } catch { return null; }
+  let dated = false;
+  for (const line of text.split("\n")) {
+    let o;
+    try { o = JSON.parse(line); } catch { continue; }
+    const ts = Date.parse(o && o.timestamp);
+    if (Number.isNaN(ts)) continue;
+    dated = true;
+    const m = o.message;
+    if (ts >= sinceMs && o.type === "assistant" && m && m.model === "<synthetic>" && Array.isArray(m.content) &&
+      m.content.some((c) => c && /^You've hit your .+? limit/.test(c.text))) return true;
+  }
+  return dated ? false : null;
+}
+
 // The tokens a session used since `since` (seconds): input + output + cache creation of the assistant rows of
 // <root>/*/<sessionId>.jsonl, once per message id (a transcript repeats one message on several lines), without the
 // `<synthetic>` rows. Cache reads are not counted. Read-only; {tokens: null, reason} when it cannot be measured.
 function transcriptUsage(root, sessionId, since) {
   if (!sessionId) return { tokens: null, reason: "no session id" };
-  let file = null;
-  try {
-    for (const d of fs.readdirSync(root)) {
-      const p = path.join(root, d, `${sessionId}.jsonl`);
-      if (fs.existsSync(p)) { file = p; break; }
-    }
-  } catch { /* no projects directory */ }
+  const file = findTranscript(root, sessionId);
   if (!file) return { tokens: null, reason: `no transcript for session ${sessionId}` };
   let text;
   try { text = fs.readFileSync(file, "utf8"); } catch (e) { return { tokens: null, reason: `transcript unreadable: ${e.code || e.message}` }; }
@@ -68,6 +94,16 @@ function transcriptUsage(root, sessionId, since) {
 }
 
 const USAGE_KINDS = new Set(["5-hour", "weekly", "session"]);
+const LIMIT_RE = /^\s*(?:⎿\s*)?You've hit your (\S+(?: \S+)?) limit\s*·\s*resets /gm;
+
+// The match for the lowest limit line in a pane, unless assistant output (a U+23FA row) follows it: then the limit
+// has passed. The input box under a live limit line is not output. Same rule as usage_limit in board/paneclass.py.
+function currentLimit(text) {
+  const m = [...text.matchAll(LIMIT_RE)].pop();
+  if (!m) return null;
+  const below = text.slice(m.index + m[0].length).split("\n").slice(1);
+  return below.some((row) => row.trimStart().startsWith("⏺")) ? null : m;
+}
 
 function createBackend(opts) {
   const { session, tmuxCtl, statusDir, tmuxArgs = [] } = opts;
@@ -76,6 +112,8 @@ function createBackend(opts) {
   const baseEnv = () => ({ ...cleanEnv(), ...(opts.env || {}) });
   const entries = []; // {handle, job, worktree, minMtime, started, reportSent, lastKey, gone}
   let resumes = 0;
+
+  const transcriptRoot = () => opts.transcriptRoot || path.join(process.env.CLAUDE_CONFIG_DIR || path.join(process.env.HOME || "", ".claude"), "projects");
 
   const tmux = (args, env) => cp.spawnSync(tmuxBin, [...tmuxArgs, ...args], { env: env || baseEnv(), encoding: "utf8" });
 
@@ -121,7 +159,7 @@ function createBackend(opts) {
     const pane = typeof started === "string" ? started : started.pane;
     const handle = { job: job.id, window, pane };
     if (started.trust && started.trust.length) handle.trust = started.trust;
-    entries.push({ handle, job, worktree: job.worktree, minMtime: minMtime || 0, started: false, reportSent: false, limitSent: false, trustSent: false, lastKey: null, gone: false });
+    entries.push({ handle, job, worktree: job.worktree, minMtime: minMtime || 0, started: false, reportSent: false, limitSent: false, sawBusy: false, trustSent: false, lastKey: null, gone: false });
     return handle;
   }
 
@@ -145,6 +183,7 @@ function createBackend(opts) {
     if (have) return true;
     const h = register(job, row[1], handle.pane);
     if (handle.session_id) h.session_id = handle.session_id;
+    if (handle.resumedMs) h.resumedMs = handle.resumedMs;
     entryOf(h).started = true;
     return true;
   }
@@ -202,9 +241,11 @@ function createBackend(opts) {
     fs.writeFileSync(briefPath, text);
     const window = `${e.handle.window}-r${resumes}`;
     const rjob = job ? { ...e.job, ...job, worktree: e.worktree, env: job.env } : e.job; // the env is the new job's own
+    const resumedMs = Date.now(); // before the launch: every row the resumed session writes is dated after it
     const pane = launch(window, rjob, ["--resume", sid], briefPath);
     const next = register(rjob, window, pane, Date.now());
     next.session_id = sid;
+    next.resumedMs = resumedMs;
     return next;
   }
 
@@ -221,6 +262,7 @@ function createBackend(opts) {
       let best = null;
       for (const r of records) if (r.pane === h.pane && (!best || (r.updatedAt || 0) >= (best.updatedAt || 0))) best = r;
       if (best) {
+        if (best.state === "busy") e.sawBusy = true;
         if (best.session_id) h.session_id = best.session_id;
         const key = `${best.state}|${best.updatedAt}`;
         if (key !== e.lastKey) {
@@ -239,8 +281,10 @@ function createBackend(opts) {
         const cap = tmux(["capture-pane", "-p", "-J", "-t", h.pane, "-S", "-40"]);
         const text = cap.status === 0 ? cap.stdout : "";
         const quiet = { updatedAt: Math.floor(Date.now() / 1000), tool: null, lastToolAt: null, turnStartedAt: null };
-        const m = wantLimit ? /^\s*You've hit your (\S+(?: \S+)?) limit/m.exec(text) : null;
-        if (m) {
+        const m = wantLimit ? currentLimit(text) : null;
+        // a resumed pane redraws the session's old limit line: only a limit the transcript dates after the resume is
+        // new, or, when the transcript cannot say, one seen after the resumed turn started
+        if (m && (!h.resumedMs || (limitSince(transcriptRoot(), h.session_id, h.resumedMs) ?? e.sawBusy))) {
           e.limitSent = true;
           out.push({ handle: h, type: "status", state: USAGE_KINDS.has(m[1]) ? "usage_limit" : "model_limit", ...quiet });
         }
@@ -264,8 +308,7 @@ function createBackend(opts) {
   }
 
   function usage(handle, { since } = {}) {
-    const root = opts.transcriptRoot || path.join(process.env.CLAUDE_CONFIG_DIR || path.join(process.env.HOME || "", ".claude"), "projects");
-    return transcriptUsage(root, handle && handle.session_id, since);
+    return transcriptUsage(transcriptRoot(), handle && handle.session_id, since);
   }
 
   return { start, close, kill, resume, poll, adopt, usage };
