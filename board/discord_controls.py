@@ -20,6 +20,7 @@ import discord_ideas
 import discover_post
 import dream_discord
 import improve_discord
+import scout_list
 import scout_post
 import scout_sources
 import tc_env
@@ -84,7 +85,7 @@ def _scout(project, ev, allow, add_line):
     """(audit action, target, result) for an `ab:scout:` click or reply (checked before the dialog consumer, which takes every reply), else None."""
     user, kind = str(ev.get("user") or ""), str(ev.get("type") or "")
     cid, key = str(ev.get("custom_id") or ""), str(ev.get("key") or "")
-    if kind == "click" and cid.startswith("ab:scout:"):
+    if kind == "click" and cid.startswith("ab:scout:") and not scout_list.is_list_click(cid):   # /sources buttons: _scout_source
         return "click", cid, scout_post.click(user, cid, time.time(), add_line=lambda t: add_line(project, t)) if user in allow else "rejected"
     if kind == "reply" and key.startswith("ab:scout:"):
         return "scout-reply", key, scout_post.reply(user, key, ev.get("text"), time.time()) if user in allow else "rejected"
@@ -108,6 +109,13 @@ def _scout_source(project, ev, allow):
         if kind == "source":
             target = str(ev.get("url") or ev.get("text") or "")
             return "scout-source", target, scout_sources.discord_request(ev, time.time()) if user in allow else "rejected"
+        if kind == "sources":   # /sources
+            return "scout-sources", "list", scout_list.list_event(ev) if user in allow else "rejected"
+        if kind == "click" and scout_list.is_list_click(ev.get("custom_id")):
+            cid = str(ev.get("custom_id"))
+            if user not in allow:
+                return "scout-sources", cid, "rejected"
+            return ("scout-sources",) + scout_list.click(cid, ev.get("message_id"))
         if kind == "react" and str(ev.get("emoji") or "").replace("\ufe0f", "") == scout_sources.CHECK:
             mid = str(ev.get("message_id") or "")
             if ev.get("scout") is not True and not scout_sources.is_pending(mid):

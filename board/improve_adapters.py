@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import discover_post  # noqa: E402
 import dream_paths  # noqa: E402
+import ideas  # noqa: E402
 import improve_class  # noqa: E402
 import improve_store  # noqa: E402
 import scout_post  # noqa: E402
@@ -66,9 +67,9 @@ def _o1(*texts):
     return "O1" if any("O1" in str(t or "") for t in texts) else None
 
 
-def _draft(store, target, ref, outcome=None, title=None):
-    return store.insert("adapter", "spec", target, None, [{"type": "report", "ref": ref}], outcome=outcome, title=title,
-                        state="drafted", reason=DRAFT_REASON)
+def _draft(store, target, ref, outcome=None, title=None, notes=()):
+    ev = [{"type": "report", "ref": ref}] + [{"type": "note", "ref": str(x)} for x in notes]
+    return store.insert("adapter", "spec", target, None, ev, outcome=outcome, title=title, state="drafted", reason=DRAFT_REASON)
 
 
 def dream(store, project, errors):
@@ -106,16 +107,45 @@ def scout(store, project, errors):
     return n
 
 
+def _open_ideas(project):
+    """{(stamp, text)} of the project's open ideas (text without its ` · gl#N` token): a filed idea that was since dropped,
+    taken up or reworded is no longer in it."""
+    return {(i["ts"], i["text"]) for i in ideas.load(project) if i["status"] == "open"}
+
+
+def _still_open(line, open_by_project, project):
+    m = ideas.LINE_RE.match(str(line or ""))
+    if not m:
+        return False
+    if project not in open_by_project:
+        open_by_project[project] = _open_ideas(project)
+    return (m[2], ideas._split_issue(m[3])[0]) in open_by_project[project]
+
+
 def discovery(store, project, errors):
     p = discover_post._store(project).path
     if p.exists():
         json.loads(p.read_text())
+    st = discover_post.load_state(project)
+    open_by_project = {}
     n = 0
-    for night, post in sorted(discover_post.load_state(project)["posts"].items()):
+    for night, post in sorted(st["posts"].items()):
         for it in post.get("items") or []:
             path = it.get("path") or it.get("spec_path")
+            ref = f"discover state#{night}/{it.get('kid') or it.get('key')}"
+            filed = it.get("filed")
+            if filed is None and it.get("decision") == "filed":   # filed before items carried the record: the state's own line
+                old = (st.get("filed") or {}).get(it.get("key")) or {}
+                filed = {"project": project, "at": old.get("at"), "idea": old.get("idea_line")} if old.get("idea_line") else None
             if path:
-                _draft(store, path, f"discover state#{night}/{it.get('kid') or it.get('key')}", _o1(it.get("title"), it.get("why")), it.get("title"))
+                _draft(store, path, ref, _o1(it.get("title"), it.get("why")), it.get("title"))
+                n += 1
+            elif (isinstance(filed, dict) and filed.get("idea") and it.get("kid")
+                  and _still_open(filed["idea"], open_by_project, filed.get("project") or project)):
+                # a filed item whose idea is still open: keyed on the item's kid, so a re-run (or the same item in a later
+                # night's post) adds nothing
+                _draft(store, f"idea:{filed.get('project') or project}:{it['kid']}", ref, _o1(it.get("title"), it.get("why")),
+                       it.get("title"), notes=[filed["idea"]])
                 n += 1
     return n
 
