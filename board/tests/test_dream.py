@@ -407,7 +407,7 @@ class FailTest(DreamBase):
         entry = "added mid run (files: docs/real.txt)"
 
         def add():
-            subprocess.run([sys.executable, str(HERE / "context.py"), "add", "--project", "p", "--section", "Gotchas", "--", entry],
+            subprocess.run([sys.executable, str(HERE / "context.py"), "add", "--project", "p", "--section", "Gotchas", "--internal", "--", entry],
                            check=True, capture_output=True)
         rc, out = self.run_dream_mutating(add)
         self.assertEqual(rc, 0, out)
