@@ -117,6 +117,9 @@ Tier map: `docs/superpowers/model-routing.json`, else `mechanical → haiku`, `s
   risky operations, their reviewers) and state it when you report the team.
 - Start them as: mechanical `subagent_type: "effort-low"`, `model: "haiku"`; standard `"effort-medium"`,
   `"sonnet"`; frontier `"general-purpose"`, `"fable"`. Always pass the model.
+- The `effort-*` types deny tools teammates do not use (Artifacts pages, Agent, ScheduleWakeup, ReportFindings,
+  AskUserQuestion, ListAgents). A teammate that must publish a page or start subagents: `"effort-medium-full"`,
+  `"sonnet"`: every tool, the same effort pin.
 - Outgrown tier: start again one tier up (update the task's `modelTier`): raise the tier, not the effort; never
   move down silently. Any model
   other than the tier's: the prompt carries `Reason: <why>`. On a Fable limit error, re-dispatch on Opus with
