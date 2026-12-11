@@ -206,7 +206,7 @@ test("the context swap's dialog question is rule 1's too, and is left to the swa
 });
 
 test("the rule table lists rules 1 to 6", () => {
-  assert.deepEqual(require("../lib/engine/watchdog/rules").map((r) => r.n), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(require("../lib/engine/watchdog/rules").map((r) => r.n), [1, 2, 3, 4, 5, 6, 7]);
 });
 
 test("the core's watchdog runs the rule table when no `rules` override is given", async (t) => {
