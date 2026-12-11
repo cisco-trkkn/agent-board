@@ -25,6 +25,7 @@ class RedactTextTest(unittest.TestCase):
             # the Bearer entry's \S* takes the closing quote, kept as on main
             'curl -H "Authorization: Bearer abc.def" x': 'curl -H "Authorization: Bearer *** x',
             "Authorization: Basic Zm9vOmJhcg==": "Authorization: Basic ***",
+            "Authorization: ApiKey s3cr3tvalue": "Authorization: ***",
             "the token is 9f8e7d6c5b4a39281706f5e4": "the token is ***",
             "password: hunter2hunter2hunter2x9": "password: ***",
             "api key = AbCdEf0123456789xyz": "api key = ***",

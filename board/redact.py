@@ -14,7 +14,7 @@ _REDACT = [
     (re.compile(r'("[A-Za-z0-9_-]*(?:token|secret|password|passwd|authorization|api[_-]?key)[A-Za-z0-9_-]*"\s*:\s*)'
                 r'"(?:\\.|[^"\\])*"', re.I), r'\1"***"'),
     # an Authorization: header, whatever its scheme
-    (re.compile(r"(authorization:\s*(?:(?:bearer|basic|token|digest)\s+)?)[^\s\"']+", re.I), r"\1***"),
+    (re.compile(r"(authorization:\s*(?:(?:bearer|basic|token|digest)\s+)?)[^\"'\r\n]+", re.I), r"\1***"),
     # prose: a secret word, then is/=/:, then a token-like value (16+ chars with a digit), e.g. "the token is 9f8e…"
     (re.compile(r"\b((?:token|secret|password|passwd|api[ _-]?key)\s*(?:is|=|:)\s*)(?=[A-Za-z0-9_./+=-]*\d)"
                 r"[A-Za-z0-9_./+=-]{16,}", re.I), r"\1***"),
