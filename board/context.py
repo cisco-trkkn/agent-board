@@ -25,7 +25,7 @@ pruning and rewording are ordinary edits of the file.
                   REF is commit:<sha>, report:<path>[:<line>], session:<id>:<line> or user:<date> (with --words)
   context.py search --project P -- WORD…    entries of the core and the archive containing every word
   context.py recall --project P ID          the evidence stored under src:ID
-  context.py lint --project P               records no entry cites, and ids with no record (exit 1)
+  context.py lint --project P               malformed src: lines, records no entry cites, ids with no record (exit 1)
 
 The nightly run condenses the core to CAP bytes and moves the rest to <project>.archive.md beside it (same format).
 Writers wait up to 5 s for the lock, then give up with exit 2.
@@ -48,6 +48,7 @@ DATE_PAT = r" · \d{4}-\d{2}-\d{2}"
 SRC_GROUP = r" · src:[a-z2-7]{6}(?:,[a-z2-7]{6})*"
 DATED_RE = re.compile(DATE_PAT + r"(?:" + SRC_GROUP + r")?$")
 SRC_RE = re.compile(r" · src:([a-z2-7]{6}(?:,[a-z2-7]{6})*)")
+SUFFIX_RE = re.compile(r"(?: · archived \d{4}-\d{2}-\d{2})?(?: · stale: .+ gone)?$")   # what archiving appends
 PROJECT_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")   # the same key rule as ideas.ideas_path
 
 
@@ -133,6 +134,13 @@ def lint(project):
     cited = [(rid, line) for _, _, line in _all_entries(project) for rid in ids_of(line)]
     used = {rid for rid, _ in cited}
     return [r for r in records if r["id"] not in used], [(rid, l) for rid, l in cited if rid not in known]
+
+
+def malformed(project):
+    """Entry lines that try to cite a source but do not parse: ` · src:` in a line that, without its archive
+    suffixes, does not end in a date and a well-formed src: group."""
+    return [line for _, _, line in _all_entries(project)
+            if " · src:" in line and not DATED_RE.search(SUFFIX_RE.sub("", line, count=1))]
 
 
 def _today(now=None):
@@ -249,11 +257,14 @@ def main(argv=None):
             return status
         elif args.cmd == "lint":
             orphans, dangling = lint(args.project)
+            bad = malformed(args.project)
+            for line in bad:
+                print(f"malformed src: {line[:60]}")
             for r in orphans:
                 print(f"orphan record {r['id']} ({r.get('kind')} {r.get('ref')})")
             for rid, line in dangling:
                 print(f"no record for src:{rid}: {line[:60]}")
-            if orphans or dangling:
+            if bad or orphans or dangling:
                 return 1
             cited = {i for _, _, line in _all_entries(args.project) for i in ids_of(line)}
             print(f"context lint: ok ({len(cited)} ids cited, {len(context_sources.load(args.project))} records)")

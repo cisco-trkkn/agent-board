@@ -463,6 +463,17 @@ class LintTest(SourcedBase):
         self.assertEqual(out, "orphan record oooooo (user user:2026-12-04)\n"
                               f"no record for src:dddddd: {long[:60]}\n")
 
+    def test_malformed_src_is_named(self):
+        # Mutation: skip the archive -> the second line is missing; ignore archive suffixes -> the valid one is named.
+        upper = "- " + "w" * 70 + " · 2026-12-01 · src:ABC234"
+        self.p.write_text(f"## Map\n{upper}\n- a prose mention · src: of the form · 2026-12-01\n")
+        short = "- b · 2026-11-01 · src:abc23 · archived 2026-12-01"
+        self.arch.write_text(f"## Map\n{short}\n"
+                             "- c · 2026-11-01 · src:cccccc · archived 2026-12-01 · stale: x.py gone\n")
+        self.records("cccccc")
+        self.assertEqual(self.main("lint", "--project", "p"),
+                         (1, f"malformed src: {upper[:60]}\nmalformed src: {short[:60]}\n", ""))
+
     def test_clean_prints_counts(self):
         # Mutation: skip the archive when collecting cited ids -> cccccc is reported as an orphan.
         self.p.write_text("## Map\n- a · 2026-12-01 · src:aaaaaa,bbbbbb\n- b · 2026-12-01 · src:aaaaaa\n")

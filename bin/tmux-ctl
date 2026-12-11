@@ -31,7 +31,7 @@
 #                                          <ref> is commit:<sha>, report:<path>[:<line>], session:<id>:<line> or user:<date> (with --words)
 #   tmux-ctl context recall <id>           the evidence behind an entry's src:<id>
 #   tmux-ctl context show --unsourced      the entries with no source, core and archive
-#   tmux-ctl context lint                  source records no entry cites, and ids with no record (exit 1)
+#   tmux-ctl context lint                  malformed src: lines, source records no entry cites, ids with no record (exit 1)
 #   tmux-ctl context search <words…>       entries of the core and the archive containing every word
 #   tmux-ctl context dream <project>|--all [--dry-run] [--force]  the nightly consolidation run (works outside tmux; --dry-run changes nothing)
 #   tmux-ctl context dream-report [project]  the last run's record, summary, proposals and contradictions
