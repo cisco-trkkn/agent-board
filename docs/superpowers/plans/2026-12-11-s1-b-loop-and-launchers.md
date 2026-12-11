@@ -4,14 +4,15 @@
 
 **Goal:** Make the engine the always-on owner of every project's panes. Its loop keeps ticking after the queue. Dev, restore and a launchd keep-alive start it. It writes `lead-state.json`. Leads, workers and jobs start through `engine pane start`. The rules describe its watchdog, and `relay.py` and `lead-restart` are gone.
 
-**Architecture:** This carries out old plan Tasks 24 to 31 of `docs/superpowers/plans/2026-12-04-s1-engine-owns-panes.md`, re-checked against the branch tip `20a4ef18`. The pane verbs (`engine pane start|close|health|restart|swap`, `engine/lib/engine/panes.js`), the snapshot (`snapshot.js`), the pane table (`panetable.js`) and the watchdog runner (`watchdog/index.js`) exist (Tasks 1 to 13). Part a's ten rules are assumed done. Two of the old tasks are split where the old task joined deliverables: 25 into 2 and 27 into 2.
+**Architecture:** This carries out old plan Tasks 24 to 31 of `docs/superpowers/plans/2026-12-04-s1-engine-owns-panes.md`, re-checked against the branch tip `20a4ef18` and refreshed at `0d5b6ed1` (see "Refresh" below the manifest). The pane verbs (`engine pane start|close|health|restart|swap`, `engine/lib/engine/panes.js`), the snapshot (`snapshot.js`), the pane table (`panetable.js`) and the watchdog runner (`watchdog/index.js`) exist (Tasks 1 to 13). Part a's ten rules are done: `engine/lib/engine/watchdog/rules.js` lists rules 1 to 10 at `0d5b6ed1`. Two of the old tasks are split where the old task joined deliverables: 25 into 2 and 27 into 2.
 
 **Tech Stack:** node ≥ 22.13 (`engine/`, `node:test`, `node:sqlite`), Python 3 stdlib (`board/`, unittest), zsh (`bin/`, `tools/tests/*.zsh` on a scratch tmux server via `tools/tests/lib.zsh`).
 
 **Spec:** `docs/superpowers/specs/2026-12-11-s1-b-loop-and-launchers-design.md`. It carries out the parent spec `docs/superpowers/specs/2026-12-04-s1-engine-owns-panes-design.md`; executors read the parent spec too.
 
 ```json:manifest
-{"spec": "docs/superpowers/specs/2026-12-11-s1-b-loop-and-launchers-design.md", "base": "20a4ef18f912a1b4e6d60af6cadc9e8fd4888db9",
+{"spec": "docs/superpowers/specs/2026-12-11-s1-b-loop-and-launchers-design.md", "base": "0d5b6ed104e98416f79a8a04dd807931c0ad9740",
+ "refreshed_from": {"base": "20a4ef18f912a1b4e6d60af6cadc9e8fd4888db9", "stale_paths": ["bin/tmux-ctl", "board/dream.py", "board/paneclass.py", "board/panes.py", "claude/orchestrator.md", "claude/plugin/skills/handoff/SKILL.md", "claude/plugin/skills/queue-mode/SKILL.md", "claude/plugin/skills/tmux-orchestrator/SKILL.md", "docs/superpowers/plans/2026-12-04-s1-engine-owns-panes.md", "docs/superpowers/specs/2026-12-04-s1-engine-owns-panes-design.md", "engine/lib/engine/cli.js", "engine/lib/engine/core.js", "engine/lib/engine/db.js", "engine/lib/engine/panes.js", "engine/lib/engine/panetable.js", "engine/lib/engine/snapshot.js", "engine/lib/engine/swap.js", "engine/lib/engine/watchdog/index.js", "engine/test/engine_cli.test.js", "tools/tests/test_plugin.zsh"]},
  "depends_on": [{"spec": "docs/superpowers/specs/2026-12-11-s1-a-watchdog-rules-design.md", "kind": "hard"}],
  "writes": [
   {"path": "engine/lib/engine/queue.js", "mode": "modify"}, {"path": "engine/lib/engine/cli.js", "mode": "modify"},
@@ -49,7 +50,8 @@
   "tools/discord-bridge/lib/liveness.js", "bin/claude-orchestrator", "tools/tests/test_engine_start.zsh", "tools/tests/test_agent_env.zsh",
   "tools/tests/test_agent_launch.zsh", "tools/tests/test_layout.zsh", "tools/tests/fixtures/fake_claude_tui.zsh",
   "claude/plugin/skills/handoff/SKILL.md", "claude/plugin/scripts/lead-stop-guard.sh", "board/tests/test_improve_adapters.py",
-  "board/tests/test_improve_apply.py"],
+  "board/tests/test_improve_apply.py", "engine/lib/engine/watchdog/rule3.js", "engine/lib/engine/watchdog/waits.js",
+  "docs/superpowers/improve/protected.txt"],
  "produces": ["always-on engine loop", "engine keepalive install|status|uninstall", "engine start --keepalive", "lead-state.json (engine)",
   "board/sessions.py", "tmux-ctl agent via engine pane start", "relay alias (engine pane swap --doc)"],
  "consumes": ["engine pane start|restart|swap", "watchdog.tick", "snapshot pane rows", "watchdog [Engine] lines (part a)"],
@@ -58,6 +60,30 @@
   "tools/tests/test_relay_alias.zsh"]}
 ```
 
+**Refresh (2026-12-11, job `s1-b-loop-and-launchers:refresh:1`):** `tmux-ctl registry stale` listed the 20 paths in `refreshed_from`. `base` moves to `0d5b6ed1`, the branch head after part a's last commit, which is where Task 1 starts. Like part a's, this base is a commit of this branch, not of `main`, so `registry stale` keeps printing `stale` until the branch merges. That is expected and needs no second refresh.
+
+Changed on this branch since the old base (part a's 20 code commits; 7 of the old manifest's paths):
+- `engine/lib/engine/watchdog/index.js`: the tick now runs the rules first, then reads the user's answers, then runs the actions, commits the timers, writes the heartbeat and runs the swap. Task 4's hook point is restated for this order (Task 4 Files and Step 3).
+- `board/panes.py`: the snapshot gained the top-level keys `awake_live`, `discord_token` and `discord_held`, and the pane fields `open_tasks`, `task_in_progress` and `last_report`. Task 4 reads none of them. Its `classify` still reads the lead row's `mcp_discord`.
+- `engine/lib/engine/snapshot.js`: `adopt` moved from `:45` to `:55` and now reopens a closed pane id that holds another agent (Task 6).
+- `engine/lib/engine/panes.js`: `launchCall`'s `--trust` line is `:127` (Task 5). `engine/lib/engine/core.js`: `recordStop`, which writes `engine_stopped` with `by: "user"`, is `:1927` (Task 2). `engine/lib/engine/db.js` and `panetable.js` gained the `closed_pid` and `closed_sid` columns. No task reads them, and `db.js:72` is unchanged.
+- Part a's rules type three `[Engine]` lines that the parent plan's list lacks. Task 7 gains a bullet for each.
+
+Corrected while re-checking (these files did not change; the old text was wrong at `20a4ef18` too):
+- Task 7: `queue-mode/SKILL.md:3` (the description) also holds `[Watch]`, and three of Task 7's files are protected (Global Constraints, "Protected files").
+- Task 9: `_lead_event` is `board/discord_ops.py:515`, and the `lead-restart` help entry is 4 header lines (`bin/tmux-ctl:57-60`), so the `sed` end line moves by −4.
+
+Changed on `main` since the commit this branch last merged (`94bd3994`; `main` is `8a39b523`, 63 files, 7 of them in this manifest). The tasks run on the branch, where these changes are not present, so every line number in this plan is the branch's. When `main` merges into this branch (not a task of this plan), expect:
+- `bin/tmux-ctl`: `main`'s header is 5 lines longer and its help line reads `sed -n '2,93p'` (branch `'2,88p'`, `:1005`). Tasks 9 and 10 change the branch's end line, so the merge conflicts on that line. The merged end line is 93 minus the header lines this plan removed, and `tmux-ctl help | tail -1` must still print the `registry|engine` line.
+- `claude/orchestrator.md`: `main` deleted the section that holds the relay line (`:63`) and moved its text to the handoff skill, and `main`'s `tools/tests/test_lead_rules.zsh:33` caps the file at 14000 bytes (`main`'s is 13997). The merge takes `main`'s deletion: Task 7's reworded relay line goes with the section and is not added again, or the cap fails. Task 7's `:12` edit merges cleanly and shortens the file.
+- `claude/plugin/skills/tmux-orchestrator/SKILL.md`: `main` changed `:40` (the `context` row), next to Task 7's rows `:41-42`. Keep `main`'s `:40` and Task 7's two rows.
+- `docs/superpowers/improve/protected.txt`: `main` adds `claude/plugin/skills/{resume-lead,handoff,tmux-orchestrator}/**`. After the merge an engine write to the tmux-orchestrator skill is held too.
+- `board/dream.py`: `main` added `import redact` directly above `import relay` (`:33`). Task 8 changes that import, so keep `main`'s new imports and `import sessions`. `main`'s other change near `:75` is two lines above the `relay.root_for` call.
+- `claude/plugin/skills/queue-mode/SKILL.md`: `main` changed `:31` and `:71`; Task 7 edits `:3` and `:63`. No overlap.
+- `claude/plugin/skills/handoff/SKILL.md` (read only here): `main`'s edits leave the relay steps (`tmux-ctl relay <doc> --old-session <id>`) as they are, so B7 holds.
+
+No `create` path of this manifest exists on `main` or on the branch (12 checked).
+
 **Post-merge checklist (lead only, not engine tasks):** after the whole S1 branch merges to `main`, the lead runs the parent spec's "Post-merge checklist (lead)". That covers `tmux-ctl discord uninstall-watch`, restarting each live engine, `tmux-ctl engine keepalive install --project <p>` for each open project, then `tmux-ctl engine keepalive status --project <p>` → `loaded`. It then runs the interiors smoke test. No task of this plan touches `~/Library/LaunchAgents`, the live tmux server, the running engine or `~/.local/state`.
 
 ## Global Constraints
@@ -65,7 +91,7 @@
 - The parent plan's Global Constraints hold unchanged: the snapshot contract, the `[Engine]` line texts, kills by PID only, redaction, and the scratch-server test rules. Read them in `docs/superpowers/plans/2026-12-04-s1-engine-owns-panes.md` §"Global Constraints".
 - **Engine-run plan.** Each task runs unattended. No task may touch the live `agent-board` tmux server, the running engine, the board daemon, the bridges, `~/Library/LaunchAgents` or anything under `~/.local/state`. A test sets `HOME`, `TC_ENGINE_DIR`, `TC_STATE` and `AS_LAUNCHCTL` to scratch values where its code reads them.
 - **Engine tests** run with `TMUX`, `TMUX_PANE` and `TMUX_DASH_TMUX_ARGS` unset, through `node --test` with one file per call (it caps the whole file). Long files (`engine_cli.test.js`, `engine_queue_parking.test.js`, `engine_backend.test.js`, about 2 min each) run with Bash `run_in_background`, never under the 120 s foreground cap. No Verify line uses `timeout`, which macOS lacks.
-- **Protected files:** `engine/lib/engine/hold.js` and `claude/worker.md` are not edited by any task. `claude/worker.md` holds no `[Watch]`, `relay`, `lead-restart` or overseer text (checked at `20a4ef18`).
+- **Protected files:** `engine/lib/engine/hold.js` and `claude/worker.md` are not edited by any task. `claude/worker.md` holds no `[Watch]`, `relay`, `lead-restart` or overseer text (checked at `20a4ef18`; unchanged at `0d5b6ed1`). Task 7 is the one task that writes protected files (`docs/superpowers/improve/protected.txt`): `claude/orchestrator.md`, `claude/plugin/skills/engine-queue/SKILL.md` and `claude/plugin/skills/queue-mode/SKILL.md`. An engine job's first write to each is denied with `held for approval <id>` and waits for the user's approval, so Task 7 does not run unattended: expect 3 holds, one per file. An approval is a pass for that file: the spec's later writes to it are allowed for 1 h (`engine/lib/engine/hold.js:353`).
 - **Usage lines:** a new engine subcommand goes before `stop` in `SUBS` (`engine/lib/engine/cli.js:30`). The exact usage string is pinned in `engine/test/engine_cli.test.js:90` and its ending `|note|stop>` in `engine/test/engine_stop.test.js:246`; update both. `tmux-ctl help` prints its header with `sed -n '2,88p'` (`bin/tmux-ctl:1005`). A task that adds or removes a header line moves that end line by the same count, and checks that `tmux-ctl help | tail -1` prints the same line as before its edit (today the `registry|engine` line).
 - **Exit codes kept:** `engine start` exits 4 when an engine runs. `tmux-ctl agent` keeps its output line `started worker '<name>' in window <session>:<name> (worktree <path>)` and its exit codes.
 - Commits: conventional with scope, staged by path (`git add <paths>`, then `git commit -- <paths>`), ending with the attribution trailer your harness specifies.
@@ -150,7 +176,7 @@
 - [ ] `install` backs up an existing plist (`.bak-YYYYMMDD`, as `install`), writes the plist, runs `bootout` then `bootstrap gui/<uid> <file>`, and prints `installed <file>`. `status` prints `loaded` or `not loaded`. `uninstall` boots it out, removes the file, and prints `removed <file>`, or `not installed` when there is none. Off macOS each prints `macOS only` and exits 2.
 - [ ] `--session` defaults to the project name. `--project` resolves as for other subcommands.
 - [ ] Every test runs with `HOME` set to a temp dir and `AS_LAUNCHCTL` set to a recording stub. No test reads or writes the real `~/Library/LaunchAgents`.
-- [ ] `engine start --preflight --keepalive` exits 0 and prints one line `engine: start: stopped by the user: the keep-alive leaves it` without starting, when the project's newest `engine_stopped` event with `by: "user"` (`core.js:1926`) is newer than its newest engine start. Without `--keepalive`, or with no such stop, preflight is as Task 1 leaves it. `tmux-ctl engine start` already passes extra flags to both the preflight and `start --here` (`bin/tmux-ctl:963`, `:977`). `start --here` must accept and ignore `--keepalive`.
+- [ ] `engine start --preflight --keepalive` exits 0 and prints one line `engine: start: stopped by the user: the keep-alive leaves it` without starting, when the project's newest `engine_stopped` event with `by: "user"` is newer than its newest engine start. `recordStop` writes that event (`core.js:1927` at `0d5b6ed1`). Without `--keepalive`, or with no such stop, preflight is as Task 1 leaves it. `tmux-ctl engine start` already passes extra flags to both the preflight and `start --here` (`bin/tmux-ctl:963`, `:977`). `start --here` must accept and ignore `--keepalive`.
 - [ ] The usage string in `engine_cli.test.js:90` reads `…|pane|note|keepalive|stop> ...`, and `engine_stop.test.js:246` still passes.
 
 **Verify:** `cd engine && env -u TMUX -u TMUX_PANE -u TMUX_DASH_TMUX_ARGS node --test test/engine_keepalive.test.js && env -u TMUX -u TMUX_PANE -u TMUX_DASH_TMUX_ARGS node --test test/engine_stop.test.js` → each ends `# fail 0`
@@ -214,7 +240,7 @@
 
 **Files:**
 - Create: `engine/lib/engine/lead_state.js` (`classify(snap) -> {state, reason}`, `transcriptInfo(path, cache) -> {text, mid, queued}`, `compute(snap, info, prev, now) -> object`, `write(file, obj)`, `tick(ctx, snap, now)`)
-- Modify: `engine/lib/engine/watchdog/index.js` (call `lead_state.tick` after the rules, once per watchdog tick; a throw is one warn line, never stops the tick)
+- Modify: `engine/lib/engine/watchdog/index.js` (call `lead_state.tick` once per watchdog tick that has a snapshot, after the heartbeat line `feed.append(… feed.beat(…))` at `:205` and before the swap block at `:207`; a throw is one warn line, never stops the tick)
 - Create: `engine/test/lead_state.test.js`
 
 **Acceptance Criteria:**
@@ -238,7 +264,7 @@
   - `no bridge.json, no file`.
   - `atomic`: a crash between temp and rename leaves the old file whole (stub `fs.renameSync` to throw).
 - [ ] **Step 2: Run** → FAIL (module missing).
-- [ ] **Step 3: Implement** `lead_state.js` and the one call in `watchdog/index.js` `tick` (after the rules and before the swap, on the same snapshot).
+- [ ] **Step 3: Implement** `lead_state.js` and the one call in `watchdog/index.js` `tick`. Since part a the tick's order is rules (`:141`), answers, actions (`:172`), timer commit, heartbeat (`:205`), swap (`:207`). The call goes between the heartbeat and the swap, on the tick's own snapshot `snap`. It runs whether or not a close ran in this tick: the swap's `!closed` guard does not cover it, and a state a close made old is corrected on the next tick.
 - [ ] **Step 4: Run** the Verify command → `# fail 0`; then `node --test test/watchdog_core.test.js` (same env) → `# fail 0`.
 - [ ] **Step 5: Commit** `feat(engine): write lead-state.json from the snapshot`.
 
@@ -262,7 +288,7 @@
 - [ ] After its own checks (name, brief, word count, the user-config warning: unchanged and still first), `agent)` runs the engine CLI as `node <checkout>/engine/bin/engine.js pane start --role <worker|job> --window <name> --session "$SESSION" --project "$FEEDKEY"`, passing on `--dir`, `--brief <file>`, `--resume`, `--model`, `--effort`, each `--env K=V` and `--trust`. A task given on the command line goes to a temp brief file that the started agent no longer needs once `_launch` has read it. The environment gives `ENGINE_*` through to `_launch`, which requires `ENGINE_JOB` for a job.
 - [ ] No recursion: the path is `agent` → engine CLI `pane start` → `tmux-ctl _launch` → `launch_pane`. `_launch` never calls `agent` or the engine. `engine pane start` needs no running engine: it opens the db (WAL, `busy_timeout` 5000, `db.js:72`).
 - [ ] On success, `agent` prints exactly today's line: `started worker '<name>' in window <session>:<name> (worktree <path>)`, with the same worktree rule (`--dir`'s root, else `.claude/worktrees/<name>`), and exits 0. On failure it prints the engine's error line with the `tmux-ctl: ` prefix and exits 2, as `die` does today.
-- [ ] `--trust`: `_launch` does not accept `--trust` as a pane-start flag today. Add `--trust` to `PANE_FLAGS` and pass it to `panes.start`'s `opts.trust`, which `launchCall` already forwards (`panes.js:126`). The `trust` log lines `agent --trust` printed still reach stdout, so `claude_tmux.js:153` still finds them.
+- [ ] `--trust`: `_launch` does not accept `--trust` as a pane-start flag today. Add `--trust` to `PANE_FLAGS` and pass it to `panes.start`'s `opts.trust`, which `launchCall` already forwards (`panes.js:127`). The `trust` log lines `agent --trust` printed still reach stdout, so `claude_tmux.js:153` still finds them.
 - [ ] With `TC_ENGINE=0`, or no `node` on PATH, `agent` launches through `launch_pane` directly, as today, and prints one stderr line `tmux-ctl: engine not running: pane not registered`. The engine adopts the pane at its next snapshot.
 - [ ] `test_pane_start_launchers.zsh`, on a scratch server with `fake_claude_tui.zsh` as the claude command (the seam `test_agent_launch.zsh` uses):
   - `tmux-ctl agent w1 --brief f` → the `panes` table under `TC_ENGINE_DIR` has row `w1` role `worker` and one `pane_start` event.
@@ -297,7 +323,7 @@
 - A prompt (project's greeting) goes in as `--brief <file>`; a restored lead as `--resume <sid>` plus the restore prompt (`restore.RESUME_PROMPT`) as its brief. `_launch`'s lead line puts the brief text after the flags (`bin/tmux-ctl:367`).
 - Test seams stay: `TC_LEAD_CMD` replaces the orchestrator command inside `_launch` (`bin/tmux-ctl:368`); `DEV_CLAUDE_CMD` may remain as a test-only override that types a command and bypasses the engine (the snapshot then adopts the pane). No production caller (`project.zsh`, `restore.py`) sets it after this task. `DEV_NO_LEAD` keeps its meaning.
 - Called outside tmux (dev from a terminal, restore from launchd, `project start` from Discord): pass `--session <name> --project <feed key>` and point the engine CLI at the session's server (`TMUX_DASH_TMUX_ARGS="-S <sock>"`, `TMUX`/`TMUX_PANE` unset), as Task 3 does for `engine start`.
-- `bin/claude-orchestrator` is not changed: a lead started by hand in a pane is adopted by the snapshot (`snapshot.js:45` `adopt`).
+- `bin/claude-orchestrator` is not changed: a lead started by hand in a pane is adopted by the snapshot (`snapshot.js:55` `adopt`).
 - No live state: every test uses the scratch server, `TC_ENGINE_DIR` under `TT_DIR` (Task 5's `lib.zsh` line) and `fake_claude_tui.zsh` through `TC_LEAD_CMD`.
 
 **Acceptance Criteria:**
@@ -320,15 +346,17 @@
 **Files:**
 - Modify: `claude/orchestrator.md` (`:12` the `[Watch]` load trigger; `:63` the relay line)
 - Modify: `claude/plugin/skills/engine-queue/SKILL.md` (`:3` description; `:32-43` the `## [Watch] lines` section)
-- Modify: `claude/plugin/skills/queue-mode/SKILL.md` (`:63`)
+- Modify: `claude/plugin/skills/queue-mode/SKILL.md` (`:3` the description, which becomes `… and on any \`[Engine]\` or \`[Scout]\` line.`; `:63`)
 - Modify: `claude/plugin/skills/tmux-orchestrator/SKILL.md` (`:41` relay row; `:42` lead-restart row)
 - Modify: `tools/tests/test_plugin.zsh` and every other test that pins the removed wording
+
+**Approval holds:** `claude/orchestrator.md`, `engine-queue/SKILL.md` and `queue-mode/SKILL.md` are protected (Global Constraints, "Protected files"). The first write to each is denied with `held for approval <id>`. Do what the deny reason says. Once the user approves, that file's later writes pass for 1 h. `tmux-orchestrator/SKILL.md` and `tools/tests/test_plugin.zsh` are not protected on this branch.
 
 **Acceptance Criteria:**
 - [ ] `git grep -n '\[Watch\]' -- claude/` → no match (`claude/overseer*` too: those files contain none at `20a4ef18`).
 - [ ] `git grep -n 'lead-restart\|overseer' -- claude/orchestrator.md claude/plugin/skills/tmux-orchestrator/SKILL.md claude/plugin/skills/engine-queue/SKILL.md claude/plugin/skills/queue-mode/SKILL.md` → no match.
 - [ ] The tmux-orchestrator table's relay row reads `| \`tmux-ctl relay <doc>\` | Used only by \`/handoff\`: swaps your own pane through the engine (\`engine pane swap --doc\`); only the lead can run it. |`. The lead-restart row is replaced by `| \`tmux-ctl engine pane restart <pane>\` | Restarts a pane through the engine (verified close, then start; \`--resume\` when a session is recorded). |`. `orchestrator.md:63` reads `- After \`tmux-ctl relay\` returns, do nothing else in the turn: the engine swaps your pane when the turn ends.`
-- [ ] `engine-queue` SKILL.md has a section `## Lines from the engine's watchdog` in place of `## [Watch] lines`. It gives one bullet per line text in the parent plan's Global Constraints "Exact lines typed or posted", saying what the lead does: rule 1 nudge → claim the named turn or work the open tasks; rule 2 → decide the teammate's next step from its last report; rule 3 warn → check that agent's pane; rule 4 → read the report or log and decide the task's next step; `swap teammate` → run `agent-board:handoff teammate <name>`; `refreshed` → nothing; rule 7 post → nothing (the engine's `ci_fix` job runs). The skill's description and `orchestrator.md:12` name `[Engine]` lines only.
+- [ ] `engine-queue` SKILL.md has a section `## Lines from the engine's watchdog` in place of `## [Watch] lines`. It gives one bullet per line text in the parent plan's Global Constraints "Exact lines typed or posted", saying what the lead does: rule 1 nudge → claim the named turn or work the open tasks; rule 2 → decide the teammate's next step from its last report; rule 3 warn → check that agent's pane; rule 4 → read the report or log and decide the task's next step; `swap teammate` → run `agent-board:handoff teammate <name>`; `refreshed` → nothing; rule 7 post → nothing (the engine's `ci_fix` job runs). Part a's rules type three more lines, which the parent plan's list lacks; each gets a bullet too: `[Engine] interrupted <name> after <n> min with no progress: read its report or replace it` (rule 3, to the agent's lead after the Escape, `watchdog/rule3.js:58`) → read that agent's report, then replace it or let it go on; `[Engine] you were interrupted after <n> min with no output: continue the queue` (rule 3, typed into the lead's own pane after its Escape, `rule3.js:33`) → continue the queue; `[Engine] nudge from the user: <question>` (the user's `nudge` answer to a rule 1 question, `watchdog/waits.js:158`) → act as for the rule 1 nudge. The skill's description and `orchestrator.md:12` name `[Engine]` lines only.
 - [ ] Every test that pins removed wording is updated in this commit and passes. Find them with `git grep -ln '\[Watch\] lines\|lead-restart <project>\|tmux-ctl relay <doc>' -- tools/tests board/tests engine/test claude/hooks/tests`. The report prints the count of files found and each one's pass line, so an empty grep cannot pass silently. Leave the tests of code that part c deletes (`test_watch*`, `test_ctl_lead_restart.zsh`, `test_ctl_relay.zsh`, `test_night_watch_e2e.zsh`, `test_run_watch_e2e.zsh`) alone: they test that code's output, not these rules.
 
 **Verify:** `zsh tools/tests/test_plugin.zsh && python3 -m unittest board.tests.test_improve_adapters board.tests.test_improve_apply` → `ALL PASS`, then `OK`
@@ -389,10 +417,10 @@ check "skills: no [Watch] line left" zsh -c '! grep -rqF "[Watch]" "$1/skills"' 
 
 ### Task 9: Delete `lead-restart` for `engine pane restart`
 
-**Goal:** `tmux-ctl lead-restart` and `relay.py`'s `restart_lead`/`lead_main` are gone. The Discord `/lead` path (`board/discord_ops.py` `_lead_event`, `:513`) restarts the lead with `tmux-ctl engine pane restart <lead pane>` and hands off with `tmux-ctl engine pane swap <lead pane> --doc <doc>`. Old Task 30.
+**Goal:** `tmux-ctl lead-restart` and `relay.py`'s `restart_lead`/`lead_main` are gone. The Discord `/lead` path (`board/discord_ops.py` `_lead_event`, `:515`) restarts the lead with `tmux-ctl engine pane restart <lead pane>` and hands off with `tmux-ctl engine pane swap <lead pane> --doc <doc>`. Old Task 30.
 
 **Files:**
-- Modify: `bin/tmux-ctl` (delete `lead-restart)` `:888-911`, its help line `:57`, and `lead-restart` in the outside-tmux list `:127`; move the help `sed` end line by −1)
+- Modify: `bin/tmux-ctl` (delete `lead-restart)` `:888-911`, its help entry `:57-60` (4 header lines), and `lead-restart` in the outside-tmux list `:127`; move the help `sed` end line by the header lines removed, −4)
 - Modify: `board/relay.py` (delete `restart_lead`, `lead_main`, `LeadRestartError`, `LEAD_START_CAP` and the helpers only they use: check each with `git grep`; the `main` dispatch for `lead-restart`)
 - Modify: `board/discord_ops.py`, `board/tests/test_discord_ops.py` (`:1123-1140`), `board/tests/test_discord_controls.py` (`:516-524`), `board/tests/test_discord_wiring.py` (`:310-311`), `board/tests/test_relay.py` (delete the tests of the removed functions)
 - Delete: `tools/tests/test_ctl_lead_restart.zsh`
