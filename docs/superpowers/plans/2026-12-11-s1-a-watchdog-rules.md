@@ -11,7 +11,8 @@
 **Spec:** `docs/superpowers/specs/2026-12-11-s1-a-watchdog-rules-design.md` (carries out the parent spec `docs/superpowers/specs/2026-12-04-s1-engine-owns-panes-design.md`, unchanged; parent plan `docs/superpowers/plans/2026-12-04-s1-engine-owns-panes.md`, whose Global Constraints still bind: snapshot contract, exact texts, timers, roles, kills by PID, redaction).
 
 ```json:manifest
-{"spec": "docs/superpowers/specs/2026-12-11-s1-a-watchdog-rules-design.md", "base": "20a4ef18f912a1b4e6d60af6cadc9e8fd4888db9",
+{"spec": "docs/superpowers/specs/2026-12-11-s1-a-watchdog-rules-design.md", "base": "e4fe4227e5df56bdc21d18d8e0071aac46b2a026",
+ "refreshed_from": {"base": "20a4ef18f912a1b4e6d60af6cadc9e8fd4888db9", "stale_paths": ["board/overview.py", "board/panes.py", "board/tests/test_panes.py", "docs/superpowers/plans/2026-12-04-s1-engine-owns-panes.md", "engine/lib/engine/core.js", "engine/lib/engine/panes.js", "engine/lib/engine/panetable.js", "engine/lib/engine/queue_report.js", "engine/lib/engine/redact.js", "engine/lib/engine/snapshot.js", "engine/lib/engine/watch_caps.js", "engine/lib/engine/watchdog/act.js", "engine/lib/engine/watchdog/index.js", "engine/lib/engine/watchdog/waits.js", "engine/test/engine_queue_report.test.js", "engine/test/watchdog_core.test.js"]},
  "depends_on": [],
  "writes": [
   {"path": "engine/lib/engine/watchdog/index.js", "mode": "modify"}, {"path": "engine/lib/engine/watchdog/waits.js", "mode": "modify"},
@@ -45,6 +46,11 @@
   "engine/test/watchdog_rule7.test.js", "engine/test/watchdog_rule8.test.js", "engine/test/watchdog_rule9.test.js",
   "engine/test/watchdog_rule10.test.js"]}
 ```
+
+**Refresh (2026-12-11, job `s1-a-watchdog-rules:refresh:1`):** `tmux-ctl registry stale` listed the 16 paths in `refreshed_from`. No task changed.
+- The manifest's `base` is a commit of this branch, not of `main`: the plan builds on the parent plan's Tasks 1 to 13, which are on the branch and not yet on `main`. All 16 paths differ from `main` (`675ecc06`) only by that branch work.
+- `main` changed 31 files since the commit this branch last merged (`94bd3994`). None is in this manifest's `writes` or `reads`, and no `create` path exists on `main`.
+- `base` moves to `e4fe4227`, the branch head the tasks start from (the old base plus plan and spec documents only). `registry stale` keeps printing `stale` for this plan until the branch merges; that is expected and needs no second refresh.
 
 **Post-merge checklist (lead only, not engine tasks):** none for this part. The engine restart after S1 merges and the live launchd steps are part c's (parent spec "Post-merge checklist (lead)").
 
