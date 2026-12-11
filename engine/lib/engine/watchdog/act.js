@@ -6,7 +6,8 @@
 //
 //   type       one line typed into the pane `target`, then Enter
 //   escape     one Escape key into the pane `target`
-//   kill       `signal` (default SIGTERM) to each PID of `target` (a PID or a list), by PID only
+//   kill       `signal` (default SIGTERM) to each PID of `target` (a PID or a list), by PID only. With `log`
+//              { window, bg_window, cmd, cap_s, elapsed_s }, each PID sent SIGTERM is one line of <state dir>/watch/kills.jsonl
 //   close      panes.close: the verified close of the pane `target`
 //   restart    panes.restart: that close, then the start (a teammate: one line to its lead)
 //   ask        waits.ask: the user is asked once (options)
@@ -30,9 +31,11 @@
 // ctx: panes.js's seams ({ db, project, caps, clock, tmux, kill, launch, ... }), and { post(text, action), card(wait),
 // status(spec) -> text, ctl(argv) -> { status, stdout, stderr } }.
 const cp = require("node:child_process");
+const fs = require("node:fs");
 const path = require("node:path");
 const panes = require("../panes");
 const { cleanEnv } = require("../env");
+const paths = require("../paths");
 const { redact } = require("../redact");
 const waits = require("./waits");
 
@@ -80,6 +83,21 @@ function leadFor(snap, action) {
   const sub = rowOf(snap, String(action.subject));
   const same = sub ? leads.find((p) => p.session === sub.session) : null;
   return same ? same.pane : leads.length === 1 ? leads[0].pane : null;
+}
+
+// The kill log the queue report reads (queue_report.seenLines): one line per PID. A log that cannot be written is a
+// warning: the signals have gone already, and their event must still say so.
+function logKills(ctx, log, pids, now) {
+  const { window, bg_window, cmd, cap_s, elapsed_s } = log;
+  const at = new Date(now * 1000).toISOString();
+  const lines = pids.map((pid) => `${JSON.stringify({ at, project: ctx.project, window, bg_window, pid, cmd: redact(cmd), cap_s, elapsed_s })}\n`);
+  try {
+    const file = path.join(paths.stateDir(), "watch", "kills.jsonl");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, lines.join(""));
+  } catch (e) {
+    (ctx.warn || ((m) => process.stderr.write(`watchdog: ${m}\n`)))(`kills.jsonl not written: ${msg(e)}`);
+  }
 }
 
 // The context a close of `pane` runs in: the caller's, unless the pane has a dialog open. Then no key reaches that pane
@@ -153,7 +171,9 @@ async function execute(ctx, snap, action, now) {
         const pids = (Array.isArray(target) ? target : [target]).map(Number).filter((p) => Number.isInteger(p) && p > 1);
         const mine = pids.filter((p) => !roots.has(p));
         const refused = pids.filter((p) => roots.has(p));
-        for (const pid of mine) kill(pid, action.signal || "SIGTERM");
+        const signal = action.signal || "SIGTERM";
+        for (const pid of mine) kill(pid, signal);
+        if (action.log && signal === "SIGTERM" && mine.length) logKills(ctx, action.log, mine, now);
         return { ok: mine.length > 0, pids: mine, ...(refused.length ? { skipped: `a pane's root process is never killed as a run: ${refused.join(", ")}` } : {}) };
       }
       case "close": {
