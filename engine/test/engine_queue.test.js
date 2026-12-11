@@ -88,8 +88,15 @@ function project(t, o = {}) {
       children.push(child);
       return { child, out: () => out, exit: new Promise((r) => child.once("exit", (code) => r(code))) };
     },
+    // the engine no longer ends with its queue: wait for `queue finished`, then `engine stop` and its exit code
+    async stopAfter(s) {
+      await p.until(() => /queue finished/.test(s.out()), "queue finished");
+      const r = p.run(["stop"]);
+      assert.equal(r.code, 0, r.err);
+      assert.equal(await s.exit, 0, s.out());
+    },
     ctlLog: () => (fs.existsSync(path.join(env.root, "ctl.log")) ? fs.readFileSync(path.join(env.root, "ctl.log"), "utf8").split("\n").filter(Boolean) : []),
-    lines: () => readLines(leadFile(env.engineDir)),
+    lines: () => readLines(leadFile(env.engineDir)).filter((l) => l.text !== "[Engine] stopped: by the user"), // the stop that ends the always-on engine is not part of the queue's lines
     // reads through a fresh connection; the engine holds a write lock only for a moment
     read(fn) { const d = db.open("demo"); try { return fn(d); } finally { d.close(); } },
     events: (kind) => p.read((d) => d.prepare("SELECT * FROM events WHERE kind=? ORDER BY seq").all(kind)),
@@ -149,7 +156,7 @@ test("a queue of an engine, a lead and a gated spec runs in order: kept, engine 
 
   const d = p.run(["done", SPEC_L, "--outcome", "merged abc1234"]);
   assert.equal(d.code, 0, d.err);
-  assert.equal(await s.exit, 0, s.out());
+  await p.stopAfter(s);
 
   assert.deepEqual([p.spec(SPEC_L).state, p.spec(SPEC_L).outcome], ["done", "merged abc1234"]);
   assert.deepEqual([p.spec(SPEC_G).state, p.spec(SPEC_G).outcome], ["done", `failed — gate K9: ${GATE_LINE}`]);
@@ -186,8 +193,8 @@ test("a queue of an engine, a lead and a gated spec runs in order: kept, engine 
   assert.deepEqual([closed.code, closed.out], [1, ""]);
   assert.equal(p.run(["done", SPEC_L, "--outcome", "merged"]).code, 2, "the turn is over");
   const pre = p.run(["start", "--preflight"]);
-  assert.equal(pre.code, 1, "nothing queued, nothing unfinished");
-  assert.equal(pre.err.trim().split("\n").length, 1, "one reason line");
+  assert.equal(pre.code, 0, "an always-on engine starts with nothing queued");
+  assert.equal(pre.err, "");
   const chk = p.run(["rebuild", "--check"]);
   assert.equal(chk.code, 0, chk.out);
 });
@@ -273,7 +280,7 @@ test("enqueue: a plan without a verifyCommand is queued for the lead with the st
   assert.equal(JSON.parse(handed[0].detail).reason, `${PLAN_A}: no verifyCommand: task 1`);
   assert.equal(p.events("spec_started").length, 0, "the strategy never saw it");
   assert.equal(p.run(["done", SPEC_A, "--outcome", "failed — no plan"]).code, 0);
-  assert.equal(await s.exit, 0, s.out());
+  await p.stopAfter(s);
   assert.equal(p.events("fail_spec").length, 1, "a failed outcome from engine done is a fail_spec");
   assert.equal(p.ctlLog().filter((l) => l.startsWith("metrics start")).length, 0, "R17: the lead runs metrics start");
   assert.equal(p.run(["rebuild", "--check"]).code, 0);
@@ -303,11 +310,11 @@ test("enqueue: no .tasks.json, no plan naming the spec, a missing spec file and 
 // ---- preflight ---------------------------------------------------------------------------------------------------
 
 // Mutation: "preflight skips the lock" -> exit 0 while another engine holds it.
-test("start --preflight: 4 while another engine holds the lock, 0 with a pending enqueue row, 1 with nothing to do", (t) => {
+test("start --preflight: 4 while another engine holds the lock, 0 with a pending enqueue row and with nothing queued", (t) => {
   const p = project(t);
   const none = p.run(["start", "--preflight"]);
-  assert.equal(none.code, 1);
-  assert.match(none.err, /^engine: start: nothing queued/);
+  assert.equal(none.code, 0);
+  assert.equal(none.err, "");
   assert.equal(p.enqueue(SPEC_L, "lead").code, 0);
   const events = () => p.read((d) => d.prepare("SELECT COUNT(*) AS n FROM events").get().n);
   const queued = events(); // the enqueue's repo_recorded
@@ -350,7 +357,7 @@ test("engine start killed while a lead turn is open, then started again: no seco
   assert.equal(p.events("lead_turn").length, 1);
   assert.equal(p.yourTurn(SPEC_L).length, 1);
   assert.equal(p.run(["done", SPEC_L, "--outcome", "merged abc1234"]).code, 0);
-  assert.equal(await two.exit, 0, two.out());
+  await p.stopAfter(two);
   assert.equal(p.spec(SPEC_L).outcome, "merged abc1234");
   assert.equal(p.spec(SPEC_A).outcome, "kept spec-demo");
   assert.equal(p.events("lead_turn").length, 1);

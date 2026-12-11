@@ -362,14 +362,14 @@ function cmdEvents(args, io) {
 // The foreground loop of `engine start` and `engine resume`: resume (spec section 9), then tick until nothing is
 // runnable and no spec waits on the user (while one does, the engine idles: queue.run). The lead lines are published
 // after every tick. Resolves to queue.run's code.
-async function runLoop(eng, project) {
+async function runLoop(eng, project, opts = {}) {
   const stop = () => { eng.stop(); process.exit(130); };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   try {
     lead.begin(project, eng.db); // before resume and the first drain: nothing older than this start becomes a lead line
     await eng.resume();
-    return await queue.run(eng, { project });
+    return await queue.run(eng, { project, ...opts });
   } finally {
     process.removeListener("SIGINT", stop);
     process.removeListener("SIGTERM", stop);
@@ -539,8 +539,8 @@ function cmdEnqueue(args, io) {
   return 0;
 }
 
-// --preflight: 0 when the lock is free and there is something to run (R12: the --unfinished predicate, or a new enqueue
-// row); 4 when an engine already runs (R5: for the caller that is as good as started); 1 with nothing to do.
+// --preflight: 0 when the lock is free (an always-on engine needs nothing queued); 2 on a repo refusal; 4 when an engine
+// already runs (R5: for the caller that is as good as started).
 function startRefusal(project, repoDir, save) {
   if (!dbExists(project) && !save) return null;
   const d = db.open(project);
@@ -554,13 +554,7 @@ function preflight(project, io, repoDir) {
   const refusal = startRefusal(project, repoDir, false);
   if (refusal) { io.err(`engine: start: ${refusal}\n`); return 2; }
   if (engineRunning(project)) { io.err(`engine: start: an engine is already running for ${project}\n`); return START_RUNNING; }
-  let todo = false;
-  if (dbExists(project)) {
-    const d = db.open(project);
-    try { todo = queue.pendingEnqueue(d) > 0 || queue.unfinished(d).length > 0 || (paths.deskOn(project) && (desk.pendingRows(d) > 0 || desk.busy(d, Date.now() / 1000))); } finally { d.close(); }
-  }
-  if (!todo) { io.err("engine: start: nothing queued and no unfinished spec\n"); return 1; }
-  return 0;
+  return 0; // the engine stays up with nothing queued: the watchdog and the inbox run every tick
 }
 
 async function cmdStart(args, io) {
@@ -580,8 +574,8 @@ async function cmdStart(args, io) {
     throw e;
   }
   try {
-    const rc = await runLoop(eng, project);
-    io.out(rc === 0 ? "queue finished" : "engine stopped: tmux-ctl engine start continues it");
+    const rc = await runLoop(eng, project, { alwaysOn: true, onFinished: () => io.out("queue finished") });
+    if (rc === 1) io.out("engine stopped: tmux-ctl engine start continues it");
     return rc;
   } finally {
     eng.stop();

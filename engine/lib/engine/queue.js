@@ -117,16 +117,28 @@ async function step(eng, project, err) {
 // nothing else to run, eng.finish() answers false and the loop idles at the tick's pace: the inbox, the desk, the timers
 // and the stale_wait reminders go on, and an answer is applied by the next tick.
 const stopBlocked = (eng) => !!stopRefusal(eng.db);
-async function run(eng, { project }) {
+// alwaysOn (`engine start`): a finished queue does not end the loop. It goes on ticking, so the watchdog and the inbox
+// run every tick, and onFinished() is called once for each queue_finished event (keyed on its seq); only a forced
+// stop (0) or an internal error (1) ends it. Without alwaysOn (`engine resume`) the queue's end is the loop's end.
+async function run(eng, { project, alwaysOn = false, onFinished = () => {} }) {
+  const finSeq = () => eng.db.prepare("SELECT MAX(seq) AS s FROM events WHERE kind='queue_finished'").get().s || 0;
+  let announced = alwaysOn ? finSeq() : 0;
+  const announce = () => {
+    const s = finSeq();
+    if (s > announced) { announced = s; onFinished(); }
+  };
   for (;;) {
     await step(eng, project);
     if (eng.halted) return 1;
     const forced = eng.stopAsked; // `engine stop`: end now, with the parked specs failed and their waits kept
     if (await eng.finish({ force: forced })) {
-      if (forced) eng.recordStop(); // after queue_finished, before the last lead lines
-      await publish(eng, project); // the queue finished line
-      return 0;
-    }
+      if (alwaysOn) announce();
+      if (forced || !alwaysOn) {
+        if (forced) eng.recordStop(); // after queue_finished, before the last lead lines
+        await publish(eng, project); // the queue finished line
+        return 0;
+      }
+    } else if (alwaysOn) announce();
     if (eng.halted) { await publish(eng, project); return 1; }
     if (forced && stopBlocked(eng)) eng.cancelStop(); // a spec became active after the stop was accepted: the stop lapses
     await eng.wait();

@@ -87,9 +87,9 @@ function mk(t, o = {}) {
       assert.fail(`not reached after ${max} ticks: ${what}; events: ${h.kinds().join(" ")}`);
     },
     // the loop of `engine start`: l.rc is its code once it resolved
-    run() {
+    run(opts = {}) {
       const l = { rc: undefined, err: null };
-      l.p = queue.run(h.eng, { project: PROJECT }).then((rc) => { l.rc = rc; }, (e) => { l.err = e; });
+      l.p = queue.run(h.eng, { project: PROJECT, ...opts }).then((rc) => { l.rc = rc; }, (e) => { l.err = e; });
       loops.push(l);
       return l;
     },
@@ -107,6 +107,7 @@ function mk(t, o = {}) {
     of: (kind, id) => h.events().filter((e) => e.kind === kind && (id === undefined || e.spec === id)),
     spec: (id) => h.eng.db.prepare("SELECT * FROM specs WHERE id=?").get(id),
     wait: (id) => inbox.openWaitFor(h.eng.db, id),
+    stopRow: () => inbox.insert(h.eng.db, { source: "user", source_id: `stop:${h.clock.t}`, kind: "stop", payload: {} }, h.clock.t),
     signal: (id, answer = "approve") => inbox.signal(h.eng.db, id, answer, undefined, clock.t),
     texts: () => readLines(path.join(env.engineDir, `${PROJECT}.lead.jsonl`)).map((l) => l.text),
     cards: (type) => readLines(path.join(env.state, "feed", `${PROJECT}.jsonl`)).filter((l) => l.kind === "card").map((l) => l.card).filter((c) => !type || c.type === type),
@@ -265,14 +266,18 @@ test("a restart while idling idles again and repeats no line", async (t) => {
   assert.equal(rebuild.check(PROJECT).rc, 0);
 });
 
-// The anti-goal: never up forever. Mutation: "finish is false whenever a spec ever parked" -> the loop never resolves.
-test("with nothing parked and nothing queued the engine ends", async (t) => {
+// Always-on: the loop outlives the queue and ends on a stop row. Mutation: "finish is false whenever a spec ever parked" -> the queue never finishes.
+test("with nothing parked and nothing queued the engine idles until stopped", async (t) => {
   const h = mk(t, { specs: { one: { tasks: GATED }, two: {} } });
   h.enqueue("one"); h.enqueue("two");
-  const l = h.run();
+  const l = h.run({ alwaysOn: true });
   await h.until(() => (h.parked(S1) && h.done(S2)) || l.rc !== undefined, "one parked, two done");
   assert.equal(l.rc, undefined);
   assert.deepEqual(h.signal(S1), { rc: 0 });
+  await h.until(() => h.of("queue_finished").length === 1 || l.rc !== undefined, "the queue finished");
+  await h.turns(5);
+  assert.equal(l.rc, undefined, "the loop idles after the queue");
+  h.stopRow();
   await h.until(() => l.rc !== undefined || l.err, "queue.run to resolve");
   assert.equal(l.rc, 0);
   assert.deepEqual([S1, S2].map((s) => h.spec(s).outcome), ["kept spec-one", "kept spec-two"]);
