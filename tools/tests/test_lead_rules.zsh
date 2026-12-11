@@ -15,6 +15,7 @@ moved "respawn from a Team section" "$SK/resume-lead/SKILL.md" 'If it has a **Te
 moved "Not now" "$SK/handoff/SKILL.md" '**Not now:** while an AskUserQuestion answer is pending'
 check "resume-lead trigger in orchestrator.md" grep -qF -- '- `agent-board:resume-lead`: your first prompt says to read a handoff doc' "$O"
 check "resume-lead trigger also fires on a user's ask to continue a handoff" grep -qF -- ', or the user asks to continue a handoff' "$O"
+check "resume-lead description names the continue case" grep -qE '^description: .*, or the user asks to continue a handoff' "$SK/resume-lead/SKILL.md"
 check "handoff trigger in orchestrator.md" grep -qF -- '- `agent-board:handoff`, run yourself (no `/handoff` needed): the context guard warns' "$O"
 check "handoff skill no longer cites orchestrator.md Resume lean" test -z "$(grep -F 'orchestrator.md "Resume lean"' "$SK/handoff/SKILL.md")"
 check "queue-mode no longer cites Handing off on your own" test -z "$(grep -F '"Handing off on your own"' "$SK/queue-mode/SKILL.md")"

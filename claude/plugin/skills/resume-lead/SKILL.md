@@ -1,6 +1,6 @@
 ---
 name: "resume-lead"
-description: The lead's rules for starting from a handoff doc. Load it when your first prompt says to read a handoff doc (`~/.local/state/agent-board/handoffs/…`, older `~/.claude/handoffs/…`), before you read the doc.
+description: The lead's rules for starting from a handoff doc. Load it when your first prompt says to read a handoff doc (`~/.local/state/agent-board/handoffs/…`, older `~/.claude/handoffs/…`), or the user asks to continue a handoff, before you read the doc.
 ---
 
 # Starting from a handoff
