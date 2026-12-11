@@ -569,5 +569,45 @@ class ProjectBotLeadGauthTest(Base):
         self.assertIn(("start", "p"), self.fg.calls)
 
 
+class MissedEventTest(Base):
+    """A `missed` event (the user's Discord message delivered late) is typed to the lead as one line."""
+
+    def missed(self, user="U1", name="1-a.json", text="Resume engine git safety", created="2026-12-05T01:40:04.000Z"):
+        ev = {"type": "missed", "text": text, "message_id": "m9", "channel_id": "c", "user": user, "ts": 1}
+        if created is not None:
+            ev["created"] = created
+        self.event(name, ev)
+
+    def test_missed_event_types_the_lead_line(self):  # mutation: no missed branch -> audited ignored, no line
+        self.missed()
+        self.step(Runner())
+        self.assertEqual(self.lines, [("p", "[Discord] missed while offline (01:40Z): Resume engine git safety")])
+        self.assertEqual([(a["action"], a["result"], a["target"]) for a in self.audit()], [("missed", "queued", "m9")])
+
+    def test_missed_event_collapses_whitespace(self):
+        self.missed(text="a\n\nb  c")
+        self.step(Runner())
+        self.assertEqual(self.lines, [("p", "[Discord] missed while offline (01:40Z): a b c")])
+
+    def test_missed_event_of_a_stranger_is_rejected(self):  # mutation: skip the allowlist -> a line
+        self.missed(user="U9")
+        self.step(Runner())
+        self.assertEqual(self.lines, [])
+        self.assertEqual([(a["action"], a["result"]) for a in self.audit()], [("missed", "rejected")])
+
+    def test_missed_event_with_bad_created_uses_question_marks(self):
+        self.missed(name="1-a.json", created="not a date")
+        self.missed(name="2-b.json", created=None)
+        self.step(Runner())
+        self.assertEqual([t for _, t in self.lines], ["[Discord] missed while offline (??:??Z): Resume engine git safety"] * 2)
+
+    def test_missed_event_is_typed_once(self):
+        self.missed()
+        self.step(Runner())
+        self.step(Runner())
+        self.assertEqual(len(self.lines), 1)
+        self.assertEqual(list((self.d / "events").glob("*.json")), [])
+
+
 if __name__ == "__main__":
     unittest.main()

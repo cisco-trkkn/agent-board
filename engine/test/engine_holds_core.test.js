@@ -51,6 +51,15 @@ const task = (subject) => ({
   description: `Do ${subject}.\n\n\`\`\`json:metadata\n${JSON.stringify({ verifyCommand: "true", modelTier: "standard", files: ["a.js"] })}\n\`\`\``,
 });
 
+// A session is resumed only while its transcript shows a small context (engine_fix_session.test.js): a canned one,
+// where Claude Code would keep it.
+function smallSession(root, session) {
+  const dir = path.join(root, "-scratch-slug");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${session}.jsonl`),
+    JSON.stringify({ type: "assistant", isSidechain: false, requestId: "r1", message: { usage: { input_tokens: 1000 } } }) + "\n");
+}
+
 // The fake backend plus the test's seams: raw events pushed by the test, a start that returns no session id
 // (o.noSession), and reports for resumed sessions (fake.resume plays no script): the next text in resumeReports is
 // written to the resume job's report path, then the session goes ready.
@@ -62,6 +71,7 @@ function wrap(inner, clock, o = {}) {
     async start(job) {
       const h = await inner.start(job);
       if (o.noSession) delete h.session_id;
+      else smallSession(o.transcripts, h.session_id);
       return h;
     },
     close: (h) => inner.close(h),
@@ -107,7 +117,7 @@ function mk(t, o = {}) {
   const h = { env, wt, outside, clock, script, ctl, tells: [], finals: [], kill: null, backends: [] };
   // One engine process on this test's database. `now` is also the crash seam: it throws while h.kill() says so.
   h.engine = () => {
-    const backend = wrap(fake.createBackend({ script, now: () => clock.t }), clock, o);
+    const backend = wrap(fake.createBackend({ script, now: () => clock.t }), clock, { ...o, transcripts: path.join(env.root, "transcripts") });
     h.backends.push(backend);
     const eng = core.start({
       project: PROJECT, repo: wt, backend, tmuxCtl: ctl,
@@ -338,7 +348,8 @@ test("approve: one pass row, one resume of the held session with the exact text 
   const passes = h.q("SELECT * FROM holds");
   assert.equal(passes.length, 1);
   assert.equal(passes[0].hold_id, id);
-  assert.equal(passes[0].expires_at, answered.answered_at + 3600);
+  assert.equal(passes[0].expires_at, passes[0].created_at + 3600);
+  assert.deepEqual([passes[0].rule, passes[0].path], ["git_push", null]);
   assert.equal(passes[0].used_at, null);
   assert.equal(passes[0].spec, SPEC);
   assert.equal(passes[0].job, HELD);
@@ -407,12 +418,15 @@ test("a pass older than one hour is refused", async (t) => {
   await stopWorker(h, HELD, id);
   h.signal("approve");
   await h.until(() => h.running(RESUMED));
-  const late = hookAt(h, RESUMED, call, h.q("SELECT expires_at FROM holds")[0].expires_at + 1); // 3601 s after the answer
+  // the hour is counted from the pass's creation (when the answer is applied), not from the answer
+  const pass = h.q("SELECT * FROM holds")[0];
+  assert.equal(pass.expires_at, pass.created_at + 3600);
+  const late = hookAt(h, RESUMED, call, pass.created_at + 3601);
   assert.equal(late.decision, "deny");
   assert.notEqual(late.id, id);
   assert.equal(h.q("SELECT used_at FROM holds")[0].used_at, null);
   // one second before the hour is up it would still pass
-  assert.equal(hookAt(h, RESUMED, call, h.q("SELECT expires_at FROM holds")[0].expires_at - 1).decision, "allow");
+  assert.equal(hookAt(h, RESUMED, call, pass.created_at + 3599).decision, "allow");
   await h.step();
   h.check();
 });
@@ -461,11 +475,14 @@ test("fail with a note fails the spec and the held job is not resumed", async (t
   h.check();
 });
 
-test("a hold left unanswered at the end of the queue fails the spec as awaiting you, with its wait kept", async (t) => {
+// An unanswered hold keeps the engine up (engine_idle.test.js); only a forced end (`engine stop`) fails its spec.
+test("a hold left unanswered: the engine idles for it, and a forced end fails the spec as awaiting you, with its wait kept", async (t) => {
   const { h, id } = await held(t);
   await stopWorker(h, HELD, id);
   await h.step();
-  assert.equal(await h.eng.finish(), true);
+  assert.equal(await h.eng.finish(), false);
+  assert.deepEqual([h.spec().state, h.spec().outcome], ["awaiting_you", null]);
+  assert.equal(await h.eng.finish({ force: true }), true);
   assert.equal(h.spec().outcome, "failed — awaiting you: Bash: git push origin main");
   assert.equal(h.spec().state, "awaiting_you");
   assert.equal(h.wait().step, `core:hold:${id}`);
@@ -511,6 +528,7 @@ test("unresumable (no session id), deny: no resume is tried and the fresh worker
 test("the session id the hook saw is the one resumed when the backend gave none", async (t) => {
   const { h, id } = await held(t, { noSession: true }, { ...PUSH, session_id: "sess-from-hook" });
   assert.equal(h.job(HELD).session_id, "sess-from-hook");
+  smallSession(path.join(h.env.root, "transcripts"), "sess-from-hook");
   await stopWorker(h, HELD, id);
   h.signal("approve");
   await h.until(() => h.running(RESUMED));

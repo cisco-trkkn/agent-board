@@ -450,12 +450,14 @@ test("a gate stub that exits 0 leads to lead_turn; one that exits 3 fails the sp
   assert.deepEqual([bad.spec(SPEC_G).state, bad.spec(SPEC_G).outcome], ["done", `failed — gate K9: ${GATE_LINE}`]);
   assert.equal(bad.of("lead_turn")[0].spec, SPEC_L, "the queue goes on to the next spec");
   assert.deepEqual(bad.texts(), [`[Engine] your turn: ${SPEC_L}`]);
+  await bad.eng.settled(); // the metrics record is a child the tick does not wait for
   assert.equal(bad.ctlLog().filter((l) => l.startsWith(`metrics record ${SPEC_G} --batch b1 --outcome failed — gate K9`)).length, 1);
   assert.equal(rebuild.check("demo").rc, 0);
 
   const nobatch = mkq(t, { gateRc: 1 });
   nobatch.lead(SPEC_G, { gate: "K9", batch: null });
   await nobatch.step(2);
+  await nobatch.eng.settled(); // so "no record" is not just "not yet"
   assert.equal(nobatch.spec(SPEC_G).outcome, `failed — gate K9: ${GATE_LINE}`);
   assert.equal(nobatch.ctlLog().filter((l) => l.startsWith("metrics record")).length, 0, "no batch: no record");
 });

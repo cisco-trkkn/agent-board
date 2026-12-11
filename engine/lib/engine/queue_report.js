@@ -122,6 +122,7 @@ function render({ db, project, outputs = {}, now }) {
     }
     const win = [...new Set(evs(s.id, "needs_you").map((e) => (/permission prompt in (.+)$/.exec(e.d.text || "") || [])[1] || e.job).filter(Boolean))];
     out.push(win.length ? `- Permission prompts seen: ${win.join(", ")}` : "- Permission prompts seen: none");
+    out.push(`- Agent calls denied: ${evs(s.id, "agent_denied").length}`);
     const gates = db.prepare("SELECT question FROM waits WHERE spec=? AND kind='user_gate' AND answered_at IS NULL ORDER BY asked_at").all(s.id);
     if (!gates.length) out.push("- User gates waiting: none");
     else { out.push("- User gates waiting:"); for (const g of gates) out.push(`  - ${g.question}`); }

@@ -794,3 +794,117 @@ test("BOUNCE_MAX_LINES lives in the strategy; bounce.js re-exports it without a 
   const out = bounce.text(Array.from({ length: 80 }, (_, i) => `not ok ${i}`).join("\n"), "/log").text.split("\n");
   assert.equal(out.length, 60);
 });
+
+// ---- the CI-fix loop (testing-model spec §3) -----------------------------------------------------------------------
+
+const PR_URL = "https://github.com/o/r/pull/7";
+// an integrate result of a red PR: `round` is how many ci_fix jobs the spec had started when the watch ran
+const ciRed = (round, over = {}) => ({ outcome: "ci_red", mode: "fix", url: PR_URL, logs: `/wt/.superpowers/engine/logs/ci-red-${round}.log`,
+  round, checks: ["test", "engine"], ...over });
+const ciFix = (round, d) => ({ type: "start_job", kind: "ci_fix", tier: "standard", round, mode: d.mode, logs: d.logs, url: d.url, checks: d.checks });
+const ciPark = (round) => ({ type: "park", question: evidence.question(`checks red on ${PR_URL}: test, engine`, {}, SITE_RECS.ci_exhausted),
+  step: `ci_red:${round}`, kind: "stop_class", site: "ci_exhausted", options: "approve|fail" });
+function integrating() {
+  const h = harness(plan("standard"));
+  h.throughTasks();
+  h.done("final_review");
+  return h;
+}
+// two ci_fix jobs done, and the PR red a third time
+function twiceFixed() {
+  const h = integrating();
+  h.feed("integrated", ciRed(0));
+  h.done("ci_fix");
+  h.feed("integrated", ciRed(1));
+  h.done("ci_fix");
+  return h;
+}
+
+// Mutations: the cap read as 1 or 3 → the second or third result answers otherwise; the mode or logs dropped from the
+// job → the deepEqual fails.
+test("ci_red: the first two start a standard-tier ci_fix job carrying the mode and the logs; the third parks naming the red checks", () => {
+  const h = integrating();
+  const first = ciRed(0, { mode: "quarantine" });
+  assert.deepEqual(h.feed("integrated", first), [ciFix(1, first)]);
+  h.done("ci_fix");
+  const second = ciRed(1, { mode: "rebase", checks: [] });
+  assert.deepEqual(h.feed("integrated", second), [ciFix(2, second)]);
+  h.done("ci_fix");
+  assert.deepEqual(h.feed("integrated", ciRed(2)), [ciPark(2)]);
+  assert.equal(SITE_RECS.ci_exhausted.option, "approve");
+});
+
+// Mutation: the done-job set dropped → the second delivery requests integrate again.
+test("job_done of a ci_fix job requests integrate; the same job_done delivered twice requests it once", () => {
+  const h = integrating();
+  h.feed("integrated", ciRed(0));
+  assert.deepEqual(h.done("ci_fix"), [{ type: "request_integrate" }]);
+  assert.deepEqual(h.done("ci_fix"), []);
+});
+
+// Mutations: the round not compared → a second job per result; `!==` read as `<` → the stale round-0 result starts job 3.
+test("ci_red is counted once per round: a repeated result and an older round's late result start nothing", () => {
+  const h = integrating();
+  assert.equal(h.feed("integrated", ciRed(0)).length, 1);
+  assert.deepEqual(h.feed("integrated", ciRed(0)), [], "the same round again, its job still running");
+  h.done("ci_fix");
+  assert.deepEqual(h.feed("integrated", ciRed(0)), [], "the same round again, after its job");
+  assert.deepEqual(h.feed("integrated", ciRed(1)), [ciFix(2, ciRed(1))]);
+  assert.deepEqual(h.feed("integrated", ciRed(0)), [], "round 0 after round 1 started");
+  h.done("ci_fix");
+  assert.deepEqual(h.feed("integrated", ciRed(2)), [ciPark(2)]);
+  assert.deepEqual(h.feed("integrated", ciRed(2)), [], "the park is asked once");
+});
+
+// Mutation: approve mapped to request_integrate → no job; the count not raised by the approved job → round 3 parks never.
+test("the ci_red park: approve starts one more ci_fix job, a red PR after it parks again, fail ends the spec", () => {
+  const h = twiceFixed();
+  h.feed("integrated", ciRed(2, { mode: "quarantine" }));
+  assert.deepEqual(h.feed("signal", { answer: "approve", note: null, step: "ci_red:2" }), [ciFix(3, ciRed(2, { mode: "quarantine" }))]);
+  assert.deepEqual(h.done("ci_fix"), [{ type: "request_integrate" }]);
+  assert.deepEqual(h.feed("integrated", ciRed(3)), [ciPark(3)]);
+  assert.deepEqual(h.feed("signal", { answer: "fail", note: "give up", step: "ci_red:3" }), [{ type: "set_state", state: "done", outcome: "failed — give up" }]);
+});
+
+test("a green PR after a ci_fix job ends the spec with the merge outcome", () => {
+  const h = integrating();
+  h.feed("integrated", ciRed(0));
+  h.done("ci_fix");
+  assert.deepEqual(h.feed("integrated", { outcome: "merged abc (PR #7)" }), [{ type: "set_state", state: "done", outcome: "merged abc (PR #7)" }]);
+});
+
+// Mutations: ci_fix left out of the worker kinds → a blocked job requests integrate, and proceed returns nothing; the
+// higher-tier job built without the red result → no mode.
+test("a ci_fix job that is blocked or fails twice goes to the architect; proceed watches the PR again, a higher tier keeps the mode", () => {
+  const blocked = integrating();
+  blocked.feed("integrated", ciRed(0));
+  const job = blocked.last("ci_fix").id;
+  assert.deepEqual(blocked.done("ci_fix", undefined, { status: "blocked", commits: [], concerns: ["no access"] }), [{ type: "escalate", case: "blocked", job }]);
+  assert.deepEqual(blocked.architect("blocked", "proceed", { job }).slice(1),
+    [deferred("parked (blocked): ci_fix blocked: no access"), { type: "request_integrate" }]);
+  const failed = integrating();
+  failed.feed("integrated", ciRed(0, { mode: "rebase" }));
+  assert.deepEqual(failed.failed("ci_fix"), []);
+  const id = failed.last("ci_fix").id;
+  assert.deepEqual(failed.failed("ci_fix"), [{ type: "escalate", case: "failed_twice", job: id }]);
+  assert.deepEqual(failed.architect("failed_twice", "retry_higher_tier", { job: id }).slice(1),
+    [{ ...ciFix(1, ciRed(0, { mode: "rebase" })), tier: "frontier" }]);
+  assert.deepEqual(failed.feed("integrated", ciRed(0)), [], "the retried job is still round 1");
+});
+
+// The brief of a ci_fix job (program §3 lever 3: at most 2 KB), with paths as long as a real worktree's.
+test("the rendered ci_fix brief is at most 2048 bytes in each mode, with 30 red checks", () => {
+  const { ciFixBrief } = require("../lib/engine/core");
+  const wt = "/Users/francisco.ruiz/agent-board/.claude/worktrees/engine-honest-rerun-drop-and-more";
+  for (const mode of ["fix", "quarantine", "rebase"]) {
+    const text = ciFixBrief({ job: "engine-honest-rerun-drop-and-more:ci_fix:3", spec: "docs/superpowers/specs/2026-12-01-ab-testing-model-design.md#part-2",
+      plan: "docs/superpowers/plans/2026-12-04-ab-testing-model.md", worktree: wt, branch: "engine-honest-rerun-drop-and-more",
+      url: "https://github.com/cisco-trkkn/agent-board/pull/12345", mode, round: 3, today: "2026-12-04",
+      checks: Array.from({ length: 30 }, (_, i) => `test (macos-latest, suite ${i})`),
+      logs: `${wt}/.superpowers/engine/logs/ci-red-2.log`,
+      reportPath: `${wt}/.superpowers/engine/reports/engine-honest-rerun-drop-and-more_ci_fix_3.md` });
+    assert.ok(Buffer.byteLength(text) <= 2048, `${mode}: ${Buffer.byteLength(text)} bytes`);
+    assert.ok(text.includes(`${wt}/.superpowers/engine/logs/ci-red-2.log`), `${mode}: the logs file is named`);
+    assert.ok(text.includes("```json:status"), `${mode}: the report contract is there`);
+  }
+});

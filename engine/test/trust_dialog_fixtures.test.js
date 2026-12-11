@@ -1,3 +1,4 @@
+// tier: fast
 "use strict";
 // engine worker folder trust D4-D6: the engine's detection line against real captures of Claude Code's folder-trust
 // dialog (engine/test/fixtures/README-trust.md says how they were taken; the dialog fixtures' trust.txt is older).

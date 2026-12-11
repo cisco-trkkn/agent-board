@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS waits(id TEXT PRIMARY KEY, spec TEXT, step TEXT, ques
 CREATE TABLE IF NOT EXISTS retry_policies(kind TEXT PRIMARY KEY, max_attempts INT, backoff_s TEXT, timeout_min REAL, no_retry_on TEXT, on_exhausted TEXT);
 CREATE TABLE IF NOT EXISTS inbox(id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, source_id TEXT, spec TEXT, job TEXT, kind TEXT,
   payload TEXT, received_at REAL, state TEXT DEFAULT 'new', handled_at REAL, reason TEXT, UNIQUE(source, source_id));
-CREATE TABLE IF NOT EXISTS holds(hold_id TEXT PRIMARY KEY, spec TEXT, job TEXT, call_hash TEXT, tool TEXT, input TEXT, created_at REAL, expires_at REAL, used_at REAL);
+CREATE TABLE IF NOT EXISTS holds(hold_id TEXT PRIMARY KEY, spec TEXT, job TEXT, call_hash TEXT, tool TEXT, input TEXT, created_at REAL, expires_at REAL, used_at REAL, rule TEXT, path TEXT);
 CREATE TABLE IF NOT EXISTS desk_cards(id TEXT PRIMARY KEY, type TEXT, src_row INT, action TEXT, args TEXT, hash TEXT, options TEXT,
   spec TEXT, wait TEXT, state_key TEXT, text TEXT, created_at REAL, expires_at REAL, used_at REAL);
 CREATE TABLE IF NOT EXISTS desk_reads(id INTEGER PRIMARY KEY, text TEXT, reply_card TEXT, message_id TEXT, state TEXT, tries INT DEFAULT 0,
@@ -35,10 +35,12 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT, updated_at
 `;
 // `locks` (locks.js) is runtime state: no event carries its rows, so `engine rebuild` does not replay it.
 
-// Columns added to tables that older databases already have (part 2: spec 8a, 8b; `alerted_at`: queue-fixes D14).
+// Columns added to tables that older databases already have (part 2: spec 8a, 8b; `alerted_at`: queue-fixes D14;
+// `holds.rule` and `holds.path`: a file pass is found by them, engine-keeps-going Task 3).
 const ADDED = [["specs", "gate", "TEXT"], ["specs", "budget_attempts", "INT"], ["specs", "budget_tokens", "INT"],
   ["specs", "spent_attempts", "INT DEFAULT 0"], ["specs", "spent_tokens", "INT DEFAULT 0"], ["jobs", "tokens", "INT"],
-  ["waits", "kind", "TEXT"], ["waits", "recommendation", "TEXT"], ["waits", "alerted_at", "REAL"]];
+  ["waits", "kind", "TEXT"], ["waits", "recommendation", "TEXT"], ["waits", "alerted_at", "REAL"],
+  ["holds", "rule", "TEXT"], ["holds", "path", "TEXT"]];
 
 function migrate(db) {
   for (const [table, col, type] of ADDED) {

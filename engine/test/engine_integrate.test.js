@@ -290,6 +290,16 @@ for (const outcome of ["failed — implement1: gone", "failed", "denied: user ga
   });
 }
 
+// The core records metrics itself, off the tick (Task 8): its ctx carries noMetrics, and finalize spawns no record.
+test("finalize with ctx.noMetrics spawns no metrics record; the other callers' default still records", () => {
+  const s = setup({ remoteUrl: null });
+  integrate.finalize({ ...s.ctx, noMetrics: true }, s.spec, "kept feat-a");
+  assert.ok(!s.calls().some((c) => c.startsWith("tmux-ctl")), s.calls().join("|"));
+  assert.ok(!s.keys().some((k) => k.key.startsWith("metrics_record")));
+  integrate.finalize(s.ctx, s.spec, "kept feat-a");
+  assert.equal(s.calls().filter((c) => c.startsWith("tmux-ctl metrics record")).length, 1);
+});
+
 // Measurement never blocks a spec: no batch -> no `metrics record`; a failing record leaves its step failed.
 for (const integration of ["keep", "mr", "merge"]) {
   test(`${integration} with no batch: metrics record is not run, the outcome is reached`, async () => {
@@ -916,6 +926,36 @@ test("test_rerun: used as given, null disables it, and the all.zsh default appli
   assert.equal(policy.loadConfig(s.g.dir).raw, raw, "raw is the file's text, so the default does not change the policy hash");
   fs.unlinkSync(file);
   assert.equal(policy.loadConfig(s.g.dir).test_rerun, null);
+});
+
+// ---- integrations (engine.json) --------------------------------------------------------------------------------
+
+// Mutation: the check dropped from runIntegrate -> the test command writes its marker and the merge happens.
+test("runIntegrate parks a disallowed integration before any test, merge or push", async () => {
+  const s = setup();
+  const mark = path.join(s.e.root, "tested");
+  fs.writeFileSync(path.join(s.g.dir, "docs/superpowers/engine.json"), JSON.stringify({ test: `touch "${mark}"`, integrations: ["mr", "keep"] }));
+  s.g.git("commit", "-q", "-am", "integrations");
+  const r = await integrate.run(s.ctx, s.spec);
+  assert.equal(r.outcome, "parked");
+  assert.match(r.question, /not allowed by engine\.json/);
+  assert.ok(!fs.existsSync(mark), "no test ran");
+  assert.ok(!fs.existsSync(path.join(s.g.dir, "feature.txt")), "nothing merged");
+  assert.deepEqual(s.keys(), []);
+  assert.deepEqual(s.calls(), []);
+});
+
+test("loadConfig integrations: all three by default, the file's list as given, anything else throws", () => {
+  const s = setup();
+  const file = path.join(s.g.dir, "docs/superpowers/engine.json");
+  const load = (cfg) => { fs.writeFileSync(file, JSON.stringify(cfg)); return policy.loadConfig(s.g.dir).integrations; };
+  assert.deepEqual(load({}), ["merge", "mr", "keep"]);
+  assert.deepEqual(load({ integrations: ["mr", "keep"] }), ["mr", "keep"]);
+  for (const bad of [["merge", "push"], "mr", null]) {
+    assert.throws(() => load({ integrations: bad }), /engine\.json integrations must be a list of merge\|mr\|keep/, JSON.stringify(bad));
+  }
+  fs.unlinkSync(file);
+  assert.deepEqual(policy.loadConfig(s.g.dir).integrations, ["merge", "mr", "keep"]);
 });
 
 // ---- queue-fixes final wave: a red post-merge merge is isolated, and reverted under the main lock ------------------

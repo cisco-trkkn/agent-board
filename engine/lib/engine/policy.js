@@ -29,6 +29,8 @@ const SITE_RECS = {
   pr_pending: { option: "approve", why: "approve watches the checks for another <n> minutes", confidence: "medium" },
   pr_refused: { option: "approve", why: "approve tries the merge again once the PR is mergeable", confidence: "low" },
   pr_noanswer: { option: "approve", why: "fix gh (auth, network, PATH) first; approve watches again", confidence: "medium" },
+  // a PR still red after the spec's CI-fix jobs (testing-model spec §3)
+  ci_exhausted: { option: "approve", why: "approve runs one more CI-fix job", confidence: "low" },
   // a worker stopped at Claude Code's folder-trust dialog (engine worker trust D4)
   trust: { option: "approve", why: "approve trusts the folder and starts the job again", confidence: "low" },
   // a merge behind another spec's red merge that waits for the user
@@ -38,6 +40,7 @@ const SITE_RECS = {
 };
 const DEFAULT_BUDGET = { attempts: 60, tokens: 5000000 };
 const PR_WATCH_TIMEOUT_MIN = 60; // how long a PR's checks may stay pending before the engine asks
+const FIX_RESUME_MAX_TOKENS = 100000; // a job resumes an earlier session only while its context is below this
 
 function recommendationFor(kind, override) {
   if (override) return override;
@@ -61,7 +64,7 @@ const row = (max_attempts, backoff, timeout_min, no_retry_on, on_exhausted) =>
 const impl = () => row(2, 30, 90, ["blocked", "usage_limit"], "architect");
 
 const DEFAULT_RETRY = {
-  implement: impl(), fix: impl(), refresh: impl(),
+  implement: impl(), fix: impl(), refresh: impl(), ci_fix: impl(),
   review: row(2, 30, 45, ["usage_limit"], "architect"),
   final_review: row(2, 60, 90, ["usage_limit"], "architect"),
   architect: row(2, 60, 30, ["usage_limit"], "park"),
@@ -75,17 +78,33 @@ const DEFAULT_RETRY = {
 const ALL_ZSH = "zsh tools/tests/all.zsh";
 const testRerun = (j) => (j.test_rerun !== undefined ? j.test_rerun : (String(j.test || "").trim() === ALL_ZSH ? `${ALL_ZSH} {jobs}` : null));
 
+// The integrations a project may use: engine.json `integrations`, all three without the key. `integrationAllowed` is the
+// one question `run`, `enqueue` (the CLI's and the desk's) and the integrate step ask.
+const INTEGRATIONS = ["merge", "mr", "keep"];
+function integrationsOf(list) {
+  if (list === undefined) return [...INTEGRATIONS];
+  if (!Array.isArray(list) || !list.every((x) => INTEGRATIONS.includes(x))) throw new Error(`engine.json integrations must be a list of ${INTEGRATIONS.join("|")}`);
+  return list;
+}
+const integrationAllowed = (config, integration) => config.integrations.includes(integration);
+// Why the config does not take this integration, as one line for whoever asked, or null.
+const integrationRefusal = (config, integration) => (integrationAllowed(config, integration) ? null
+  : `integration ${integration} is not allowed in this project (engine.json integrations: ${config.integrations.join(", ")})`);
+
 function loadConfig(repo) {
   const file = path.join(repo, "docs/superpowers/engine.json");
   let raw;
   try { raw = fs.readFileSync(file, "utf8"); } catch (e) {
-    if (e.code === "ENOENT") return { test: null, test_rerun: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, holds: [], pr_watch_timeout_min: PR_WATCH_TIMEOUT_MIN, raw: "{}" };
+    if (e.code === "ENOENT") return { test: null, test_rerun: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, holds: [], hold_allow_paths: [], pr_watch_timeout_min: PR_WATCH_TIMEOUT_MIN, fix_resume_max_tokens: FIX_RESUME_MAX_TOKENS, integrations: integrationsOf(undefined), raw: "{}" };
     throw e;
   }
   const j = JSON.parse(raw);
   if (j.holds !== undefined && !Array.isArray(j.holds)) throw new Error("engine.json holds must be a list");
-  return { holds: j.holds || [], test: j.test || null, test_rerun: testRerun(j), test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) },
-    pr_watch_timeout_min: j.pr_watch_timeout_min || PR_WATCH_TIMEOUT_MIN, raw };
+  if (j.hold_allow_paths !== undefined && !Array.isArray(j.hold_allow_paths)) throw new Error("engine.json hold_allow_paths must be a list");
+  const resumeMax = j.fix_resume_max_tokens === undefined ? FIX_RESUME_MAX_TOKENS : j.fix_resume_max_tokens;
+  if (!Number.isInteger(resumeMax) || resumeMax <= 0) throw new Error("engine.json fix_resume_max_tokens must be a positive integer");
+  return { fix_resume_max_tokens: resumeMax, holds: j.holds || [], hold_allow_paths: j.hold_allow_paths || [], test: j.test || null, test_rerun: testRerun(j), test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) },
+    pr_watch_timeout_min: j.pr_watch_timeout_min || PR_WATCH_TIMEOUT_MIN, integrations: integrationsOf(j.integrations), raw };
 }
 
 function retryFor(config, kind) {
@@ -96,4 +115,4 @@ const policyHash = (config) =>
   crypto.createHash("sha256")
     .update((config && config.raw !== undefined ? config.raw : "{}") + "\n" + JSON.stringify({ ASK_DEFAULTS, SITE_RECS })).digest("hex");
 
-module.exports = { POLICY_VERSION, ASK_KINDS, ASK_DEFAULTS, SITE_RECS, DEFAULT_BUDGET, recommendationFor, waitProblem, DEFAULT_RETRY, loadConfig, retryFor, policyHash };
+module.exports = { POLICY_VERSION, ASK_KINDS, ASK_DEFAULTS, SITE_RECS, DEFAULT_BUDGET, recommendationFor, waitProblem, DEFAULT_RETRY, loadConfig, integrationAllowed, integrationRefusal, retryFor, policyHash };

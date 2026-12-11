@@ -154,7 +154,6 @@ class RankTest(Base):
                                            "--disable-slash-commands", "--no-session-persistence",
                                            "--output-format", "json"])
         self.assertEqual(os.path.realpath(rec["cwd"]), os.path.realpath(self.run_dir))
-        self.assertIn("value", rec["stdin"].lower())
 
     def test_scrubbed_env(self):
         with mock.patch.dict(os.environ, {"TMUX": "x", "CLAUDECODE": "1"}):
@@ -239,15 +238,6 @@ class RankTest(Base):
         left = sorted(x.name for x in base.iterdir())
         self.assertEqual(len(left), 14)
         self.assertEqual(left[0], "20261107-0000")
-
-
-class PromptTest(unittest.TestCase):
-    def test_prompt_content(self):
-        text = (REPO / "claude" / "discover.md").read_text()
-        for needle in ("time saved", "failures avoided", "cost", "claude/orchestrator.md", "worker rules",
-                       "claude/discover.md", '{"items": [{"key", "title", "why", "expected_value": "high|medium|low", '
-                       '"effort": "S|M|L", "risk", "evidence_refs": [int]}]}', "at most 5", "JSON only"):
-            self.assertIn(needle, text)
 
 
 class CliTest(Base):

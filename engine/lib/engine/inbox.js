@@ -93,6 +93,18 @@ function drain(db, handle, now, { source } = {}) {
 const openWaitFor = (db, spec) =>
   db.prepare("SELECT * FROM waits WHERE spec=? AND answered_at IS NULL ORDER BY asked_at DESC LIMIT 1").get(spec) || null;
 
+// The wait an answer to `spec` is for: its open one, else its newest one when that holds an answer not applied yet
+// (an `answer_held` event names it and no `signal` event does), which a later answer replaces. A wait a drop closed
+// (`dropped`) takes no answer.
+function answerableWait(db, spec) {
+  const open = openWaitFor(db, spec);
+  if (open) return open;
+  const w = db.prepare("SELECT * FROM waits WHERE spec=? ORDER BY asked_at DESC, rowid DESC LIMIT 1").get(spec);
+  if (!w || w.answer === "dropped") return null;
+  const named = (kind) => !!db.prepare("SELECT 1 FROM events WHERE spec=? AND kind=? AND json_extract(detail, '$.wait')=? LIMIT 1").get(spec, kind, w.id);
+  return named("answer_held") && !named("signal") ? w : null;
+}
+
 function openWait(db, { spec, step, question, options, kind, recommendation }, now) {
   const t = nowS(now);
   return tx(db, () => {
@@ -118,17 +130,18 @@ function answerWait(db, spec, answer, note, now) {
   });
 }
 
-// `engine signal`: returns the exit code and message instead of exiting. Writes only the inbox.
+// `engine signal`: returns the exit code and message instead of exiting. Writes only the inbox. The row names the wait
+// it answers, so the core drops it if the spec has moved on to another question by the time it is read.
 function signal(db, spec, answer, note, now) {
   const s = db.prepare("SELECT state FROM specs WHERE id=?").get(spec);
-  if (!s || s.state !== "awaiting_you" || !openWaitFor(db, spec)) return { rc: 2, msg: `no open wait for ${spec}` };
-  const w = openWaitFor(db, spec);
+  const w = s && s.state === "awaiting_you" ? answerableWait(db, spec) : null;
+  if (!w) return { rc: 2, msg: `no open wait for ${spec}` };
   if (!String(w.options || "approve|deny|fail").split("|").includes(answer)) {
     return { rc: 2, msg: `${answer} is not an option for ${spec} (${w.options || "approve|deny|fail"})` };
   }
   insert(db, { source: "user", source_id: crypto.randomUUID(), spec, kind: "signal",
-    payload: { answer, note: note === undefined ? null : note } }, now);
+    payload: { answer, note: note === undefined ? null : note, wait: w.id } }, now);
   return { rc: 0 };
 }
 
-module.exports = { insert, moveDueTimers, workerRows, drain, openWait, answerWait, openWaitFor, signal };
+module.exports = { insert, moveDueTimers, workerRows, drain, openWait, answerWait, openWaitFor, answerableWait, signal };

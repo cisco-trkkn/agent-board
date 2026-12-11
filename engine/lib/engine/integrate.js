@@ -14,7 +14,7 @@ const ledger = require("./ledger");
 const improve = require("../improve");
 const evidence = require("./evidence");
 const paths = require("./paths");
-const { loadConfig, SITE_RECS } = require("./policy");
+const { loadConfig, integrationAllowed, SITE_RECS } = require("./policy");
 
 const TEST_TIMEOUT = 30 * 60 * 1000;
 const PULL_TIMEOUT_MS = 60000; // each of the pull's fetch and merge
@@ -393,13 +393,15 @@ function mrGuard(spec) {
   return null;
 }
 
-function doMr(ctx, spec) {
+// `round` (the ci_fix jobs the spec has started) keys the push: round 0 is the push that opens the PR, and each later
+// round pushes its ci_fix job's commits once. The PR is created once.
+function doMr(ctx, spec, round = 0) {
   const g = mrGuard(spec);
   if (g) return g;
   commitLedger(ctx, spec); // before the push, so the PR carries it
   const sha = must(git(ctx, ctx.repo, ["rev-parse", spec.branch]), "rev-parse");
   const url = must(git(ctx, ctx.repo, ["config", "--get", "remote.origin.url"]), "remote url");
-  run(ctx, spec, "push", `push:${spec.id}:${spec.branch}`, { remote: "origin", ref: `refs/heads/${spec.branch}`, sha }, () => {
+  run(ctx, spec, "push", roundKey(`push:${spec.id}:${spec.branch}`, round), { remote: "origin", ref: `refs/heads/${spec.branch}`, sha }, () => {
     must(git(ctx, ctx.repo, ["push", "origin", `${spec.branch}:refs/heads/${spec.branch}`]), "push");
     return { remote: "origin", ref: `refs/heads/${spec.branch}`, sha };
   });
@@ -418,6 +420,44 @@ function doMr(ctx, spec) {
 // ---- the PR after `mr create` (queue-fixes D12) -------------------------------------------------------------
 
 const PR_POLL_S = 60; // a PR's checks are looked at no more often than this
+const CI_LOG_MAX = 200 * 1024; // bytes of failed-job logs kept for a ci_fix job: the end, where the failure is
+const CONFLICT = /is not mergeable: the merge commit cannot be cleanly created/; // gh's words for a PR that conflicts
+
+// The CI-fix round of a spec (testing-model spec §3): how many ci_fix jobs it has started. Each job carries its number
+// (`round` in its detail), so a retried or resumed job, a second row, is still one round.
+function ciRound(ctx, spec) {
+  let n = 0;
+  for (const j of ctx.db.prepare("SELECT detail FROM jobs WHERE spec=? AND kind='ci_fix'").all(spec.id)) {
+    let d = null;
+    try { d = JSON.parse(j.detail); } catch (_) { /* no detail */ }
+    if (d && Number.isInteger(d.round) && d.round > n) n = d.round;
+  }
+  return n;
+}
+// Round 0 keeps the key a spec already in flight has; a later round has its own.
+const roundKey = (key, round) => (round ? `${key}:${round}` : key);
+const ciLogPath = (ctx, spec, round) => path.join(paths.workspace(spec.worktree || ctx.worktree), "logs", `ci-red-${round}.log`);
+// What a red PR gives the strategy instead of a park: it starts the ci_fix job, integrate never does.
+const ciRed = (ctx, spec, url, round, mode, checks) => ({ outcome: "ci_red", mode, url, logs: ciLogPath(ctx, spec, round), round, checks });
+
+// Writes the round's logs file: the last CI_LOG_MAX bytes of `text`.
+function writeCiLog(ctx, spec, round, text) {
+  const file = ciLogPath(ctx, spec, round);
+  const buf = Buffer.from(String(text));
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, buf.length > CI_LOG_MAX ? buf.subarray(buf.length - CI_LOG_MAX) : buf);
+}
+
+// The GitHub Actions runs of the red checks, from their links (`…/actions/runs/<run id>/job/<job id>`), each once.
+const runsOf = (red) => [...new Set(red.map((c) => (/\/actions\/runs\/(\d+)/.exec(String(c.link || "")) || [])[1]).filter(Boolean))];
+
+// `gh run view <id> --log-failed` of each run, one after the other; what gh could not give is said in its place.
+function failedLogs(ctx, runs) {
+  return runs.map((id) => {
+    const r = spawn(ctx, "gh", ["run", "view", id, "--log-failed"], { cwd: ctx.repo, timeout: 120000, maxBuffer: 256 * 1024 * 1024 });
+    return r.error || r.status !== 0 ? `(no failed logs for run ${id}: ${steps.ghWhy(r)})\n` : r.stdout;
+  }).join("");
+}
 
 // A park about a PR: the question of an ask (D13), answered with approve or fail.
 const prParked = (what, rec) => ({ ...parked(evidence.question(what, {}, rec), rec), options: "approve|fail" });
@@ -430,32 +470,81 @@ function refusal(r) {
   return reason && reason !== last ? `${last} (${reason})` : last;
 }
 
-// One look at the PR: {head} (merge that commit) | "wait" | {red: [check names]} | {noAnswer: why}. gh exits 8 while
+// One look at the PR: {head} (merge that commit) | "wait" | {red: [the red checks]} | {noAnswer: why}. gh exits 8 while
 // checks are pending and still prints them, so its JSON is read first. All green, or no check at all (the pre-merge
 // suite was green), merges only once the watch is `settled`: right after `pr create`, CI may not have registered every
 // check yet. The head is read before the checks, so a push after that read is refused by the merge.
 function checksOf(ctx, url, settled) {
   const view = steps.askPr(ctx, url);
-  const r = spawn(ctx, "gh", ["pr", "checks", url, "--json", "name,state,bucket"], { cwd: ctx.repo });
+  const r = spawn(ctx, "gh", ["pr", "checks", url, "--json", "name,state,bucket,link"], { cwd: ctx.repo });
   let list = null;
   try { list = JSON.parse(r.stdout); } catch (_) { /* no JSON: stderr says why */ }
   if (!Array.isArray(list)) {
     if (!/no checks reported/.test(r.stderr || "")) return { noAnswer: steps.ghWhy(r) };
     list = [];
   }
-  const red = list.filter((c) => c.bucket === "fail" || c.bucket === "cancel").map((c) => c.name);
+  const red = list.filter((c) => c.bucket === "fail" || c.bucket === "cancel");
   if (red.length) return { red };
   if (!(settled && list.every((c) => c.bucket === "pass" || c.bucket === "skipping"))) return "wait";
   const head = view.pr && view.pr.head;
   return head ? { head } : { noAnswer: view.why || "gh pr view named no head commit" };
 }
 
-// Watches the checks until they decide: {head} to merge that commit, else {park}. The `pr_watch` row is at intent while it watches
+// Whether the red checks' runs can be acted on: every run `completed` (one job of a run fails minutes before the run
+// ends, and gh gives no logs and no rerun of an unfinished run), and, after the round's rerun, past the attempt the
+// rerun was made at (until then the red is the old attempt's). -> {attempts: {<run id>: n}}, or null: look again later.
+function runsReady(ctx, runs, reran) {
+  const attempts = {};
+  for (const id of runs) {
+    const { run: r } = steps.askRun(ctx, id);
+    if (!r || r.status !== "completed") return null;
+    const was = reran && reran.attempts ? reran.attempts[id] : undefined;
+    if (was !== undefined && !(r.attempt > was)) return null;
+    attempts[id] = r.attempt;
+  }
+  return { attempts };
+}
+
+// The one rerun of a round's red checks: `gh run rerun <run id> --failed` for each run, as one step row, so a restarted
+// engine does not rerun again. The row's facts are the red check names, the runs and each run's attempt before the
+// rerun: steps.CHECKS.ci_rerun reads a restart from them, and a step that runs again (killed midway, or reset after an
+// ask) keeps them and reruns only the runs still at that attempt. The failed logs are read first, as a green rerun
+// leaves none. -> the row's result {checks, runs, attempts, at}, or null when there is nothing to rerun or gh
+// refused: the red is then taken as it is.
+function rerunFailed(ctx, spec, round, red, attempts) {
+  const key = `ci_rerun:${spec.id}:${round}`;
+  const have = steps.getRow(ctx.db, key);
+  if (have && have.state === "done") return have.result;
+  const kept = have && have.result && have.result.attempts ? have.result : null; // an unfinished rerun's facts
+  const runs = runsOf(red);
+  if (!kept) writeCiLog(ctx, spec, round, runs.length ? failedLogs(ctx, runs) : `no GitHub Actions run among the red checks: ${red.map((c) => `${c.name} ${c.link || ""}`.trim()).join(", ")}\n`);
+  if (!kept && (!runs.length || (have && have.state === "failed"))) return null;
+  const facts = kept ? { checks: kept.checks, runs: kept.runs, attempts: kept.attempts, at: kept.at }
+    : { checks: red.map((c) => c.name), runs, attempts, at: nowOf(ctx) };
+  try {
+    return run(ctx, spec, "ci_rerun", key, facts, () => {
+      for (const id of facts.runs) {
+        const { run: now, why } = steps.askRun(ctx, id);
+        if (!now) throw new Error(`gh run view ${id}: ${why}`);
+        if (now.attempt > facts.attempts[id]) continue; // rerun before the engine stopped
+        const r = spawn(ctx, "gh", ["run", "rerun", id, "--failed"], { cwd: ctx.repo });
+        if (r.error || r.status !== 0) throw new Error(`gh run rerun ${id}: ${steps.ghWhy(r)}`);
+      }
+      return facts;
+    }).result;
+  } catch (_) { return null; } // steps.run wrote the failed row
+}
+
+// Watches the checks until they decide: {head} to merge that commit, {ciRed} for the strategy, else {park}. The `pr_watch` row
+// (`pr_watch:<spec>` in round 0, `pr_watch:<spec>:<n>` after the spec's n-th ci_fix job) is at intent while it watches
 // and holds the watch's start, so a restarted engine keeps the timeout; it is done once the watch has decided, and an
 // approve starts a new watch. No lock is held: the spec holds no turn while it waits (core's integrateOnly).
-async function prWatch(ctx, spec, url) {
+// Red checks get one rerun of their failed jobs per round, and the watch goes on: red again is a real failure (`fix`),
+// green is a flaky test (`quarantine`), which is not merged. Red is acted on only when its runs are ready (runsReady):
+// until then the watch looks again, under the same timeout.
+async function prWatch(ctx, spec, url, round = 0) {
   const minutes = loadConfig(ctx.repo).pr_watch_timeout_min;
-  const desc = { key: `pr_watch:${spec.id}`, spec: spec.id, kind: "pr_watch" };
+  const desc = { key: roundKey(`pr_watch:${spec.id}`, round), spec: spec.id, kind: "pr_watch" };
   const have = steps.getRow(ctx.db, desc.key);
   const resumed = !!have && have.state === "intent";
   const since = resumed ? have.result.since : nowOf(ctx);
@@ -465,13 +554,24 @@ async function prWatch(ctx, spec, url) {
     return answer;
   };
   const park = (decision, asked) => decided(decision, { park: asked });
+  const rerunOf = () => { const r = steps.getRow(ctx.db, `ci_rerun:${spec.id}:${round}`); return r && r.state === "done" ? r.result : null; };
   for (;;) {
     live(ctx);
     const at = nowOf(ctx);
     const seen = checksOf(ctx, url, at - since >= PR_POLL_S);
+    const reran = rerunOf();
+    if (seen.head && reran) return decided("flaky", { ciRed: ciRed(ctx, spec, url, round, "quarantine", reran.checks) });
     if (seen.head) return decided("merge", { head: seen.head });
-    if (seen.red) return park("red", prParked(`checks red on ${url}: ${seen.red.join(", ")}`, SITE_RECS.pr_red));
-    if (at - since >= minutes * 60) {
+    const ready = seen.red ? runsReady(ctx, runsOf(seen.red), reran) : null;
+    if (ready) {
+      const names = seen.red.map((c) => c.name);
+      if (reran) { // red again: the logs of this attempt replace the first one's
+        const runs = runsOf(seen.red);
+        if (runs.length) writeCiLog(ctx, spec, round, failedLogs(ctx, runs));
+        return decided("red", { ciRed: ciRed(ctx, spec, url, round, "fix", names) });
+      }
+      if (!rerunFailed(ctx, spec, round, seen.red, ready.attempts)) return decided("red", { ciRed: ciRed(ctx, spec, url, round, "fix", names) });
+    } else if (at - since >= minutes * 60) {
       const what = `checks still pending after ${minutes} min on ${url}`;
       // gh was silent on this look: the ask carries why, as waiting longer will not help (D13)
       if (seen.noAnswer) return park("pending", prParked(`${what} (gh gave no answer: ${seen.noAnswer})`, SITE_RECS.pr_noanswer));
@@ -487,8 +587,9 @@ async function prWatch(ctx, spec, url) {
 
 // `gh pr merge <url> --merge --match-head-commit <head>`, once: a PR that already reads MERGED (an engine killed after
 // the merge, or a merge by hand) completes the step, and a PR that cannot be read is not merged, as it may be merged
-// already. `head` is the commit the watch saw green. -> {sha, number}, or the park.
-function prMerge(ctx, spec, url, head) {
+// already. `head` is the commit the watch saw green. -> {sha, number}, or the park; a refusal because the PR conflicts
+// with its base is a `ci_red` in rebase mode instead, with gh's words as its logs file.
+function prMerge(ctx, spec, url, head, round = 0) {
   try {
     return run(ctx, spec, "pr_merge", `pr_merge:${spec.id}`, { url }, () => {
       let { pr, why } = steps.askPr(ctx, url);
@@ -504,6 +605,10 @@ function prMerge(ctx, spec, url, head) {
     }).result;
   } catch (e) {
     if (e.unread) return prParked(`cannot tell whether ${url} is merged: ${e.message}`, SITE_RECS.pr_noanswer);
+    if (CONFLICT.test(e.message)) {
+      writeCiLog(ctx, spec, round, `gh pr merge refused on ${url}: ${e.message}\n`);
+      return ciRed(ctx, spec, url, round, "rebase", []);
+    }
     return prParked(`gh pr merge refused on ${url}: ${e.message}`, SITE_RECS.pr_refused);
   }
 }
@@ -551,16 +656,18 @@ function pullTarget(ctx) {
   return `pull failed: ${reason}${left === "nothing" ? "" : `; left as found: ${left}`}`;
 }
 
-// GitHub: watch the checks, merge, pull. The PR's checks were the post-merge run. -> {outcome} (a park's is "parked").
-async function landPr(ctx, spec, url) {
+// GitHub: watch the checks, merge, pull. The PR's checks were the post-merge run. -> {outcome}: a park's is "parked",
+// a red or conflicting PR's "ci_red".
+async function landPr(ctx, spec, url, round) {
   let head = null; // a finished merge step needs none
   if ((steps.getRow(ctx.db, `pr_merge:${spec.id}`) || {}).state !== "done") {
-    const watched = await prWatch(ctx, spec, url);
+    const watched = await prWatch(ctx, spec, url, round);
     if (watched.park) return watched.park;
+    if (watched.ciRed) return watched.ciRed;
     head = watched.head;
   }
-  const merged = prMerge(ctx, spec, url, head);
-  if (merged.outcome === "parked") return merged;
+  const merged = prMerge(ctx, spec, url, head, round);
+  if (merged.outcome === "parked" || merged.outcome === "ci_red") return merged;
   const why = await withLock(ctx, spec, locks.MAIN, async () => pullTarget(ctx));
   return { outcome: `merged ${merged.sha} (PR #${merged.number})${why ? `; local ${target(ctx)} not pulled: ${why}` : ""}` };
 }
@@ -633,7 +740,7 @@ function finalize(ctx, spec, outcome, { removeWorktree = false, dropped = false 
     commitLedger(ctx, spec, outcome);
   }
   // Measurement never blocks a spec: no batch -> no step at all; a failing record stays a failed step and finalize goes on.
-  if (spec.batch != null && spec.batch !== "") {
+  if (!ctx.noMetrics && spec.batch != null && spec.batch !== "") { // noMetrics: the engine core records off the tick
     try {
       run(ctx, spec, "metrics_record", `metrics_record:${spec.id}`, { spec: spec.id, batch: spec.batch }, () => {
         must(spawn(ctx, tmuxCtl(ctx), metricsRecordArgv(ctx, spec, outcome), { cwd: ctx.repo }), "metrics record");
@@ -758,6 +865,7 @@ function mergeBranch(ctx, { branch, key, proposal }) {
 // ---- entry points -------------------------------------------------------------------------------------------
 
 async function runIntegrate(ctx, spec) {
+  if (!integrationAllowed(loadConfig(ctx.repo), spec.integration)) return parked(`integration ${spec.integration} is not allowed by engine.json integrations`);
   const wt = spec.worktree || ctx.worktree;
   const merged = spec.integration === "merge";
   const stepDone = (key) => (steps.getRow(ctx.db, key) || {}).state === "done";
@@ -784,10 +892,11 @@ async function runIntegrate(ctx, spec) {
     if (m.outcome) return m;
     outcome = "merged";
   } else if (spec.integration === "mr") {
-    const m = doMr(ctx, spec);
+    const round = ciRound(ctx, spec);
+    const m = doMr(ctx, spec, round);
     if (m.outcome === "parked") return m;
-    const landed = m.github ? await landPr(ctx, spec, m.url) : autoMerge(ctx, spec, m.url);
-    if (landed.outcome === "parked") return landed;
+    const landed = m.github ? await landPr(ctx, spec, m.url, round) : autoMerge(ctx, spec, m.url);
+    if (landed.outcome === "parked" || landed.outcome === "ci_red") return landed; // ci_red: the strategy starts a ci_fix job
     outcome = landed.outcome;
   } else if (spec.integration === "keep") {
     outcome = `kept ${spec.branch}`;

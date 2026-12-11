@@ -1,3 +1,4 @@
+# tier: fast
 """overview: the night watch fields (queue, owned, awake, pace). Spec docs/superpowers/specs/2026-11-23-night-watch-design.md §2, §6."""
 import json
 import os

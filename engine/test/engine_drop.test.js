@@ -600,6 +600,20 @@ test("a drop whose revert waits for the main lock is applied on a later tick; a 
   await replays(h);
 });
 
+// A held answer can be replaced until it is applied (engine-keeps-going). A drop closes that wait: from the drain on, no
+// later signal may take its place, also while the drop's end (here its finalize) is still running.
+// Mutation: answerableWait without its check for a dropped wait -> the signal is accepted.
+test("an accepted drop of a spec with a held answer leaves nothing to answer", async (t) => {
+  let during = null;
+  let h;
+  h = mk(t, { finalize: () => { during = [h.spec(A).state, inbox.signal(h.eng.db, A, "deny", undefined, h.clock.t).rc, inbox.answerableWait(h.eng.db, A)]; } });
+  await heldApprove(h);
+  assert.equal((await h.drop(A, "failed: not needed")).rc, 0);
+  await h.step();
+  assert.deepEqual(during, ["awaiting_you", 2, null]);
+  assertDropped(h, A, "failed: not needed");
+});
+
 // ---- a kill between the drain and the drop's end ---------------------------------------------------------------------
 
 // The drain's transaction is committed, and the engine is killed inside the first call that follows it: that call never
@@ -803,13 +817,15 @@ test("desk on: a question the dropped spec's lead asks after the drop is closed 
 
 // ---- after the queue's end ---------------------------------------------------------------------------------------
 
-// The case of 2026-11-30: the queue ended with a parked spec and no engine runs. Mutation: "queue.unfinished ignores a
+// The case of 2026-11-30: the queue ended with a parked spec and no engine runs. Since engine-keeps-going only a forced
+// end (`engine stop`, finish({ force: true })) leaves that state: an engine idles for a parked spec. Mutation: "queue.unfinished ignores a
 // pending drop" -> start --preflight answers 1 and the drop is never applied.
 test("a parked spec of an ended queue: engine drop, start --preflight 0, engine start applies it and exits 0", async (t) => {
   const h = mk(t);
   h.enqueue(A);
   await h.until(() => h.spec(A) && h.spec(A).state === "awaiting_you");
-  assert.equal(await h.eng.finish(), true);
+  assert.equal(await h.eng.finish(), false, "not forced: the engine idles");
+  assert.equal(await h.eng.finish({ force: true }), true);
   assert.match(h.spec(A).outcome, /^failed — awaiting you/);
   h.eng.stop();
   const childEnv = { ...process.env, HOME: h.env.root, TC_PROJECT: "demo", TC_TMUX_CTL: h.ctl };
