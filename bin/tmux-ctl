@@ -962,6 +962,8 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
       # or the tmux server (the engine window, below) has
       eout="$(tc_clean_env; TC_PROJECT="$FEEDKEY" TC_SESSION="$SESSION" "$enode" "$eis" start --preflight "${eargs[@]}" 2>&1)"; erc=$?
       if (( erc != 0 )); then [[ -n "$eout" ]] && print -u2 -r -- "$eout"; exit $erc; fi
+      # --keepalive after the user's `engine stop`: the preflight says so with exit 0; start nothing
+      if [[ " ${eargs[*]} " == *" --keepalive "* && "$eout" == *"stopped by the user: the keep-alive leaves it"* ]]; then print -u2 -r -- "$eout"; exit 0; fi
       if t list-windows -t "=$BG:" -F '#{window_name}' 2>/dev/null | grep -qx engine; then
         print -u2 "tmux-ctl: engine start: window engine already exists in $BG"; exit 4
       fi
