@@ -21,6 +21,9 @@ const stopLine = (what) => `${what} Stop its work, keep its branch, do not merge
 
 const paused = (db) => { const r = db.prepare("SELECT value FROM desk_state WHERE key='paused'").get(); return !!r && r.value === "1"; };
 const activeAsk = (db) => db.prepare("SELECT * FROM lead_asks WHERE state IN ('starting','running','wrapping') ORDER BY created_at LIMIT 1").get() || null;
+// Whether a stop line reaches the lead it is for: the board types it into window claude, so not while an on-demand
+// lead for another spec holds that window. A resident lead (no lead_asks row) gets it.
+const stopLineDue = (db, specId) => { const a = activeAsk(db); return !a || a.spec === specId; };
 
 // Whether a skip comes too late: the spec's merge is on the target (or its PR is merged, or GitLab's auto-merge is set)
 // and its integrate run goes on to the post-merge tests or the pull (queue-fixes D10). Skipped then, an untested merge
@@ -161,7 +164,7 @@ function run(dctx, action, args, src) {
       if (w) rows.push(["waits", { ...w, answered_at: t, answer: "closed", note: "skipped by the user" }]);
       emit("fail_spec", { spec: s.id, rows, outcome: SKIPPED, by: "desk", text: SKIPPED });
       // a lead at work on it only learns of the skip from a lead line: nothing else of the engine's would stop it
-      if (s.runner === "lead" && s.state === "running") {
+      if (s.runner === "lead" && s.state === "running" && stopLineDue(db, s.id)) {
         emit("desk", { step: "action", action, spec: s.id,
           lead_line: stopLine(`[Desk] skip: ${s.id} was skipped from Discord; it ended ${SKIPPED}.`) });
       }
@@ -207,4 +210,4 @@ function run(dctx, action, args, src) {
   throw new Error(`not a change action: ${action}`);
 }
 
-module.exports = { SKIPPED, stopLine, mergedAlready, tooLate, paused, activeAsk, readText, statusText, stateKey, summary, run, enqueueCheck, holdHash, holdTag, holdRule };
+module.exports = { SKIPPED, stopLine, stopLineDue, mergedAlready, tooLate, paused, activeAsk, readText, statusText, stateKey, summary, run, enqueueCheck, holdHash, holdTag, holdRule };
