@@ -26,6 +26,8 @@ class RedactTextTest(unittest.TestCase):
             'curl -H "Authorization: Bearer abc.def" x': 'curl -H "Authorization: Bearer *** x',
             "Authorization: Basic Zm9vOmJhcg==": "Authorization: Basic ***",
             "Authorization: ApiKey s3cr3tvalue": "Authorization: ***",
+            'Authorization: Bearer "s3cr3t"': 'Authorization: Bearer ***',
+            "Authorization: Bearer 's3cr3t'": "Authorization: Bearer ***",
             "the token is 9f8e7d6c5b4a39281706f5e4": "the token is ***",
             "password: hunter2hunter2hunter2x9": "password: ***",
             "api key = AbCdEf0123456789xyz": "api key = ***",
