@@ -171,7 +171,7 @@ test("a parked spec gets a question card; a tap on an option answers it through 
     h.tap(q.buttons[2].custom_id); // fail
     await h.eng.tick();
     const sig = h.db.prepare("SELECT * FROM inbox WHERE kind='signal'").get();
-    assert.deepEqual(JSON.parse(sig.payload), { answer: "fail", note: "from Discord" });
+    assert.deepEqual(JSON.parse(sig.payload), { answer: "fail", note: "from Discord", wait: h.db.prepare("SELECT id FROM waits WHERE spec=?").get(A).id });
     assert.notEqual(h.db.prepare("SELECT answered_at FROM waits WHERE spec=?").get(A).answered_at, null);
     h.tap(q.buttons[0].custom_id); // a second tap on the same card
     await h.eng.tick();
@@ -179,16 +179,20 @@ test("a parked spec gets a question card; a tap on an option answers it through 
   } finally { h.done(); }
 });
 
-leadsOn("an approval hold is never answered from Discord", async () => {
+leadsOn("typed text and an option tap never answer an approval hold", async () => {
   const h = mk();
   try {
     h.spec(A, { runner: "engine", state: "awaiting_you" });
     inbox.openWait(h.db, { spec: A, step: "core:hold:h1", question: "git push origin main?", kind: "stop_class", recommendation: { option: "deny", why: "w", confidence: "medium" } }, h.clock.t);
     await h.eng.tick();
-    assert.deepEqual(h.cardsOut().find((c) => c.type === "question").buttons, []);
-    h.say("answer alpha approve");
+    const q = h.cardsOut().find((c) => c.type === "question");
+    assert.deepEqual(q.buttons.map((b) => b.label), ["Approve", "Deny"]); // bound to the call: desk_hold.test.js
+    h.say("answer alpha approve"); // a typed answer gets its Confirm card; confirmed, it is still refused
     await h.eng.tick();
     h.tap(h.last().buttons[0].custom_id);
+    await h.eng.tick();
+    assert.equal(h.last().text, "not from Discord; use the terminal");
+    h.tap(`ab:desk:${q.id}:opt:0`); // an old-style option button
     await h.eng.tick();
     assert.equal(h.last().text, "not from Discord; use the terminal");
     assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE kind='signal'").get().n, 0);
@@ -347,15 +351,22 @@ test("a skip that cannot end yet (its revert waits for the main lock) keeps its 
   } finally { env.restore(); }
 });
 
-// mutation: drop the uncarded-wait term from desk.busy -> finish() is true before any card and this test fails
-test("the queue does not end before a new wait has its question card", async () => {
+// A parked spec keeps the engine up by itself now (engine_idle.test.js); the desk's own term still decides for a forced
+// end (`engine stop`, finish({ force: true })), which fails the spec and would otherwise let the engine go at once.
+// mutation: drop the uncarded-wait term from desk.busy -> finish({ force: true }) is true before any card and this test fails
+test("a forced end does not let the engine stop before a new wait has its question card", async () => {
   const h = mk({ paused: false });
   try {
     h.spec(A, { runner: "engine", state: "awaiting_you" });
     inbox.openWait(h.db, { spec: A, step: "integrate", question: "tests red before the merge", kind: "stop_class", recommendation: REC }, h.clock.t);
-    assert.equal(await h.eng.finish(), false);
+    assert.equal(await h.eng.finish(), false); // not forced: it idles, and nothing is failed
+    assert.equal(outcomeOf(h, A).outcome, null);
+    assert.equal(await h.eng.finish({ force: true }), false);
+    assert.equal(outcomeOf(h, A).outcome, "failed — awaiting you: tests red before the merge");
     await h.eng.tick();
     assert.equal(h.cardsOut().filter((c) => c.type === "question").length, 1);
+    h.clock.t += desk.LINGER_S() + 1; // the card's own desk event lingers; then nothing of the desk's is left
+    assert.equal(await h.eng.finish({ force: true }), true);
   } finally { h.done(); }
 });
 

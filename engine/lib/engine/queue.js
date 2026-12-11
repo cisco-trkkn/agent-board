@@ -12,8 +12,9 @@ const queueReport = require("./queue_report");
 // gets its commit, its artifact and its awake off.
 const reportHooks = { report: queueReport.write };
 
-// A spec that still needs the engine: not done, and not a parked spec the end of a queue already failed (it keeps its
-// wait and resumes on a signal: spec section 11).
+// A spec that still needs the engine: not done, and not a parked spec a forced end (`engine stop`) already failed (it
+// keeps its wait and resumes on a signal: spec section 11). A parked spec no end has failed is open: the engine idles
+// for it, and a start after a kill has it to wait on.
 // One that has an answer waiting (stored on its wait with no new open wait, or a signal still in the inbox) or a drop
 // still in the inbox is open: the restore path must apply it.
 const OPEN = "state!='done' AND NOT (state='awaiting_you' AND outcome IS NOT NULL" +
@@ -74,6 +75,31 @@ function drop(db, spec, outcome, now) {
   return { rc: 0 };
 }
 
+// Integrate-only (queue-fixes D10): all the spec has left is its tests and merge. Its newest wait has step `integrate`
+// (tests red before the merge), or was asked while it was integrating (a park raised by the integrate itself, or
+// after it), or its PR is open and watched or merged (a `pr_watch` row, D12). An answer to such a parked spec is
+// applied at once, and while it integrates it does not hold the turn.
+function integrateOnly(db, spec) {
+  if (db.prepare("SELECT 1 FROM steps WHERE spec=? AND kind='pr_watch' LIMIT 1").get(spec.id)) return true;
+  const wait = db.prepare("SELECT step FROM waits WHERE spec=? ORDER BY asked_at DESC, rowid DESC LIMIT 1").get(spec.id);
+  if (!wait) return false;
+  if (wait.step === "integrate") return true;
+  const asked = db.prepare("SELECT json_extract(detail, '$.prev_state') AS prev FROM events WHERE spec=? AND kind='awaiting_you' ORDER BY seq DESC LIMIT 1").get(spec.id);
+  return !!asked && asked.prev === "integrating";
+}
+
+// Every spec past `queued` that is neither parked nor done, in queue order.
+const active = (db) => db.prepare("SELECT * FROM specs WHERE state NOT IN ('queued','done','awaiting_you') ORDER BY position, created_at").all();
+// The spec that holds the turn, but for the spec id `but`, or null: an integrate-only spec that integrates is skipped.
+const holder = (db, but) => active(db).find((s) => s.id !== but && !(s.state === "integrating" && integrateOnly(db, s))) || null;
+
+// Why `engine stop` may not end the engine now, or null when it may: a spec at work, integrating or queued. The command
+// and the core's drain ask the same question; parked and finished specs never refuse it.
+function stopRefusal(db) {
+  const s = db.prepare("SELECT id, state FROM specs WHERE state IN ('running', 'integrating', 'queued') ORDER BY position, created_at LIMIT 1").get();
+  return s ? `${s.id} is ${s.state}: stop ends an idle engine; skip or drop it first` : null;
+}
+
 // One tick, then the lead lines of whatever it wrote. A line that cannot be appended now is appended after a later
 // tick (the cursor is the file itself); each failure is one stderr line.
 async function publish(eng, project, err = (s) => process.stderr.write(s)) {
@@ -86,19 +112,25 @@ async function step(eng, project, err) {
   await publish(eng, project, err);
 }
 
-// The loop of `engine start` and `engine resume`: ticks until nothing is runnable and the core has written the queue's
-// end (0), or the engine stopped on an internal error (1).
+// The loop of `engine start` and `engine resume`: ticks until nothing is runnable, no spec waits on the user and the
+// core has written the queue's end (0), or the engine stopped on an internal error (1). While a spec is parked with
+// nothing else to run, eng.finish() answers false and the loop idles at the tick's pace: the inbox, the desk, the timers
+// and the stale_wait reminders go on, and an answer is applied by the next tick.
+const stopBlocked = (eng) => !!stopRefusal(eng.db);
 async function run(eng, { project }) {
   for (;;) {
     await step(eng, project);
     if (eng.halted) return 1;
-    if (await eng.finish()) {
+    const forced = eng.stopAsked; // `engine stop`: end now, with the parked specs failed and their waits kept
+    if (await eng.finish({ force: forced })) {
+      if (forced) eng.recordStop(); // after queue_finished, before the last lead lines
       await publish(eng, project); // the queue finished line
       return 0;
     }
     if (eng.halted) { await publish(eng, project); return 1; }
+    if (forced && stopBlocked(eng)) eng.cancelStop(); // a spec became active after the stop was accepted: the stop lapses
     await eng.wait();
   }
 }
 
-module.exports = { reportHooks, enqueue, done, drop, dropRefusal, dropPending, openSpecs, unfinished, pendingEnqueue, step, run };
+module.exports = { reportHooks, enqueue, done, drop, dropRefusal, dropPending, integrateOnly, active, holder, stopRefusal, openSpecs, unfinished, pendingEnqueue, step, run };

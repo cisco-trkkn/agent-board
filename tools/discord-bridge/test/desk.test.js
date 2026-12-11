@@ -92,6 +92,33 @@ test('a desk tap from an allowlisted user is one button row; from anyone else No
   assert.match(String(j.replies[0]?.content), /Not authorized/);
 });
 
+test('a hold button tap is one button row; a malformed hold id and a stranger write none', async () => {
+  const s = setup();
+  const ok = 'ab:desk:c7:hold:approve:0123456789ab';
+  const i = fakeInteraction({ customId: ok, user: 'U1', messageId: 'm9', id: '3100001' });
+  await s.bridge.onInteraction(i);
+  assert.strictEqual(i.deferred, 1);
+  assert.deepStrictEqual(s.rows, [{ source: 'button', source_id: '3100001', payload: { custom_id: ok, message_id: 'm9', author_id: 'U1' } }]);
+  await s.bridge.onInteraction(fakeInteraction({ customId: 'ab:desk:c7:hold:deny:0123456789ab', user: 'U1', messageId: 'm9', id: '3100002' }));
+  assert.strictEqual(s.rows.length, 2);
+  for (const bad of ['ab:desk:c7:hold:fail:0123456789ab', 'ab:desk:c7:hold:approve:0123', 'ab:desk:c7:hold:approve:0123456789ab:x']) {
+    await s.bridge.onInteraction(fakeInteraction({ customId: bad, user: 'U1', messageId: 'm9', id: `x${bad.length}` }));
+  }
+  assert.strictEqual(s.rows.length, 2);
+  const j = fakeInteraction({ customId: ok, user: 'U9', id: '3100003' });
+  await s.bridge.onInteraction(j);
+  assert.strictEqual(s.rows.length, 2);
+  assert.match(String(j.replies[0]?.content), /Not authorized/);
+});
+
+test('TAP_RE takes the hold shape and still takes the old ones', () => {
+  assert.ok(deskLib.TAP_RE.test('ab:desk:c7:hold:approve:0123456789ab'));
+  assert.ok(deskLib.TAP_RE.test('ab:desk:c7:hold:deny:0123456789ab'));
+  assert.ok(!deskLib.TAP_RE.test('ab:desk:c7:hold:fail:0123456789ab'));
+  assert.ok(deskLib.TAP_RE.test('ab:desk:c2:opt:1'));
+  assert.ok(deskLib.TAP_RE.test('ab:desk:c2:confirm:0123456789ab'));
+});
+
 // ---- engine not running: the user confirms the start (final review I8, user decision: Start / Not now).
 const PROMPT = 'engine not running; start it?';
 const EXPIRED = [{ content: 'this prompt has expired', allowedMentions: { parse: [] }, flags: 64 }];
@@ -888,4 +915,77 @@ test('✅ stays an event for the board, and with no desk so does 🛑', async ()
   await homeReaction(off, '🛑');
   assert.deepStrictEqual([on.rows, off.rows], [[], []]);
   assert.deepStrictEqual([eventFiles(on).map((e) => e.emoji), eventFiles(off).map((e) => e.emoji)], [['✅'], ['🛑']]);
+});
+
+const EDITED = 'alpha: tests red\nanswered approve at 15:53Z; resumes when beta is done';
+const question = () => ({ id: 'c2', type: 'question', text: 'alpha: tests red', buttons: [{ label: 'approve', style: 3, custom_id: 'ab:desk:c2:opt:0' }] });
+const editOf = () => ({ id: 'c2', type: 'question', edit: true, text: EDITED, buttons: [] });
+
+test('an edit card edits the message that showed the card: text replaced, buttons gone, nothing sent', async () => {
+  const s = setup();
+  await s.bridge.tick();
+  s.feed(question());
+  await s.bridge.tick();
+  const shown = Object.entries(s.st().desk_msgs).find(([, c]) => c === 'c2')[0];
+  s.feed(editOf());
+  await s.bridge.tick();
+  assert.strictEqual(s.sends().length, 1); // the first post only
+  const edits = s.client.callsOf('edit');
+  assert.deepStrictEqual(edits.map((c) => c.target), [shown]);
+  assert.strictEqual(edits[0].payload.content, EDITED); // no ping: the render got no user
+  assert.deepStrictEqual(edits[0].payload.components, []);
+  assert.deepStrictEqual(edits[0].payload.allowedMentions, { parse: [] });
+});
+
+test('an edit for a card with no known message is posted once', async () => {
+  const s = setup();
+  await s.bridge.tick();
+  s.feed(editOf());
+  await s.bridge.tick();
+  await s.bridge.tick();
+  assert.deepStrictEqual(s.sends().map((c) => c.payload.content), ['<@U1> ' + EDITED]); // a new post renders as any card does
+  assert.strictEqual(s.client.callsOf('edit').length, 0);
+});
+
+test('a retryable edit failure is tried again and applied once; a restart does not apply it twice', async () => {
+  const s = setup();
+  await s.bridge.tick();
+  s.feed(question());
+  await s.bridge.tick();
+  const shown = Object.entries(s.st().desk_msgs).find(([, c]) => c === 'c2')[0];
+  s.client.failNext('edit', { status: 500 });
+  s.feed(editOf());
+  await s.bridge.tick();
+  await s.bridge.tick();
+  assert.strictEqual(s.client.messages.get(shown).content, EDITED);
+  assert.strictEqual(s.sends().length, 1);
+  const done = s.client.callsOf('edit').length;
+  const again = createBridge({ dir: s.dir, client: s.client, log: () => {}, now: () => s.clock.t, sleep: async () => {}, desk: { feedFile: deskLib.feedFile(s.dir), add: async () => ({ running: true }), start: async () => {} } });
+  await again.tick();
+  assert.strictEqual(s.client.callsOf('edit').length, done);
+});
+
+test('an edit that keeps failing retryably leaves the offset and sends nothing; a later tick applies it once', async () => {
+  const s = setup();
+  await s.bridge.tick();
+  s.feed(question());
+  await s.bridge.tick();
+  const shown = Object.entries(s.st().desk_msgs).find(([, c]) => c === 'c2')[0];
+  const before = s.st().card_offset;
+  // withRetry only gives up when the bridge is closing: close it on the first back-off, as a shutdown mid-retry does
+  let first;
+  first = createBridge({ dir: s.dir, client: s.client, log: () => {}, now: () => s.clock.t, sleep: async () => { first.close(); }, desk: { feedFile: deskLib.feedFile(s.dir), add: async () => ({ running: true }), start: async () => {} } });
+  s.client.failNext('edit', { status: 500 }, 2); // the second failure, after the close, is the one that gives up
+  s.feed(editOf());
+  await first.tick();
+  assert.strictEqual(s.st().card_offset, before); // the offset stays before the line
+  assert.strictEqual(s.sends().length, 1); // nothing posted in its place
+  assert.notStrictEqual(s.client.messages.get(shown).content, EDITED);
+  await s.bridge.tick(); // a later tick (a restarted bridge)
+  assert.strictEqual(s.client.messages.get(shown).content, EDITED);
+  assert.ok(s.st().card_offset > before);
+  assert.strictEqual(s.client.callsOf('edit').length, 3); // two failed, one applied
+  await s.bridge.tick();
+  assert.strictEqual(s.client.callsOf('edit').length, 3); // nothing more
+  assert.strictEqual(s.sends().length, 1);
 });

@@ -609,6 +609,26 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   // logged and skipped; one that fails retryably stops the pass and is posted on a later tick. With no home channel (none
   // in bridge.json, a failed fetch, or the null discord.js returns while the guild is not cached, as before the client is
   // ready) every card waits: the offset stays, one log line says so, and a later tick tries again.
+  // An edit card: replace the newest message that showed card.id (render with no user: no ping; components [] when it has
+  // no buttons, which clears the old ones). True when edited. False when no message is known or the fetch/edit fails for
+  // good (a 4xx): the caller then posts the card as a new message. A retryable failure throws, so the offset stays.
+  async function editShown(ch, card) {
+    const ids = Object.keys(st.desk_msgs).filter((k) => st.desk_msgs[k] === card.id);
+    if (!ids.length) return false;
+    const mid = ids[ids.length - 1]; // newest: desk_msgs keeps insertion order (snowflake keys are not array indices)
+    try {
+      await withRetry(async () => {
+        const msg = await ch.messages.fetch(mid);
+        const r = deskLib.render(card, null);
+        await msg.edit({ ...r, components: r.components || [] });
+      });
+      return true;
+    } catch (e) {
+      if (isRetryable(e)) throw e;
+      return false;
+    }
+  }
+
   let noHomeSaid = false;
   async function deskCards() {
     const file = desk.feedFile;
@@ -634,6 +654,8 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
         if (card.react && card.react_to) {
           const msg = await ch.messages.fetch(String(card.react_to));
           await msg.react(String(card.react));
+        } else if (card.edit === true && await editShown(ch, card)) {
+          // the message that showed this card now shows the new text: nothing posted, no ping
         } else {
           const msg = await withRetry(() => sendOwn(ch, deskLib.render(card, cfg().user)));
           st.desk_msgs[String(msg.id)] = card.id; trim(st.desk_msgs, DIALOGS_KEEP);

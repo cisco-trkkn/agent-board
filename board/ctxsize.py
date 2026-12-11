@@ -2,7 +2,8 @@
 """ctxsize: the one reader of a transcript's context size.
 
 Context size of a turn = input_tokens + cache_read_input_tokens + cache_creation_input_tokens of a main-thread
-(isSidechain false) assistant line with usage. Lines sharing a requestId are one turn; the last line wins.
+(isSidechain false) assistant line with usage. Lines sharing a requestId are one turn; the last line wins. A
+"<synthetic>" line (what Claude Code writes after a rate limit or API error, all-zero usage) is no turn.
 CLI: ctxsize.py last <transcript> | peak <transcript> [--since ISO] [--until ISO] | doc <handoff doc>. Prints the number
 (or the doc line), or nothing; always exits 0."""
 import json
@@ -16,8 +17,9 @@ def _size(d):
     """Context size of one parsed line, or None when it is not a main-thread assistant turn with usage."""
     if not isinstance(d, dict) or d.get("type") != "assistant" or d.get("isSidechain"):
         return None
-    u = (d.get("message") or {}).get("usage") if isinstance(d.get("message"), dict) else None
-    if not isinstance(u, dict):
+    m = d.get("message")
+    u = m.get("usage") if isinstance(m, dict) else None
+    if not isinstance(u, dict) or m.get("model") == "<synthetic>":
         return None
     try:
         return sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))

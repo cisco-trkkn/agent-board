@@ -1,4 +1,6 @@
 "use strict";
+// Today's path (TC_DESK=0): the brief test runs the engine without the desk.
+process.env.TC_DESK = "0";
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -10,6 +12,8 @@ const db = require("../lib/engine/db");
 const policy = require("../lib/engine/policy");
 const rebuild = require("../lib/engine/rebuild");
 const hold = require("../lib/engine/hold");
+const core = require("../lib/engine/core");
+const fake = require("../lib/engine/backend/fake");
 
 const HOLD_BIN = path.join(__dirname, "..", "bin", "hold.js");
 const RULES = hold.rulesFor({});
@@ -368,6 +372,146 @@ test("bin: an unwritable database after a match fails closed; before a match it 
     const q = runBin(env, JSON.stringify(w.input("git status")));
     assert.deepEqual([q.status, q.stdout], [0, ""]);
   } finally { w.done(); }
+});
+
+// ---- no agents in an engine job (engine-keeps-going Task 19)
+//
+// Mutations run against these tests (each made the named case fail; see the task report):
+//   the Agent branch moved after the pass lookup    fails "... a pre-existing unexpired pass for the exact call"
+//   subagent_type matched instead of tool_name      fails "... an empty tool_input"
+const AGENT_REASON = "engine jobs start no agents: the engine reviews your work after this job; do the work yourself and write your report";
+const NO_AGENTS_LINE = "You start no agents (no subagents, teammates or reviewers): the engine reviews this job's work in its own review job.";
+const agentCall = (tool_input, cwd) => ({ tool_name: "Agent", tool_input, cwd, session_id: "sess1" });
+const BYPASS = [
+  ["a read-only subagent_type", { subagent_type: "Explore", prompt: "look", description: "d" }, null, "Explore"],
+  ["a named teammate", { name: "reviewer-fix10", prompt: "review", isolation: "worktree", model: "haiku" }, "reviewer-fix10", null],
+  ["a fork", { subagent_type: "fork", prompt: "go" }, null, "fork"],
+  ["an empty tool_input", {}, null, null],
+  ["a pre-existing unexpired pass for the exact call", { subagent_type: "general-purpose", prompt: "go" }, null, "general-purpose", true],
+];
+
+for (const [what, tool_input, name, subagent_type, passed] of BYPASS) {
+  test(`an Agent call in an engine job is denied with the fixed reason and one agent_denied event: ${what}`, () => {
+    const w = decideWorld();
+    try {
+      if (passed) seed(w.d, "holds", pass(w, { tool: "Agent", call_hash: hold.callHash("Agent", tool_input) }), "S");
+      const before = counts(w.d);
+      assert.deepEqual(hold.decide(null, agentCall(tool_input, w.wt), w.env, 1000), { decision: "deny", reason: AGENT_REASON });
+      assert.deepEqual(counts(w.d), { ...before, events: before.events + 1 }, "one event: no inbox row, no wait, no hold");
+      const e = w.d.prepare("SELECT * FROM events ORDER BY seq DESC LIMIT 1").get();
+      assert.deepEqual([e.kind, e.job, e.spec, e.ts], ["agent_denied", "J", "S", 1000]);
+      assert.deepEqual(JSON.parse(e.detail), { rows: [], name, subagent_type });
+      if (passed) assert.equal(w.d.prepare("SELECT used_at FROM holds").get().used_at, null);
+      w.check();
+    } finally { w.done(); }
+  });
+}
+
+test("an Agent call is denied without an engine directory", () => {
+  const w = decideWorld();
+  try {
+    const deny = { decision: "deny", reason: AGENT_REASON };
+    const call = agentCall({ prompt: "go" }, w.wt);
+    assert.equal(hold.AGENT_DENY, AGENT_REASON);
+    const blocker = path.join(w.root, "file");
+    fs.writeFileSync(blocker, "x");
+    const missing = path.join(w.root, "no-engine-here");
+    const corrupt = path.join(w.root, "corrupt");
+    fs.mkdirSync(corrupt);
+    fs.writeFileSync(path.join(corrupt, "p.sqlite"), "not a database ".repeat(100));
+    for (const env of [{ ENGINE_JOB: "J" }, { ...w.env, ENGINE_DIR: "" }, { ...w.env, ENGINE_DIR: missing },
+      { ...w.env, ENGINE_DIR: path.join(blocker, "sub") }, { ...w.env, ENGINE_DIR: corrupt }]) {
+      assert.deepEqual(hold.decide(null, call, env, 1000), deny, JSON.stringify(env));
+      const r = runBin(env, JSON.stringify(call));
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(JSON.parse(r.stdout).hookSpecificOutput,
+        { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: AGENT_REASON }, JSON.stringify(env));
+    }
+    assert.equal(fs.existsSync(missing), false, "no engine directory is made for the event");
+  } finally { w.done(); }
+});
+
+test("outside an engine job an Agent call is none and writes nothing", () => {
+  const w = decideWorld();
+  try {
+    const before = counts(w.d);
+    const { ENGINE_JOB, ...env } = w.env;
+    assert.deepEqual(hold.decide(null, agentCall({ prompt: "go" }, w.wt), env, 1000), { decision: "none" });
+    assert.deepEqual(counts(w.d), before);
+  } finally { w.done(); }
+});
+
+test("other tools in an engine job are unchanged", () => {
+  const w = decideWorld();
+  try {
+    const before = counts(w.d);
+    for (const input of [{ tool_name: "Read", tool_input: { file_path: path.join(w.wt, "a.js") }, cwd: w.wt }, w.input("git status"),
+      { tool_name: "Task", tool_input: { subagent_type: "Explore" }, cwd: w.wt },
+      { tool_name: "SendMessage", tool_input: { to: "team-lead", message: "m" }, cwd: w.wt }]) {
+      assert.deepEqual(hold.decide(null, input, w.env, 1000), { decision: "none" }, input.tool_name);
+    }
+    assert.deepEqual(counts(w.d), before);
+  } finally { w.done(); }
+});
+
+// ---- the briefs: a real engine over the fake backend, through every kind of job it writes a brief for
+const BRIEF_SPEC = "docs/superpowers/specs/2026-01-01-demo-design.md";
+const BRIEF_PLAN = "docs/superpowers/plans/2026-01-01-demo.md";
+const report = (o) => "notes\n\n```json:status\n" + JSON.stringify(o) + "\n```\n";
+const DONE = report({ status: "done", commits: ["abc1234"], concerns: [] });
+const BLOCKED = report({ status: "blocked", commits: [], concerns: ["stuck"] });
+const PASS = report({ verdict: "pass", findings: [] });
+const FINDINGS = report({ verdict: "findings", findings: [{ severity: "important", task: 1, text: "wrong in 1" }] });
+const DECIDE = report({ decision: "fail_spec", ruling: "no", cost_if_wrong: "a day" });
+const worker = (text) => [{ status: "busy", at: 1 }, { report: text, at: 2 }, { status: "ready", at: 3 }];
+
+// Runs one spec to its end and returns its job rows with each brief's text.
+async function briefsOf(script, integrate) {
+  const e = tmpEnv();
+  const wt = fs.mkdtempSync(path.join(os.tmpdir(), "ebrief-"));
+  let eng;
+  try {
+    for (const rel of [BRIEF_SPEC, BRIEF_PLAN]) fs.mkdirSync(path.dirname(path.join(wt, rel)), { recursive: true });
+    fs.writeFileSync(path.join(wt, `${BRIEF_PLAN}.tasks.json`), JSON.stringify({ tasks: [{ subject: "T1",
+      description: `Do T1.\n\n\`\`\`json:metadata\n${JSON.stringify({ verifyCommand: "true", modelTier: "standard", files: ["a.js"] })}\n\`\`\`` }] }));
+    fs.writeFileSync(path.join(wt, BRIEF_SPEC), "# Demo\n");
+    const ctl = path.join(e.root, "tmux-ctl");
+    fs.writeFileSync(ctl, "#!/bin/sh\necho fresh\nexit 0\n", { mode: 0o755 });
+    const clock = { t: 1000 };
+    eng = core.start({ project: "p", repo: wt, backend: fake.createBackend({ script, now: () => clock.t }), now: () => clock.t, tmuxCtl: ctl,
+      integrate, revert: async () => {}, finalize: async () => {}, tell: () => {}, notify: () => {},
+      transcriptRoot: path.join(e.root, "transcripts"), sleep: async () => { clock.t += 5; } });
+    eng.addSpec({ id: BRIEF_SPEC, plan: BRIEF_PLAN, worktree: wt, branch: "spec-demo", integration: "keep", push: 0, batch: "b1" });
+    for (let i = 0; eng.db.prepare("SELECT state FROM specs").get().state !== "done"; i++) {
+      assert.ok(i < 600, "the spec did not end");
+      clock.t += 5;
+      await eng.tick();
+    }
+    return eng.db.prepare("SELECT * FROM jobs ORDER BY rowid").all().map((j) => ({ ...j, text: fs.readFileSync(j.brief, "utf8") }));
+  } finally {
+    if (eng) eng.stop();
+    e.restore();
+    fs.rmSync(wt, { recursive: true, force: true });
+  }
+}
+
+test("every brief carries the no-agents line once", async () => {
+  let reviews = 0;
+  let merges = 0;
+  const script = { implement1: worker(DONE), get review1() { return worker(reviews++ ? PASS : FINDINGS); }, fix1: worker(DONE),
+    final_review: worker(FINDINGS), fix_wave: worker(DONE), re_review: worker(PASS), ci_fix: worker(DONE) };
+  const red = { outcome: "ci_red", mode: "fix", url: "https://github.com/o/r/pull/7", logs: "/e/logs/ci-red-0.log", round: 0, checks: ["test"] };
+  const jobs = await briefsOf(script, async () => (merges++ ? { outcome: "merged" } : red));
+  const stuck = await briefsOf({ implement1: worker(BLOCKED), architect: worker(DECIDE) }, async () => ({ outcome: "merged" }));
+  const all = jobs.concat(stuck);
+  assert.deepEqual([...new Set(all.map((j) => j.kind))].sort(),
+    ["architect", "ci_fix", "final_review", "fix", "fix_wave", "implement", "re_review", "review"]);
+  for (const j of all) {
+    assert.equal(j.text.split(NO_AGENTS_LINE).length - 1, 1, `${j.kind} ${j.id}:\n${j.text}`);
+    // directly after the report contract, which ends with its json:status block (the architect's has no `## Report` heading)
+    assert.ok(j.text.includes(`\n\`\`\`\n${j.kind === "architect" ? "\n`recommend` is required for `park`: it is the answer you would give the user, shown with the question.\n" : ""}\n${NO_AGENTS_LINE}\n`),
+      `${j.kind}: the line follows the report section:\n${j.text}`);
+  }
 });
 
 test("leak check: the real engine directory was not touched", () => {

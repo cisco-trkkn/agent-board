@@ -467,13 +467,15 @@ test("desk on: a question the dropped spec's lead asks after the drop is closed 
 
 // ---- after the queue's end ---------------------------------------------------------------------------------------
 
-// The case of 2026-11-30: the queue ended with a parked spec and no engine runs. Mutation: "queue.unfinished ignores a
+// The case of 2026-11-30: the queue ended with a parked spec and no engine runs. Since engine-keeps-going only a forced
+// end (`engine stop`, finish({ force: true })) leaves that state: an engine idles for a parked spec. Mutation: "queue.unfinished ignores a
 // pending drop" -> start --preflight answers 1 and the drop is never applied.
 test("a parked spec of an ended queue: engine drop, start --preflight 0, engine start applies it and exits 0", async (t) => {
   const h = mk(t);
   h.enqueue(A);
   await h.until(() => h.spec(A) && h.spec(A).state === "awaiting_you");
-  assert.equal(await h.eng.finish(), true);
+  assert.equal(await h.eng.finish(), false, "not forced: the engine idles");
+  assert.equal(await h.eng.finish({ force: true }), true);
   assert.match(h.spec(A).outcome, /^failed — awaiting you/);
   h.eng.stop();
   const childEnv = { ...process.env, HOME: h.env.root, TC_PROJECT: "demo", TC_TMUX_CTL: h.ctl };

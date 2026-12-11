@@ -63,6 +63,8 @@ Discord home channel ──> bridge (tools/discord-bridge) ──> engine inbox 
 
 **Never from Discord**, through any action: access or allowlist changes, a push to `main` or `master`, permission rules, settings files, and answering an approval hold (engine §13 holds keep their own one-time pass). A message that asks for one of these gets "not from Discord; use the terminal".
 
+> 2026-12-07: answering an approval hold from Discord is now allowed, by the card's Approve / Deny buttons only (typed text is still refused). See docs/superpowers/specs/2026-12-07-engine-keeps-going-design.md §6.
+
 ## 4. The on-demand lead
 
 - **Start.** On a `lead` action, or on the engine's own `your turn` for a lead-run spec, the engine starts one lead in the project's tmux session, window `claude`, with `bin/claude-orchestrator` (today's lead rules, Opus) and a brief file: the user's message, the desk's reading, and pointers into engine state (spec ids, the last desk handoff note). The brief says the user is remote through the engine.

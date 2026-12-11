@@ -36,6 +36,8 @@ Success: an overnight queue where the user answers from the phone and the engine
 5. **Metrics never block or time out the engine**: `find_plan` becomes fast enough for one call (target under 5 s on this repo at normal load) and memoised per (plan, branch) within a process; the engine records metrics once per spec at its end, not per park, and without blocking its tick.
 6. **Approval holds are answerable from Discord**, protected-file edits included (user: "both kinds"). This reverses the engine-desk spec's "never from Discord" for holds; that spec gets a dated note pointing here.
 7. **An answered spec is settled** (user's pick, 2026-12-07 16:30Z, "Answered = settled"): an answer stored while another spec holds the turn (`answer_held`) ends the reminders for that wait, is shown everywhere as answered and waiting for the turn, and cannot expire while it waits. The spec resumes as soon as the turn is free. One spec still runs at a time.
+8. **A fix job starts small** (user, 2026-12-07 16:45Z, "add it to the engine spec"): a fix round resumes the implementer's session only when that session is small; otherwise it starts a fresh fixer from the brief, the report and the findings.
+9. **An engine job starts no agents of its own** (user, 2026-12-07 16:55Z, "add it alongside"): the engine already runs a review job after every implement and fix job, so a worker's own reviewer is a duplicate seat whose report also fills the worker's context.
 
 ## Non-goals
 
@@ -105,6 +107,19 @@ Success: an overnight queue where the user answers from the phone and the engine
 - When the turn frees, held answers are applied in queue order (existing `turnFreeFor`), oldest answer first among equals.
 - A later answer to the same wait (e.g. the user changes approve to deny before it is applied) replaces the held one; the confirmation line says so.
 
+### 8. Fix jobs start small (`engine/lib/engine/strategy/spec_driven.js` fix dispatch, the claude-tmux backend's launch)
+- Today (2026-12-07 16:34Z): S1's `fix10:1` was launched with `--resume 5588fb09…`, the session of `implement10:1` (Fable, high effort, 22 min, a 2.5 MB transcript of 77 user turns), because `RESUME_FIX_ROUNDS = 3` resumes the worker's session for fix rounds 1–3 whatever its size. The fixer started near a full context; a handoff of the window does not help, because the engine resumes by the recorded session id.
+- Before a fix job resumes a session, the engine reads that session's context size: the last assistant message's `usage` in its transcript (`input_tokens + cache_read_input_tokens + cache_creation_input_tokens`; transcript at `~/.claude/projects/<cwd slug>/<session id>.jsonl`). It resumes only when that size is below **100,000 tokens** (`engine.json` `fix_resume_max_tokens` overrides). At or above it, or when the size cannot be read, the job starts fresh (`resume_of` unset, `fresh` true), exactly as rounds after `RESUME_FIX_ROUNDS` do today.
+- A fresh fixer's brief carries the task brief path, the implementer's report path and the open findings (what a round-4 fresh fixer gets today); nothing new is invented for it.
+- The decision is an event on the job: `fix_session` with `{resumed: true|false, tokens: <n>|null, limit: <n>}`, so `engine events` shows why a fixer started fresh.
+- The same check applies to any other job kind that resumes a session (a held worker's restart after an approval, `engine pane restart`): resume below the limit, fresh at or above it.
+
+### 9. No agents inside engine jobs (`claude/plugin/scripts/engine-hold.sh` → `engine/bin/hold.js`, `engine/lib/engine/hold.js`, the job brief writer)
+- Today (2026-12-07 16:43Z): S1's `fix10:1` (Fable, ~360K context) started a teammate `reviewer-fix10` (Sonnet) to review its own fix, then waited on it; the engine's own `review10` job reviews the same diff after the fix. Neither `claude/worker.md` nor the engine's job brief says a worker must not start agents, and nothing blocks it.
+- In an engine job (the hook sees `ENGINE_JOB` set), a call to the `Agent` tool is **denied** (not held: no park, no question to the user) with the reason `engine jobs start no agents: the engine reviews your work after this job; do the work yourself and write your report`. This covers every job kind (implement, fix, review, architect) and every `subagent_type`, including read-only ones and named teammates. The deny is an event on the job (`agent_denied`, with the requested name and type), counted in the morning report.
+- The job brief gains one line under its report section: `You start no agents (no subagents, teammates or reviewers): the engine reviews this job's work in its own review job.`
+- Outside engine jobs (no `ENGINE_JOB`) nothing changes: leads, lead-run teammates and `tmux-ctl agent` workers keep today's behaviour.
+
 ## Constraints
 
 - No test touches the real `~/.local/state`, the live engine DB, the live tmux server, or real Discord (existing seams: `engine/test/*`, `claude/hooks/tests/test-engine-hold.sh`, `tools/discord-bridge/test/*`, `board/tests`).
@@ -120,6 +135,8 @@ Success: an overnight queue where the user answers from the phone and the engine
 5. Parked specs stay `awaiting_you` while idling; `failed — awaiting you` appears only after `engine stop`.
 6. Typed Discord text never approves a hold; only buttons.
 7. A held answer can be changed until it is applied (today `engine signal` refuses it with "no open wait").
+8. The resume limit is 100,000 tokens of the session's last recorded context, overridable in `engine.json`; an unreadable size starts fresh.
+9. Engine jobs are denied every `Agent` call, read-only lookups included (a deny, not a hold); a job that needs a broad search does it with its own tools.
 
 ## Left to the builder
 

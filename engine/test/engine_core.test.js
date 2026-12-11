@@ -34,14 +34,27 @@ const task = (subject, meta = {}) => ({
   description: `Do ${subject}.\n\n\`\`\`json:metadata\n${JSON.stringify({ verifyCommand: "true", modelTier: "standard", files: ["a.js"], ...meta })}\n\`\`\``,
 });
 
+// A session is resumed only while its transcript shows a small context (engine_fix_session.test.js): a canned one,
+// where Claude Code would keep it.
+function smallSession(root, session) {
+  const dir = path.join(root, "-scratch-slug");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${session}.jsonl`),
+    JSON.stringify({ type: "assistant", isSidechain: false, requestId: "r1", message: { usage: { input_tokens: 1000 } } }) + "\n");
+}
+
 // The fake backend plus two test seams: raw events pushed by the test, and scripted reports for resumed sessions
 // (fake.resume plays no script: the report path is read from the brief text, as a worker would).
-function wrap(inner, clock) {
+function wrap(inner, clock, transcripts) {
   const extra = [];
   const w = {
     calls: inner.calls,
     resumeReports: [],
-    start: (job) => inner.start(job),
+    async start(job) {
+      const h = await inner.start(job);
+      if (transcripts) smallSession(transcripts, h.session_id);
+      return h;
+    },
     close: (h) => inner.close(h),
     usage: (h, o) => inner.usage(h, o),
     async resume(h, text) {
@@ -82,7 +95,8 @@ function mk(t, o = {}) {
   fs.writeFileSync(ctl, `#!/bin/sh\necho "$@" >> "${env.root}/ctl.log"\n${metricsStub}echo ${o.stale ? "stale" : "fresh"}\nexit ${o.stale ? 1 : 0}\n`, { mode: 0o755 });
   const clock = { t: 1000 };
   const script = o.script || {};
-  const backend = wrap(fake.createBackend({ script, now: () => clock.t }), clock);
+  // o.smallSessions: every started session has a transcript below the resume limit
+  const backend = wrap(fake.createBackend({ script, now: () => clock.t }), clock, o.smallSessions && path.join(env.root, "transcripts"));
   const tells = [];
   const notes = [];
   const integrations = [];
@@ -429,7 +443,7 @@ const CASE_RUNS = {
 for (const [kase, run] of Object.entries(CASE_RUNS)) {
   test(`architect: ${kase} starts one frontier architect job with a case file; ${run.decision} is fed back and recorded as a ruling`, async (t) => {
     const calls = [];
-    const h = mk(t, { tasks: run.tasks, config: run.config, integrate: run.integrate,
+    const h = mk(t, { tasks: run.tasks, config: run.config, integrate: run.integrate, smallSessions: true,
       script: { ...run.script, architect: worker(DECIDE(run.decision)) },
       revert: async (spec) => { calls.push(["revert", spec.id]); return { outcome: "reverted" }; },
       finalize: async (spec, outcome) => { calls.push(["finalize", outcome]); } });
@@ -1829,9 +1843,14 @@ function assertRedPark(p) {
   assert.deepEqual(p.merges(), ["spec-demo"], "B did not merge onto the red main");
   assert.equal(p.waitingText(SPEC_B), null);
 }
-const end = async (p) => { for (let i = 0; i < 40; i++) { if (await p.engine.finish()) return; await p.ticks(1); } assert.fail("the queue did not reach its end"); };
+// The forced end (`engine stop`): with a spec still parked the engine idles, so the end is reached through force.
+const end = async (p) => {
+  assert.equal(await p.engine.finish(), false, "not forced: a parked spec keeps the engine up");
+  for (let i = 0; i < 40; i++) { if (await p.engine.finish({ force: true })) return; await p.ticks(1); }
+  assert.fail("the queue did not reach its end");
+};
 
-test("A parked red, then B approved: B parks naming A's merge, again on each approve, and the queue reaches its end", async (t) => {
+test("A parked red, then B approved: B parks naming A's merge, again on each approve, and a forced end closes the queue", async (t) => {
   const p = redPair(t);
   p.flag("red-spec-other"); // B's pre-merge run parks it, which makes it integrate-only
   p.addB();
@@ -1848,7 +1867,7 @@ test("A parked red, then B approved: B parks naming A's merge, again on each app
   }
   await end(p);
   assert.match(p.spec(SPEC_B).outcome, /^failed — awaiting you: main is red after /);
-  assert.equal(p.of("parked_failed", SPEC).length, 1, "A is closed by the queue's end without a decision");
+  assert.equal(p.of("parked_failed", SPEC).length, 1, "A is closed by the forced end without a decision");
   // A ended as failed while it waits for the user is still undecided: B approved parks again
   p.signal(SPEC_B, "approve");
   await p.until(() => p.of("awaiting_you", SPEC_B).length === 4 && p.spec(SPEC_B).state === "awaiting_you", "B parks behind the ended A");
