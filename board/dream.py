@@ -24,12 +24,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import context  # noqa: E402
+import context_sources  # noqa: E402
 import dream_actions  # noqa: E402
 import dream_check  # noqa: E402
 import dream_discord  # noqa: E402
 import dream_paths as P  # noqa: E402
 import metrics  # noqa: E402
 import paneclass  # noqa: E402
+import redact  # noqa: E402
 import relay  # noqa: E402
 import tc_env  # noqa: E402,F401
 import usage  # noqa: E402
@@ -268,8 +270,43 @@ def _restore(project, run, core_before, had_archive):
         ap.unlink(missing_ok=True)
 
 
-def commit(project, snapshot, new_core, new_archive, run, run_dir):
-    """G8. snapshot = (core text, archive text or None) taken at the start. -> (failure text or None, final core, notice)."""
+def _excerpt(path, line):
+    """The redacted evidence at `line` of an input file; OSError or ValueError when there is none."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    text = redact.mask_pem_lines(text)   # the whole file first: a line from inside a key is not recognised on its own
+    text = redact.redact_text(context_sources.excerpt_at(text, line))
+    return "\n".join(text.split("\n")[:context_sources.MAX_LINES]).rstrip()
+
+
+def stamp_sources(run_dir, root, report, old_core, old_arch, new_core, new_arch, records, now):
+    """Give each added entry the id of the input line its `sources` item names (dream_check.check saw there is one).
+    -> (failure text or None, core, archive, records to append). Writes nothing."""
+    old = [l for t in (old_core, old_arch) for _, l in dream_check.parse(t)[0]]
+    refs = {s["entry"]: s["ref"] for s in report.get("sources", [])}
+    new_records, texts = [], []
+    for text in (new_core, new_arch):
+        lines = [l for _, l in dream_check.parse(text)[0]]
+        stamped = {}
+        for l in dream_check.added(old, lines, report["changed"]["merged"]):
+            ref = refs[l[:60]]
+            rel, line = ref.rsplit(":", 1)
+            try:
+                excerpt = _excerpt(Path(run_dir) / rel, int(line))
+            except (OSError, ValueError):
+                return f"source unreadable: {ref}", new_core, new_arch, []
+            # inputs/ledgers/… and inputs/reports/… are copies of the same paths under the repo's docs/superpowers
+            original = Path(root) / "docs" / "superpowers" / Path(rel).relative_to("inputs")
+            rid, rec = context_sources.make_record(records + new_records, "report", f"report:{original}:{line}", excerpt, now)
+            if rec:
+                new_records.append(rec)
+            stamped[l] = context.with_id(l, rid)
+        texts.append("\n".join(stamped.get(l, l) for l in text.split("\n")))
+    return None, texts[0], texts[1], new_records
+
+
+def commit(project, snapshot, new_core, new_archive, run, run_dir, records=()):
+    """G8. snapshot = (core text, archive text or None) taken at the start. -> (failure text or None, final core, notice).
+    `records` are the sources of the added entries, stored before the files that cite them."""
     snap_core, snap_arch = snapshot
     cp, ap = context.context_path(project), context.archive_path(project)
     try:
@@ -295,6 +332,7 @@ def commit(project, snapshot, new_core, new_archive, run, run_dir):
         P.backup_core(project, run).write_text(live_core)
         P.backup_archive(project, run).write_text(live_arch or "")
         try:
+            context_sources.append(project, records)   # under this lock; no id is ever in a file without its record
             for path, text in ((ap, new_archive), (cp, new_core)):
                 tmp = path.with_name(f".{path.name}.tmp")
                 tmp.write_text(text)
@@ -351,7 +389,7 @@ def run_project(project, now, dry_run=False, force=False, root=None):
     run = P.run_id(now)
     res = {"project": project, "run": run, "outcome": "skipped", "dry_run": dry_run, "failures": 0, "at": P.iso_utc(now),
            "check": None, "counts": None, "cost_usd": None, "tokens": None, "duration_s": 0, "proposals": [],
-           "contradictions": [], "posted": False, "message": None, "diff": "", "notice": None, "summary": ""}
+           "contradictions": [], "posted": False, "message": None, "diff": "", "notice": None, "summary": "", "lint": None}
     state = P.load(project)
     res["failures"] = state.get("failures", 0) if isinstance(state.get("failures"), int) else 0
     root = resolve_root(project, state, root)
@@ -446,20 +484,27 @@ def _attempt(res, project, now, root, state, run_dir, run, dry_run):
     if new_core == old_core and new_arch == arch_work:
         res["outcome"] = "unchanged"
         return None
+    bad, new_core, new_arch, new_records = stamp_sources(run_dir, root, report, old_core, arch_work, new_core, new_arch,
+                                                         context_sources.load(project), now)
+    if bad:
+        return bad
     res["outcome"] = "ok"
     res["diff"] = dream_check.diff(old_core, arch_work, new_core, new_arch, project)
     if dry_run:
         return None
-    err, final_core, notice = commit(project, (old_core, old_arch), new_core, new_arch, run, run_dir)
+    err, final_core, notice = commit(project, (old_core, old_arch), new_core, new_arch, run, run_dir, records=new_records)
     if err:
         return err
     res["notice"] = notice
-    res["diff"] = dream_check.diff(old_core, arch_work, final_core, (ap.read_text()), project)
+    final_arch = ap.read_text()
+    res["diff"] = dream_check.diff(old_core, arch_work, final_core, final_arch, project)
+    res["lint"] = dream_check.lint_ids([final_core, final_arch], {r["id"] for r in context_sources.load(project)})
     return None
 
 
 def _write_run_json(out, res):
-    keys = ("project", "run", "outcome", "check", "counts", "cost_usd", "tokens", "duration_s", "proposals", "contradictions", "posted")
+    keys = ("project", "run", "outcome", "check", "counts", "cost_usd", "tokens", "duration_s", "proposals", "contradictions", "posted",
+            "lint")
     _json_safe_write(out / "run.json", {k: res[k] for k in keys})
 
 
@@ -534,6 +579,9 @@ def render(res):
         s += res["diff"] if res["diff"].endswith("\n") else res["diff"] + "\n"
     if res.get("notice"):
         s += res["notice"] + "\n"
+    lint = res.get("lint") or {}
+    if lint.get("orphans") or lint.get("dangling"):
+        s += f"lint: {len(lint['orphans'])} orphan record(s), {len(lint['dangling'])} dangling id(s)\n"
     return s
 
 

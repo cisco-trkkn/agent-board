@@ -21,6 +21,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 import context  # noqa: E402
+import context_sources  # noqa: E402
 import dream  # noqa: E402
 import dream_check  # noqa: E402
 import dream_paths  # noqa: E402
@@ -623,6 +624,146 @@ class KillGroupTest(DreamBase):
         time.sleep(0.3)
         with self.assertRaises(ProcessLookupError):
             os.kill(int((self.tmp / "gc.pid").read_text()), 0)
+
+
+class SourcedAddTest(DreamBase):
+    RULING = "- Ruling: lockf is per process, never nest locked()"
+    NEW = "- the lock is per process (files: board/context.py) · "
+
+    def setUp(self):
+        super().setUp()
+        self.ledger = self.repo / "docs/superpowers/ledgers/s1/progress.md"
+        self.ledger.parent.mkdir(parents=True)
+        self.ledger.write_text(f"# s1\n{self.RULING}\n")
+        self.sources = self.D / "p.sources.jsonl"
+
+    def records(self):
+        return [json.loads(l) for l in self.sources.read_text().splitlines()] if self.sources.exists() else []
+
+    def today(self):
+        return time.strftime("%Y-%m-%d")   # the fake model dates its entry with the real day
+
+    def added_line(self, path):
+        return next(l for l in path.read_text().split("\n") if l.startswith(self.NEW))
+
+    def untouched(self, mode, text):
+        before = self.core.read_bytes()
+        rc, out = self.run_dream(mode=mode)
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(out.startswith(f"dream: p failed — {text}"), out)
+        self.assertEqual(self.core.read_bytes(), before)
+        self.assertFalse((self.D / "p.archive.md").exists())
+        self.assertFalse(self.sources.exists())
+        self.assertFalse((self.D / "backups").exists())
+
+    def test_added_entry_is_stamped_and_recorded(self):
+        rc, out = self.run_dream(mode="add_sourced")
+        self.assertEqual(rc, 0, out)
+        line = self.added_line(self.core)
+        self.assertRegex(line, re.escape(f"· {self.today()}") + r" · src:[a-z2-7]{6}$")
+        [rec] = self.records()
+        self.assertEqual(rec["id"], line[-6:])
+        self.assertEqual(rec["kind"], "report")
+        self.assertEqual(rec["ref"], f"report:{self.repo.resolve()}/docs/superpowers/ledgers/s1/progress.md:2")
+        self.assertEqual(rec["excerpt"], self.RULING)
+        self.assertIn("+" + line, (self.rundir() / "out/diff.txt").read_text())
+        run = json.loads((self.rundir() / "out/run.json").read_text())
+        self.assertEqual(run["lint"], {"orphans": [], "dangling": [], "bad": []})
+        self.assertNotIn("lint:", out)
+
+    def test_added_archive_entry_is_stamped_before_the_suffix(self):
+        rc, out = self.run_dream(mode="add_sourced_archive")
+        self.assertEqual(rc, 0, out)
+        line = self.added_line(self.D / "p.archive.md")
+        [rec] = self.records()
+        self.assertTrue(line.endswith(f"· {self.today()} · src:{rec['id']} · archived {self.today()}"), line)
+
+    def test_report_source_maps_to_the_repo_reports_dir(self):
+        (self.repo / "docs/superpowers/reports/r1.md").write_text("title\nthe fact\n  and its detail\n")
+        rc, out = self.run_dream(mode="add_from_report")
+        self.assertEqual(rc, 0, out)
+        [rec] = self.records()
+        self.assertEqual(rec["ref"], f"report:{self.repo.resolve()}/docs/superpowers/reports/r1.md:2")
+        self.assertEqual(rec["excerpt"], "the fact\n  and its detail")
+
+    def test_excerpt_is_redacted(self):
+        token = "ghp_" + "A1b2C3d4" * 5
+        self.ledger.write_text(f"# s1\n- Ruling: use token={token} here\n")
+        rc, out = self.run_dream(mode="add_sourced")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len(self.records()), 1)
+        self.assertEqual(self.sources.read_text().count(token), 0)
+
+    def test_a_line_inside_a_private_key_is_masked(self):
+        self.ledger.write_text("-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n")
+        rc, out = self.run_dream(mode="add_sourced")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([r["excerpt"] for r in self.records()], ["***"])
+
+    def test_excerpt_is_capped(self):
+        self.ledger.write_text("# s1\n- Ruling: long\n" + "  more\n" * 100)
+        self.run_dream(mode="add_sourced")
+        self.assertEqual(len(self.records()[0]["excerpt"].split("\n")), 40)
+
+    def test_record_is_appended_under_the_lock_after_backups_before_writes(self):
+        before = self.core.read_text()
+        held, seen = [], []
+        real_locked, real_append = context.locked, context_sources.append
+
+        @contextlib.contextmanager
+        def locked(*a, **k):
+            with real_locked(*a, **k) as p:
+                held.append(1)
+                try:
+                    yield p
+                finally:
+                    held.pop()
+
+        def append(project, recs):
+            seen.append((len(held), self.core.read_text() == before, len(list((self.D / "backups").glob("p.md.*")))))
+            real_append(project, recs)
+        with mock.patch.object(context, "locked", locked), mock.patch.object(context_sources, "append", append):
+            rc, out = self.run_dream(mode="add_sourced")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(seen, [(1, True, 1)])
+
+    def test_dry_run_writes_no_record(self):
+        before = listing(self.D)
+        with mock.patch.object(context_sources, "append") as append:
+            rc, out = self.run_dream("--dry-run", mode="add_sourced")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"\+- the lock is per process .* · src:[a-z2-7]{6}\n")
+        append.assert_not_called()
+        self.assertEqual(listing(self.D), before)
+
+    def test_unsourced_add_fails_and_changes_nothing(self):
+        self.untouched("add_unsourced", "added entry has no source: " + self.NEW[:40])
+
+    def test_bad_line_fails_and_changes_nothing(self):
+        self.untouched("add_bad_line", "source unreadable: inputs/ledgers/s1/progress.md:99\n")
+
+    def test_missing_input_file_fails_and_changes_nothing(self):
+        self.ledger.unlink()
+        self.untouched("add_sourced", "source unreadable: inputs/ledgers/s1/progress.md:2\n")
+
+    def test_dropping_an_id_fails(self):
+        self.core.write_text(core_text(n=1).replace("· 2026-11-01", "· 2026-11-01 · src:aaaaaa", 1))
+        self.untouched("drop_id", "entry lost: ")
+
+    def test_lint_is_reported_not_failed(self):
+        rec = {"id": "orphan", "kind": "user", "ref": "user:2026-11-01", "excerpt": "x", "added_at": "2026-11-01T00:00:00Z"}
+        self.sources.write_text(json.dumps(rec) + "\n")
+        results = []
+        real = dream.render
+        with mock.patch.object(dream, "render", lambda res: results.append(res) or real(res)):
+            rc, out = self.run_dream()
+        self.assertEqual(rc, 0, out)
+        [res] = results
+        self.assertEqual(res["outcome"], "ok")
+        self.assertEqual(res["lint"]["orphans"], ["orphan"])
+        self.assertIn("lint: 1 orphan record(s), 0 dangling id(s)\n", out)
+        run = json.loads((self.rundir() / "out/run.json").read_text())
+        self.assertEqual(run["lint"]["orphans"], ["orphan"])
 
 
 class ReportTest(DreamBase):

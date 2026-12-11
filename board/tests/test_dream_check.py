@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -93,7 +94,8 @@ class CapTest(unittest.TestCase):
         return core
 
     def test_over_cap_rejected(self):
-        self.assertIsNone(dc.check(EMPTY, EMPTY, self.core_of(8192), EMPTY, REPORT))
+        core = self.core_of(8192)
+        self.assertIsNone(dc.check(core, EMPTY, core, EMPTY, REPORT))
         self.assertEqual(dc.check(EMPTY, EMPTY, self.core_of(8193), EMPTY, REPORT),
                          "core over 8192 bytes (8193)")
 
@@ -247,6 +249,110 @@ class ReportProblemTest(unittest.TestCase):
         r = rep()
         del r["summary"]
         self.bad(r)
+
+
+class SourceIdsTest(unittest.TestCase):
+    OLD = "- a · 2026-12-01 · src:aaaaaa"
+    REF = "inputs/ledgers/s1/progress.md:3"
+
+    def merged(self, old, new):
+        report = rep(changed={**REPORT["changed"], "merged": [{"into": new[:60], "from": [o[:60] for o in old]}]})
+        return dc.check(doc(map=old), EMPTY, doc(map=[new]), EMPTY, report)
+
+    def test_grammar(self):
+        for line in ("- a · 2026-12-04", "- a · 2026-12-04 · src:abc234",
+                     "- a · 2026-12-04 · src:abc234,zzzzzz · archived 2026-12-05 · stale: x gone"):
+            self.assertTrue(dc.ENTRY_RE.match(line), line)
+        for line in ("- a · 2026-12-04 · src:ABC234", "- a · 2026-12-04 · src:abc23"):
+            self.assertIsNone(dc.ENTRY_RE.match(line), line)
+
+    def test_date_and_base_with_a_src_group(self):
+        line = "- a · 2026-12-04 · src:abc234 · archived 2026-12-05 · stale: x gone"
+        self.assertEqual(dc.date_of(line), "2026-12-04")
+        self.assertEqual(dc.base(line), "- a · 2026-12-04 · src:abc234")
+        self.assertEqual(dc.ids_of("- a · 2026-12-04 · src:abc234,zzzzzz"), {"abc234", "zzzzzz"})
+        self.assertEqual(dc.ids_of("- a · 2026-12-04"), set())
+
+    def test_malformed_src_is_invalid_and_lint_names_it(self):
+        bad = "- a · 2026-12-04 · src:ABC234"
+        text = doc(map=[bad])
+        n = text.split("\n").index(bad) + 1
+        self.assertIn(f"line {n}: not a valid entry", dc.parse(text)[1])
+        self.assertEqual(dc.lint_ids([text], set())["bad"], [bad])
+
+    def test_lint_orphans_and_dangling(self):
+        got = dc.lint_ids([doc(map=[self.OLD]), doc(map=["- b · 2026-12-01 · src:bbbbbb · archived 2026-12-02"])],
+                          {"aaaaaa", "cccccc"})
+        self.assertEqual(got, {"orphans": ["cccccc"],
+                               "dangling": [("bbbbbb", "- b · 2026-12-01 · src:bbbbbb · archived 2026-12-02")],
+                               "bad": []})
+
+    def test_kept_ids_pass(self):
+        moved = self.OLD + " · archived 2026-12-05"
+        self.assertIsNone(dc.check(doc(map=[self.OLD]), EMPTY, doc(), doc(map=[moved]), REPORT))
+
+    def test_stripped_id_is_a_lost_entry(self):
+        r = dc.check(doc(map=[self.OLD]), EMPTY, doc(), doc(map=["- a · 2026-12-01 · archived 2026-12-05"]), REPORT)
+        self.assertTrue(r.startswith("entry lost: "), r)
+
+    def test_dropped_id_fails(self):
+        r = self.merged([self.OLD], "- a again · 2026-12-02")
+        self.assertTrue(r.startswith(("src id lost", "entry lost")), r)
+
+    def test_merge_into_a_line_lacking_an_id_is_a_lost_entry(self):
+        old = [self.OLD, "- c · 2026-12-01 · src:cccccc"]
+        r = self.merged(old, "- a and c · 2026-12-02 · src:aaaaaa")
+        self.assertEqual(r, "entry lost: " + old[1][:60])
+
+    def test_id_lost_with_the_entry_still_matched(self):
+        """The id-set check on its own: `lost` is satisfied, the id still has to be somewhere."""
+        with mock.patch.object(dc, "lost", return_value=[]):
+            r = dc.check(doc(map=[self.OLD]), EMPTY, doc(), EMPTY, REPORT)
+        self.assertEqual(r, "src id lost: aaaaaa")
+
+    def test_invented_id_fails(self):
+        old = "- a · 2026-12-01"
+        with mock.patch.object(dc, "lost", return_value=[]):
+            r = dc.check(doc(map=[old]), EMPTY, doc(map=[old + " · src:bbbbbb"]), EMPTY, REPORT)
+        self.assertEqual(r, "src id unknown: bbbbbb")
+
+    def test_invented_id_on_an_added_entry_fails(self):
+        new = "- brand new · 2026-12-05 · src:bbbbbb"
+        r = dc.check(EMPTY, EMPTY, doc(map=[new]), EMPTY, rep(sources=[{"entry": new[:60], "ref": self.REF}]))
+        self.assertEqual(r, "src id unknown: bbbbbb")
+
+    def test_merge_keeps_union(self):
+        old = [self.OLD, "- c · 2026-12-01 · src:cccccc"]
+        self.assertIsNone(self.merged(old, "- a and c · 2026-12-02 · src:aaaaaa,cccccc"))
+
+    NEW = "- an added fact that is longer than sixty characters, so it is cut (files: a.py) · 2026-12-05"
+
+    def test_added_entry_needs_source(self):
+        for report in (REPORT, rep(sources=[]), rep(sources=[{"entry": "- another", "ref": self.REF}])):
+            self.assertEqual(dc.check(EMPTY, EMPTY, doc(map=[self.NEW]), EMPTY, report),
+                             "added entry has no source: " + self.NEW[:60])
+
+    def test_added_archive_entry_needs_source(self):
+        new = self.NEW + " · archived 2026-12-05"
+        self.assertEqual(dc.check(EMPTY, EMPTY, EMPTY, doc(map=[new]), REPORT),
+                         "added entry has no source: " + new[:60])
+
+    def test_added_entry_with_source_passes(self):
+        report = rep(sources=[{"entry": self.NEW[:60], "ref": self.REF}])
+        self.assertIsNone(dc.check(EMPTY, EMPTY, doc(map=[self.NEW]), EMPTY, report))
+
+    def test_report_sources_shape(self):
+        self.assertIsNone(dc.report_problem(REPORT))
+        for ref in (self.REF, "inputs/reports/r1.md:12"):
+            self.assertIsNone(dc.report_problem(rep(sources=[{"entry": "e", "ref": ref}])), ref)
+        want = ("sources item needs entry and ref (inputs/ledgers/<n>/progress.md:<line> "
+                "or inputs/reports/<f>.md:<line>)")
+        for item in ({"entry": 1}, {"entry": 1, "ref": self.REF}, {"entry": "e", "ref": "../etc/passwd:1"},
+                     {"entry": "e", "ref": "inputs/reports/a/b.md:1"}, {"entry": "e", "ref": "inputs/reports/r1.md:0"},
+                     {"entry": "e", "ref": "inputs/reports/r1.md"}, {"entry": "e", "ref": self.REF + "\n"},
+                     {"entry": "e", "ref": "inputs/gitlog.txt:1"}, "x"):
+            self.assertEqual(dc.report_problem(rep(sources=[item])), want, item)
+        self.assertEqual(dc.report_problem(rep(sources={})), "sources is not a list")
 
 
 class DiffTest(unittest.TestCase):
