@@ -84,4 +84,25 @@ assert body.rstrip("\n").splitlines()[-1].startswith("- "), body[-200:]     # la
 assert "- straddling entry" not in body, body[-300:]                     # the entry over the boundary went whole
 assert "## How to run" not in body                                           # everything after it went too
 PY
+# spec 2026-12-04-context-provenance goal 5: src ids never reach the injected copy, and cost nothing against the cap
+plain=$'# tt: shared agent context\nLast curated: 2026-12-04\n\n## Map\n- a fact (files: a) · 2026-12-04\n- b fact (files: b) · 2026-12-03 · archived 2026-12-04\n\n## How to run\n\n## Gotchas\n\n## Decisions\n'
+withids=$'# tt: shared agent context\nLast curated: 2026-12-04\n\n## Map\n- a fact (files: a) · 2026-12-04 · src:abc234\n- b fact (files: b) · 2026-12-03 · src:abc234,zz2345 · archived 2026-12-04\n\n## How to run\n\n## Gotchas\n\n## Decisions\n'
+print -rn -- "$plain" > "$f"; run_hook; want="$(ctx)"
+print -rn -- "$withids" > "$f"; run_hook
+check "src ids: injected copy equals the copy without ids"   test "$(ctx)" = "$want"
+# mutation: drop the strip -> the line above fails (the ids appear in additionalContext)
+python3 - "$f" <<'PY'
+import sys
+head = "# tt: shared agent context\nLast curated: 2026-12-04\n\n## Map\n"
+tail = "\n## How to run\n\n## Gotchas\n\n## Decisions\n"
+line = "- " + "x" * 80 + " (files: a) · 2026-12-04"
+body, n = "", 0
+while len((head + body + line + "\n" + tail).encode()) <= 8192:
+    body += line + "\n"; n += 1
+open(sys.argv[1], "w").write(head + body.replace(" · 2026-12-04\n", " · 2026-12-04 · src:abc234\n") + tail)
+PY
+run_hook
+notrunc() { [[ "$(ctx)" != *'truncated, full file at'* ]] }
+check "src ids: a file that fits without ids is not truncated"  notrunc
+# mutation: strip after measuring instead of before -> the file is over 8 KB with ids and gets the truncation note
 tt_done
