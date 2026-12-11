@@ -70,7 +70,7 @@ def live_session_root(project):
     for ln in out.stdout.splitlines():
         f = ln.split("\t") + [""] * 4
         name, group, path, bg = f[:4]
-        if bg or (group or name) != project or not path:
+        if bg or name.startswith("_web-") or (group or name) != project or not path:
             continue
         r = relay.root_for(path)
         if r and (Path(r) / ".git").exists():
