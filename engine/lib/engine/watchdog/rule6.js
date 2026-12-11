@@ -3,7 +3,8 @@
 // started_at). It is restarted once (a teammate: panes.restart types its lead the swap line). With still no transcript
 // r6_transcript_s later, or when that restart failed, the user is asked.
 // A stretch is one start in one pane, kept as the timer's data.since. The timer's `since` is when its stage was reached:
-// stage 0 seen, 1 restarted, 2 asked. A restart is not a new stretch: its timer follows the agent to the new pane id (or
+// stage 0 seen, 1 restarted, 2 asking: the question is returned on every tick until a wait covers it, because waits.ask
+// makes none while the agent's spec is parked. A restart is not a new stretch: its timer follows the agent to the new pane id (or
 // to the new start, for a lead respawned in place) at stage 1, and is kept while no snapshot lists that agent: one that
 // exited at once, or never started, is still asked about. A teammate's pane that goes is its lead's doing: dropped.
 // Two marks outlive the timer, each for one (pane, started_at):
@@ -11,6 +12,7 @@
 //          (after sleep, just after /clear or /resume), so the rule never fires for such a start again.
 //   SPENT  this start has had its restart, or came from one: whatever drops its timer, it is never restarted again.
 const pt = require("../panetable");
+const waits = require("./waits");
 const { lastFiring } = require("./index");
 
 const N = 6;
@@ -69,15 +71,17 @@ function check(snap, mem, now, caps, ctx) {
     const name = (row && row.name) || tab.name;
     const mins = Math.floor((now - started) / 60);
     const base = { subject: pane, cond: COND, target: pane };
+    const due = Boolean(timer) && timer.stage === 1 && (failed || now - Math.max(started, timer.since) >= caps.r6_transcript_s);
+    const unasked = Boolean(timer) && timer.stage === 2 && !waits.covering(ctx.db, N, pane, COND);
     if (!timer && marked(pane, SPENT, started)) at(1, { carried: true });
     else if ((!timer || timer.stage === 0) && now - started >= caps.r6_transcript_s) {
       actions.push({ ...base, kind: "restart", reason: "rule 6", text: `${name} (${pane}) has no transcript ${mins} min after its start: restart` });
       at(1);
       setMark(pane, SPENT, started);
-    } else if (timer && timer.stage === 1 && (failed || now - Math.max(started, timer.since) >= caps.r6_transcript_s)) {
+    } else if (due || unasked) {
       const why = failed ? "and its restart failed" : "after one restart";
       actions.push({ ...base, kind: "ask", text: `${name} (${pane}) still has no transcript ${why}`, options: ["restart", "close", "leave"] });
-      at(2, { ...(failed ? { failed: true } : {}), ...(away ? { away: true } : {}) });
+      if (due) at(2, { ...(failed ? { failed: true } : {}), ...(away ? { away: true } : {}) });
     } else if (!timer) at(0);
   }
   // the transcript is there, or the pane went by other hands: its next agent starts afresh

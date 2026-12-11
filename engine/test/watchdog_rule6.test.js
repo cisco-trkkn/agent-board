@@ -3,6 +3,8 @@
 // (watchdog/rule6.js): real ticks on a scratch engine db with recording seams.
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const edb = require("../lib/engine/db");
+const inbox = require("../lib/engine/inbox");
 const pt = require("../lib/engine/panetable");
 const { CAPS, P, lead, worker, teammate, world, engine, tick, events, fired, waitRows, typed, signal } = require("./watchdog_helpers");
 
@@ -337,6 +339,24 @@ test("a teammate whose pane goes after its lead was told is the lead's swap: no 
   await tick(w);
   assert.deepEqual(asks(w), []);
   assert.deepEqual(timers(w), []);
+});
+
+test("a question held back by a parked spec is asked, once, when the park is answered", async (t) => {
+  const w = mk(t, [lead({ transcript_exists: false })]);
+  w.ctx.launch = (argv, env) => ({ status: 0, stdout: env.TC_AGENT_DRYRUN === "1" ? "DRYRUN\n" : "launched %1\t/repo\n", stderr: "" });
+  edb.put(w.db, "specs", { id: "docs/x.md", position: 0, runner: "lead", state: "parked", integration: "keep", push: 0, created_at: 1, updated_at: 1 });
+  const park = inbox.openWait(w.db, { spec: "docs/x.md", step: "s", question: "go on?", kind: "needs_you", recommendation: { option: "approve", why: "it can", confidence: "high" } }, w.t);
+  started(w, "%1", S + 1);
+  await tick(w);
+  w.panes = [lead({ pid: 12, transcript_exists: false })];
+  at(w, "%1", S + 1);
+  await tick(w);
+  for (let i = 0; i < 5; i++) await tick(w, engine(w));
+  assert.deepEqual(openAsks(w), [], "the park's own question asks the user");
+  w.db.prepare("UPDATE waits SET answered_at=?, answer='approve' WHERE id=?").run(w.t, park.id);
+  for (let i = 0; i < 10; i++) await tick(w, engine(w));
+  assert.deepEqual(acts(w), [[6, "restart", "%1", true], [6, "ask", "%1", true]]);
+  assert.deepEqual(openAsks(w).map((r) => r.subject), ["%1"]);
 });
 
 test("the rule table lists rule 6", () => {
