@@ -233,6 +233,26 @@ class SkipTest(DreamBase):
         self.run_dream()   # --root points at self.repo, the live session says other
         self.assertEqual(self.dj()["root"], str(other.resolve()))
 
+    def test_web_session_never_decides_the_root(self):
+        other = self.tmp / "other"
+        self.make_repo(other)
+        fake = self.tmp / "tmux"
+        fake.write_text(f"#!/bin/sh\nprintf '_web-1\\tp\\t{other}\\t\\np\\tp\\t{self.repo}\\t\\n'\n")
+        fake.chmod(0o755)
+        with mock.patch.dict(os.environ, {"TC_TMUX": str(fake)}):
+            self.assertEqual(dream.live_session_root("p"), str(self.repo.resolve()))
+
+    def test_only_web_session_gives_no_live_root(self):
+        other = self.tmp / "other"
+        self.make_repo(other)
+        fake = self.tmp / "tmux"
+        fake.write_text(f"#!/bin/sh\nprintf '_web-1\\tp\\t{other}\\t\\n'\n")
+        fake.chmod(0o755)
+        with mock.patch.dict(os.environ, {"TC_TMUX": str(fake)}):
+            self.assertIsNone(dream.live_session_root("p"))
+            self.run_dream()   # --root points at self.repo; the _web-1 line must not override it
+        self.assertEqual(self.dj()["root"], str(self.repo.resolve()))
+
 
 class LaunchdLookupTest(DreamBase):
     def test_live_root_found_without_TMUX_on_the_agent_board_socket(self):

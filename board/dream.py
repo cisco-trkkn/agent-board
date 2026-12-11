@@ -70,7 +70,7 @@ def live_session_root(project):
     for ln in out.stdout.splitlines():
         f = ln.split("\t") + [""] * 4
         name, group, path, bg = f[:4]
-        if bg or (group or name) != project or not path:
+        if bg or name.startswith("_web-") or (group or name) != project or not path:
             continue
         r = relay.root_for(path)
         if r and (Path(r) / ".git").exists():
@@ -184,7 +184,8 @@ def prepare(run_dir, project, root, state, core, archive, now):
 
 def _kill_group(proc):
     """TERM the child's process group, give the leader a short grace, then KILL the group whether or not the leader
-    is still alive (a grandchild may ignore TERM and hold the pipes), and reap with a bound: never hangs the night."""
+    is still alive (a grandchild may ignore TERM and hold the pipes), and reap with a bound: never hangs the night.
+    Returns (stdout, stderr) the child wrote, or ("", "") when the pipes could not be drained."""
     try:
         os.killpg(proc.pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
@@ -198,14 +199,16 @@ def _kill_group(proc):
     except (ProcessLookupError, PermissionError):
         pass
     try:
-        proc.communicate(timeout=REAP)
+        out, err = proc.communicate(timeout=REAP)
     except subprocess.TimeoutExpired:
+        out = err = None
         proc.kill()
         for f in (proc.stdout, proc.stderr, proc.stdin):
             try:
                 f and f.close()
             except OSError:
                 pass
+    return out or "", err or ""
 
 
 def _save_model_output(run_dir, out, err):
