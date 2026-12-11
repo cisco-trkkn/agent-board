@@ -246,7 +246,7 @@ const AGENT_DENY = "engine jobs start no agents: the engine reviews your work af
 
 // The `agent_denied` event, best effort: without an engine database there is none (and none is made), and a failure to
 // write it never undoes the deny.
-function noteAgentDenied(handle, input, env, now) {
+function noteAgentDenied(handle, fields, env, now) {
   let d = handle;
   try {
     if (!d && !env.ENGINE_DIR) return;
@@ -259,7 +259,7 @@ function noteAgentDenied(handle, input, env, now) {
     db.tx(d, () => {
       const job = d.prepare("SELECT spec FROM jobs WHERE id=?").get(env.ENGINE_JOB);
       db.event(d, { spec: job ? job.spec : null, job: env.ENGINE_JOB, kind: "agent_denied", ts: now !== undefined ? now : Date.now() / 1000,
-        name: (input && input.name) ?? null, subagent_type: (input && input.subagent_type) ?? null });
+        ...fields });
     });
   } catch (e) {
     process.stderr.write(`engine hold: agent_denied not recorded: ${e.message}\n`);
@@ -268,11 +268,15 @@ function noteAgentDenied(handle, input, env, now) {
   }
 }
 
-// `handle` is an open database or null (then it is opened here, from env: after a rule matched, or for an Agent deny).
+// `handle` is an open database or null (then it is opened here, from env: after a rule matched, or for an agent deny).
 function decide(handle, hookInput, env, now) {
   if (!env.ENGINE_JOB) return { decision: "none" };
-  if (hookInput && hookInput.tool_name === "Agent") {
-    noteAgentDenied(handle, hookInput.tool_input, env, now);
+  const toolName = hookInput && hookInput.tool_name;
+  const toolInput = (hookInput && hookInput.tool_input) || {};
+  if (toolName === "Agent" || toolName === "Workflow") {
+    noteAgentDenied(handle, toolName === "Agent"
+      ? { via: "Agent", name: toolInput.name ?? null, subagent_type: toolInput.subagent_type ?? null }
+      : { via: "Workflow" }, env, now);
     return { decision: "deny", reason: AGENT_DENY };
   }
   const worktree = env.ENGINE_WORKTREE || (hookInput && hookInput.cwd) || process.cwd();

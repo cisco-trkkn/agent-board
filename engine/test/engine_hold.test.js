@@ -400,7 +400,7 @@ for (const [what, tool_input, name, subagent_type, passed] of BYPASS) {
       assert.deepEqual(counts(w.d), { ...before, events: before.events + 1 }, "one event: no inbox row, no wait, no hold");
       const e = w.d.prepare("SELECT * FROM events ORDER BY seq DESC LIMIT 1").get();
       assert.deepEqual([e.kind, e.job, e.spec, e.ts], ["agent_denied", "J", "S", 1000]);
-      assert.deepEqual(JSON.parse(e.detail), { rows: [], name, subagent_type });
+      assert.deepEqual(JSON.parse(e.detail), { rows: [], via: "Agent", name, subagent_type });
       if (passed) assert.equal(w.d.prepare("SELECT used_at FROM holds").get().used_at, null);
       w.check();
     } finally { w.done(); }
@@ -437,6 +437,45 @@ test("outside an engine job an Agent call is none and writes nothing", () => {
     const before = counts(w.d);
     const { ENGINE_JOB, ...env } = w.env;
     assert.deepEqual(hold.decide(null, agentCall({ prompt: "go" }, w.wt), env, 1000), { decision: "none" });
+    assert.deepEqual(counts(w.d), before);
+  } finally { w.done(); }
+});
+
+// ---- no Workflow in an engine job (2026-12-11-engine-jobs-no-agents-gaps)
+// Mutation: drop `|| toolName === "Workflow"` from decide's agent branch -> the first two Workflow tests fail.
+const workflowCall = (tool_input, cwd) => ({ tool_name: "Workflow", tool_input, cwd, session_id: "sess1" });
+
+test("a Workflow call in an engine job is denied with the agent reason and one agent_denied event via Workflow", () => {
+  const w = decideWorld();
+  try {
+    const before = counts(w.d);
+    assert.deepEqual(hold.decide(null, workflowCall({ script: "agent('x')" }, w.wt), w.env, 1000), { decision: "deny", reason: AGENT_REASON });
+    assert.deepEqual(counts(w.d), { ...before, events: before.events + 1 }, "one event: no inbox row, no wait, no hold");
+    const e = w.d.prepare("SELECT * FROM events ORDER BY seq DESC LIMIT 1").get();
+    assert.deepEqual([e.kind, e.job, e.spec, e.ts], ["agent_denied", "J", "S", 1000]);
+    assert.deepEqual(JSON.parse(e.detail), { rows: [], via: "Workflow" });
+    w.check();
+  } finally { w.done(); }
+});
+
+test("bin: a Workflow call in an engine job prints the agent deny, also without an engine directory", () => {
+  const w = decideWorld();
+  try {
+    for (const env of [w.env, { ENGINE_JOB: "J" }]) {
+      const r = runBin(env, JSON.stringify(workflowCall({}, w.wt)));
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(JSON.parse(r.stdout).hookSpecificOutput,
+        { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: AGENT_REASON }, JSON.stringify(env));
+    }
+  } finally { w.done(); }
+});
+
+test("outside an engine job a Workflow call is none and writes nothing", () => {
+  const w = decideWorld();
+  try {
+    const before = counts(w.d);
+    const { ENGINE_JOB, ...env } = w.env;
+    assert.deepEqual(hold.decide(null, workflowCall({}, w.wt), env, 1000), { decision: "none" });
     assert.deepEqual(counts(w.d), before);
   } finally { w.done(); }
 });
