@@ -56,7 +56,7 @@ try:
         text = f.read().decode("utf-8", "replace")
     # src: ids are stripped before the cap (spec 2026-12-04-context-provenance goal 5)
     text = re.sub(r" · src:[a-z2-7]{6}(?:,[a-z2-7]{6})*(?= · |$)", "", text, flags=re.M)
-    files ={p for p, d in paths if not d}
+    files = {p for p, d in paths if not d}
     dirs = {p for p, d in paths if d}
     parents = {os.path.dirname(p) for p in files} - {""}
     def hit(path):
