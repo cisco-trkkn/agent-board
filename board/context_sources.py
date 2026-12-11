@@ -145,6 +145,7 @@ def capture(ref, words=None, cwd=None, home=None):
         except OSError as e:
             raise ValueError(f"cannot read report {p}: {e.strerror}")
         ref = f"report:{p}"
+        text = redact.mask_pem_lines(text)   # before any cut: a line from inside a key is not recognised on its own
         if parts["line"] is not None:
             text = excerpt_at(text, parts["line"])
             ref += f":{parts['line']}"

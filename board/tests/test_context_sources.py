@@ -1,4 +1,3 @@
-# tier: fast
 import calendar
 import json
 import os
@@ -179,10 +178,18 @@ class CaptureTest(RepoBase):
         self.assertEqual(capture("session:sid1:1")[2], '{"password": "***"}')
         self.assertEqual(capture("user:2026-12-04", words="use GH_TOKEN=abc123")[2], "use GH_TOKEN=***")
 
-    def test_pem_block_is_redacted_before_the_cap(self):
-        key = "-----BEGIN PRIVATE KEY-----\n" + "QUJD\n" * 50 + "-----END PRIVATE KEY-----\n"
+    def test_pem_block_is_masked_line_by_line(self):
+        key = "-----BEGIN PRIVATE KEY-----\n" + "QUJD\n" * 3 + "-----END PRIVATE KEY-----\n"
         p = self.report(key + "after\n")
-        self.assertEqual(capture(f"report:{p}")[2], "***\nafter")
+        self.assertEqual(capture(f"report:{p}")[2], "***\n" * 5 + "after")
+        self.assertEqual(capture(f"report:{p}:6")[2], "after")   # line numbers are kept
+
+    def test_cited_line_inside_a_pem_block_is_masked(self):
+        # mutation: slice before masking -> the excerpt is the key material, which has no BEGIN line to be recognised by
+        p = self.report("- key\n-----BEGIN RSA PRIVATE KEY-----\nQUJDREVG\nR0hJSktM\n-----END RSA PRIVATE KEY-----\n")
+        self.assertEqual(capture(f"report:{p}:3")[2], "***")
+        open_ended = self.report("-----BEGIN PRIVATE KEY-----\nQUJDREVG\nR0hJSktM\n", name="cut.md")
+        self.assertEqual(capture(f"report:{open_ended}:3")[2], "***")
 
     def test_excerpt_capped_at_40_lines(self):
         p = self.report("- head\n" + "".join(f"  more {i}\n" for i in range(60)))

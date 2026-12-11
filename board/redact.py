@@ -2,6 +2,8 @@
 
 redact(cmd)       one line: every _REDACT pattern in order
 redact_text(text) many lines: PEM private-key blocks first (they span lines), then redact() on each line
+mask_pem_lines(text) every line of a PEM private-key block becomes ***, so line numbers are kept; run it on a whole
+                  file before cutting lines out of it, because a cut-out line of a key is not recognised on its own
 """
 import re
 
@@ -34,6 +36,23 @@ def redact(cmd):
 
 
 _PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S)
+
+
+_PEM_MARK = re.compile(r"-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----")
+
+
+def mask_pem_lines(text):
+    lines = str(text or "").split("\n")
+    inside = False   # an unterminated block runs to the end of the text
+    for i, line in enumerate(lines):
+        if i == len(lines) - 1 and not line:   # what follows the final newline is not a line
+            break
+        marks = _PEM_MARK.findall(line)
+        if inside or "BEGIN" in marks:
+            lines[i] = "***"
+        if marks:
+            inside = marks[-1] == "BEGIN"
+    return "\n".join(lines)
 
 
 def redact_text(text):

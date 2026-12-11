@@ -15,6 +15,25 @@ class ReexportTest(unittest.TestCase):
         self.assertEqual(overview._VALUE, redact._VALUE)
 
 
+class MaskPemLinesTest(unittest.TestCase):
+    def test_table_keeps_the_line_count(self):
+        b, e = "-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----"
+        cases = {
+            f"a\n{b}\nMIIx\n\nabc\n{e}\nb\n": "a\n***\n***\n***\n***\n***\nb\n",
+            f"a\n  key: {b}\n  MIIx": "a\n***\n***",                     # unterminated: runs to the end
+            f"{b}\nMIIx\n": "***\n***\n",                               # the final newline adds no line
+            f"x {b} MIIx {e} y\nafter": "***\nafter",                     # a whole block on one line
+            f"{b}\nAA\n{e}{b}\nBB\n{e}\nafter": "***\n***\n***\n***\n***\nafter",   # two keys, no newline between
+            "no key here\nGH_TOKEN=abc123\n": "no key here\nGH_TOKEN=abc123\n",
+            "": "",
+        }
+        # mutation: replace the block with a single *** (as redact_text does) -> the first row loses four lines
+        for raw, want in cases.items():
+            got = redact.mask_pem_lines(raw)
+            self.assertEqual(got, want, raw)
+            self.assertEqual(got.count("\n"), raw.count("\n"), raw)
+
+
 class RedactTextTest(unittest.TestCase):
     def test_table(self):
         cases = {
