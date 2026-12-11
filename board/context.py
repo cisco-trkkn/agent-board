@@ -14,14 +14,18 @@ Layout, fixed section order:
   ## Gotchas
   ## Decisions
 
-One bullet per entry; the trailing date is when the entry was last checked. Only the lead writes (teammates propose
+One bullet per entry; the trailing date is when the entry was last checked. After the date comes ` · src:<id>[,<id>…]`,
+the evidence the entry came from, kept in <project>.sources.jsonl (context_sources.py). Only the lead writes (teammates propose
 "Context learned" items in their reports). Every writer takes an exclusive lock on <file>.lock, like ideas.py; the lead's
 pruning and rewording are ordinary edits of the file.
 
-  context.py show --project P
+  context.py show --project P [--unsourced]  with --unsourced, the entries (core and archive) that have no src: id
   context.py path --project P
-  context.py add  --project P --section "<Map|How to run|Gotchas|Decisions>" -- TEXT
+  context.py add  --project P --section "<Map|How to run|Gotchas|Decisions>" --source REF [--words TEXT] -- TEXT
+                  REF is commit:<sha>, report:<path>[:<line>], session:<id>:<line> or user:<date> (with --words)
   context.py search --project P -- WORD…    entries of the core and the archive containing every word
+  context.py recall --project P ID          the evidence stored under src:ID
+  context.py lint --project P               records no entry cites, and ids with no record (exit 1)
 
 The nightly run condenses the core to CAP bytes and moves the rest to <project>.archive.md beside it (same format).
 Writers wait up to 5 s for the lock, then give up with exit 2.
@@ -35,9 +39,15 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I does not add the script dir
+import context_sources  # noqa: E402
+
 CAP = 8192   # bytes; the core above this is condensed by the nightly run
 SECTIONS = ("Map", "How to run", "Gotchas", "Decisions")
-DATED_RE = re.compile(r" · \d{4}-\d{2}-\d{2}$")
+DATE_PAT = r" · \d{4}-\d{2}-\d{2}"
+SRC_GROUP = r" · src:[a-z2-7]{6}(?:,[a-z2-7]{6})*"
+DATED_RE = re.compile(DATE_PAT + r"(?:" + SRC_GROUP + r")?$")
+SRC_RE = re.compile(r" · src:([a-z2-7]{6}(?:,[a-z2-7]{6})*)")
 PROJECT_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")   # the same key rule as ideas.ideas_path
 
 
@@ -84,17 +94,45 @@ def entries(text):
     return out
 
 
+def ids_of(line):
+    """The source ids a line cites, in order."""
+    return [i for group in SRC_RE.findall(line) for i in group.split(",")]
+
+
+def with_id(line, rid):
+    """`line`, a dated entry, citing `rid`: added to its src: group, else a new group right after the date."""
+    if rid in ids_of(line):
+        return line
+    m = SRC_RE.search(line)
+    at, add = (m.end(), f",{rid}") if m else (re.search(DATE_PAT, line).end(), f" · src:{rid}")
+    return line[:at] + add + line[at:]
+
+
+def _all_entries(project):
+    """[(source, section, line)] of every entry, core before archive."""
+    ap = archive_path(project)
+    texts = (("core", show(project)), ("archive", ap.read_text() if ap.is_file() else ""))
+    return [(source, sec, line) for source, text in texts for sec, line in entries(text)]
+
+
 def search(project, words):
     """[(source, section, line)], core before archive, for entries containing every word (case-insensitive)."""
     ws = [w.lower() for w in words]
-    ap = archive_path(project)
-    out = []
-    for source, text in (("core", show(project)), ("archive", ap.read_text() if ap.is_file() else "")):
-        for sec, line in entries(text):
-            low = line.lower()
-            if all(w in low for w in ws):
-                out.append((source, sec, line))
-    return out
+    return [row for row in _all_entries(project) if all(w in row[2].lower() for w in ws)]
+
+
+def unsourced(project):
+    """[(source, section, line)] for the entries that cite no source."""
+    return [row for row in _all_entries(project) if not ids_of(row[2])]
+
+
+def lint(project):
+    """(orphans, dangling): records no entry cites, and (id, line) for each cited id with no record."""
+    records = context_sources.load(project)
+    known = {r["id"] for r in records}
+    cited = [(rid, line) for _, _, line in _all_entries(project) for rid in ids_of(line)]
+    used = {rid for rid, _ in cited}
+    return [r for r in records if r["id"] not in used], [(rid, l) for rid, l in cited if rid not in known]
 
 
 def _today(now=None):
@@ -145,18 +183,27 @@ def append_missing(text, rows):
     return text
 
 
-def add(project, section, entry, now=None):
+def add(project, section, entry, now=None, source=None, words=None, cwd=None, home=None):
+    """The line added under `section`. With `source` (a context_sources ref), its evidence is stored and the line
+    cites it; ValueError, with nothing written, when that evidence cannot be read."""
     if section not in SECTIONS:
         raise ValueError(f"unknown section {section!r}; one of: {', '.join(SECTIONS)}")
     entry = " ".join(str(entry).split())
     if not entry:
         raise ValueError("empty entry")
     line = f"- {entry}" if DATED_RE.search(entry) else f"- {entry} · {_today(now)}"
+    evidence = context_sources.capture(source, words, cwd, home) if source is not None else None   # before the lock
     with locked(project) as p:
         text = p.read_text() if p.is_file() else ""
         if not text.strip():
             text = skeleton(project, now)
+        rec = None
+        if evidence:
+            rid, rec = context_sources.make_record(context_sources.load(project), *evidence, now=now)
+            line = with_id(line, rid)
         new = _insert(text, section, line, now)
+        if rec:   # after _insert, which may refuse the file; before the entry, so no id is ever without its record
+            context_sources.append(project, [rec])
         tmp = p.with_name(f".{p.name}.tmp")
         tmp.write_text(new)
         os.replace(tmp, p)
@@ -166,19 +213,50 @@ def add(project, section, entry, now=None):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="per-project shared agent context")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("show", "path"):
+    sh = sub.add_parser("show")
+    sh.add_argument("--project", required=True)
+    sh.add_argument("--unsourced", action="store_true")
+    for name in ("path", "lint"):
         sub.add_parser(name).add_argument("--project", required=True)
+    rc = sub.add_parser("recall")
+    rc.add_argument("--project", required=True)
+    rc.add_argument("id")
     a = sub.add_parser("add")
     a.add_argument("--project", required=True)
     a.add_argument("--section", required=True)
+    a.add_argument("--source")
+    a.add_argument("--words")
+    a.add_argument("--internal", action="store_true", help=argparse.SUPPRESS)   # an add with no source, for scripts
     a.add_argument("text", nargs="+")
     se = sub.add_parser("search")
     se.add_argument("--project", required=True)
     se.add_argument("words", nargs="+")
     args = ap.parse_args(argv)
     try:
-        if args.cmd == "show":
+        if args.cmd == "show" and args.unsourced:
+            rows = unsourced(args.project)
+            print(f"{len(rows)} unsourced entries")
+            for source, sec, line in rows:
+                print(f"[{source}] {sec}: {line}")
+        elif args.cmd == "show":
             sys.stdout.write(show(args.project))
+        elif args.cmd == "recall":
+            text, status = context_sources.recall_text(args.project, args.id)
+            if status:
+                print(f"context: no source {args.id}", file=sys.stderr)
+            else:
+                print(text)
+            return status
+        elif args.cmd == "lint":
+            orphans, dangling = lint(args.project)
+            for r in orphans:
+                print(f"orphan record {r['id']} ({r.get('kind')} {r.get('ref')})")
+            for rid, line in dangling:
+                print(f"no record for src:{rid}: {line[:60]}")
+            if orphans or dangling:
+                return 1
+            cited = {i for _, _, line in _all_entries(args.project) for i in ids_of(line)}
+            print(f"context lint: ok ({len(cited)} ids cited, {len(context_sources.load(args.project))} records)")
         elif args.cmd == "path":
             print(context_path(args.project))
         elif args.cmd == "search":
@@ -188,7 +266,11 @@ def main(argv=None):
             if not rows:
                 print("context: no entries match", file=sys.stderr)
         else:
-            print(f"added under ## {args.section}: {add(args.project, args.section, ' '.join(args.text))}")
+            if args.source is None and not args.internal:
+                print(f"context: --source is required; one of: {context_sources.REF_FORMS}", file=sys.stderr)
+                return 2
+            line = add(args.project, args.section, " ".join(args.text), source=args.source, words=args.words)
+            print(f"added under ## {args.section}: {line}")
             size = context_path(args.project).stat().st_size
             if size > CAP:
                 print(f"context: core over 8 KB ({size}), the nightly run will condense it")
