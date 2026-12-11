@@ -68,4 +68,4 @@ loads them only when a queue or an ideas round is in play. Every other lead rule
 
 ## Spec boundary handoff
 
-In queue mode a handoff on yourself is required at every spec boundary (step 2): the hook message `Spec boundary: hand off now (agent-board:handoff) before the next Plan & run task.` is that trigger, not a judgment call. The message arrives as soon as you mark the `Plan & run:` task completed: finish the boundary order of step 2 first (metrics `record`, its commit, the ledger archive), then hand off. The "Not now" cases of the lead rules still win.
+In queue mode a handoff on yourself is required at every spec boundary (step 2): the hook message `Spec boundary: hand off now (agent-board:handoff) before the next Plan & run task.` is that trigger, not a judgment call. The message arrives as soon as you mark the `Plan & run:` task completed: finish the boundary order of step 2 first (metrics `record`, its commit, the ledger archive), then hand off. The "Not now" cases of the `agent-board:handoff` skill's "When you run it on your own" still win.

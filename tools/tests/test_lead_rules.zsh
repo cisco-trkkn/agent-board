@@ -17,4 +17,5 @@ check "resume-lead trigger in orchestrator.md" grep -qF -- '- `agent-board:resum
 check "handoff trigger in orchestrator.md" grep -qF -- '- `agent-board:handoff`, run yourself (no `/handoff` needed): the context guard warns' "$O"
 check "handoff skill no longer cites orchestrator.md Resume lean" test -z "$(grep -F 'orchestrator.md "Resume lean"' "$SK/handoff/SKILL.md")"
 check "queue-mode no longer cites Handing off on your own" test -z "$(grep -F '"Handing off on your own"' "$SK/queue-mode/SKILL.md")"
+check "no file cites the Not now cases of the lead rules" test -z "$(grep -rF '"Not now" cases of the lead rules' "$R/claude")"
 tt_done
