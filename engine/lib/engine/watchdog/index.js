@@ -1,7 +1,8 @@
 "use strict";
 // The watchdog (spec S1 goal 2): one rule table, run on the engine's tick. A tick reads the pane snapshot once, adopts
 // its panes, runs each registered rule as a pure function of that snapshot and its own timers, carries out what the
-// rules and the user's answers decided (act.js), and writes the heartbeat. The context swap (swap.js) runs at its end.
+// user's answers and then the rules decided (act.js), and writes the heartbeat. The context swap (swap.js) runs at its
+// end. An answer is read after the rules have run: one whose condition a rule cleared on this tick is not acted on.
 //
 //   register(rule) -> unregister()   rule = { n: 1..10, check(snap, mem, now, caps, ctx) -> Action[] }
 //   tick(ctx, now) -> null | { tick, panes, actions }
@@ -96,7 +97,8 @@ function memFor(db, n) {
       }
     }
   };
-  return { view, commit, dirty: () => ops.length > 0 };
+  const cleared = () => ops.filter((o) => o.op === "clear").map((o) => keyOf(o.subject, o.cond));
+  return { view, commit, cleared, dirty: () => ops.length > 0 };
 }
 
 // ---- the tick --------------------------------------------------------------------------------------------------
@@ -136,12 +138,26 @@ async function tick(ctx, now) {
   ctx.ask = (action, at) => act.ask(ctx, snap, action, at);   // swap.js asks through the same path: one wait, one card, one firing
   if (snap.limit_hold) db.prepare(`DELETE FROM watch_timers WHERE rule IN (${[...HELD_RULES].join(",")})`).run();
 
+  // the rules
+  const mems = [];
+  const ruled = [];          // [{ action }]: queued after the answers
+  const clearedNow = new Set();   // rule + subject + cond a rule cleared on this tick (committed only after the actions)
+  for (const rule of ctx.rules || rules()) {
+    if (snap.limit_hold && HELD_RULES.has(rule.n)) continue;
+    const mem = memFor(db, rule.n);
+    let list;
+    try { list = rule.check(snap, mem.view, now, ctx.caps, ctx); } catch (e) { warn(`rule ${rule.n}: ${line(e)}`); continue; }
+    for (const action of checked(rule, list, warn)) ruled.push({ action });
+    for (const k of mem.cleared()) clearedNow.add(`${rule.n}\0${k}`);
+    mems.push(mem);
+  }
+
   // what the user answered since the last tick
   const queue = [];   // [{ action, done? }]
   const answered = new Set();   // kind + target: one answer for a pane with two questions is one close, one line
   for (const { wait, option } of waits.pending(db)) {
     const todo = waits.actionsFor(wait, option, waits.asked(db, wait.id));
-    if (wait.cleared_at !== null && todo.length) {
+    if ((wait.cleared_at !== null || clearedNow.has(`${wait.rule}\0${keyOf(wait.subject, wait.cond)}`)) && todo.length) {
       // the rule said the condition is over (the agent went back to work) before the engine got to the answer
       act.record(ctx, todo[0], { ok: false, skipped: "the condition cleared before the answer was acted on" });
       waits.finish(db, wait);
@@ -151,17 +167,7 @@ async function tick(ctx, now) {
     if (!fresh.length) { waits.finish(db, wait); continue; }
     fresh.forEach((action, i) => queue.push({ action, done: i === fresh.length - 1 ? () => waits.finish(db, wait) : null }));
   }
-
-  // the rules
-  const mems = [];
-  for (const rule of ctx.rules || rules()) {
-    if (snap.limit_hold && HELD_RULES.has(rule.n)) continue;
-    const mem = memFor(db, rule.n);
-    let list;
-    try { list = rule.check(snap, mem.view, now, ctx.caps, ctx); } catch (e) { warn(`rule ${rule.n}: ${line(e)}`); continue; }
-    for (const action of checked(rule, list, warn)) queue.push({ action });
-    mems.push(mem);
-  }
+  queue.push(...ruled);
 
   // the actions: what is awaited (a close, a restart) last, so nothing is typed from a snapshot a close made old
   let done = 0;

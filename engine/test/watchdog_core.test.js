@@ -463,7 +463,7 @@ test("an answer is acted on only while the pane still holds the agent that was a
 test("the ask records who was asked: the pane's pid and session id are in its watch_ask event", async (t) => {
   const w = world(t, { rules: [always(1, [ASK])] });
   await tick(w);
-  assert.deepEqual(events(w, "watch_ask").map((e) => [e.pane, e.pid, e.session_id]), [["%3", 33, "sid-w"]]);
+  assert.deepEqual(events(w, "watch_ask").map((e) => [e.pane, e.pid, e.session_id, e.state]), [["%3", 33, "sid-w", "prompt"]]);
 });
 
 test("an answer whose condition cleared before the engine acted on it does nothing", async (t) => {
@@ -477,6 +477,34 @@ test("an answer whose condition cleared before the engine acted on it does nothi
   assert.deepEqual(w.keys, []);
   assert.equal(events(w, "pane_close").length, 0);
   assert.deepEqual(fired(w).filter((e) => e.option).map((e) => [e.option, e.ok, e.skipped]), [["close", false, "the condition cleared before the answer was acted on"]]);
+});
+
+test("an answer about a condition the rule itself clears on the same tick does nothing", async (t) => {
+  let pending = true;   // the rule's own condition (work pending); the pane stays at its prompt throughout
+  const rule = { n: 1, check: (snap, mem) => (pending ? [{ ...ASK }] : (mem.clear("%3", "idle"), [])) };
+  const w = world(t, { rules: [rule] });
+  await tick(w);
+  assert.equal((await signal(["pane:%3", "close"])).rc, 0);
+  pending = false;
+  await tick(w);
+  // mutation: read waits.pending before the rules run -> /exit typed into %3 and a pane_close
+  assert.deepEqual(w.keys, []);
+  assert.equal(events(w, "pane_close").length, 0);
+  assert.deepEqual(fired(w).filter((e) => e.option).map((e) => [e.option, e.ok, e.skipped]), [["close", false, "the condition cleared before the answer was acted on"]]);
+});
+
+test("an answer about a pane whose state changed since the ask does nothing", async (t) => {
+  const w = world(t, { rules: [always(1, [ASK])] });
+  await tick(w);
+  assert.equal((await signal(["pane:%3", "close"])).rc, 0);
+  w.rules = [];
+  w.panes = [lead(), worker({ state: "spinner" })];   // the agent went back to work while no engine ran
+  w.t += 7200;
+  await tick(w);
+  // mutation: drop the state check in act.refusal -> a pane_close
+  assert.deepEqual(w.keys, []);
+  assert.equal(events(w, "pane_close").length, 0);
+  assert.deepEqual(fired(w).filter((e) => e.option).map((e) => [e.option, e.ok, e.skipped]), [["close", false, "%3 was prompt when asked, now spinner"]]);
 });
 
 test("one answer for a pane with two questions open is acted on once", async (t) => {

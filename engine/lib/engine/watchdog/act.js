@@ -23,7 +23,8 @@
 // says nothing of whose pane it is now), type or Escape into a pane with a permission or question dialog open (the
 // keys would answer the dialog), or signal a pane's root process as a run (it is never one: spec S1 anti-goal). The
 // user's answer about a pane is carried out only while the pane holds the agent the question was about (same root
-// PID; with none recorded, the same session id): a pane id outlives its agent.
+// PID; with none recorded, the same session id): a pane id outlives its agent. And only while the pane is in the state
+// it was asked in: an agent that has since gone back to work is not the one the user answered about.
 // A close or a restart of a pane with a dialog open skips the typed `/exit` (its Enter would accept the dialog) and
 // goes straight to the close's own last step, the root PID.
 // ctx: panes.js's seams ({ db, project, caps, clock, tmux, kill, launch, ... }), and { post(text, action), card(wait),
@@ -52,7 +53,7 @@ const KEYED = new Set(["type", "escape", "mcp"]);            // keys go into the
 const ON_PANE = new Set([...KEYED, "close", "restart"]);     // the target is a pane
 
 // Why `action` must not touch its target pane, or null: the pane is not in the snapshot (for keys: or is gone), or
-// it is an answer and the pane no longer holds the agent that was asked about.
+// it is an answer and the pane no longer holds the agent that was asked about, or is no longer in the state it was in.
 function refusal(snap, action) {
   if (!ON_PANE.has(action.kind)) return null;
   const row = rowOf(snap, action.target);
@@ -60,7 +61,9 @@ function refusal(snap, action) {
   const who = action.answer ? action.asked : null;
   if (!who) return null;
   const same = Number.isInteger(who.pid) ? row.pid === who.pid : who.session_id ? row.session_id === who.session_id : true;
-  return same ? null : `${action.target} is no longer the agent that was asked about`;
+  if (!same) return `${action.target} is no longer the agent that was asked about`;
+  if (typeof who.state === "string" && who.state !== row.state) return `${action.target} was ${who.state} when asked, now ${row.state}`;
+  return null;
 }
 
 // The tmux-ctl of this install, with a Claude session's variables removed: the default of the `ctl` seam.
@@ -90,10 +93,10 @@ function closeCtx(ctx, snap, pane) {
   return quiet;
 }
 
-// Who a question about `subject` asks about: the pane's root PID and session id in this snapshot.
+// Who a question about `subject` asks about: the pane's root PID, session id and state in this snapshot.
 function identity(snap, subject) {
   const row = waits.isPane(subject) ? rowOf(snap, String(subject)) : null;
-  return row ? { pid: Number.isInteger(row.pid) ? row.pid : null, session_id: row.session_id || null } : null;
+  return row ? { pid: Number.isInteger(row.pid) ? row.pid : null, session_id: row.session_id || null, state: row.state } : null;
 }
 
 // One ask, and its firing when it is a new one (an ask that asks nothing is no firing). Synchronous: swap.js asks through it.

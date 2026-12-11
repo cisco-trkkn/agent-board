@@ -54,8 +54,9 @@ function parkedSpec(db, action) {
 // One ask. -> { id, created: true } for a new wait (its card is posted through ctx.card and its `watch_ask` event is
 // written); { id, created: false } when a wait already covers the condition; { created: false, suppressed } when the
 // subject's spec is parked. action = { rule, subject, cond, text (the question), options: [..] }.
-// `identity` ({ pid, session_id } of the pane asked about, from the snapshot) goes into the event: the answer is acted
-// on only while the pane still holds that agent (a pane id outlives its agent: a swapped lead keeps its pane).
+// `identity` ({ pid, session_id, state } of the pane asked about, from the snapshot) goes into the event: the answer is
+// acted on only while the pane still holds that agent (a pane id outlives its agent: a swapped lead keeps its pane)
+// and is still in that state.
 function ask(ctx, action, now, identity = null) {
   const { db } = ctx;
   const { rule, cond } = action;
@@ -73,7 +74,7 @@ function ask(ctx, action, now, identity = null) {
     const made = pt.openWait(db, { rule, subject, cond, question, options: options.join("|") }, now);
     if (made.created) {
       edb.event(db, { kind: "watch_ask", ts: now, rule, ...who(subject), cond, wait: made.id, question, options, command,
-        ...(identity ? { pid: identity.pid ?? null, session_id: identity.session_id ?? null } : {}), text: `${question} — answer with: ${command}` });
+        ...(identity ? { pid: identity.pid ?? null, session_id: identity.session_id ?? null, state: identity.state ?? null } : {}), text: `${question} — answer with: ${command}` });
     }
     return made;
   });
@@ -97,11 +98,11 @@ function sweepCards(ctx) {
   for (const w of pt.openWaits(ctx.db)) if (!ctx.carded(w)) postCard(ctx, w);
 }
 
-// Who a wait asked about: { pid, session_id } from its `watch_ask` event, or null (an item, or an ask with no pane row).
+// Who a wait asked about: { pid, session_id, state } from its `watch_ask` event, or null (an item, or an ask with no pane row).
 function asked(db, id) {
   const e = db.prepare("SELECT detail FROM events WHERE kind='watch_ask' AND json_extract(detail, '$.wait')=? ORDER BY seq DESC LIMIT 1").get(id);
   if (!e) return null;
-  try { const d = JSON.parse(e.detail); return "pid" in d || "session_id" in d ? { pid: d.pid ?? null, session_id: d.session_id ?? null } : null; } catch (_) { return null; }
+  try { const d = JSON.parse(e.detail); return "pid" in d || "session_id" in d ? { pid: d.pid ?? null, session_id: d.session_id ?? null, state: d.state ?? null } : null; } catch (_) { return null; }
 }
 
 // The condition is over: every wait of the key that is not cleared yet is, answered or not, so a later return asks again.
