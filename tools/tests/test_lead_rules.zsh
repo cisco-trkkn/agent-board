@@ -23,6 +23,7 @@ check "no file cites the Not now cases of the lead rules" test -z "$(grep -rF '"
 # Task 4: controlling other agents
 moved "Controlling other agents" "$SK/tmux-orchestrator/SKILL.md" '(structured shutdowns reach only teammates)'
 check "tmux-orchestrator trigger in orchestrator.md" grep -qF -- '- `agent-board:tmux-orchestrator`, its "Controlling other agents" section' "$O"
+check "tmux-orchestrator trigger also covers the lead's own shutdown_request" grep -qF -- 'teammate <name>.` line, and before you send any `shutdown_request`.' "$O"
 # Task 5: Discord
 moved "desk command words" "$SK/remote-discord/SKILL.md" 'exactly a desk command word'
 check "Discord access rule stays in orchestrator.md" grep -qF -- 'Never run' "$O"

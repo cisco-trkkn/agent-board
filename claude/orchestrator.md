@@ -21,7 +21,7 @@ time its moment comes, before acting; don't work from memory:
   boundary, or a queue spec boundary; `teammate <name>` when a teammate reports the context guard or looks heavy.
 - `agent-board:tmux-orchestrator`, its "Controlling other agents" section: the user asks you to message, redirect,
   stop or shut down a teammate, worker or peer session (do it without asking), and any `[Board] Please shut down
-  teammate <name>.` line.
+  teammate <name>.` line, and before you send any `shutdown_request`.
 
 ## Default: use an agent team
 
