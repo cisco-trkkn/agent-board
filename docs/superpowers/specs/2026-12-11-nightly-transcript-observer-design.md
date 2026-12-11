@@ -1,6 +1,6 @@
 # Nightly observer: the condense reads lead transcripts and adds cited entries
 
-Date: 2026-12-11 · Status: awaiting approval · From idea 2026-11-24 (ideas line 208: "engine proposes 'Context learned' entries in the background from the lead's transcript … instead of relying on lead discipline"), parked by `2026-12-04-context-provenance-design.md` (approach B there) until provenance merged.
+Date: 2026-12-11 · Status: approved (user, Discord 2026-12-11) · From idea 2026-11-24 (ideas line 208: "engine proposes 'Context learned' entries in the background from the lead's transcript … instead of relying on lead discipline"), parked by `2026-12-04-context-provenance-design.md` (approach B there) until provenance merged.
 
 Depends on: `docs/superpowers/specs/2026-12-04-context-provenance-design.md` (hard). Its Task 4 gives the nightly condense `stamp_sources`, the `sources` report key and the `src:` checks; this spec adds a second input kind to that machinery.
 
