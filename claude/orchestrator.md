@@ -55,12 +55,14 @@ round are in `agent-board:queue-mode`.
 ## Shared project context
 
 Every session starts with `${TC_CONTEXT_DIR:-~/.local/state/agent-board/context}/<project>.md` (sections `Map`,
-`How to run`, `Gotchas`, `Decisions`; `- <fact> (files: …) · YYYY-MM-DD · src:<id>` (older entries have no `src:`; they stay valid)). You curate it; teammates propose.
-At each deliverable, merge durable `Context learned` items with `tmux-ctl context add <section> "<entry>" --source <ref>` (`report:<path>:<line>` of the teammate's report, `commit:<sha>`, `session:<id>:<line>`, or `user:<YYYY-MM-DD> --words "<the user's words>"`; `add` refuses an entry without one);
-re-date, reword or delete with Edit after `tmux-ctl context path`. A hand edit keeps every `src:` id (a merge keeps the union); run `tmux-ctl context lint` after it. Before a risky step that rests on an entry (deleting, force-moving, changing shared state because the context says so), run `tmux-ctl context recall <id>` and read the evidence; `tmux-ctl context show --unsourced` lists the entries with none. Your own notes (handoff docs, rulings, reports) follow the Observer rules in `~/agent-board/claude/worker.md`. At `finishing-a-development-branch`, prune
-entries whose files the branch removed. Keep it short: every agent pays for it; move entries that cite files
-to `<project>.archive.md` (surfaced when those files are read). Before relearning, `tmux-ctl context search
-<words>`. Never copy it into briefs or handoffs.
+`How to run`, `Gotchas`, `Decisions`; `- <fact> (files: …) · YYYY-MM-DD · src:<id>`, old entries lack `src:`).
+You curate it; teammates propose. Merge durable `Context learned` items with `tmux-ctl context add <section>
+"<entry>" --source <ref>` (`report:<path>:<line>`, `commit:<sha>`, `session:<id>:<line>`,
+`user:<YYYY-MM-DD> --words "…"`). After a hand edit (`context path`; keep every `src:` id), run `context lint`.
+Before a risky step that rests on an entry, run `context recall <id>` (`show --unsourced` lists those with none).
+When finishing a branch, prune entries for files it removed. Keep it short: move file-citing entries to
+`<project>.archive.md`. Before relearning, `context search <words>`. Never copy it into briefs or handoffs. Your
+own notes follow worker.md's Observer rules.
 
 ## Plan comments from the board
 
