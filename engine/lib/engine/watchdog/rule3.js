@@ -1,7 +1,7 @@
 "use strict";
 // Watchdog rule 3: a lead, worker or teammate at a spinner whose output-token count (the statusLine tap's) stands still.
 // A warning once it has for r3_warn_s (to its lead; a lead's own is a feed line), one Escape at r3_escape_s, one
-// question to the user at r3_ask_s. No screen text is read. An unknown count is never flat, and neither is a pane whose
+// question to the user at r3_ask_s; the last two also wait that long after the step before. No screen text is read. An unknown count is never flat, and neither is a pane whose
 // claude has a Bash tool command running (a long command writes no tokens).
 // The Escape is reported to the pane's lead, and a pane that reaches its prompt within ESC_GRACE_S of it is told once
 // to go on: an interrupted agent would otherwise sit idle.
@@ -42,6 +42,7 @@ function check(snap, mem, now, caps, ctx) {
       continue;
     }
     const flat = now - data.since;
+    const inStage = now - timer.since;   // each step also waits its own gap: after a sleep, `flat` alone would fire all three at once
     const what = `spinner flat ${Math.floor(flat / 60)} min (output tokens unchanged)`;
     const toLead = (text) => {
       const known = pt.getPane(ctx.db, row.pane);
@@ -52,11 +53,11 @@ function check(snap, mem, now, caps, ctx) {
       if (row.role === "lead") actions.push({ ...base, kind: "feed", text });
       else toLead(text);
       at(1, data.since);
-    } else if (timer.stage === 1 && flat >= caps.r3_escape_s) {
+    } else if (timer.stage === 1 && flat >= caps.r3_escape_s && inStage >= caps.r3_escape_s - caps.r3_warn_s) {
       actions.push({ ...base, kind: "escape", target: row.pane, text: `one Escape: ${row.name} ${what}` });
       if (row.role !== "lead") toLead(`[Engine] interrupted ${row.name} after ${Math.floor(flat / 60)} min with no progress: read its report or replace it`);
       at(2, data.since);
-    } else if (timer.stage === 2 && flat >= caps.r3_ask_s) {
+    } else if (timer.stage === 2 && flat >= caps.r3_ask_s && inStage >= caps.r3_ask_s - caps.r3_escape_s) {
       actions.push({ ...base, kind: "ask", target: row.pane, text: `${row.name} (${row.pane}) ${what}`, options: ["escape", "close", "leave"] });
       at(3, data.since);
     }

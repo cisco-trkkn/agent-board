@@ -72,6 +72,24 @@ test("one Escape at 30 min and one question at 60 min", async (t) => {
   assert.deepEqual(acted(w), [[3, "tell_lead", "%3"], [3, "escape", "%3"], [3, "tell_lead", "%3"], [3, "ask", "%3"]]);
 });
 
+test("after a gap between ticks (sleep, engine down) the Escape and the question still wait their turn", async (t) => {
+  const w = mk(t, [lead(), spin(worker)]);
+  await tick(w);
+  w.t += 7200;
+  await tick(w);
+  assert.deepEqual(acted(w), [[3, "tell_lead", "%3"]]);
+  // the Escape: no sooner than r3_escape_s - r3_warn_s after the warning
+  await pass(w, CAPS.r3_escape_s - CAPS.r3_warn_s - CAPS.tick_s);
+  assert.equal(escapes(w, "%3"), 0);
+  await tick(w);
+  assert.equal(escapes(w, "%3"), 1);
+  // the question: no sooner than r3_ask_s - r3_escape_s after the Escape
+  await pass(w, CAPS.r3_ask_s - CAPS.r3_escape_s - CAPS.tick_s);
+  assert.equal(waitRows(w).length, 0);
+  await tick(w);
+  assert.equal(waitRows(w).length, 1);
+});
+
 const TOOL = "/bin/zsh -c source /Users/u/.claude/shell-snapshots/snapshot-zsh-1-a.sh && eval 'npm test'";
 const procs = (...cmds) => [{ pid: 33, ppid: 1, cpu_s: 1, cmd: "claude" }, ...cmds.map((cmd, i) => ({ pid: 100 + i, ppid: 33, cpu_s: 0, cmd }))];
 
