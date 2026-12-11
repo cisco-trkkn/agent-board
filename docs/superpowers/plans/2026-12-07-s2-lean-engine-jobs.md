@@ -12,6 +12,8 @@
 
 **How this plan is run:** by the engine, after S1 (`2026-12-04-s1-engine-owns-panes-design.md`) and engine-keeps-going (`2026-12-07-engine-keeps-going-design.md`) are merged. No task edits a path in `docs/superpowers/improve/protected.txt` (spec C4). No task of this plan carries `"review": "skip"` or a `**Patch:**` block: the engine that runs it does not know them yet. After the merge the lead restarts the engine (a running engine keeps the code it started with); until then nothing here is live.
 
+**Refreshed 2026-12-11** after engine-keeps-going (PR #29) merged into `main`: line references, the `engine status` and Discord card code each task meets, and the real-state numbers are those of `main` at the manifest's `base`. engine-keeps-going already put the no-agents line into every brief (`NO_AGENTS_LINE`, inside `reportSection` and at the end of `architectBrief`), denies `Agent` in jobs (`hold.js`), resumes a session only below `fix_resume_max_tokens` (100,000) and otherwise starts a fresh worker with the whole brief, and idles while a spec is parked instead of ending the queue. No S2 task rebuilds any of these; the tasks that meet them say so. S1 is still not merged on `main` at this refresh (its branch `s1-engine-owns-panes` is open), so the S1 notes below still stand.
+
 **Planner's assumptions** (the design is settled; these are the points the spec leaves to the builder or does not say):
 
 1. The patch block is read from the plan `.md`, inside the task's `### Task N` section, not from `.tasks.json`. `plan(spec)` already knows the plan path.
@@ -27,26 +29,27 @@
 11. `engine status` shows spent and cap for every spec, lead-run ones included; a spec row with no cap of its own shows the default from `engine.json` or `DEFAULT_BUDGET`, never `-`.
 12. A `self_apply` job row has `model: "none"` and `tokens: 0` (a NULL would mark the spec's spend "(lower bound)"). When the worktree has `.agent-ci.yml`, `agent-ci check` is part of its Verify, as in the engine's check step.
 13. The engine's own commit of a self-applied patch carries no attribution trailer: no model wrote it. Its subject is the plan's (parse rule in Task 4).
-14. A resumed session is still sent the whole brief, rule text included, as today: at most 2 KB per fix round, and no new mechanism.
+14. A resumed session is still sent the whole brief, rule text included, as today: at most 2 KB per fix round, and no new mechanism. Since engine-keeps-going §8 a fix job resumes only a session whose context is below `fix_resume_max_tokens` (`core.js` `resumeCheck`, one `fix_session` event per job); above it the job starts a fresh worker, which reads the same brief from its file. S2 changes neither path.
 15. Trial overlays of the improvement loop whose target is `claude/worker.md` still reach engine briefs through `improve.overlay`; they name a file the job no longer reads. `engine/lib/improve.js` is protected, so this stays a follow-up for the lead.
 16. Every `verifyCommand` exits non-zero on failure (plain `node --test`, `grep -q`, `test`): the engine's check step reads the exit status and nothing else.
 17. A bare `**Patch:**` line with no closed `diff` fence after it draws the same "does not parse" warning from `registry validate` as a fence whose content git rejects.
 
-**References S1 or engine-keeps-going may move** (line numbers at base `80ca18f5`; the lead refreshes them before queueing):
+**References S1 may move** (line numbers on `main` at the manifest's `base`, after engine-keeps-going; S1 is not merged yet, and the lead refreshes them again after it):
 
-- `engine/lib/engine/core.js`: `WORKER_KINDS` 65 · `reportSection` 95–98 · `ciFixBrief` 121–133 (the `worker.md` line 129) · `plan()` 312–325 · `newJob` 367–380 · `capsOf`/`reachedOf` 385–387 · `tokenRows` 403–414 · `capRecommendation` 416–421 · `stateFor` 946–950 · `expand` 981–1039 (the `task_complete` base query 1001, the user-gate branch 1009) · `apply` `start_job` 1045–1048 · `act()` check branch 1233–1254 · `taskText` 1339–1343 · `briefFor` 1345–1391 (the `worker.md` line 1369; 1388 on the engine-keeps-going branch) · `architectBrief` 1393–1418 · `jobPaths` 1421–1424 · `dispatch` 1426–1501 (budget reserve 1446–1458, the resume site 1469–1479; 1496 on the engine-keeps-going branch) · `resume()` ~1826 (S1 deletes six lines there) · `module.exports` 1902.
-- engine-keeps-going Task 18 adds a size check and a `fix_session` event at the resume site and `fix_resume_max_tokens` to `policy.js` `loadConfig`; Task 19 adds one no-agents line after `reportSection` in every brief writer and an `Agent` deny in `hold.js`. S2 builds on both: Task 3 keeps Task 19's line where it is, and no S2 task touches the resume site.
-- `engine/lib/engine/cli.js`: `cmdStatus` list line 295, detail lines 300–311 (the attempts line 303). S1 adds about 100 lines to this file; engine-keeps-going Task 14 changes the state column of an answered spec.
-- `engine/lib/engine/policy.js`: `DEFAULT_BUDGET` 39 · `loadConfig` 92–101.
-- `engine/lib/engine/strategy/spec_driven.js`: `advance` 102–125 · `afterGreen` 135–142 · `onJobDone` 196–221 · `onCheck` 240–252 · exports 428 (neither branch edits this file today).
-- `engine/lib/desk/cards.js`: `question` 22–35; on the engine-keeps-going branch its signature is `question(id, wait, holdTag)` and holds get Approve and Deny buttons. `engine/lib/desk/index.js` `questionCards` 136–143.
+- `engine/lib/engine/core.js`: `WORKER_KINDS` 65 · `NO_AGENTS_LINE` 95 · `reportSection` 98–101 (it ends with `NO_AGENTS_LINE`) · `ciFixBrief` 124–136 (the `worker.md` line 132) · `plan()` 317–330 · `newJob` 372–385 · `capsOf`/`reachedOf` 390–392 · `tokenRows` 408–419 · `capRecommendation` 421–426 · `stateFor` 962–966 · `expand` 997–1055 (the `task_complete` base query 1018, the user-gate branch 1025) · `apply` `start_job` 1061–1064 · `act()` check branch 1255–1276 · `taskText` 1361–1365 · `briefFor` 1367–1413 (the `worker.md` line 1391, the reviewer role sentence 1379) · `architectBrief` 1415–1441 (it returns the case file plus `NO_AGENTS_LINE`, 1440) · `jobPaths` 1444–1447 · `resumeCheck` 1452–1466 · `dispatch` 1468–1546 (budget reserve 1488–1500, the resume site 1517–1524) · `recordMetrics` 1560–1592 (metrics records now run as a child off the tick) · `resume()` 1913 (S1 deletes six lines there) · `module.exports` 1993.
+- engine-keeps-going is merged: §8 (`resumeCheck`, the `fix_session` event, `fix_resume_max_tokens` in `policy.js` `loadConfig`) and §9 (`NO_AGENTS_LINE` in every brief, the `Agent` deny in `hold.js`, `- Agent calls denied:` in `queue_report.js`). S2 builds on both: Task 3 keeps `NO_AGENTS_LINE` where it is, and no S2 task touches the resume site.
+- `engine/lib/engine/cli.js`: `cmdStatus` 273, the list line 314 (its state column is `shownState(d, s)`: `answered (<answer>), waits for <spec>` for a parked spec with a held answer), the detail lines 319–330 (the attempts line 322, which already prints spent/cap but `-` for a NULL cap). S1 adds about 100 lines to this file.
+- `engine/lib/engine/policy.js`: `DEFAULT_BUDGET` 39 · `FIX_RESUME_MAX_TOKENS` 41 · `loadConfig` 92–106.
+- `engine/lib/engine/strategy/spec_driven.js`: `advance` 102–125 · `afterGreen` 135–142 · `onJobDone` 196–221 · `onCheck` 240–252 · exports 428 (unchanged by engine-keeps-going).
+- `engine/lib/desk/cards.js`: `question(id, wait, holdTag)` 24–38: an approval hold (`core:hold:…`) gets Approve and Deny buttons (`ab:desk:<id>:hold:approve|deny:<tag>`) when `holdTag` is given, every other wait one button per option (`ab:desk:<id>:opt:<i>`); `edited` 42–49 rewrites a card whose answer is held. `engine/lib/desk/index.js`: `onTap` 93 (an option tap is used only when `actions.run` answers `ok`), `questionCards` 169–178.
 - `engine/lib/registry/validate.js`: whole file (45 lines). S1 removes the `splitLines` import and its output loop, and no longer keeps the `.tasks.json` text in a variable.
 - `engine/lib/engine/ledger.js` `LINES` 11–27 · `engine/lib/engine/compile.js` 17–38 · `engine/lib/engine/paths.js` 44 lines (none edited by either branch today).
 - `engine/test/engine_strategy.test.js:897` (the `ciFixBrief` test) · `engine/test/engine_budget.test.js:36` (`mk`, the in-process harness the new core tests copy).
 - `claude/skills/writing-plans-extras/SKILL.md`: `## Before you finish` at line 140, its manifest clause in line 142; section number 16 is free at base.
 
 ```json:manifest
-{"spec": "docs/superpowers/specs/2026-12-07-s2-lean-engine-jobs-design.md", "base": "80ca18f555cd663f9b90342cfab012f7484a7b58",
+{"spec": "docs/superpowers/specs/2026-12-07-s2-lean-engine-jobs-design.md", "base": "b4d9092c8977a3fbee216801f70697f7b62a647e",
+ "refreshed_from": {"base": "80ca18f555cd663f9b90342cfab012f7484a7b58", "stale_paths": ["engine/lib/desk/cards.js", "engine/lib/desk/index.js", "engine/lib/engine/cli.js", "engine/lib/engine/core.js", "engine/lib/engine/policy.js", "engine/lib/engine/queue_report.js", "engine/test/desk_core.test.js", "engine/test/engine_cli.test.js", "engine/test/engine_holds_core.test.js"]},
  "depends_on": [{"spec": "docs/superpowers/specs/2026-12-04-s1-engine-owns-panes-design.md", "kind": "hard"}, {"spec": "docs/superpowers/specs/2026-12-07-engine-keeps-going-design.md", "kind": "hard"}],
  "writes": [
   {"path": "docs/superpowers/notes/2026-12-07-s2-budget-defaults.md", "mode": "create"},
@@ -81,18 +84,21 @@
   {"path": "engine/lib/engine/ledger.js", "mode": "modify"},
   {"path": "engine/lib/engine/cli.js", "mode": "modify"},
   {"path": "engine/test/engine_cli.test.js", "mode": "modify"},
+  {"path": "engine/test/engine_status_answered.test.js", "mode": "modify"},
+  {"path": "engine/test/engine_core.test.js", "mode": "modify"},
   {"path": "engine/lib/desk/cards.js", "mode": "modify"},
   {"path": "engine/lib/registry/validate.js", "mode": "modify"},
   {"path": "claude/skills/writing-plans-extras/SKILL.md", "mode": "modify"}],
- "reads": ["engine/lib/engine/architect.js", "engine/test/engine_strategy.test.js", "engine/lib/engine/steps.js", "engine/lib/engine/rebuild.js", "engine/lib/engine/queue_report.js", "engine/lib/desk/index.js", "engine/test/desk_core.test.js", "engine/test/manifest.test.js", "engine/test/engine_helpers.js", "engine/test/engine_holds_core.test.js", "engine/test/engine_rebuild.test.js", "engine/lib/engine/backend/fake.js", "docs/superpowers/metrics/runs.jsonl", "docs/superpowers/improve/protected.txt", "docs/superpowers/engine.json", "tools/tests/all.zsh"],
+ "reads": ["engine/lib/engine/architect.js", "engine/test/engine_strategy.test.js", "engine/lib/engine/steps.js", "engine/lib/engine/rebuild.js", "engine/lib/engine/queue_report.js", "engine/lib/desk/index.js", "engine/test/desk_core.test.js", "engine/test/manifest.test.js", "engine/test/engine_helpers.js", "engine/test/engine_holds_core.test.js", "engine/test/engine_rebuild.test.js", "engine/test/engine_idle.test.js", "engine/test/desk_hold.test.js", "engine/test/desk_hold_answered.test.js", "engine/lib/engine/backend/fake.js", "docs/superpowers/metrics/runs.jsonl", "docs/superpowers/improve/protected.txt", "docs/superpowers/engine.json", "tools/tests/all.zsh"],
  "produces": ["job rule files", "plan patch block", "self_apply job kind", "review skip flag", "self_applied event", "self_apply_failed event", "review_skipped event", "engine status spend", "registry validate plan warnings"],
  "consumes": [],
- "tests": ["engine/test/job_rules.test.js", "engine/test/engine_briefs.test.js", "engine/test/plan_patch.test.js", "engine/test/engine_plan_fields.test.js", "engine/test/self_apply.test.js", "engine/test/engine_strategy_self_apply.test.js", "engine/test/engine_self_apply.test.js", "engine/test/engine_self_apply_brief.test.js", "engine/test/engine_strategy_review_skip.test.js", "engine/test/engine_review_skip.test.js", "engine/test/engine_status_budget.test.js", "engine/test/engine_status_counts.test.js", "engine/test/desk_budget_card.test.js", "engine/test/plan_warnings.test.js", "engine/test/engine_s2_e2e.test.js", "engine/test/engine_budget.test.js", "engine/test/engine_compile.test.js", "engine/test/engine_cli.test.js"]}
+ "tests": ["engine/test/job_rules.test.js", "engine/test/engine_briefs.test.js", "engine/test/plan_patch.test.js", "engine/test/engine_plan_fields.test.js", "engine/test/self_apply.test.js", "engine/test/engine_strategy_self_apply.test.js", "engine/test/engine_self_apply.test.js", "engine/test/engine_self_apply_brief.test.js", "engine/test/engine_strategy_review_skip.test.js", "engine/test/engine_review_skip.test.js", "engine/test/engine_status_budget.test.js", "engine/test/engine_status_counts.test.js", "engine/test/desk_budget_card.test.js", "engine/test/plan_warnings.test.js", "engine/test/engine_s2_e2e.test.js", "engine/test/engine_budget.test.js", "engine/test/engine_compile.test.js", "engine/test/engine_cli.test.js", "engine/test/engine_status_answered.test.js", "engine/test/engine_core.test.js", "engine/test/desk_hold.test.js", "engine/test/desk_hold_answered.test.js"]}
 ```
 
 ## Global Constraints
 
 - **Isolation:** no test touches the real `~/.local/state`, the live engine db, the live tmux server or real Discord. Engine tests use `tmpEnv()` and `gitRepo()` from `engine/test/engine_helpers.js`; an agent pane's env has `TMUX`, `TMUX_PANE` and `TMUX_DASH_TMUX_ARGS`: unset all three for anything that could reach tmux. Each new test file that starts an engine ends with the leak check `engine/test/engine_holds_core.test.js` carries. Only Task 1 and Task 17 read real state, read-only, outside the test suite.
+- **The engine under test (since engine-keeps-going):** `E.finish()` returns `false` and writes nothing while an engine spec is parked (`awaiting_you`, no outcome): the engine idles. A test that drives a spec to a park asserts the park through ticks (`h.parked()` / `h.until(…)`), never by waiting for `finish()`; one that needs the queue's end with a spec still parked calls `finish({ force: true })` (`engine/test/engine_idle.test.js`). A fix round or an answered hold resumes the earlier session only when its transcript under `opts.transcriptRoot` shows a context below `fix_resume_max_tokens`; a test that expects `backend.resume` writes a small transcript first (`smallSession` in `engine/test/engine_holds_core.test.js`), else the job starts a fresh worker and a `fix_session` event says why. A spec's end now spawns `tmux-ctl metrics record` as a child off the tick (`recordMetrics`; seam `opts.spawnMetrics`): a harness whose spec has a `batch` gives `tmuxCtl` a stub, as `mk` in `engine/test/engine_budget.test.js` does.
 - **No schema change:** S2 adds no table and no column. `engine rebuild --check` stays clean.
 - **Rule files:** `claude/jobs/implement.md`, `review.md`, `diagnose.md`; each at most 2,048 bytes; each has as its first line, exactly: `A line from the engine outranks every workflow rule. Run engine commands one per call, with nothing chained.`
 - **Kind → rule file:** `implement`, `fix`, `fix_wave`, `refresh` → `implement.md`; `review`, `re_review`, `final_review` → `review.md`; `architect`, `ci_fix` → `diagnose.md`.
@@ -163,7 +169,7 @@
 sqlite3 -readonly ~/.local/state/agent-board/engine/agent-board.sqlite "SELECT s.id, s.state, COALESCE(s.outcome,'-'), s.spent_attempts, s.spent_tokens, (SELECT COUNT(DISTINCT task) FROM jobs j WHERE j.spec=s.id AND j.task IS NOT NULL), (SELECT COUNT(*) FROM jobs j WHERE j.spec=s.id AND j.ended_at IS NOT NULL AND j.started_at IS NOT NULL AND j.tokens IS NULL) FROM specs s WHERE COALESCE(s.runner,'engine')='engine' AND s.spent_attempts>0 ORDER BY s.created_at"
 ```
 
-The columns are id, state, outcome, spent attempts, spent tokens, tasks, and the number of jobs without a token count (above 0 means the tokens are a lower bound). On 2026-12-07 it returned five rows, two of them finished: `new-project-remote` (merged, 24 attempts, 1,705,920 tokens) and `hardening` (failed, 19 attempts, 1,566,406 tokens). If the read-only open fails because no engine holds the database open, copy the `.sqlite`, `.sqlite-wal` and `.sqlite-shm` files into `.superpowers/` in the worktree and query the copy.
+The columns are id, state, outcome, spent attempts, spent tokens, tasks, and the number of jobs without a token count (above 0 means the tokens are a lower bound). On 2026-12-07 it returned five rows, two of them finished. Re-run at the 2026-12-11 refresh it returned five rows, four of them `done`: `new-project-remote` (merged, 24 attempts, 1,705,920 tokens, 7 tasks), `hardening` (`failed — from Discord`, 19 attempts, 1,566,406 tokens, 6 tasks), `engine-git-safety` (`denied: …`, 43 attempts, 3,861,323 tokens, 10 tasks) and `s1-engine-owns-panes` (`failed — `, 45 attempts, 5,069,791 tokens, 13 tasks); `discord-noise-and-scout-sources` was `integrating` (24 attempts). Under the Metric definitions only `new-project-remote` is a normal finished spec on that data; your run reads the db again and decides from its own output. If the read-only open fails because no engine holds the database open, copy the `.sqlite`, `.sqlite-wal` and `.sqlite-shm` files into `.superpowers/` in the worktree and query the copy.
 - [ ] **Step 2: Classify and decide.** Apply the Metric definitions to each row. Compute the two decisions by the raise rule.
 - [ ] **Step 3: Write the note** with the four sections.
 - [ ] **Step 4: Change `DEFAULT_BUDGET` only if a line says `raised`.** Then `grep -n "60\b\|5000000" engine/test/engine_budget.test.js` and update a test only where it pins the default you changed (a test that passes its own caps stays).
@@ -352,8 +358,8 @@ End the message with the attribution trailer your harness specifies.
 - [ ] `the rule text comes from the engine's checkout, not the worktree`: the spec's worktree holds its own `claude/jobs/implement.md` with other text; the brief still opens with the engine's text. A worktree with no `claude/` directory gives the same brief.
 - [ ] `no brief names worker.md`: no brief of any kind contains `worker.md`, and neither does `core.js`. The two role sentences (`You are an engine worker: claude/worker.md applies. …` and `You are a reviewer. …`) are gone; the `ci_fix` brief keeps `The engine pushes your commits and watches the PR's checks again.`
 - [ ] `ciFixBrief(f)` still returns the job's own part only (the prefix is added where `briefFor` returns), so the existing 2 KB test on it passes unchanged.
-- [ ] The no-agents line engine-keeps-going Task 19 put after each `## Report` section is still there, once per brief.
-- [ ] The text sent to a resumed session is unchanged in kind: the whole brief for a fix round, the answer and the report section after a hold.
+- [ ] `the no-agents line is there once`: engine-keeps-going's `NO_AGENTS_LINE` (`core.js` 95, the last line of `reportSection`, and the line `architectBrief` appends after the case file) is in every brief exactly once, after the job's own part; S2 neither moves nor repeats it (the rule file's own `## No agents` section is the spec's C1 text and stays).
+- [ ] The text sent to a resumed session is unchanged in kind: the whole brief for a fix round, the answer and the report section after a hold. Whether a session is resumed at all stays `resumeCheck`'s decision (engine-keeps-going §8); S2 does not touch it.
 
 **Verify:** see verifyCommand → exit 0
 
@@ -620,7 +626,7 @@ End the message with the attribution trailer your harness specifies.
 **Files:**
 - Create: `engine/lib/engine/self_apply.js`
 - Test: `engine/test/self_apply.test.js` (create)
-- Read: `engine/lib/plan_patch.js` (`patchPaths`, `patchOf`), `engine/lib/engine/core.js:1233-1254` (the check step whose Verify and `agent-ci check` this mirrors)
+- Read: `engine/lib/plan_patch.js` (`patchPaths`, `patchOf`), `engine/lib/engine/core.js:1255-1276` (the check step whose Verify and `agent-ci check` this mirrors)
 
 **Interface:** `run({ wt, patch, verifyCommand, subject, scratch, env, timeoutMs })` → `{ applied: true, sha, base, changed }` or `{ applied: false, stage, reason, log }`. `scratch` is the path the patch is written to; the log is `scratch` with `.patch` replaced by `.log` and holds everything git and Verify printed. Synchronous (`spawnSync`), like the check step.
 
@@ -827,16 +833,16 @@ End the message with the attribution trailer your harness specifies.
 **Goal:** Each line of `tmux-ctl engine status` shows the spec's spent attempts and tokens against its caps, and the cap is never `-`.
 
 **Files:**
-- Modify: `engine/lib/engine/cli.js` (`cmdStatus`)
-- Test: `engine/test/engine_status_budget.test.js` (create)
+- Modify: `engine/lib/engine/cli.js` (`cmdStatus`: the list line 314, the detail attempts line 322)
+- Test: `engine/test/engine_status_budget.test.js` (create); update the whole-line pins of the list view in `engine/test/engine_cli.test.js:232`, `engine/test/engine_status_answered.test.js:88,112,133,144,157` (engine-keeps-going) and `engine/test/engine_core.test.js:1648,1654` (test `two integrate-only specs approved together: …`)
 - Read: `engine/lib/engine/policy.js` (`loadConfig`, `DEFAULT_BUDGET`), `engine/lib/engine/queue_report.js:115` (the report's Spend line; unchanged)
 
 **Acceptance Criteria:**
-- [ ] The list view prints, per spec, `<id>  <state>  <outcome or ->  <integration>[+push]  attempts <spent>/<cap> · tokens <spent>/<cap>`, then ` (lower bound)` when a finished job of the spec has no token count, then the lock-wait text it prints today. Test: `every spec line shows spent and cap`, with three specs (one running, one done, one lead-run with nothing spent, its caps read from `policy.DEFAULT_BUDGET` in the test (60 and 5000000 unless Task 1 raised them): `attempts 0/60 · tokens 0/5000000`).
+- [ ] The list view prints, per spec, `<id>  <state>  <outcome or ->  <integration>[+push]  attempts <spent>/<cap> · tokens <spent>/<cap>`, then ` (lower bound)` when a finished job of the spec has no token count, then the lock-wait text it prints today. The state column stays `shownState(d, s)` (engine-keeps-going: `answered (<answer>), waits for <spec>` for a parked spec with a held answer). Test: `every spec line shows spent and cap`, with three specs (one running, one done, one lead-run with nothing spent, its caps read from `policy.DEFAULT_BUDGET` in the test (60 and 5000000 unless Task 1 raised them): `attempts 0/60 · tokens 0/5000000`).
 - [ ] `a spec row without its own cap shows the configured default`: `budget_attempts` and `budget_tokens` set to NULL in the row → the caps are `engine.json`'s `budget` when the repository has one (test with `{"budget": {"attempts": 80}}` → `0/80` and `0/<the default tokens>`), else `DEFAULT_BUDGET`. The detail view (`engine status <spec>`) uses the same fallback and never prints `/-`.
 - [ ] `an extended cap shows`: after an approved cap question, the line shows the new cap (`/90` for a cap of 60).
-- [ ] What the state column shows for an answered spec (engine-keeps-going Task 14) is unchanged; `engine status --waiting` and `--unfinished` print what they print today.
-- [ ] `engine/test/engine_cli.test.js` passes; where one of its tests pins a whole list line, update that expectation and say so in the report.
+- [ ] What the state column shows for an answered spec (engine-keeps-going Task 14) is unchanged; `engine status --waiting` (`  answered: <answer>[ (<note>)], waits for <spec>` for a held answer) and `--unfinished` print what they print today.
+- [ ] The list-line pins named under Files are updated to the new line: each keeps its id, state, outcome, integration and lock-wait text exactly and gains the spend pair; no other assertion of those tests changes. `engine_cli.test.js`, `engine_status_answered.test.js` and the named `engine_core.test.js` test pass; the report lists each updated line.
 - [ ] Before changing the line, `grep -rn "engine status" bin tools board claude/plugin` and check that nothing parses the list line by position; name what you found in the report.
 
 **Verify:** see verifyCommand → exit 0
@@ -848,7 +854,7 @@ End the message with the attribution trailer your harness specifies.
 - [ ] **Step 3: Run the Verify command, then commit** (`feat(engine): engine status shows spent and cap per spec`).
 
 ```json:metadata
-{"files": ["engine/lib/engine/cli.js", "engine/test/engine_status_budget.test.js", "engine/test/engine_cli.test.js"], "verifyCommand": "cd engine && node --test test/engine_status_budget.test.js test/engine_cli.test.js", "acceptanceCriteria": ["every spec line of engine status ends with attempts <spent>/<cap> · tokens <spent>/<cap>", "a row without its own cap shows engine.json's budget or DEFAULT_BUDGET, never -", "an extended cap shows", "--waiting and --unfinished are unchanged"], "modelTier": "standard"}
+{"files": ["engine/lib/engine/cli.js", "engine/test/engine_status_budget.test.js", "engine/test/engine_cli.test.js", "engine/test/engine_status_answered.test.js", "engine/test/engine_core.test.js"], "verifyCommand": "cd engine && node --test test/engine_status_budget.test.js test/engine_cli.test.js test/engine_status_answered.test.js && node --test --test-name-pattern='second waits for the test lock' test/engine_core.test.js", "acceptanceCriteria": ["every spec line of engine status ends with attempts <spent>/<cap> · tokens <spent>/<cap>", "a row without its own cap shows engine.json's budget or DEFAULT_BUDGET, never -", "an extended cap shows", "--waiting and --unfinished are unchanged", "the list-line pins in engine_cli, engine_status_answered and engine_core tests are updated and pass"], "modelTier": "standard"}
 ```
 
 ### Task 13: `engine status <spec>` counts self-applies and skips
@@ -883,17 +889,17 @@ End the message with the attribution trailer your harness specifies.
 **Goal:** The Discord card of a reached budget cap has a `+50%` button that answers `approve` and a `Stop` button that answers `fail`.
 
 **Files:**
-- Modify: `engine/lib/desk/cards.js` (`question`)
+- Modify: `engine/lib/desk/cards.js` (`question(id, wait, holdTag)`, 24–38: the option-button branch only)
 - Test: `engine/test/desk_budget_card.test.js` (create)
-- Read: `engine/lib/desk/index.js` (`questionCards`, `onTap`), `engine/test/desk_core.test.js` (the desk harness and how a tap is fed in)
+- Read: `engine/lib/desk/index.js` (`questionCards` 169–178, `onTap` 93), `engine/test/desk_core.test.js` (the desk harness and how a tap is fed in), `engine/test/desk_hold.test.js` and `engine/test/desk_hold_answered.test.js` (the hold card and the edited card of a held answer, engine-keeps-going)
 
 **Acceptance Criteria:**
 - [ ] `the cap card's buttons are +50% and Stop`: for a wait with `kind: "budget"`, `step: "core:budget:cap"`, `options: "approve|fail"`, `cards.question` returns two buttons labelled `+50%` and `Stop` with the custom ids it gives today (`ab:desk:<id>:opt:0`, `ab:desk:<id>:opt:1`); the recommended option's button keeps the success style.
 - [ ] `labels follow the option word, not its position`: the same wait with `options: "fail|approve"` gives `Stop`, `+50%`.
 - [ ] `the cost-unknown question keeps its option words`: step `core:budget:unknown:<job>` → labels `approve`, `deny`, `fail`. `any other kind keeps its option words`: a `stop_class` wait with options `approve|fail` → `approve`, `fail`.
-- [ ] `a tap on +50% extends the budget and a tap on Stop fails the spec`: through the desk with a scratch engine (the harness of `desk_core.test.js`): the tap on `opt:0` leaves a `budget_extended` event and the spec running; in a second run the tap on `opt:1` ends the spec with an outcome starting `failed`.
-- [ ] The card's text, the wait's `options`, `policy.SITE_RECS` and what `tmux-ctl engine signal <spec> approve|fail` does are unchanged; a hold card (engine-keeps-going Task 9) is unchanged.
-- [ ] `engine/test/desk_core.test.js` passes unchanged.
+- [ ] `a tap on +50% extends the budget and a tap on Stop fails the spec`: through the desk with a scratch engine (the harness of `desk_core.test.js`), the capped spec the only one at work (with another spec holding the turn the answer would be held, engine-keeps-going): the tap on `opt:0` leaves a `budget_extended` event and the spec running; in a second run the tap on `opt:1` ends the spec with an outcome starting `failed`.
+- [ ] The card's text, the wait's `options`, `policy.SITE_RECS` and what `tmux-ctl engine signal <spec> approve|fail` does are unchanged; a hold card (Approve and Deny, custom ids `ab:desk:<id>:hold:approve|deny:<tag>`) and the edited card of a held answer (`cards.edited`) are unchanged.
+- [ ] `engine/test/desk_core.test.js`, `engine/test/desk_hold.test.js` and `engine/test/desk_hold_answered.test.js` pass unchanged.
 
 **Verify:** see verifyCommand → exit 0
 
@@ -905,7 +911,7 @@ End the message with the attribution trailer your harness specifies.
 - [ ] **Step 4: Run the Verify command, then commit** (`feat(desk): the budget cap card offers +50% and Stop`).
 
 ```json:metadata
-{"files": ["engine/lib/desk/cards.js", "engine/test/desk_budget_card.test.js"], "verifyCommand": "cd engine && node --test test/desk_budget_card.test.js test/desk_core.test.js", "acceptanceCriteria": ["the cap card's buttons are +50% and Stop with unchanged custom ids", "labels follow the option word, not its position", "the cost-unknown question and every other kind keep their option words", "a tap on +50% extends the budget; a tap on Stop fails the spec"], "modelTier": "standard"}
+{"files": ["engine/lib/desk/cards.js", "engine/test/desk_budget_card.test.js"], "verifyCommand": "cd engine && node --test test/desk_budget_card.test.js test/desk_core.test.js test/desk_hold.test.js test/desk_hold_answered.test.js", "acceptanceCriteria": ["the cap card's buttons are +50% and Stop with unchanged custom ids", "labels follow the option word, not its position", "the cost-unknown question and every other kind keep their option words", "a tap on +50% extends the budget; a tap on Stop fails the spec", "hold cards and edited cards are unchanged; desk_core, desk_hold and desk_hold_answered pass unchanged"], "modelTier": "standard"}
 ```
 
 ### Task 15: `registry validate` warns on patch and review flag
@@ -1014,7 +1020,7 @@ End the message with the attribution trailer your harness specifies.
 - [ ] `the briefs`: every brief file starts with its kind's rule text and none contains `worker.md` (spec acceptance 1); the task 2 implement brief has the `did not apply cleanly` line (acceptance 3).
 - [ ] `the spend`: `spent_attempts` equals the number of `dispatched` events (6: three implement, two review, one final review), and `engine status <spec>` prints `attempts 6/<cap>` (the cap is `policy.DEFAULT_BUDGET.attempts`, 60 unless Task 1 raised it) and `self-applied 1 · self-apply failed 1 · reviews skipped 2`.
 - [ ] `the repository`: the branch has one commit per task, task 1's with the plan's subject; `git status --porcelain` is empty at the end.
-- [ ] Real state, read-only, run once and quoted in the report: `engine status --project agent-board` from the worktree prints a spent/cap pair on every spec line, as many lines as the `specs` table has rows (16 rows and 0 matching lines on 2026-12-07, before S2).
+- [ ] Real state, read-only, run once and quoted in the report: `engine status --project agent-board` from the worktree prints a spent/cap pair on every spec line, as many lines as the `specs` table has rows (16 rows and 0 matching lines on 2026-12-07, before S2; still 16 and 0 at the 2026-12-11 refresh).
 - [ ] Real state, read-only: `planWarnings` over every plan in `docs/superpowers/plans/` that has a `.tasks.json` returns no warning, and the command prints how many plans it checked (more than 0).
 
 **Verify:** see verifyCommand → exit 0; its last two lines are `specs=<n> lines=<n>` with equal numbers and `plans=<n> warns=0`

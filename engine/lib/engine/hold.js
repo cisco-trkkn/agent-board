@@ -101,8 +101,8 @@ const ASSIGN_STMT = /\s*([A-Za-z_][A-Za-z0-9_]*)=(?:'([A-Za-z0-9._@%+=:,\/-]*)'|
 const LN = /(?:^|[\s;&|(`'"])(?:\S*\/)?ln(?=\s|$)/;
 const identAt = (name) => new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`, "g");
 
-// Is `index` inside a quote of `command`? (`'…'` and `"…"`, a backslash escapes outside single quotes.)
-function inQuote(command, index) {
+// The quote (`'` or `"`) that `index` of `command` is inside, or null. A backslash escapes outside single quotes.
+function quoteAt(command, index) {
   let q = null;
   for (let i = 0; i < index; i++) {
     const c = command[i];
@@ -110,7 +110,17 @@ function inQuote(command, index) {
     else if (c === q) q = null;
     else if (c === "\\" && q === '"') i++;
   }
-  return q !== null;
+  return q;
+}
+const inQuote = (command, index) => quoteAt(command, index) !== null;
+
+// Does a `$(` or a backtick at `index` open a command substitution inside double quotes? The shell runs what follows;
+// an escaped one is literal text.
+function substitutesInQuote(command, index) {
+  if (!(command[index] === "`" || command.startsWith("$(", index)) || quoteAt(command, index) !== '"') return false;
+  let escapes = 0;
+  while (command[index - 1 - escapes] === "\\") escapes++;
+  return escapes % 2 === 0;
 }
 
 // The literal assignments `NAME=VALUE;` that open `command`, as name -> value, for the names assigned exactly once whose
@@ -149,7 +159,7 @@ function leadingAssignments(command, uptoIndex) {
 // The words of the command after the rule's match, up to the first unquoted `;`, `|`, `&&` or newline: quote-aware
 // (a quoted word with spaces is one word). A word that cannot be resolved here (it holds `$` or a backtick, or a quote
 // is left open) is `unsafe`: the caller treats it as outside the worktree (one approval; fails closed).
-function bashWords(command, m, assigns = new Map()) {
+function bashWords(command, m, assigns = new Map(), { flags = false } = {}) {
   const s = command.slice(m.index + m[0].length);
   const words = [];
   let cur = null;
@@ -178,7 +188,7 @@ function bashWords(command, m, assigns = new Map()) {
     cur.text += c;
   }
   push();
-  return words.filter((w) => !w.raw.startsWith("-")).map((w) => {
+  return words.filter((w) => flags || !w.raw.startsWith("-")).map((w) => {
     let t = w.text;
     if (t === "~" || t.startsWith("~/")) t = path.join(process.env.HOME || "", t.slice(1));
     return { text: t, unsafe: w.unsafe };
@@ -246,7 +256,7 @@ const AGENT_DENY = "engine jobs start no agents: the engine reviews your work af
 
 // The `agent_denied` event, best effort: without an engine database there is none (and none is made), and a failure to
 // write it never undoes the deny.
-function noteAgentDenied(handle, input, env, now) {
+function noteAgentDenied(handle, fields, env, now) {
   let d = handle;
   try {
     if (!d && !env.ENGINE_DIR) return;
@@ -259,7 +269,7 @@ function noteAgentDenied(handle, input, env, now) {
     db.tx(d, () => {
       const job = d.prepare("SELECT spec FROM jobs WHERE id=?").get(env.ENGINE_JOB);
       db.event(d, { spec: job ? job.spec : null, job: env.ENGINE_JOB, kind: "agent_denied", ts: now !== undefined ? now : Date.now() / 1000,
-        name: (input && input.name) ?? null, subagent_type: (input && input.subagent_type) ?? null });
+        ...fields });
     });
   } catch (e) {
     process.stderr.write(`engine hold: agent_denied not recorded: ${e.message}\n`);
@@ -268,11 +278,47 @@ function noteAgentDenied(handle, input, env, now) {
   }
 }
 
-// `handle` is an open database or null (then it is opened here, from env: after a rule matched, or for an Agent deny).
+// A Bash command that starts `claude` (spec 2026-12-11-engine-jobs-no-agents-gaps): at the start of a simple command
+// (after `;`, `&`, `|`, `(`, `$(`, a backtick or a newline), after `VAR=x` assignments, after `env` with its options and
+// assignments, as a path ending `/claude`, or as `npx [-y|--yes] @anthropic-ai/claude-code[@version]`.
+// An assignment word: its value is a run of quoted strings and other non-space characters.
+const ASSIGN_WORD = "[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|[^\\s\"'])*";
+const CLAUDE_START = new RegExp(`(?:^|[;&|(\\n\`]|\\$\\()\\s*(?:${ASSIGN_WORD}\\s+)*`
+  + `(?:(?:\\S*/)?env(?:\\s+(?:-[A-Za-z]*[uCS]\\s+\\S+|-[A-Za-z-]+(?:=\\S*)?|${ASSIGN_WORD}))*\\s+)?`
+  + "(?:(?:\\S*/)?claude|npx(?:\\s+(?:-y|--yes))*\\s+@anthropic-ai/claude-code(?:@\\S+)?)(?=\\s|$|[;&|)])", "g");
+const CLAUDE_PASS = new Set(["--version", "-v", "--help"]);
+
+// Does the Bash command start `claude`? Every start is judged; one that is `claude --version`, `-v` or `--help` alone
+// passes. A start inside a quote is literal text, not a start, unless a `$(` or backtick inside double quotes opens it
+// (`sh -c "claude …"` is out of scope: not a sandbox).
+function startsClaude(command) {
+  if (typeof command !== "string") return false;
+  // each search resumes one character after the last match began, not where it ended: a quoted assignment value can
+  // hold a substitution that starts `claude` too
+  const re = new RegExp(CLAUDE_START);
+  for (let m; (m = re.exec(command)); re.lastIndex = m.index + 1) {
+    const end = m.index + m[0].length;
+    if (inQuote(command, end) && !substitutesInQuote(command, m.index)) continue;
+    const words = bashWords(command, m, leadingAssignments(command, end), { flags: true });
+    if (words.length === 1 && !words[0].unsafe && CLAUDE_PASS.has(words[0].text)) continue;
+    return true;
+  }
+  return false;
+}
+
+// `handle` is an open database or null (then it is opened here, from env: after a rule matched, or for an agent deny).
 function decide(handle, hookInput, env, now) {
   if (!env.ENGINE_JOB) return { decision: "none" };
-  if (hookInput && hookInput.tool_name === "Agent") {
-    noteAgentDenied(handle, hookInput.tool_input, env, now);
+  const toolName = hookInput && hookInput.tool_name;
+  const toolInput = (hookInput && hookInput.tool_input) || {};
+  if (toolName === "Agent" || toolName === "Workflow") {
+    noteAgentDenied(handle, toolName === "Agent"
+      ? { via: "Agent", name: toolInput.name ?? null, subagent_type: toolInput.subagent_type ?? null }
+      : { via: "Workflow" }, env, now);
+    return { decision: "deny", reason: AGENT_DENY };
+  }
+  if (toolName === "Bash" && startsClaude(toolInput.command)) {
+    noteAgentDenied(handle, { via: "bash", command: toolInput.command }, env, now);
     return { decision: "deny", reason: AGENT_DENY };
   }
   const worktree = env.ENGINE_WORKTREE || (hookInput && hookInput.cwd) || process.cwd();
@@ -337,4 +383,4 @@ function decide(handle, hookInput, env, now) {
   }
 }
 
-module.exports = { DEFAULT_HOLDS, rulesFor, match, leadingAssignments, isScratch, exemptTarget, allowRoots, callHash, question, decide, AGENT_DENY };
+module.exports = { DEFAULT_HOLDS, rulesFor, match, leadingAssignments, isScratch, exemptTarget, allowRoots, callHash, question, startsClaude, decide, AGENT_DENY };

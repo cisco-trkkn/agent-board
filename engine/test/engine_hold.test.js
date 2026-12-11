@@ -400,7 +400,7 @@ for (const [what, tool_input, name, subagent_type, passed] of BYPASS) {
       assert.deepEqual(counts(w.d), { ...before, events: before.events + 1 }, "one event: no inbox row, no wait, no hold");
       const e = w.d.prepare("SELECT * FROM events ORDER BY seq DESC LIMIT 1").get();
       assert.deepEqual([e.kind, e.job, e.spec, e.ts], ["agent_denied", "J", "S", 1000]);
-      assert.deepEqual(JSON.parse(e.detail), { rows: [], name, subagent_type });
+      assert.deepEqual(JSON.parse(e.detail), { rows: [], via: "Agent", name, subagent_type });
       if (passed) assert.equal(w.d.prepare("SELECT used_at FROM holds").get().used_at, null);
       w.check();
     } finally { w.done(); }
@@ -437,6 +437,135 @@ test("outside an engine job an Agent call is none and writes nothing", () => {
     const before = counts(w.d);
     const { ENGINE_JOB, ...env } = w.env;
     assert.deepEqual(hold.decide(null, agentCall({ prompt: "go" }, w.wt), env, 1000), { decision: "none" });
+    assert.deepEqual(counts(w.d), before);
+  } finally { w.done(); }
+});
+
+// ---- no Workflow in an engine job (2026-12-11-engine-jobs-no-agents-gaps)
+// Mutation: drop `|| toolName === "Workflow"` from decide's agent branch -> the first two Workflow tests fail.
+const workflowCall = (tool_input, cwd) => ({ tool_name: "Workflow", tool_input, cwd, session_id: "sess1" });
+
+test("a Workflow call in an engine job is denied with the agent reason and one agent_denied event via Workflow", () => {
+  const w = decideWorld();
+  try {
+    const before = counts(w.d);
+    assert.deepEqual(hold.decide(null, workflowCall({ script: "agent('x')" }, w.wt), w.env, 1000), { decision: "deny", reason: AGENT_REASON });
+    assert.deepEqual(counts(w.d), { ...before, events: before.events + 1 }, "one event: no inbox row, no wait, no hold");
+    const e = w.d.prepare("SELECT * FROM events ORDER BY seq DESC LIMIT 1").get();
+    assert.deepEqual([e.kind, e.job, e.spec, e.ts], ["agent_denied", "J", "S", 1000]);
+    assert.deepEqual(JSON.parse(e.detail), { rows: [], via: "Workflow" });
+    w.check();
+  } finally { w.done(); }
+});
+
+test("bin: a Workflow call in an engine job prints the agent deny, also without an engine directory", () => {
+  const w = decideWorld();
+  try {
+    for (const env of [w.env, { ENGINE_JOB: "J" }]) {
+      const r = runBin(env, JSON.stringify(workflowCall({}, w.wt)));
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(JSON.parse(r.stdout).hookSpecificOutput,
+        { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: AGENT_REASON }, JSON.stringify(env));
+    }
+  } finally { w.done(); }
+});
+
+test("outside an engine job a Workflow call is none and writes nothing", () => {
+  const w = decideWorld();
+  try {
+    const before = counts(w.d);
+    const { ENGINE_JOB, ...env } = w.env;
+    assert.deepEqual(hold.decide(null, workflowCall({}, w.wt), env, 1000), { decision: "none" });
+    assert.deepEqual(counts(w.d), before);
+  } finally { w.done(); }
+});
+
+// ---- no `claude` in an engine job's Bash (2026-12-11-engine-jobs-no-agents-gaps)
+// Mutations (each makes the named cases fail):
+//   drop the `(?:${ASSIGN_WORD}\s+)*` group of CLAUDE_START              -> "FOO=1 claude -p x", "A=1 B=2 claude", the via-bash decide test
+//   drop the `if (inQuote(command, end)) continue;` line                 -> 'echo "a; claude -p"' and the passing-forms decide test
+//   drop `&& CLAUDE_PASS.has(words[0].text)` from the pass check         -> "claude --resume", "echo hi | claude -p", "/usr/bin/env -u X claude -p"
+//   call bashWords without `{ flags: true }`                             -> "claude --version", "claude -v", "claude --help", "claude --help | head -3"
+const CLAUDE_DENIED = ["claude", "claude -p hi", "FOO=1 claude -p x", "A=1 B=2 claude", "env -i A=1 claude", "/usr/bin/env -u X claude -p",
+  "~/.local/bin/claude -p x", "./claude", "npx -y @anthropic-ai/claude-code -p x", "npx @anthropic-ai/claude-code@latest",
+  "cd x && claude -p y", "echo hi | claude -p", "x; claude", "$(claude -p x)", "git status\nclaude", "claude --version && claude -p x",
+  "claude --version --print", "claude --resume",
+  // a substitution inside double quotes runs; a quoted assignment value may hold spaces
+  'out="$(claude -p x)"', 'echo "$(claude -p x)"', 'echo "`claude -p x`"', 'FOO="a b" claude -p x', "FOO='a b' claude -p x",
+  'env FOO="a b" claude', 'A="$(claude -p x)" claude --version'];
+const CLAUDE_PASSED = ["claude --version", "claude -v", "claude --help", "claude --help | head -3", "cat claude-notes.md",
+  "git add claude-notes.md", "grep claude f", "rg -n claude", "which claude", 'echo "a; claude -p"', "claude-code", "./claude.sh -p",
+  'git commit -m "run claude"', "'$(claude)'", "echo '`claude -p x`'", 'echo "\\$(claude -p x)"', 'echo "\\`claude -p x\\`"',
+  'FOO="a b claude" ls'];
+
+for (const c of CLAUDE_DENIED) test(`startsClaude denies: ${JSON.stringify(c)}`, () => assert.equal(hold.startsClaude(c), true));
+for (const c of CLAUDE_PASSED) test(`startsClaude passes: ${JSON.stringify(c)}`, () => assert.equal(hold.startsClaude(c), false));
+test("startsClaude: a missing or non-string command passes", () => {
+  for (const c of [undefined, null, 3, ""]) assert.equal(hold.startsClaude(c), false, String(c));
+});
+
+test("a long run of env flags before claude is judged without exponential backtracking", () => {
+  const w = decideWorld();
+  try {
+    const started = Date.now();
+    const flags = `env${" --aa".repeat(30)}`;
+    assert.deepEqual(hold.decide(null, w.input(`${flags} claude`), w.env, 1000), { decision: "deny", reason: AGENT_REASON });
+    // the backtracking shows only when the run does not end in claude
+    assert.equal(hold.startsClaude(`${flags} ls`), false);
+    assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
+  } finally { w.done(); }
+});
+
+test("a Bash claude start in an engine job is denied with the agent reason and one agent_denied event via bash", () => {
+  const w = decideWorld();
+  try {
+    const before = counts(w.d);
+    const command = "FOO=1 claude -p 'review this'";
+    assert.deepEqual(hold.decide(null, w.input(command, "d"), w.env, 1000), { decision: "deny", reason: AGENT_REASON });
+    assert.deepEqual(counts(w.d), { ...before, events: before.events + 1 }, "one event: no inbox row, no wait, no hold");
+    const e = w.d.prepare("SELECT * FROM events ORDER BY seq DESC LIMIT 1").get();
+    assert.deepEqual([e.kind, e.job, e.spec, e.ts], ["agent_denied", "J", "S", 1000]);
+    assert.deepEqual(JSON.parse(e.detail), { rows: [], via: "bash", command });
+    w.check();
+  } finally { w.done(); }
+});
+
+test("a Bash claude start that is also a held call is the flat agent deny, with no inbox row", () => {
+  const w = decideWorld();
+  try {
+    const before = counts(w.d);
+    assert.deepEqual(hold.decide(null, w.input("claude -p x; git push"), w.env, 1000), { decision: "deny", reason: AGENT_REASON });
+    assert.deepEqual(counts(w.d), { ...before, events: before.events + 1 });
+  } finally { w.done(); }
+});
+
+test("bin: a Bash claude start prints the agent deny, also without an engine directory", () => {
+  const w = decideWorld();
+  try {
+    for (const env of [w.env, { ENGINE_JOB: "J" }]) {
+      const r = runBin(env, JSON.stringify(w.input("claude -p hi")));
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(JSON.parse(r.stdout).hookSpecificOutput,
+        { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: AGENT_REASON }, JSON.stringify(env));
+    }
+  } finally { w.done(); }
+});
+
+test("the passing claude forms in an engine job are none and write nothing", () => {
+  const w = decideWorld();
+  try {
+    const before = counts(w.d);
+    for (const c of CLAUDE_PASSED) assert.deepEqual(hold.decide(null, w.input(c), w.env, 1000), { decision: "none" }, c);
+    assert.deepEqual(counts(w.d), before);
+  } finally { w.done(); }
+});
+
+test("outside an engine job every denied claude form is none and writes nothing", () => {
+  const w = decideWorld();
+  try {
+    const before = counts(w.d);
+    const { ENGINE_JOB, ...env } = w.env;
+    for (const c of CLAUDE_DENIED) assert.deepEqual(hold.decide(null, w.input(c), env, 1000), { decision: "none" }, c);
     assert.deepEqual(counts(w.d), before);
   } finally { w.done(); }
 });
