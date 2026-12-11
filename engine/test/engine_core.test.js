@@ -34,14 +34,27 @@ const task = (subject, meta = {}) => ({
   description: `Do ${subject}.\n\n\`\`\`json:metadata\n${JSON.stringify({ verifyCommand: "true", modelTier: "standard", files: ["a.js"], ...meta })}\n\`\`\``,
 });
 
+// A session is resumed only while its transcript shows a small context (engine_fix_session.test.js): a canned one,
+// where Claude Code would keep it.
+function smallSession(root, session) {
+  const dir = path.join(root, "-scratch-slug");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${session}.jsonl`),
+    JSON.stringify({ type: "assistant", isSidechain: false, requestId: "r1", message: { usage: { input_tokens: 1000 } } }) + "\n");
+}
+
 // The fake backend plus two test seams: raw events pushed by the test, and scripted reports for resumed sessions
 // (fake.resume plays no script: the report path is read from the brief text, as a worker would).
-function wrap(inner, clock) {
+function wrap(inner, clock, transcripts) {
   const extra = [];
   const w = {
     calls: inner.calls,
     resumeReports: [],
-    start: (job) => inner.start(job),
+    async start(job) {
+      const h = await inner.start(job);
+      if (transcripts) smallSession(transcripts, h.session_id);
+      return h;
+    },
     close: (h) => inner.close(h),
     usage: (h, o) => inner.usage(h, o),
     async resume(h, text) {
@@ -82,7 +95,8 @@ function mk(t, o = {}) {
   fs.writeFileSync(ctl, `#!/bin/sh\necho "$@" >> "${env.root}/ctl.log"\n${metricsStub}echo ${o.stale ? "stale" : "fresh"}\nexit ${o.stale ? 1 : 0}\n`, { mode: 0o755 });
   const clock = { t: 1000 };
   const script = o.script || {};
-  const backend = wrap(fake.createBackend({ script, now: () => clock.t }), clock);
+  // o.smallSessions: every started session has a transcript below the resume limit
+  const backend = wrap(fake.createBackend({ script, now: () => clock.t }), clock, o.smallSessions && path.join(env.root, "transcripts"));
   const tells = [];
   const notes = [];
   const integrations = [];
@@ -429,7 +443,7 @@ const CASE_RUNS = {
 for (const [kase, run] of Object.entries(CASE_RUNS)) {
   test(`architect: ${kase} starts one frontier architect job with a case file; ${run.decision} is fed back and recorded as a ruling`, async (t) => {
     const calls = [];
-    const h = mk(t, { tasks: run.tasks, config: run.config, integrate: run.integrate,
+    const h = mk(t, { tasks: run.tasks, config: run.config, integrate: run.integrate, smallSessions: true,
       script: { ...run.script, architect: worker(DECIDE(run.decision)) },
       revert: async (spec) => { calls.push(["revert", spec.id]); return { outcome: "reverted" }; },
       finalize: async (spec, outcome) => { calls.push(["finalize", outcome]); } });
@@ -1690,7 +1704,9 @@ case "$1 $2" in
   "pr create") echo "${url}" ;;
   "pr checks") cat "$d/checks.json"; exit "$(cat "$d/checks_rc")" ;;
   "pr view") cat "$d/view.json" ;;
-  "pr merge") echo '{"state":"MERGED","number":7,"mergeCommit":{"oid":"abc123"}}' > "$d/view.json" ;;
+  "pr merge")
+    if [ -f "$d/merge_refused" ]; then echo "X is not mergeable: the base branch policy prohibits the merge" >&2; exit 1; fi
+    echo '{"state":"MERGED","number":7,"mergeCommit":{"oid":"abc123"}}' > "$d/view.json" ;;
 esac
 `, { mode: 0o755 });
   const script = GOOD2();
@@ -1724,14 +1740,16 @@ esac
   assert.equal(specOf(SPEC_B).state, "integrating");
   assert.equal(watch().state, "intent", "B is still watching");
 
-  answer("fail", 1);
+  // the park is a refused merge: red checks no longer park, they start a ci_fix job (testing-model spec §3)
+  fs.writeFileSync(path.join(forge, "merge_refused"), "");
+  answer("pass", 0);
   await r.until(() => specOf(SPEC_B).state === "awaiting_you");
   const wait = inbox.openWaitFor(db(), SPEC_B);
   assert.deepEqual([wait.step, wait.options], ["core:integrate", "approve|fail"]);
-  assert.ok(wait.question.startsWith(`checks red on ${url}: ci/test`), wait.question);
+  assert.ok(wait.question.startsWith(`gh pr merge refused on ${url}: `), wait.question);
   assert.equal(specOf(SPEC).state, "running", "A holds the turn");
 
-  answer("pass", 0);
+  fs.rmSync(path.join(forge, "merge_refused"));
   assert.equal(inbox.signal(db(), SPEC_B, "approve", undefined, r.clock.t).rc, 0);
   r.clock.t += 5;
   await r.eng.tick();
@@ -1825,9 +1843,14 @@ function assertRedPark(p) {
   assert.deepEqual(p.merges(), ["spec-demo"], "B did not merge onto the red main");
   assert.equal(p.waitingText(SPEC_B), null);
 }
-const end = async (p) => { for (let i = 0; i < 40; i++) { if (await p.engine.finish()) return; await p.ticks(1); } assert.fail("the queue did not reach its end"); };
+// The forced end (`engine stop`): with a spec still parked the engine idles, so the end is reached through force.
+const end = async (p) => {
+  assert.equal(await p.engine.finish(), false, "not forced: a parked spec keeps the engine up");
+  for (let i = 0; i < 40; i++) { if (await p.engine.finish({ force: true })) return; await p.ticks(1); }
+  assert.fail("the queue did not reach its end");
+};
 
-test("A parked red, then B approved: B parks naming A's merge, again on each approve, and the queue reaches its end", async (t) => {
+test("A parked red, then B approved: B parks naming A's merge, again on each approve, and a forced end closes the queue", async (t) => {
   const p = redPair(t);
   p.flag("red-spec-other"); // B's pre-merge run parks it, which makes it integrate-only
   p.addB();
@@ -1844,7 +1867,7 @@ test("A parked red, then B approved: B parks naming A's merge, again on each app
   }
   await end(p);
   assert.match(p.spec(SPEC_B).outcome, /^failed — awaiting you: main is red after /);
-  assert.equal(p.of("parked_failed", SPEC).length, 1, "A is closed by the queue's end without a decision");
+  assert.equal(p.of("parked_failed", SPEC).length, 1, "A is closed by the forced end without a decision");
   // A ended as failed while it waits for the user is still undecided: B approved parks again
   p.signal(SPEC_B, "approve");
   await p.until(() => p.of("awaiting_you", SPEC_B).length === 4 && p.spec(SPEC_B).state === "awaiting_you", "B parks behind the ended A");
@@ -1942,3 +1965,25 @@ for (const restart of [false, true]) {
     assert.equal(p.engine.halted, null);
   });
 }
+
+// ---- the CI-fix loop (testing-model spec §3) ------------------------------------------------------------------------
+
+// Mutations: the ci_red fields left out of the `integrated` event → the strategy's job has no mode; out of the job's
+// detail → the brief names no logs file; ci_fix without a report shape → the job never ends and the run times out.
+test("a red PR: the ci_red result starts one ci_fix job with the mode and the logs in its brief; its end integrates again", async (t) => {
+  const red = { outcome: "ci_red", mode: "quarantine", url: "https://github.com/o/r/pull/7", logs: "/e/logs/ci-red-0.log", round: 0, checks: ["test"] };
+  let n = 0;
+  const h = mk(t, { script: { ...GREEN_RUN, ci_fix: worker(DONE) }, integrate: async () => (++n === 1 ? red : { outcome: "merged abc (PR #7)" }) });
+  h.add();
+  await h.until(h.done);
+  assert.equal(n, 2, "one integrate per round");
+  assert.equal(h.spec().outcome, "merged abc (PR #7)");
+  const jobs = h.jobs().filter((j) => j.kind === "ci_fix");
+  assert.deepEqual(jobs.map((j) => [j.tier, j.state]), [["standard", "done"]]);
+  const d = JSON.parse(jobs[0].detail);
+  assert.deepEqual([d.round, d.mode, d.logs, d.url, d.checks], [1, "quarantine", red.logs, red.url, ["test"]]);
+  const brief = fs.readFileSync(jobs[0].brief, "utf8");
+  assert.ok(brief.includes(red.logs) && brief.includes(red.url), brief);
+  assert.ok(Buffer.byteLength(brief) <= 2048, `${Buffer.byteLength(brief)} bytes`);
+  assert.equal(h.spec().spent_attempts, 4, "the ci_fix job reserves an attempt like any job");
+});

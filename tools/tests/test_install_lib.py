@@ -1,3 +1,4 @@
+# tier: fast
 import json
 import os
 import sys

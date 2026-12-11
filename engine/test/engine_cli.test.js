@@ -87,7 +87,7 @@ test("no subcommand and a bad subcommand print the usage line and exit 2", (t) =
   for (const args of [[], ["bogus"]]) {
     const r = p.run(args);
     assert.equal(r.code, 2);
-    assert.equal(r.err, "engine: usage: engine <run|status|events|resume|signal|rebuild|enqueue|start|done|drop|schedule|wake|merge-branch|inbox-add|ask|say|note> ...\n");
+    assert.equal(r.err, "engine: usage: engine <run|status|events|resume|signal|rebuild|enqueue|start|done|drop|schedule|wake|merge-branch|inbox-add|ask|say|note|stop> ...\n");
   }
 });
 
@@ -298,7 +298,7 @@ test("signal: an open wait gets an inbox row and exit 0; no wait exits 2; a bad 
   const d = p.open();
   try {
     const row = d.prepare("SELECT * FROM inbox WHERE spec=? AND kind='signal'").get(SPEC);
-    assert.deepEqual(JSON.parse(row.payload), { answer: "deny", note: "not now" });
+    assert.deepEqual(JSON.parse(row.payload), { answer: "deny", note: "not now", wait: d.prepare("SELECT id FROM waits WHERE spec=?").get(SPEC).id });
   } finally { d.close(); }
 });
 
@@ -551,6 +551,54 @@ test("enqueue: a link to a file or folder that is not there is judged by where i
     const r = enqueue(p, spec);
     assert.equal(r.code, 0, `${spec}: ${r.err}`);
   }
+});
+
+// ---- integrations (engine.json) --------------------------------------------------------------------------------
+
+const engineJson = (p, cfg) => {
+  fs.mkdirSync(path.join(p.repo.dir, "docs/superpowers"), { recursive: true });
+  fs.writeFileSync(path.join(p.repo.dir, "docs/superpowers/engine.json"), JSON.stringify(cfg));
+};
+const enqueueAs = (p, integration) => p.run(["enqueue", SPEC, "--runner", "engine", "--integration", integration, "--batch", "b"]);
+const enqueuePush = (p) => {
+  const d = p.open();
+  try { return d.prepare("SELECT payload FROM inbox WHERE kind='enqueue'").all().map((r) => JSON.parse(r.payload).push); } finally { d.close(); }
+};
+const specCount = (p) => {
+  if (!hasDb(p)) return 0;
+  const d = p.open();
+  try { return d.prepare("SELECT COUNT(*) AS n FROM specs").get().n + d.prepare("SELECT COUNT(*) AS n FROM inbox").get().n; } finally { d.close(); }
+};
+
+// Mutation: the check dropped from cmdEnqueue or cmdRun -> exit 0 and a row.
+test("enqueue and run refuse an integration engine.json does not list, and insert nothing", (t) => {
+  const p = project(t);
+  engineJson(p, { integrations: ["mr", "keep"] });
+  const runs = [["enqueue", enqueueAs(p, "merge")], ["run", p.run(["run", SPEC, "--integration", "merge", "--batch", "b", "--backend", "fake", "--script", p.scriptFile])]];
+  for (const [cmd, r] of runs) {
+    assert.equal(r.code, 2, `${cmd}: ${r.err}${r.out}`);
+    assert.match(r.err, new RegExp(`^engine: ${cmd}: integration merge is not allowed in this project`));
+  }
+  assert.equal(specCount(p), 0);
+});
+
+test("mr implies push: enqueue and run store push=1 without --push", (t) => {
+  const p = project(t);
+  assert.equal(enqueueAs(p, "mr").code, 0);
+  assert.deepEqual(enqueuePush(p), [1]);
+  const q = project(t);
+  // the spec row is stored before the engine runs the spec; how the run itself ends (no remote here) does not matter
+  q.run(["run", SPEC, "--integration", "mr", "--batch", "b", "--backend", "fake", "--script", q.scriptFile]);
+  const d = q.open();
+  try { assert.equal(d.prepare("SELECT push FROM specs WHERE id=?").get(SPEC).push, 1); } finally { d.close(); }
+});
+
+test("no integrations key allows all three", (t) => {
+  const p = project(t);
+  engineJson(p, { test: "true" });
+  const r = enqueueAs(p, "merge");
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(enqueuePush(p), [0]);
 });
 
 // ---- tmux-ctl engine -------------------------------------------------------------------------------------------

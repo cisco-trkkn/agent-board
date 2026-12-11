@@ -1,3 +1,4 @@
+# tier: fast
 """watch: the night watch's actions on fixed overview records and a fake clock. Spec docs/superpowers/specs/2026-11-23-night-watch-design.md §3, §5, §7.
 Every test runs in a temp state dir (TC_STATE too); the runner, nudge and alert sinks are recorders."""
 import json

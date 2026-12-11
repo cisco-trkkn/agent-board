@@ -28,7 +28,8 @@ const SMALL_FIX = { lines: 20, files: 2, added: 0, tests_removed: 0 }; // subage
 const TIERS = ["mechanical", "standard", "frontier"];
 const CASES = ["fix_rounds_exhausted", "blocked", "verify_red", "residual_findings", "tests_red_after_merge", "failed_twice"];
 const BLOCKING = ["critical", "important"];
-const WORKERS = ["refresh", "implement", "fix", "fix_wave"];
+const WORKERS = ["refresh", "implement", "fix", "fix_wave", "ci_fix"];
+const CI_FIX_MAX = 2; // ci_fix jobs a spec starts on its own; a PR red after them parks (testing-model spec §3)
 const VERDICTS = ["review", "re_review", "final_review"];
 const RETRY_ALIAS = { fix_wave: "fix", re_review: "final_review" }; // kinds without a row of their own in 10.2
 const TESTS_RED_BEFORE = "project tests are red before the merge";
@@ -70,6 +71,9 @@ function newModel(state) {
     wave: [], residual: [], waveJob: undefined,
     ruling: "", blocked: "",
     integrated: {}, // the last integrate's result: a red post-merge run's evidence
+    // the CI-fix loop: ci_fix jobs started, the red result the newest one answers, the round whose park is asked, and
+    // the ci_fix jobs whose job_done was seen
+    ciFix: 0, ciRed: null, ciParked: null, ciDone: new Set(),
   };
 }
 
@@ -149,6 +153,7 @@ function covered(ctx, task) {
 // A worker job (refresh, implement, fix, fix_wave) ended with status done.
 function afterWorker(ctx, kind, task) {
   if (kind === "refresh") return advance(ctx);
+  if (kind === "ci_fix") return [{ type: "request_integrate" }]; // the engine pushes its commits and watches the PR again
   if (kind === "fix_wave") return [startJob({ kind: "re_review", tier: "frontier", findings: ctx.wave })];
   return ctx.tasks.has(task) ? [{ type: "run_check", task }] : [];
 }
@@ -193,6 +198,10 @@ function onJobDone(ctx, d, job) {
   const kind = d.kind || row.kind;
   const task = opt(d.task === undefined ? row.task : d.task);
   const status = d.status || {};
+  if (kind === "ci_fix") { // a job_done delivered again requests no second integrate
+    if (ctx.ciDone.has(job)) return [];
+    ctx.ciDone.add(job);
+  }
   delete ctx.failures[keyOf(kind, task)];
   if (VERDICTS.includes(kind)) return afterVerdict(ctx, kind, task, status);
   if (!WORKERS.includes(kind)) return [];
@@ -242,8 +251,30 @@ function onCheck(ctx, d) {
   return [startJob({ kind: "fix", task: t.n, tier: t.tier, resume_of: t.session, findings: t.lastRed, bounce: t.reds })];
 }
 
+// The ci_fix job that answers the red result in hand: its number is the round of the watch that follows it.
+function ciFixJob(ctx, tier = "standard") {
+  const d = ctx.ciRed || {};
+  ctx.ciFix += 1;
+  return startJob({ kind: "ci_fix", tier, round: ctx.ciFix, mode: d.mode, logs: d.logs, url: d.url, checks: d.checks });
+}
+
+// A red PR (integrate's `ci_red`). Its `round` is the number of ci_fix jobs started when it was watched: a result of an
+// earlier round, or the same round's again, is dropped. Up to CI_FIX_MAX jobs start by themselves; then the user is asked.
+function onCiRed(ctx, d) {
+  const round = Number.isInteger(d.round) ? d.round : ctx.ciFix;
+  if (round !== ctx.ciFix || ctx.ciParked === round) return [];
+  ctx.ciRed = d;
+  if (ctx.ciFix < CI_FIX_MAX) return [ciFixJob(ctx)];
+  ctx.ciParked = round;
+  const checks = Array.isArray(d.checks) ? d.checks : [];
+  const what = checks.length ? `checks red on ${d.url}: ${checks.join(", ")}` : `${d.url} conflicts with its base branch`;
+  return [{ type: "park", question: evidence.question(what, {}, SITE_RECS.ci_exhausted), step: `ci_red:${round}`, kind: "stop_class",
+    site: "ci_exhausted", options: "approve|fail" }];
+}
+
 function onIntegrated(ctx, d) {
   ctx.integrated = d;
+  if (d.outcome === "ci_red") return onCiRed(ctx, d);
   if (d.outcome === "tests_red") return [escalate("tests_red_after_merge")];
   if (d.outcome === "tests_red_before") {
     return [{ type: "park", question: evidence.question(TESTS_RED_BEFORE, d, SITE_RECS.tests_red), step: "integrate", kind: "stop_class", site: "tests_red" }];
@@ -295,6 +326,10 @@ function retryHigher(ctx, kase, row, job, task) {
   if (!up) return refuse(`no tier above ${row.tier}`);
   ctx.tierUsed.add(key);
   const t = ctx.tasks.get(task);
+  if (row.kind === "ci_fix") { // the same round's job again: the count stays
+    ctx.ciFix -= 1;
+    return [ciFixJob(ctx, up)];
+  }
   const cmd = { kind: row.kind, task, tier: up };
   if (t && (row.kind === "implement" || row.kind === "fix")) {
     if (row.kind === "fix") cmd.findings = t.reds > 0 ? t.lastRed : opt(t.open);
@@ -339,6 +374,9 @@ function onSignal(ctx, d) {
   if (step === "integrate") {
     question = TESTS_RED_BEFORE;
     approve = () => [{ type: "request_integrate" }];
+  } else if (step.startsWith("ci_red:")) {
+    question = "the PR's checks are red";
+    approve = () => [ciFixJob(ctx)];
   } else if (step.startsWith("architect:")) {
     const [, kase, n, ...rest] = step.split(":"); // a job id has colons of its own, so it comes last
     const job = rest.join(":") || undefined;

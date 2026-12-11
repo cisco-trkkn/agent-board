@@ -104,6 +104,15 @@ function askPr(ctx, url) {
 }
 const prView = (ctx, url) => askPr(ctx, url).pr || null;
 
+// A GitHub Actions run as `gh run view <id> --json status,attempt` reports it: {run: {status, attempt}}, or {why} when
+// gh cannot say. A rerun of a run starts its next attempt; only a `completed` run has logs and can be rerun.
+function askRun(ctx, id) {
+  const r = spawn("gh", ["run", "view", String(id), "--json", "status,attempt"], { cwd: mainRepo(ctx), env: { ...process.env, ...(ctx.env || {}) } });
+  const v = r.error || r.status !== 0 ? null : parse(r.stdout);
+  if (!v || typeof v.status !== "string" || !Number.isInteger(v.attempt)) return { why: ghWhy(r) };
+  return { run: { status: v.status, attempt: v.attempt } };
+}
+
 const norm = (p) => {
   try { return fs.realpathSync(p); } catch (_) {
     try { return path.join(fs.realpathSync(path.dirname(p)), path.basename(p)); } catch (_2) { return path.resolve(p); }
@@ -143,6 +152,20 @@ const CHECKS = {
     const r = launchd.launchctl(["list"]);
     if (r.status !== 0) return "unknown";
     return r.stdout.split("\n").some((l) => l.trim().split(/\s+/).pop() === f.label) ? "not_done" : "done";
+  },
+  // the one rerun of a red PR's failed jobs (integrate's rerunFailed): the row holds each run's attempt from before
+  // `gh run rerun`. Every run past that attempt: the rerun was made. Any run still at it: the step runs again, and
+  // reruns only those. A run gh cannot read is unknown: a blind second rerun of a run that is rerunning is refused.
+  ci_rerun(ctx, row) {
+    const f = row.result || {};
+    if (!Array.isArray(f.runs) || !f.runs.length || !f.attempts) return "unknown";
+    let all = true;
+    for (const id of f.runs) {
+      const { run } = askRun(ctx, id);
+      if (!run) return "unknown";
+      if (!(run.attempt > f.attempts[id])) all = false;
+    }
+    return all ? "done" : "not_done";
   },
   // a PR's watch only reads: the integrate step runs it again (queue-fixes D12)
   pr_watch: () => "not_done",
@@ -223,4 +246,4 @@ function reconcile(db, ctx, { now, only } = {}) {
 
 const listWindows = (ctx, session) => tmuxList(ctx, ["list-windows", "-t", `=${session}:`, "-F", "#{window_name}"]);
 
-module.exports = { listWindows, run, begin, finish, fail, reconcile, CHECKS, getRow, askPr, ghWhy };
+module.exports = { listWindows, run, begin, finish, fail, reconcile, CHECKS, getRow, askPr, askRun, ghWhy };

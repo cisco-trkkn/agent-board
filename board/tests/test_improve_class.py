@@ -1,3 +1,4 @@
+# tier: fast
 import json, sys, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -55,7 +56,7 @@ FENCE_EDIT = """--- a/claude/skills/x/SKILL.md
 class T(unittest.TestCase):
     def test_protected_globs(self):  # mutation: return False in is_protected -> fails
         for t in ["board/metrics.py", "docs/superpowers/metrics/configs/a.md", "docs/superpowers/outcomes/O1.json",
-                  "docs/superpowers/improve/protected.txt", "claude/orchestrator.md", "claude/worker.md",
+                  "docs/superpowers/improve/protected.txt", "claude/orchestrator.md", "claude/worker.md", "claude/plugin/skills/queue-mode/SKILL.md", "claude/plugin/skills/remote-discord/SKILL.md", "claude/plugin/skills/engine-queue/SKILL.md",
                   "claude/plugin/hooks/hooks.json", "claude/plugin/mods/x.js", ".claude/settings.local.json",
                   "board/improve.py", "board/improve_eval.py", "tools/lib/improve.zsh"]:
             self.assertTrue(C.is_protected(t), t)
@@ -64,7 +65,7 @@ class T(unittest.TestCase):
 
     def test_protected_file(self):  # mutation: drop one C6 line from protected.txt -> fails
         g = C.globs()
-        self.assertEqual(len(g), 19)
+        self.assertEqual(len(g), 22)
         self.assertIn("engine/lib/engine/hold.js", g)
         self.assertEqual(g[-1], "bin/tmux-ctl#improve")
 

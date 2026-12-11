@@ -89,6 +89,8 @@ CH_ARGS=(); (( ${#CH} )) && CH_ARGS=(--channels "${CH[@]}")
 # A failed discord start is cached by Claude Code for 15 min, machine-wide: a lead that starts inside the window skips the
 # channel for good. Clear that one key before the lead starts; never let it block the launch.
 (( DC_ADDED )) && { python3 "$AB_REPO/tools/discord_cache.py" clear || true } >/dev/null 2>&1
+# A Discord lead is remote-controlled: hold the Mac awake while it runs (the hold is the lead's, so `awake off` keeps it). Never blocks the launch.
+(( DC_ADDED )) && { "${AB_TMUX_CTL:-$AB_REPO/bin/tmux-ctl}" awake on --pid $$ --lead || true } >/dev/null 2>&1
 # The discord plugin runs in every session, token or not: point it at the launcher that connects a stub when there is
 # no token, so a token-less session never records the failure either (tools/lib/discord-launch.zsh). Never blocks the launch.
 { source "$AB_REPO/tools/lib/discord-launch.zsh" && dc_ensure_launcher } || true
@@ -100,9 +102,14 @@ PROMPT_FILE="$HOME/.config/agent-board/orchestrator.md"   # a user override wins
 # The lead runs on Opus; frontier teammates get Fable through model routing. Pass --model to override.
 MODEL_ARGS=(--model opus)
 (( ${@[(I)--model|--model=*]} )) && MODEL_ARGS=()
+# Tools a lead never uses cost context on every request (about 15k tokens, measured 2026-12-07): no Chrome, and a deny
+# list, which takes a tool out of the model's list. Denying the claude-artifacts server alone brings in the built-in
+# Artifact tool (37k characters), so both go. One comma-separated word: --disallowedTools is variadic. A caller's own
+# --chrome comes later in argv and wins.
+LEAD_ARGS=(--no-chrome --disallowedTools mcp__claude-artifacts,Artifact,ArtifactComments,ArtifactData,ArtifactCheck,mcp__claude_ai_Claude_Docs,SendFeedback,ScheduleWakeup,ReportFindings)
 if [[ -r "$PROMPT_FILE" ]]; then
-  exec claude "${MODEL_ARGS[@]}" "${CH_ARGS[@]}" "${AB_ARGS[@]}" --append-system-prompt-file "$PROMPT_FILE" "$@"
+  exec claude "${MODEL_ARGS[@]}" "${LEAD_ARGS[@]}" "${CH_ARGS[@]}" "${AB_ARGS[@]}" --append-system-prompt-file "$PROMPT_FILE" "$@"
 else
   print -u2 "claude-orchestrator: $PROMPT_FILE missing, starting plain claude"
-  exec claude "${MODEL_ARGS[@]}" "${CH_ARGS[@]}" "${AB_ARGS[@]}" "$@"
+  exec claude "${MODEL_ARGS[@]}" "${LEAD_ARGS[@]}" "${CH_ARGS[@]}" "${AB_ARGS[@]}" "$@"
 fi

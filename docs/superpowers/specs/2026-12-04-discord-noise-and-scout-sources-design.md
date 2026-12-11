@@ -2,6 +2,8 @@
 
 Date: 2026-12-04 · Status: approved (user, 2026-12-04) · From ideas: too many duplicate Discord messages (user, 2026-11-25); Scout: view followed sources and remove one from Discord (user, 2026-11-30); discovery should record what it files so the improve loop can propose it (2026-11-25).
 
+Amended 2026-12-04 (user): goal 1 (idle posts) removed; S1's watchdog replaces board/notify.py's and board/watch.py's idle alerts.
+
 ## Intent
 
 Three small fixes to what the user sees and does from Discord.
@@ -12,7 +14,7 @@ Three small fixes to what the user sees and does from Discord.
 
 ## Goals
 
-1. **Idle posts once per state** (user, 2026-12-04): `lead_idle` posts once, then not again until something moves: a task completes or the open-task set changes. A lead going busy and idle again with the same open tasks does not re-arm it. Same rule for the teammate-idle condition (`notify.py:73`) keyed on its task. Other conditions keep today's edge trigger and rate limit.
+1. *(Removed 2026-12-04: superseded by S1.)*
 2. **`/sources` in Discord**: an allowlisted user's `/sources` (slash command, in any channel the scout bot serves) replies with the followed sources, one row each (`name · kind · url · added`), each with a Remove button. Remove calls `remove_source(name)` and edits the row to `removed`. Over Discord's 5-row / 25-button limits, it pages (Next / Prev buttons). Remove asks no second confirm; the reply says how to re-add (`/source <url>`).
 3. **Discovery files are proposals**: when an item is filed (`click` with `file`), discovery records on that item the idea line it filed (project, timestamp, text). The improve adapter drafts a proposal from filed items that carry it, keyed so a re-run does not duplicate. Items with a real `path`/`spec_path` keep today's handling.
 

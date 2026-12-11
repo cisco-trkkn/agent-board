@@ -1,3 +1,4 @@
+# tier: fast
 """newproject through discord_ops: the ops events (form, token, Retry click, np_result) dispatched by consume(), and the
 leak test over every place the token could land. Fakes and helpers come from test_newproject. Spec: docs/superpowers/
 specs/2026-11-23-new-project-remote-design.md §2, §3."""

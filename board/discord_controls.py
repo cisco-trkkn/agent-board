@@ -10,6 +10,7 @@ import os
 import shutil
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import analytics_post
@@ -133,6 +134,13 @@ def _scout_source(project, ev, allow):
     return None
 
 
+def _hm(created):
+    try:
+        return datetime.fromisoformat(str(created).replace("Z", "+00:00")).strftime("%H:%M")
+    except ValueError:
+        return "??:??"
+
+
 def consume_events(d, project, state, run, add_line, lead_run=None, spawn=None):
     ev_dir = d / "events"
     allow = _allow(d)
@@ -168,6 +176,13 @@ def consume_events(d, project, state, run, add_line, lead_run=None, spawn=None):
                     add_line(project, tpl.format(" ".join(str(ev.get("excerpt") or "").split())))
                     result = "queued"
                 discord_feed.audit_append(d, user, "react", str(ev.get("emoji") or ""), result)
+            elif kind == "missed":   # the user's own message, delivered late: typed to the lead like a plain message
+                if user not in allow:
+                    result = "rejected"
+                else:
+                    add_line(project, f"[Discord] missed while offline ({_hm(ev.get('created'))}Z): {' '.join(str(ev.get('text') or '').split())}")
+                    result = "queued"
+                discord_feed.audit_append(d, user, "missed", str(ev.get("message_id") or ""), result)
             elif kind in ("slash", "modal", "read", "rejected") and _cross_denied(project, ev, user):
                 discord_feed.audit_append(d, user, kind, f"{ev.get('project')}:{ev.get('command') or ev.get('form') or ev.get('what') or ''}", "rejected")
             elif kind in ("slash", "modal", "read", "rejected"):

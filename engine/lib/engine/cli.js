@@ -5,10 +5,12 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const cp = require("node:child_process");
+const crypto = require("node:crypto");
 const paths = require("./paths");
 const feed = require("./feed");
 const { compile } = require("./compile");
 const { findPlan, mainRoot } = require("../registry/git");
+const { loadConfig, integrationRefusal } = require("./policy");
 
 // node:sqlite prints an experimental warning on load: these load only when a subcommand needs the database, so a
 // usage error stays one clean line.
@@ -24,7 +26,7 @@ const desk = lazy("../desk");
 const deskLead = lazy("../desk/lead");
 
 const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "schedule", "wake", "merge-branch",
-  "inbox-add", "ask", "say", "note"];
+  "inbox-add", "ask", "say", "note", "stop"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
 const ANSWERS = ["approve", "deny", "fail"];
 const OK_OUTCOME = /^(merged|mr|kept)/;
@@ -188,10 +190,13 @@ async function runSpec(eng, specId, io) {
   }
 }
 
+// `mr` pushes the branch by what it is: asking for it is the consent.
+const pushConsent = (flags) => (flags.push || flags.integration === "mr" ? 1 : 0);
+
 async function cmdRun(args, io) {
   const p = parseArgs(args);
   if (p.error || p.pos.length !== 1 || !["merge", "mr", "keep"].includes(p.flags.integration)) {
-    io.err(`engine: run: ${p.error || "usage: engine run <spec> --integration merge|mr|keep [--push] [--batch <id>] [--budget-attempts N] [--budget-tokens N] [--project P] [--backend claude-tmux|fake]"}\n`);
+    io.err(`engine: run: ${p.error || "usage: engine run <spec> --integration merge|mr|keep [--push (implied by mr)] [--batch <id>] [--budget-attempts N] [--budget-tokens N] [--project P] [--backend claude-tmux|fake]"}\n`);
     return 2;
   }
   const spec = p.pos[0];
@@ -206,10 +211,13 @@ async function cmdRun(args, io) {
   const specFile = spec.split("#")[0];
   if (!fs.existsSync(path.resolve(worktree, specFile))) { io.err(`engine: run: no such spec file: ${specFile}\n`); return 2; }
 
+  const repo = mainRoot(worktree);
+  const refusal = integrationRefusal(loadConfig(repo), p.flags.integration);
+  if (refusal) { io.err(`engine: run: ${refusal}\n`); return 2; }
+
   const found = planCheck(worktree, spec);
   if (found.why) return yourTurn(io, spec, found.why);
 
-  const repo = mainRoot(worktree);
   const eng = startCore({ project, repo, out: io.out }, p.flags, backendKind);
   try {
     const have = eng.db.prepare("SELECT * FROM specs WHERE id=?").get(spec);
@@ -223,7 +231,7 @@ async function cmdRun(args, io) {
     if (have) { io.err(`engine: run: ${spec} is already in the database (${have.state}): use engine resume\n`); return 1; }
     eng.addSpec({
       id: spec, plan: found.plan, worktree, branch: git(worktree, ["branch", "--show-current"]) || null,
-      integration: p.flags.integration, push: p.flags.push ? 1 : 0, batch: p.flags.batch || null, backend: backendKind, ...budget,
+      integration: p.flags.integration, push: pushConsent(p.flags), batch: p.flags.batch || null, backend: backendKind, ...budget,
     });
     if (!eng.db.prepare("SELECT 1 FROM specs WHERE id=?").get(spec)) { io.err(`engine: run: could not insert ${spec}\n`); return 1; }
     // the core runs `metrics start` itself, as the metrics_start step, when the spec starts
@@ -240,6 +248,26 @@ function lockWait(d, s) {
   if (["done", "awaiting_you", "queued"].includes(s.state)) return "";
   const text = locks.waitingText(d, s.id);
   return text ? `  ${text}` : "";
+}
+
+// The wait of a parked spec that holds an answer not applied yet (engine-keeps-going: answered = settled), else null.
+function heldAnswer(d, s) {
+  if (s.state !== "awaiting_you") return null;
+  const w = inbox.answerableWait(d, s.id);
+  return w && w.answered_at !== null ? w : null;
+}
+
+// `, waits for <spec>`, naming the turn's holder. Empty when there is none: the tick that applies the answer has not
+// run yet.
+function waitsFor(d) {
+  const h = queue.holder(d);
+  return h ? `, waits for ${h.id}` : "";
+}
+
+// The state `engine status` prints: a parked spec with a held answer reads as answered.
+function shownState(d, s) {
+  const w = heldAnswer(d, s);
+  return w ? `answered (${w.answer})${waitsFor(d)}` : s.state;
 }
 
 function cmdStatus(args, io) {
@@ -261,14 +289,12 @@ function cmdStatus(args, io) {
     if (p.flags.waiting) {
       const rows = d.prepare("SELECT w.*, s.state AS spec_state FROM waits w JOIN specs s ON s.id=w.spec WHERE w.answered_at IS NULL AND s.state='awaiting_you' ORDER BY w.asked_at").all();
       // a held answer closed its wait (R18): the spec is still parked, with nothing left to answer
-      const held = d.prepare("SELECT s.id, (SELECT answer FROM waits w WHERE w.spec=s.id ORDER BY asked_at DESC, rowid DESC LIMIT 1) AS answer, " +
-        "(SELECT note FROM waits w WHERE w.spec=s.id ORDER BY asked_at DESC, rowid DESC LIMIT 1) AS note FROM specs s " +
-        "WHERE s.state='awaiting_you' AND NOT EXISTS (SELECT 1 FROM waits w WHERE w.spec=s.id AND w.answered_at IS NULL) ORDER BY s.position, s.created_at").all()
-        .filter((h) => h.answer !== null);
+      const held = d.prepare("SELECT * FROM specs WHERE state='awaiting_you' ORDER BY position, created_at").all()
+        .map((s) => heldAnswer(d, s)).filter(Boolean);
       if (!rows.length && !held.length) { io.out("nothing is waiting"); return 0; }
       for (const h of held) {
-        io.out(h.id);
-        io.out(`  answer held: ${h.answer}${h.note ? ` (${h.note})` : ""}`);
+        io.out(h.spec);
+        io.out(`  answered: ${h.answer}${h.note ? ` (${h.note})` : ""}${waitsFor(d)}`);
       }
       for (const w of rows) {
         io.out(w.spec);
@@ -285,12 +311,12 @@ function cmdStatus(args, io) {
     if (p.pos.length === 0) {
       const specs = d.prepare("SELECT * FROM specs ORDER BY position, created_at").all();
       if (!specs.length) { io.out("no specs"); return 0; }
-      for (const s of specs) io.out(`${s.id}  ${s.state}  ${s.outcome || "-"}  ${s.integration}${s.push ? "+push" : ""}${lockWait(d, s)}`);
+      for (const s of specs) io.out(`${s.id}  ${shownState(d, s)}  ${s.outcome || "-"}  ${s.integration}${s.push ? "+push" : ""}${lockWait(d, s)}`);
       return 0;
     }
     const s = d.prepare("SELECT * FROM specs WHERE id=?").get(p.pos[0]);
     if (!s) { io.err(`engine: status: no such spec ${p.pos[0]}\n`); return 1; }
-    io.out(`${s.id}  ${s.state}  ${s.outcome || "-"}${lockWait(d, s)}`);
+    io.out(`${s.id}  ${shownState(d, s)}  ${s.outcome || "-"}${lockWait(d, s)}`);
     io.out(`  integration ${s.integration}${s.push ? " +push" : ""}  batch ${s.batch || "-"}  branch ${s.branch || "-"}  worktree ${s.worktree || "-"}`);
     const lower = d.prepare("SELECT 1 FROM jobs WHERE spec=? AND ended_at IS NOT NULL AND started_at IS NOT NULL AND tokens IS NULL LIMIT 1").get(s.id);
     io.out(`  attempts ${s.spent_attempts || 0}/${s.budget_attempts == null ? "-" : s.budget_attempts} · tokens ${s.spent_tokens || 0}/${s.budget_tokens == null ? "-" : s.budget_tokens}${lower ? " (lower bound)" : ""}`);
@@ -323,7 +349,8 @@ function cmdEvents(args, io) {
 // ---- resume, signal, rebuild -----------------------------------------------------------------------------------
 
 // The foreground loop of `engine start` and `engine resume`: resume (spec section 9), then tick until nothing is
-// runnable. The lead lines are published after every tick. Resolves to queue.run's code.
+// runnable and no spec waits on the user (while one does, the engine idles: queue.run). The lead lines are published
+// after every tick. Resolves to queue.run's code.
 async function runLoop(eng, project) {
   const stop = () => { eng.stop(); process.exit(130); };
   process.once("SIGINT", stop);
@@ -358,10 +385,13 @@ async function cmdResume(args, io) {
     if (!open.length) { // every spec is done, but a step (a close_window) was left at intent: reconcile it and stop
       await eng.resume();
       await eng.tick();
+      await eng.settled(); // a record the resume ran again finishes before the engine stops
       io.out(`reconciled ${intents} step(s)`);
       return 0;
     }
-    // the queue's loop: every runnable spec goes to its outcome; a parked spec nobody answered ends as `failed — awaiting you` with a metrics record, and `engine signal` plus `engine resume` resumes it
+    // the queue's loop: every runnable spec goes to its outcome, and while a parked spec waits on the user the engine
+    // idles until `engine signal` answers it. A spec still `awaiting_you` in the summary below was failed by an earlier
+    // forced end (`engine stop`) with its wait kept, or the loop stopped on an error: it is listed with its question.
     let rc = await runLoop(eng, project);
     for (const s of open) {
       const cur = eng.db.prepare("SELECT state, outcome FROM specs WHERE id=?").get(s.id);
@@ -402,7 +432,7 @@ function cmdSignal(args, io) {
 // ---- the queue: enqueue, start, done, drop (spec section 6) ----------------------------------------------------
 
 const START_RUNNING = 4; // `engine start` when an engine already runs for the project (R5): not a failure for the caller
-const ENQUEUE_USAGE = "usage: engine enqueue <spec> --runner lead|engine --integration merge|mr|keep [--push] --batch <id> [--gate <id>] [--worktree <path>] [--budget-attempts N] [--budget-tokens N] [--project P]";
+const ENQUEUE_USAGE = "usage: engine enqueue <spec> --runner lead|engine --integration merge|mr|keep [--push (implied by mr)] --batch <id> [--gate <id>] [--worktree <path>] [--budget-attempts N] [--budget-tokens N] [--project P]";
 
 // The real path of a file that need not exist yet: symlinks are resolved in the part that does, and a link to nothing
 // is followed to where it leads. `hops` ends a loop of links.
@@ -446,6 +476,8 @@ function cmdEnqueue(args, io) {
   if (f.worktree && !worktree) { io.err(`engine: enqueue: --worktree ${f.worktree} is not a git checkout\n`); return 2; }
   const foreign = foreignSpec(from, worktree, path.resolve(io.cwd, spec.split("#")[0]));
   if (foreign) { io.err(`engine: enqueue: ${foreign}\n`); return 2; }
+  const refusal = worktree && integrationRefusal(loadConfig(mainRoot(worktree)), f.integration); // no checkout: no engine.json to read
+  if (refusal) { io.err(`engine: enqueue: ${refusal}\n`); return 2; }
   let runner = f.runner;
   let why = null;
   let plan = null;
@@ -460,7 +492,7 @@ function cmdEnqueue(args, io) {
   try {
     const have = d.prepare("SELECT state FROM specs WHERE id=?").get(spec);
     if (have) { io.err(`engine: enqueue: ${spec} is already in the database (${have.state})\n`); return 1; }
-    queue.enqueue(d, spec, { runner, integration: f.integration, push: f.push ? 1 : 0, batch: f.batch, gate: f.gate || null, worktree: worktree || null,
+    queue.enqueue(d, spec, { runner, integration: f.integration, push: pushConsent(f), batch: f.batch, gate: f.gate || null, worktree: worktree || null,
       branch: (worktree && git(worktree, ["branch", "--show-current"])) || null, plan, ...budget, ...(why ? { reason: why } : {}) }, Date.now() / 1000);
   } finally { d.close(); }
   if (why) io.err(`engine: enqueue: ${why}: queued for the lead\n`);
@@ -554,6 +586,24 @@ function cmdDrop(args, io) {
   } finally { d.close(); }
   io.out(`dropped ${spec}: ${p.flags.outcome}`);
   if (!engineRunning(project)) io.out("no engine is running: tmux-ctl engine start continues the queue");
+  return 0;
+}
+
+// `engine stop`: one inbox row asking the running engine to end its idle queue on purpose. Refused with no engine, or
+// while a spec is at work, integrating or queued (the core asks the same question again when it drains the row).
+function cmdStop(args, io) {
+  const p = parseArgs(args);
+  if (p.error || p.pos.length) { io.err(`engine: stop: ${p.error || "usage: engine stop [--project P]"}\n`); return 2; }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  if (!dbExists(project) || !engineRunning(project)) { io.err(`engine: stop: no engine is running for ${project}\n`); return 1; }
+  const d = db.open(project);
+  try {
+    const why = queue.stopRefusal(d);
+    if (why) { io.err(`engine: stop: ${why}\n`); return 1; }
+    inbox.insert(d, { source: "user", source_id: `stop:${crypto.randomUUID()}`, kind: "stop", payload: {} }, Date.now() / 1000);
+  } finally { d.close(); }
+  io.out("stop asked");
   return 0;
 }
 
@@ -854,6 +904,7 @@ async function main(argv, io0) {
       case "ask": return cmdAsk(rest, io);
       case "say": return cmdSay(rest, io);
       case "note": return cmdNote(rest, io);
+      case "stop": return cmdStop(rest, io);
       default: return cmdRebuild(rest, io);
     }
   } catch (e) {
