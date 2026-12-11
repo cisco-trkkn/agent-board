@@ -27,7 +27,7 @@ const desk = lazy("../desk");
 const deskLead = lazy("../desk/lead");
 
 const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "schedule", "wake", "merge-branch",
-  "inbox-add", "ask", "say", "note", "repo", "stop"];
+  "repo", "inbox-add", "ask", "say", "note", "stop"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
 const ANSWERS = ["approve", "deny", "fail"];
 const OK_OUTCOME = /^(merged|mr|kept)/;

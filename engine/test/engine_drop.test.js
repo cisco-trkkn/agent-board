@@ -697,6 +697,7 @@ for (const outcome of ["kept spec-demo", "dropped: not needed", "merged by hand 
     assert.equal(h.git("rev-parse", "main").trim(), mainHead, "main's HEAD is unchanged");
     assert.equal(h.git("status", "--porcelain"), "", "the main checkout is untouched");
     assert.ok(fs.existsSync(path.join(h.wt, PLAN)), "the worktree is kept");
+    await h.eng.settled(); // the core records the metrics off the tick
     assert.deepEqual(h.stepsOf(A, FINAL_STEPS), [["commit_ledger", "done"], ["metrics_record", "done"]]);
     const head = h.git("rev-parse", "spec-demo").trim();
     await h.restart();
@@ -720,6 +721,7 @@ test("real finalize: a drop after the spec's worktree was removed commits nothin
   assert.deepEqual(heads(), before, "no commit on main or on the spec branch");
   assert.equal(h.git("status", "--porcelain"), "", "the main checkout is untouched");
   assert.ok(!fs.existsSync(h.wt), "nothing is written where the worktree was");
+  await h.eng.settled(); // the core records the metrics off the tick
   assert.deepEqual(h.stepsOf(A, FINAL_STEPS), [["commit_ledger", "failed"], ["metrics_record", "done"]]);
   await replays(h);
 });
