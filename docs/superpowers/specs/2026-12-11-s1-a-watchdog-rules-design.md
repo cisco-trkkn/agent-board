@@ -22,7 +22,7 @@ The plan is `docs/superpowers/plans/2026-12-11-s1-a-watchdog-rules.md`.
 ## Left to the other parts
 
 - **Part b**: the parent plan's Tasks 24 to 31. These are the always-on engine loop, the launchd keep-alive, the engine's `lead-state.json`, the launchers going through `engine pane start`, the orchestrator rules, the session helpers, and the `lead-restart` and `relay.py` deletions.
-- **Part c**: the parent plan's Tasks 32 to 46. These are the deletions of the night, run, stall, notifier, discord-watch, overseer and desk-lifecycle mechanisms, the Linux branches, the owner audit, the real-run and replay scenarios, the approval-hold turn, `leadOnly` tasks, and the final suite run.
+- **Part c**: the parent plan's Tasks 32 to 45, plus the branch-wide final checks. These are the deletions of the night, run, stall, notifier, discord-watch, overseer and desk-lifecycle mechanisms, the Linux branches, the owner audit, the real-run and replay scenarios, the approval-hold turn and `leadOnly` tasks. The old Tasks 46 and 47 (live launchd, the interiors gate) are not engine work: they are a by-hand post-merge checklist in part c's plan.
 - **The Task 13 review's Minor findings**, apart from the one this part folds into the rule contract (a rule clears the waits of a subject that has gone). The other Minors are:
   - a failed `send-keys` is recorded as `ok`;
   - the core passes no `tmux` seam.
