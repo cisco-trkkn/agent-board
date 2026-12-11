@@ -4,13 +4,13 @@
     {
       "id": 0,
       "subject": "Task 1: Deny Workflow in an engine job; agent_denied carries `via`",
-      "status": "pending",
+      "status": "completed",
       "description": "**Goal:** `decide` denies a `Workflow` call in an engine job with `AGENT_DENY` and an `agent_denied` event `{via: \"Workflow\"}`; the `Agent` event gains `via: \"Agent\"`.\n\n**Files:**\n- Modify: `engine/lib/engine/hold.js` (`noteAgentDenied` ~249\u2013269, `decide` ~271\u2013277)\n- Test: `engine/test/engine_hold.test.js` (Agent detail assertion ~403; new tests before `test(\"other tools in an engine job are unchanged\"`)\n\n**Acceptance Criteria:**\n- [ ] `hold.decide(null, {tool_name: \"Workflow\", \u2026}, jobEnv, 1000)` returns `{ decision: \"deny\", reason: AGENT_DENY }` and writes exactly one event: kind `agent_denied`, job `J`, spec `S`, detail `{rows: [], via: \"Workflow\"}`.\n- [ ] An `Agent` deny's detail is `{rows: [], via: \"Agent\", name, subagent_type}`.\n- [ ] `engine/bin/hold.js` prints the PreToolUse deny with `AGENT_DENY` for a Workflow call, with and without `ENGINE_DIR`.\n- [ ] Without `ENGINE_JOB` a Workflow call is `{ decision: \"none\" }` and writes nothing.\n\n**Verify:** `cd engine && node --test --test-name-pattern='Workflow|Agent call' test/engine_hold.test.js`\n\n```json:metadata\n{\"files\": [\"engine/lib/engine/hold.js\", \"engine/test/engine_hold.test.js\"], \"verifyCommand\": \"cd engine && node --test --test-name-pattern='Workflow|Agent call' test/engine_hold.test.js\", \"acceptanceCriteria\": [\"Workflow in an engine job: deny with AGENT_DENY and one agent_denied event, detail {rows: [], via: \\\"Workflow\\\"}\", \"Agent deny detail is {rows: [], via: \\\"Agent\\\", name, subagent_type}\", \"bin/hold.js prints the AGENT_DENY deny for Workflow with and without ENGINE_DIR\", \"without ENGINE_JOB a Workflow call is none and writes nothing\"], \"modelTier\": \"mechanical\"}\n```"
     },
     {
       "id": 1,
       "subject": "Task 2: Deny a Bash `claude` start in an engine job",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         0
       ],
@@ -19,7 +19,7 @@
     {
       "id": 2,
       "subject": "Task 3: worker.md says no Agent, Workflow or `claude` inside a job",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         1
       ],
@@ -28,12 +28,12 @@
     {
       "id": 3,
       "subject": "Task 4: Suite and real-state check",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         2
       ],
       "description": "**Goal:** The branch is green on the hold and queue-report tests and the fast tier, and the real hook path denies the new forms.\n\n**Files:**\n- none created; reads `claude/plugin/hooks/hooks.json`, `engine/bin/hold.js`\n\n**Acceptance Criteria:**\n- [ ] `node --test test/engine_hold.test.js test/engine_queue_report.test.js` in `engine/` ends `# fail 0`.\n- [ ] `zsh tools/tests/all.zsh --tier fast` prints its pass verdict line, exit 0 (run through `tmux-ctl run -C <worktree> tests \"\u2026; echo rc=\\$?\"`, read `rc=0`).\n- [ ] Real state, read-only: the live plugin registration routes every tool to the hold hook \u2014 `claude/plugin/hooks/hooks.json` in the main checkout (`/Users/francisco.ruiz/agent-board`) has the `engine-hold.sh` entry under a `PreToolUse` matcher `\"*\"`, so `Workflow` reaches it.\n- [ ] Real binary: with `ENGINE_JOB=x` and no `ENGINE_DIR`, `node engine/bin/hold.js` prints `\"permissionDecision\":\"deny\"` for stdin `{\"tool_name\":\"Workflow\",\"tool_input\":{}}` and for `{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"~/.local/bin/claude -p hi\"}}`, and prints nothing for `{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"claude --version\"}}`.\n\n**Verify:** `cd engine && node --test test/engine_hold.test.js test/engine_queue_report.test.js && cd .. && zsh tools/tests/all.zsh --tier fast`\n\n```json:metadata\n{\"files\": [], \"verifyCommand\": \"cd engine && node --test test/engine_hold.test.js test/engine_queue_report.test.js && cd .. && zsh tools/tests/all.zsh --tier fast\", \"acceptanceCriteria\": [\"engine_hold and engine_queue_report tests: fail 0\", \"all.zsh --tier fast exits 0\", \"live main checkout hooks.json routes PreToolUse matcher * to engine-hold.sh\", \"bin/hold.js with ENGINE_JOB and no ENGINE_DIR denies Workflow and ~/.local/bin/claude -p hi, prints nothing for claude --version\"], \"modelTier\": \"mechanical\"}\n```"
     }
   ],
-  "lastUpdated": "2026-12-11T05:43:13+00:00"
+  "lastUpdated": "2026-12-11T06:21:17Z"
 }
