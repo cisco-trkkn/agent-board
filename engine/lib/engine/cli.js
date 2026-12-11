@@ -28,7 +28,7 @@ const deskLead = lazy("../desk/lead");
 const watchWaits = lazy("./watchdog/waits");
 
 const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "schedule", "wake", "merge-branch",
-  "repo", "inbox-add", "ask", "say", "pane", "note", "stop"];
+  "repo", "inbox-add", "ask", "say", "pane", "note", "keepalive", "stop"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
 const ANSWERS = ["approve", "deny", "fail"];
 const OK_OUTCOME = /^(merged|mr|kept)/;
@@ -38,8 +38,8 @@ const QUIET = /^(deadline|timer_fired|inbox_.*|job_session|step_intent|step_done
 const TICK_MS_FAKE = 100;
 
 const VALUE_FLAGS = new Set(["--integration", "--batch", "--project", "--backend", "--note", "--script", "--budget-attempts", "--budget-tokens",
-  "--runner", "--gate", "--worktree", "--outcome", "--rule", "--skip-if-weekly-usage", "--key", "--proposal"]);
-const BOOL_FLAGS = new Set(["--push", "--waiting", "--check", "--apply", "--preflight", "--here", "--unfinished", "--dry-run", "--lead"]);
+  "--runner", "--gate", "--worktree", "--outcome", "--rule", "--skip-if-weekly-usage", "--key", "--proposal", "--session"]);
+const BOOL_FLAGS = new Set(["--push", "--waiting", "--check", "--apply", "--preflight", "--here", "--unfinished", "--dry-run", "--lead", "--keepalive"]);
 
 // `extra`: value flags only this subcommand takes.
 function parseArgs(argv, extra) {
@@ -550,20 +550,35 @@ function startRefusal(project, repoDir, save) {
   } finally { d.close(); }
 }
 
-function preflight(project, io, repoDir) {
+// The keep-alive leaves an engine the user stopped alone: the newest user `engine_stopped` is newer than the newest
+// `engine_started` (written by `engine start` itself).
+function stoppedByUser(project) {
+  if (!dbExists(project)) return false;
+  const d = db.open(project);
+  try {
+    const at = (sql) => d.prepare(sql).get().m;
+    const stop = at("SELECT max(ts) m FROM events WHERE kind='engine_stopped' AND json_extract(detail,'$.by')='user'");
+    if (stop === null || stop === undefined) return false;
+    const started = at("SELECT max(ts) m FROM events WHERE kind='engine_started'");
+    return started === null || started === undefined || stop > started;
+  } finally { d.close(); }
+}
+
+function preflight(project, io, repoDir, keepalive) {
   const refusal = startRefusal(project, repoDir, false);
   if (refusal) { io.err(`engine: start: ${refusal}\n`); return 2; }
   if (engineRunning(project)) { io.err(`engine: start: an engine is already running for ${project}\n`); return START_RUNNING; }
+  if (keepalive && stoppedByUser(project)) { io.err("engine: start: stopped by the user: the keep-alive leaves it\n"); return 0; }
   return 0; // the engine stays up with nothing queued: the watchdog and the inbox run every tick
 }
 
 async function cmdStart(args, io) {
   const p = parseArgs(args);
-  if (p.error || p.pos.length) { io.err(`engine: start: ${p.error || "usage: engine start [--preflight] [--here] [--project P] [--backend claude-tmux|fake] [--script F]"}\n`); return 2; }
+  if (p.error || p.pos.length) { io.err(`engine: start: ${p.error || "usage: engine start [--preflight] [--here] [--keepalive] [--project P] [--backend claude-tmux|fake] [--script F]"}\n`); return 2; }
   const project = resolveProject(p.flags, io);
   if (!project) return 2;
   const repo = mainRoot(git(io.cwd, ["rev-parse", "--show-toplevel"]) || io.cwd);
-  if (p.flags.preflight) return preflight(project, io, repo);
+  if (p.flags.preflight) return preflight(project, io, repo, !!p.flags.keepalive);
   const running = () => { io.err(`engine: start: an engine is already running for ${project}\n`); return START_RUNNING; };
   if (engineRunning(project)) return running();
   const refusal = startRefusal(project, repo, true);
@@ -574,6 +589,7 @@ async function cmdStart(args, io) {
     throw e;
   }
   try {
+    db.event(eng.db, { kind: "engine_started", ts: Date.now() / 1000, text: "engine started" });
     const rc = await runLoop(eng, project, { alwaysOn: true, onFinished: () => io.out("queue finished") });
     if (rc === 1) io.out("engine stopped: tmux-ctl engine start continues it");
     return rc;
@@ -768,6 +784,21 @@ async function cmdWake(args, io) {
   const sub = args[0];
   if (args.length > 1 || !["install", "status", "uninstall"].includes(sub)) { io.err("engine: wake: usage: engine wake [install|status|uninstall]\n"); return 2; }
   return require("./launchd")[sub](io);
+}
+
+function cmdKeepalive(args, io) {
+  const p = parseArgs(args);
+  const verb = p.pos[0];
+  if (p.error || p.pos.length !== 1 || !["install", "status", "uninstall"].includes(verb)) {
+    io.err(`engine: keepalive: ${p.error || "usage: engine keepalive install|status|uninstall [--project P] [--session S]"}\n`);
+    return 2;
+  }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  const repo = mainRoot(git(io.cwd, ["rev-parse", "--show-toplevel"]) || io.cwd);
+  const o = { project, session: p.flags.session || project, repo };
+  const ld = require("./launchd");
+  return verb === "install" ? ld.keepAliveInstall(io, o) : verb === "status" ? ld.keepAliveStatus(io, o) : ld.keepAliveUninstall(io, o);
 }
 
 function cmdRebuild(args, io) {
@@ -1064,6 +1095,7 @@ async function main(argv, io0) {
       case "note": return cmdNote(rest, io);
       case "pane": return await cmdPane(rest, io);
       case "repo": return cmdRepo(rest, io);
+      case "keepalive": return cmdKeepalive(rest, io);
       case "stop": return cmdStop(rest, io);
       default: return cmdRebuild(rest, io);
     }

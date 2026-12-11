@@ -243,7 +243,7 @@ test("a stopped spec resumes on a signal and a start", async (t) => {
 test("engine with no subcommand lists stop in its usage line", async () => {
   const err = [];
   assert.equal(await cli.main([], { out: () => {}, err: (s) => err.push(s), cwd: os.tmpdir() }), 2);
-  assert.match(err.join(""), /\|note\|stop> \.\.\.\n$/);
+  assert.match(err.join(""), /\|note\|keepalive\|stop> \.\.\.\n$/);
 });
 
 test("leak check: the real engine directory was not touched", () => {
