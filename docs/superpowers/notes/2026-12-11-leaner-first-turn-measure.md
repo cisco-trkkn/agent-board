@@ -115,9 +115,13 @@ The lead's first API request (input + cache creation + cache read) on main and o
 
 before: 44545 (session 4d8b2e9f-615d-4e4d-9b6e-784da6c78498, main 94bd3994)
 
-after: 42550 (session 99fdec41-4fe3-48c8-af21-9a2f5a70ac00, branch 900151f1)
+after: 42550 (session 99fdec41-4fe3-48c8-af21-9a2f5a70ac00, branch da54757e)
 
-Delta: -1995 tokens (-4.5%). This is the whole branch at once. The Chrome section switch alone saved 1,588 in the haiku probe above; this A/B does not split the rest between the other changes.
+The worktree HEAD read `900151f1` when the run started, but its system prompt held `claude/orchestrator.md` as of `da54757e`, an edit that was still uncommitted then.
+
+Delta: -1995 tokens (-4.5%).
+
+The delta covers the whole branch. The Chrome section switch alone measured 45,183 -> 43,595 (-1,588) in the Chrome prompt probe above, so the `orchestrator.md` moves account for roughly the remaining ~400 tokens (`orchestrator.md` 16,206 -> 13,686 bytes). That figure is indicative only: the probe ran on haiku, this A/B on Opus, and the remainder is net of every other change on the branch. Goal 1a's target of about 2K tokens from those moves was not met. One sample per side.
 
 The lead keeps its capabilities in the after run: the Chrome tools are listed, the seven `mcp__claude-artifacts__` tools are eager, and the skill listing attachment names `agent-board:resume-lead` (the process arguments showed `--plugin-dir`, `--settings` and `--append-system-prompt-file` pointing into the worktree). The `ftprobe` server was gone after each run.
 
