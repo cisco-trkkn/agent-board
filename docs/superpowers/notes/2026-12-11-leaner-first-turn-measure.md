@@ -1,0 +1,66 @@
+# Leaner first turn: probes and measurements
+
+Plan: `docs/superpowers/plans/2026-12-11-leaner-first-turn.md`. Claude Code 2.1.345, 2026-12-11.
+
+## Chrome prompt probe
+
+Run by the planner and quoted from the plan's Decided block (spec item 1b). A scratch interactive lead on haiku:
+
+| Run | Session id | Request 1 tokens | `# Claude in Chrome browser automation` in system prompt |
+|---|---|---|---|
+| with `CLAUDE_CODE_DISABLE_CFC_PROMPT=1` | `ab98a4ce-5338-44d1-9df1-6004c8cbf848` | 45,067 | present |
+| without it | `31eb78ed-de23-476d-8d0e-a480e2c35a93` | 45,067 | present |
+
+The variable is in the binary's env-name table and nowhere else that a search found. No launcher change.
+
+One caveat found during the artifacts probe below: `bin/claude-orchestrator` runs `unset -m 'CLAUDE_CODE_*'` (`tc_clean_env`), so a `CLAUDE_CODE_*` variable set in front of the launcher never reaches `claude`. This task did not check how the planner passed the variable and did not re-run the probe.
+
+Verdict: drop
+
+## Artifacts deferral probe
+
+Question: does any switch move the seven eager `mcp__claude-artifacts__*` tool schemas behind ToolSearch without removing them?
+
+Method: the plan's scratch lead (`tmux -L ftprobe`, `bin/claude-orchestrator --model haiku`, cwd the main checkout), measured with the plan's `first_turn.py <transcript> 1`. Each switch was set only on the scratch lead's command line or in a `--settings` / `--mcp-config` file in the scratchpad.
+
+The seven eager names, "the seven" below: `edit_version`, `get_artifact`, `guide`, `list_artifacts`, `publish_files`, `publish_version`, `read_artifact` (each prefixed `mcp__claude-artifacts__`).
+
+| Candidate | Where found | Session id | Request 1 | The seven eager? |
+|---|---|---|---|---|
+| none (baseline) | | `5b1dfb82-900f-4464-bdc9-7dcc23512f06` | 45,183 | yes |
+| `ENABLE_TOOL_SEARCH=true` | binary | `8b854c80-0555-4d22-94a3-927c1fc9e4b8` | 45,183 | yes |
+| `ENABLE_TOOL_SEARCH=force` | binary | `5b42bc8b-cbde-4a86-b8a2-3a2851515f90` | 45,183 | yes |
+| `CLAUDE_CODE_ARTIFACT_MCP=0` in a `--settings` env block | binary | `27767af2-0e6f-4829-b373-6bec2f19e37b` | 45,183 | yes |
+| `--mcp-config` entry `claude-artifacts` with `"alwaysLoad": false` | binary (the `alwaysLoad` server-config description); flag in `claude --help` | `acbffe14-2153-48d7-b246-33d5821a6f03` | 50,378 | no: removed |
+| `DISABLE_GROWTHBOOK=1` (the cached flag `tengu_non_deferrable_builtins` in `~/.claude.json` is `["mcp__claude-artifacts"]`) | binary | `96fc3ddb-db0b-4136-a137-4d0775ee3df0` | 43,994 | yes |
+
+Binary: `~/.local/share/claude/versions/2.1.345`. A first `CLAUDE_CODE_ARTIFACT_MCP=0` run set the variable in front of the launcher (session `5d079b40-09c3-4e5c-a633-9bc35d5b9c60`, 45,183, the seven eager); the launcher strips it, so that run does not count.
+
+### The one run with no eager artifacts tools
+
+The `--mcp-config` entry replaced the built-in server with a user-configured one that fails to connect (`/mcp` shows `✘ claude-artifacts`). No `mcp__claude-artifacts__` name appears in the transcript's attachments (the baseline lists 41 distinct names), an eager built-in `Artifact` tool appears instead, and the first request grows by 5,195 tokens. In a second lead with the same file (session `15035bb5-583c-4993-9280-2f92d850517d`), `ToolSearch` with `select:mcp__claude-artifacts__read_artifact` returned `No matching deferred tools found`. It fails both conditions for adoption.
+
+### `first_turn.py` output
+
+Every run also printed `chrome system section: True` and `chrome tools listed: True | chrome MCP instructions: True`.
+
+```text
+# baseline 5b1dfb82; identical for ENABLE_TOOL_SEARCH=true (8b854c80), =force (5b42bc8b),
+# CLAUDE_CODE_ARTIFACT_MCP=0 via --settings (27767af2) and the discarded run (5d079b40)
+request 1: 45183
+eager tools: mcp__claude-artifacts__edit_version mcp__claude-artifacts__get_artifact mcp__claude-artifacts__guide mcp__claude-artifacts__list_artifacts mcp__claude-artifacts__publish_files mcp__claude-artifacts__publish_version mcp__claude-artifacts__read_artifact Agent AskUserQuestion Bash Edit ListAgents Read ReportFindings ScheduleWakeup Skill ToolSearch DeferredToolPlaceholder Write advisor
+
+# --mcp-config alwaysLoad:false (acbffe14)
+request 1: 50378
+eager tools: Agent Artifact AskUserQuestion Bash Edit ListAgents Read ReportFindings ScheduleWakeup Skill ToolSearch DeferredToolPlaceholder Write advisor
+
+# DISABLE_GROWTHBOOK=1 (96fc3ddb)
+request 1: 43994
+eager tools: mcp__claude-artifacts__edit_version mcp__claude-artifacts__get_artifact mcp__claude-artifacts__guide mcp__claude-artifacts__list_artifacts mcp__claude-artifacts__publish_files mcp__claude-artifacts__publish_version mcp__claude-artifacts__read_artifact Agent AskUserQuestion Bash Edit ListAgents Read ReportFindings ScheduleWakeup Skill ToolSearch Write mcp__claude_ai_Claude_Docs__batch mcp__claude_ai_Claude_Docs__guide DeferredToolPlaceholder mcp__claude_ai_Claude_Docs__update
+```
+
+### Not run
+
+`enableArtifact: false`, `CLAUDE_CODE_DISABLE_ARTIFACT` and a deny rule on `Artifact`: the binary's own message says each turns Artifacts off and leaves the server unconnected, which is removal, not deferral.
+
+Verdict: no switch
