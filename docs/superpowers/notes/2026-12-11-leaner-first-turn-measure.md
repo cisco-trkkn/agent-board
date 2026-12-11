@@ -106,3 +106,33 @@ chrome tools listed: True | chrome MCP instructions: True
 ```
 
 The 44,050 total also includes whatever else this branch had changed by then, so it is not an A/B figure for this switch; the isolated saving is the 1,588 tokens measured above.
+
+## Lead first request A/B
+
+The lead's first API request (input + cache creation + cache read) on main and on this branch, one run each. Same method: a scratch interactive lead (`tmux -L ftprobe`), `--model opus`, prompt `Reply with the single word ok.`, cwd the main checkout. Before used main's `bin/claude-orchestrator`, after used this worktree's. Main still had the old rules (`grep -c '^## Starting from a handoff' claude/orchestrator.md` in the main checkout printed 1).
+
+`claude --version`: 2.1.345 (Claude Code)
+
+before: 44545 (session 4d8b2e9f-615d-4e4d-9b6e-784da6c78498, main 94bd3994)
+
+after: 42550 (session 99fdec41-4fe3-48c8-af21-9a2f5a70ac00, branch 900151f1)
+
+Delta: -1995 tokens (-4.5%). This is the whole branch at once. The Chrome section switch alone saved 1,588 in the haiku probe above; this A/B does not split the rest between the other changes.
+
+The lead keeps its capabilities in the after run: the Chrome tools are listed, the seven `mcp__claude-artifacts__` tools are eager, and the skill listing attachment names `agent-board:resume-lead` (the process arguments showed `--plugin-dir`, `--settings` and `--append-system-prompt-file` pointing into the worktree). The `ftprobe` server was gone after each run.
+
+`first_turn.py` output:
+
+```text
+# before (4d8b2e9f)
+request 1: 44545
+chrome system section: True
+eager tools: mcp__claude-artifacts__edit_version mcp__claude-artifacts__get_artifact mcp__claude-artifacts__guide mcp__claude-artifacts__list_artifacts mcp__claude-artifacts__publish_files mcp__claude-artifacts__publish_version mcp__claude-artifacts__read_artifact Agent AskUserQuestion Bash Edit ListAgents Read ReportFindings ScheduleWakeup Skill ToolSearch DeferredToolPlaceholder Write advisor
+chrome tools listed: True | chrome MCP instructions: True
+
+# after (99fdec41)
+request 1: 42550
+chrome system section: False
+eager tools: mcp__claude-artifacts__edit_version mcp__claude-artifacts__get_artifact mcp__claude-artifacts__guide mcp__claude-artifacts__list_artifacts mcp__claude-artifacts__publish_files mcp__claude-artifacts__publish_version mcp__claude-artifacts__read_artifact Agent AskUserQuestion Bash Edit ListAgents Read ReportFindings ScheduleWakeup Skill ToolSearch DeferredToolPlaceholder Write advisor
+chrome tools listed: True | chrome MCP instructions: True
+```
