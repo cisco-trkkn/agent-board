@@ -69,7 +69,72 @@ test("one Escape at 30 min and one question at 60 min", async (t) => {
   await tick(w); await tick(w);
   await tick(w, engine(w));
   assert.equal(escapes(w, "%3"), 1);
-  assert.deepEqual(acted(w), [[3, "tell_lead", "%3"], [3, "escape", "%3"], [3, "ask", "%3"]]);
+  assert.deepEqual(acted(w), [[3, "tell_lead", "%3"], [3, "escape", "%3"], [3, "tell_lead", "%3"], [3, "ask", "%3"]]);
+});
+
+const TOOL = "/bin/zsh -c source /Users/u/.claude/shell-snapshots/snapshot-zsh-1-a.sh && eval 'npm test'";
+const procs = (...cmds) => [{ pid: 33, ppid: 1, cpu_s: 1, cmd: "claude" }, ...cmds.map((cmd, i) => ({ pid: 100 + i, ppid: 33, cpu_s: 0, cmd }))];
+
+test("a pane with a live Bash tool command is not flat, however long the command runs", async (t) => {
+  const w = mk(t, [lead(), spin(worker, { procs: procs(TOOL) })]);
+  await flat(w, CAPS.r3_ask_s);
+  assert.deepEqual(fired(w), []);
+  assert.deepEqual(timers(w), []);
+  // the command is over: a stretch starts then
+  w.panes = [lead(), spin(worker, { procs: procs() })];
+  await flat(w, CAPS.r3_warn_s - CAPS.tick_s);
+  assert.deepEqual(fired(w), []);
+  await tick(w);
+  assert.deepEqual(typed(w, "%1"), [WARN]);
+});
+
+test("other child processes do not exempt a pane", async (t) => {
+  const w = mk(t, [lead(), spin(worker, { procs: procs("node /x/mcp-server.js", "/bin/zsh -c /x/start.sh", "tail -f /Users/u/.claude/shell-snapshots/x.sh") })]);
+  await flat(w, CAPS.r3_warn_s);
+  assert.deepEqual(typed(w, "%1"), [WARN]);
+});
+
+const TOLD = "[Engine] interrupted w1 after 30 min with no progress: read its report or replace it";
+const CONTINUE = "[Engine] you were interrupted after 30 min with no output: re-read your brief and report to the lead";
+
+test("the Escape is reported to the lead, and the interrupted pane is told to go on once it is at its prompt", async (t) => {
+  const w = mk(t, [lead(), spin(worker)]);
+  await flat(w, CAPS.r3_escape_s);
+  assert.deepEqual(typed(w, "%1"), [WARN, TOLD]);
+  assert.deepEqual(typed(w, "%3"), []);
+  w.panes = [lead(), spin(worker, { state: "prompt" })];
+  await tick(w, engine(w));
+  assert.deepEqual(typed(w, "%3"), [CONTINUE]);
+  assert.deepEqual(timers(w), []);
+  await tick(w); await tick(w);
+  assert.equal(typed(w, "%3").length, 1);
+});
+
+test("an interrupted lead is told to continue the queue", async (t) => {
+  const w = mk(t, [spin(lead)]);
+  await flat(w, CAPS.r3_escape_s);
+  assert.deepEqual(typed(w, "%1"), []);
+  w.panes = [spin(lead, { state: "prompt" })];
+  await tick(w);
+  assert.deepEqual(typed(w, "%1"), ["[Engine] you were interrupted after 30 min with no output: continue the queue"]);
+});
+
+test("a pane that reaches its prompt long after the Escape is not typed into", async (t) => {
+  const w = mk(t, [lead(), spin(worker)]);
+  await flat(w, CAPS.r3_escape_s);
+  await pass(w, 600);
+  w.panes = [lead(), spin(worker, { state: "prompt" })];
+  await tick(w);
+  assert.deepEqual(typed(w, "%3"), []);
+  assert.deepEqual(timers(w), []);
+});
+
+test("a pane at its prompt before any Escape is not typed into", async (t) => {
+  const w = mk(t, [lead(), spin(worker)]);
+  await flat(w, CAPS.r3_warn_s);
+  w.panes = [lead(), spin(worker, { state: "prompt" })];
+  await tick(w);
+  assert.deepEqual(typed(w, "%3"), []);
 });
 
 test("the user's `escape` answer sends an Escape and the question is not asked again", async (t) => {
@@ -89,9 +154,9 @@ test("a change of tokens starts a new stretch and clears the question", async (t
   assert.ok(waitRows(w)[0].cleared_at);
   assert.deepEqual(JSON.parse(pt.timer(w.db, 3, "%3", "flat").data), { tokens: 501, since: w.t });
   await pass(w, CAPS.r3_warn_s - CAPS.tick_s);
-  assert.equal(typed(w, "%1").length, 1, "the new stretch is not 15 min old yet");
+  assert.equal(typed(w, "%1").length, 2, "the new stretch is not 15 min old yet");
   await tick(w);
-  assert.equal(typed(w, "%1").length, 2);
+  assert.equal(typed(w, "%1").length, 3);
 });
 
 test("tokens that keep moving never fire, whatever the screen shows: the rule reads no screen text", async (t) => {
@@ -133,9 +198,9 @@ test("back at its prompt the timer is dropped and the question cleared; spinning
   assert.ok(waitRows(w)[0].cleared_at);
   w.panes = [lead(), spin(worker)];
   await flat(w, CAPS.r3_warn_s - CAPS.tick_s);
-  assert.equal(typed(w, "%1").length, 1);
-  await tick(w);
   assert.equal(typed(w, "%1").length, 2);
+  await tick(w);
+  assert.equal(typed(w, "%1").length, 3);
 });
 
 test("a question with no timer left (a usage-limit hold drops them) is cleared once its pane is gone", async (t) => {
