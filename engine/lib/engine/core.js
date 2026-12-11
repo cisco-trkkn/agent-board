@@ -334,6 +334,7 @@ function start(opts) {
     },
     card: deskOn ? (wait) => watchWaits.card(dctx, wait) : null,
     carded: (wait) => watchWaits.hasCard(db, wait),
+    rules: require("./watchdog/rules"),
     ...(typeof opts.watchdog === "object" ? opts.watchdog : {}),
   };
 

@@ -1,0 +1,3 @@
+"use strict";
+// The watchdog's rule table, in rule order: what the engine's tick runs (core.js).
+module.exports = [require("./rule1")];
