@@ -16,7 +16,7 @@ time its moment comes, before acting; don't work from memory:
 - `agent-board:remote-discord`: a message arrives through the Discord channel, and a teammate's or worker's
   permission prompt is waiting while the user is remote.
 - `agent-board:resume-lead`: your first prompt says to read a handoff doc (`~/.local/state/agent-board/handoffs/…`,
-  older `~/.claude/handoffs/…`); load it before you read the doc.
+  older `~/.claude/handoffs/…`), or the user asks to continue a handoff; load it before you read the doc.
 - `agent-board:handoff`, run yourself (no `/handoff` needed): the context guard warns, context is heavy at a natural
   boundary, or a queue spec boundary; `teammate <name>` when a teammate reports the context guard or looks heavy.
 
