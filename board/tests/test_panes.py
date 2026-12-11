@@ -71,8 +71,20 @@ class Env:
             os.utime(p, (mtime, mtime))
         return p
 
-    def snap(self, tmux, ps="", now=NOW):
-        return panes.snapshot("proj", tmux=tmux, ps_text=ps, now=now, state_dir=self.state, home=self.home, status_dir=self.status)
+    def task(self, sid, tid, status, owner=""):
+        d = self.home / ".claude/tasks" / f"session-{sid[:8]}"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{tid}.json").write_text(json.dumps(
+            {"id": tid, "subject": f"task {tid}", "status": status, "owner": owner, "blockedBy": []}))
+
+    def token(self):
+        d = self.dir / "dc" / "discord" / "proj"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / ".env").write_text("DISCORD_BOT_TOKEN=dummy-not-a-token\n")
+
+    def snap(self, tmux, ps="", now=NOW, holder=None):
+        return panes.snapshot("proj", tmux=tmux, ps_text=ps, now=now, state_dir=self.state, home=self.home, status_dir=self.status,
+                              discord_dir=self.dir / "dc", holder=holder)
 
 
 LEAD = ("proj", "claude", "%1", 100, "2.1.316", "/w", False)
@@ -199,6 +211,89 @@ class TeammatesTest(unittest.TestCase):
         s = e.snap(FakeTmux(wins))
         self.assertEqual(one(s)["teammates"], ["alive"])
         self.assertEqual(one(s, "%2")["teammates"], [])
+
+
+class WatchdogFieldsTest(unittest.TestCase):
+    """The fields watchdog rules 1, 2, 9 and 10 read."""
+
+    def test_open_tasks_and_in_progress(self):
+        # Mutation: count `completed` as open -> the lead has 3.
+        e = Env(self)
+        e.record("%1", "leadsid1")
+        e.record("%2", "m1")
+        e.record("%3", "m2")
+        alive = ("proj", "✦ alive", "%2", 101, "2.1.316", "/w", False)
+        m2 = ("proj", "✦ m2", "%3", 102, "2.1.316", "/w", False)
+        wk = ("proj", "wk", "%4", 103, "2.1.316", "/w", True)
+        e.task("leadsid1", "1", "pending")
+        e.task("leadsid1", "2", "in_progress", "alive")
+        e.task("leadsid1", "3", "completed", "alive")
+        s = e.snap(FakeTmux([LEAD, alive, m2, wk]))
+        got = {p["pane"]: (p["open_tasks"], p["task_in_progress"]) for p in s["panes"]}
+        self.assertEqual(got, {"%1": (2, False), "%2": (1, True), "%3": (0, False), "%4": (0, False)})
+        e.task("leadsid1", "4", "pending", "m2")
+        gone = one(e.snap(FakeTmux([LEAD, alive, wk])), "%3")
+        self.assertEqual((gone["state"], gone["open_tasks"], gone["task_in_progress"]), ("gone", 1, False))
+        e.task("leadsid1", "4", "in_progress", "m2")
+        self.assertTrue(one(e.snap(FakeTmux([LEAD, alive, wk])), "%3")["task_in_progress"])
+
+    def test_last_report_is_redacted_last_line(self):
+        # Mutation: skip redact() -> the token value shows.
+        e = Env(self)
+        e.record("%1", "leadsid1")
+        e.record("%2", "m1")
+        e.transcript("leadsid1", "lead text")
+        e.transcript("m1", "done\nGITHUB_TOKEN=abc ok\n\n")
+        mate = ("proj", "✦ alive", "%2", 101, "2.1.316", "/w", False)
+        bare = ("proj", "✦ bare", "%3", 102, "2.1.316", "/w", False)
+        s = e.snap(FakeTmux([LEAD, mate, bare]))
+        self.assertEqual(one(s, "%2")["last_report"], "GITHUB_TOKEN=*** ok")
+        self.assertIsNone(one(s)["last_report"])
+        self.assertIsNone(one(s, "%3")["last_report"])
+        e.transcript("m1", "x" * 100 + " ghp_" + "a" * 36)   # redact first, then cut: a cut token no longer matches its shape
+        self.assertEqual(one(e.snap(FakeTmux([LEAD, mate])), "%2")["last_report"], "x" * 100 + " ***")
+        e.transcript("m1", "y" * 200)
+        self.assertEqual(one(e.snap(FakeTmux([LEAD, mate])), "%2")["last_report"], "y" * 120)
+
+    def test_awake_live(self):
+        # Mutation: report True whenever awake.json exists -> the dead-pid case fails.
+        e = Env(self)
+        self.assertIs(e.snap(FakeTmux([LEAD]))["awake_live"], False)
+        (e.state / "awake.json").write_text(json.dumps({"caffeinatePid": os.getpid()}))
+        self.assertIs(e.snap(FakeTmux([LEAD]))["awake_live"], True)
+        (e.state / "awake.json").write_text(json.dumps({"caffeinatePid": 2 ** 30}))
+        self.assertIs(e.snap(FakeTmux([LEAD]))["awake_live"], False)
+
+    def test_discord_fields(self):
+        # Mutation: read a holder failure as not held -> the raising case is False.
+        e = Env(self)
+        calls = []
+
+        def holder(answer):
+            def ask(project):
+                calls.append(project)
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+            return ask
+
+        s = e.snap(FakeTmux([LEAD]), holder=holder(""))
+        self.assertEqual((s["discord_token"], s["discord_held"], calls), (False, None, []))
+        e.token()
+        s = e.snap(FakeTmux([LEAD]), holder=holder(""))
+        self.assertEqual((s["discord_token"], s["discord_held"], calls), (True, False, ["proj"]))
+        self.assertIs(e.snap(FakeTmux([LEAD]), holder=holder("4242 %9"))["discord_held"], True)
+        self.assertIs(e.snap(FakeTmux([LEAD]), holder=holder(OSError("no zsh")))["discord_held"], True)
+        calls.clear()
+        chan = ps_line(100, 1, "claude --channels plugin:discord@claude-plugins-official")
+        s = e.snap(FakeTmux([LEAD]), chan, holder=holder(""))
+        self.assertEqual((s["discord_token"], s["discord_held"], calls), (True, None, []))
+
+    def test_discord_holder_real_run(self):
+        # the default holder, unpatched: dc_holder finds no server for a scratch state dir. A failed call would read as held.
+        e = Env(self)
+        e.token()
+        self.assertIs(e.snap(FakeTmux([LEAD]))["discord_held"], False)
 
 
 class ProcsTest(unittest.TestCase):

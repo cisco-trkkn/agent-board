@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """panes: the engine's one pane snapshot. `tmux-ctl panes --json` prints it.
 
-snapshot(project, *, tmux, ps_text, now, state_dir, home, status_dir=None) -> {"ts", "project", "limit_hold", "panes", "runs"}
+snapshot(project, *, tmux, ps_text, now, state_dir, home, status_dir=None, caps=None, discord_dir=None, holder=None)
+  -> {"ts", "project", "limit_hold", "awake_live", "discord_token", "discord_held", "panes", "runs"}
 One Pane row per Claude pane of the project's main session and `<project>-bg`, from paneclass (state), the agent-status
 records (session id, gone panes), the status-line tap (tokens), ctxsize (transcript fallback) and one `ps` sample.
 Every input is a parameter: tmux(*args) -> stdout, ps_text the output of overview.PS_ARGV. Row fields: see the plan's
@@ -18,7 +19,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I does not add the script dir
-import ctxsize, overview, paneclass, tc_env  # noqa: E402
+import ctxsize, overview, paneclass, planview, tc_env  # noqa: E402
 from redact import redact  # noqa: E402
 
 SEP = "\t"
@@ -30,6 +31,7 @@ CHANNEL = "plugin:discord@claude-plugins-official"
 # the Discord plugin's launchers (moved from tools/discord_watch.py _is_server/DC_BUN, same logic)
 DC_BUN = re.compile(r"\bbun run\b.*\bstart\b|\bbun\b.*\bserver\.ts\b|\bnode\b.*(?:^|[ /])server\.ts\b")
 TAIL_BYTES = 256 * 1024
+REPORT_CHARS = 120
 
 
 def _is_discord_server(cmd):
@@ -111,15 +113,15 @@ def _transcript(home, sid):
     return None
 
 
-def last_text_ends_in_question(path):
-    """True when the last main-thread assistant message that has text ends in `?`."""
+def _last_text(path):
+    """The last text of the last main-thread assistant message that has one, read from the transcript's tail; else None."""
     try:
         with open(path, "rb") as f:
             f.seek(0, 2)
             f.seek(max(0, f.tell() - TAIL_BYTES))
             lines = f.read().split(b"\n")
     except OSError:
-        return False
+        return None
     for raw in reversed(lines):
         if b'"assistant"' not in raw:
             continue
@@ -134,8 +136,57 @@ def last_text_ends_in_question(path):
             ([content] if isinstance(content, str) else [])
         texts = [t for t in texts if t.strip()]
         if texts:
-            return texts[-1].rstrip().endswith("?")
-    return False
+            return texts[-1]
+    return None
+
+
+def last_text_ends_in_question(path):
+    """True when the last main-thread assistant message that has text ends in `?`."""
+    return (_last_text(path) or "").rstrip().endswith("?")
+
+
+def last_report(path):
+    """The last non-empty line of that text, redacted and then cut to REPORT_CHARS; None without one."""
+    lines = [l.strip() for l in (_last_text(path) or "").splitlines() if l.strip()]
+    return redact(lines[-1])[:REPORT_CHARS] if lines else None
+
+
+def _discord_token(discord_dir, project):
+    """True when <discord_dir>/discord/<project>/.env holds a bot token (the test of discord_watch.projects_with_token)."""
+    try:
+        lines = (Path(discord_dir) / "discord" / project / ".env").read_text().splitlines()
+    except (OSError, ValueError):
+        return False
+    return any(l.startswith("DISCORD_BOT_TOKEN=") and len(l) > 18 for l in lines)
+
+
+def _dc_holder(discord_dir, project):
+    """tools/lib/discord.zsh dc_holder, called as discord_watch._holder does: '<pid> <pane|->' or ''. Raises when it cannot ask."""
+    lib = Path(__file__).resolve().parent.parent / "tools" / "lib" / "discord.zsh"
+    d = Path(discord_dir) / "discord" / project
+    r = subprocess.run(["zsh", "-c", 'source "$1" && dc_holder "$2"', "dc", str(lib), str(d)],
+                       capture_output=True, text=True, timeout=30, check=True)
+    return r.stdout.strip()
+
+
+def _task_fields(rows, home):
+    """open_tasks and task_in_progress per row, from each session's lead task list (read once per session)."""
+    for p in rows:
+        p["open_tasks"], p["task_in_progress"] = 0, False
+    for session in {p["session"] for p in rows if p["role"] == "lead"}:
+        mine = [p for p in rows if p["session"] == session]
+        leads = [p for p in mine if p["role"] == "lead"]
+        live = [p for p in leads if p["state"] != "gone"] or leads
+        lead = next((p for p in live if p["session_id"]), None)
+        tasks = planview.live_tasks(Path(home) / ".claude", lead["session_id"], lead["pid"]) if lead else []
+        todo = [t for t in tasks if t["status"] in ("pending", "in_progress")]
+        for p in mine:
+            if p["role"] == "lead":
+                p["open_tasks"] = len(todo)
+            elif p["role"] == "teammate":
+                owned = [t for t in todo if t["owner"] == p["name"]]
+                p["open_tasks"] = len(owned)
+                p["task_in_progress"] = any(t["status"] == "in_progress" for t in owned)
 
 
 def _load_since(path):
@@ -187,7 +238,7 @@ def _runs(project, tmux, procs, state_dir, now, caps, out):
     return res
 
 
-def snapshot(project, *, tmux, ps_text, now, state_dir, home, status_dir=None, caps=None):
+def snapshot(project, *, tmux, ps_text, now, state_dir, home, status_dir=None, caps=None, discord_dir=None, holder=None):
     state_dir = Path(state_dir)
     if caps is None:
         import watch   # load_caps stays there until Task 32; watch imports cap_for from this module
@@ -263,10 +314,23 @@ def snapshot(project, *, tmux, ps_text, now, state_dir, home, status_dir=None, c
     for lead in out:
         if lead["role"] == "lead":
             lead["teammates"] = [m["name"] for m in mates if m["session"] == lead["session"]]
+    _task_fields(out, home)
+    for p in out:
+        p["last_report"] = last_report(p["transcript"]) if p["role"] == "teammate" and p["transcript"] else None
+    if discord_dir is None:
+        discord_dir = os.environ.get("TC_STATE") or Path.home() / ".local" / "state" / "agent-board"
+    token = _discord_token(discord_dir, project)
+    held = None
+    if token and any(p["role"] == "lead" and p["mcp_discord"] == "none" for p in out):
+        try:
+            held = bool((holder or (lambda pr: _dc_holder(discord_dir, pr)))(project))
+        except Exception:
+            held = True   # a failure to ask reads as held: the engine never restarts on a guess
     for p in out:
         kept[p["pane"]] = {k: p[k] for k in ("state", "since", "session", "window", "role", "name")}
     _save_since(prev_path, kept)
-    return {"ts": now, "project": project, "limit_hold": limit, "panes": out, "runs": _runs(project, tmux, procs, state_dir, now, caps, out)}
+    return {"ts": now, "project": project, "limit_hold": limit, "awake_live": overview.awake_live(state_dir),
+            "discord_token": token, "discord_held": held, "panes": out, "runs": _runs(project, tmux, procs, state_dir, now, caps, out)}
 
 
 def main(argv=None):
