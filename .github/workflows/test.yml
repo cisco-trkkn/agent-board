@@ -9,6 +9,7 @@ on:
 jobs:
   fast:
     runs-on: macos-latest
+    timeout-minutes: 15
     env:
       PYTHONFAULTHANDLER: "1"   # a crash prints the Python stack
     steps:
@@ -38,6 +39,7 @@ jobs:
 
   suites:
     runs-on: macos-latest
+    timeout-minutes: 15
     env:
       PYTHONFAULTHANDLER: "1"
       TC_TEST_BUDGET: "100000"   # a slow runner must not turn a pass into exit 4
@@ -61,20 +63,35 @@ jobs:
 
   engine:
     runs-on: macos-latest
+    timeout-minutes: 30
     env:
       PYTHONFAULTHANDLER: "1"
       TC_TEST_BUDGET: "100000"
+      # tmux panes run zsh, as on a user's Mac. With the runner's default bash, an exiting pane shell sometimes stuck in the
+      # macOS kernel, and every later process that looked up its tty name (node, zsh) hung behind it, failing ~13 tests.
+      SHELL: /bin/zsh
     steps:
       - *checkout
       - *python
       - *node
       - *tools
       - *git_identity
+      - name: An empty zshrc (no new-user prompt in a pane)
+        run: touch "$HOME/.zshrc"
       - name: Engine suite
+        env:
+          TC_STATE: ${{ runner.temp }}/tc-state   # all.zsh keeps failed jobs' full logs under $TC_STATE/test-logs
         run: zsh tools/tests/all.zsh --suite engine
+      - name: Upload failed jobs' full logs   # the job output keeps only each log's last 30 lines
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: engine-test-logs
+          path: ${{ runner.temp }}/tc-state/test-logs
 
   bridge:
     runs-on: macos-latest
+    timeout-minutes: 15
     env:
       PYTHONFAULTHANDLER: "1"
     steps:
@@ -92,6 +109,7 @@ jobs:
 
   mods:
     runs-on: macos-latest
+    timeout-minutes: 15
     env:
       PYTHONFAULTHANDLER: "1"
     steps:
@@ -108,6 +126,7 @@ jobs:
 
   install-check:
     runs-on: macos-latest
+    timeout-minutes: 15
     steps:
       - *checkout
       - *python
@@ -126,6 +145,7 @@ jobs:
   # The one required check: green only when every job above succeeded (a failed, cancelled or skipped one fails it).
   test:
     runs-on: macos-latest
+    timeout-minutes: 15
     needs: [fast, suites, engine, bridge, mods, install-check]
     if: always()
     steps:

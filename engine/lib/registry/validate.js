@@ -3,8 +3,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { git, existsAt } = require("./git.js");
 const { parseManifest, taskFiles } = require("./manifest.js");
+const { splitLines } = require("./split.js");
 
-// validate <plan>: one stdout line per defect; 0 when none, else 1.
+// validate <plan>: one stdout line per defect, then the split warn/note lines; 0 when no defect, else 1.
 function main(args, ctx) {
   if (!args[0]) throw new Error("usage: registry validate <plan>");
   const top = git(ctx.cwd, ["rev-parse", "--show-toplevel"]);
@@ -28,14 +29,16 @@ function main(args, ctx) {
     }
   }
   const tasksPath = planPath + ".tasks.json";
-  if (!fs.existsSync(tasksPath)) defects.push("no .tasks.json");
+  const tasksText = fs.existsSync(tasksPath) ? fs.readFileSync(tasksPath, "utf8") : null;
+  if (tasksText === null) defects.push("no .tasks.json");
   else if (mf) {
     const covered = new Set([...mf.writes.map((w) => w.path), ...(mf.reads || [])]);
-    for (const f of taskFiles(fs.readFileSync(tasksPath, "utf8")).sort()) {
+    for (const f of taskFiles(tasksText).sort()) {
       if (!covered.has(f)) defects.push(`task file not covered: ${f}`);
     }
   }
   for (const d of defects) ctx.out(d);
+  if (tasksText !== null) for (const l of splitLines(tasksText)) ctx.out(l);
   return defects.length ? 1 : 0;
 }
 

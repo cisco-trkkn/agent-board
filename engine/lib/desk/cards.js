@@ -19,8 +19,9 @@ function confirm(id, summary, hashTag) {
   ] };
 }
 
-// wait: a waits row. An approval hold (step core:hold:…) gets no buttons: it is never answered from Discord.
-function question(id, wait) {
+// wait: a waits row. An approval hold (step core:hold:…) gets Approve and Deny, bound to the wait and the call by holdTag
+// (actions.holdTag); typed text and option buttons never answer it. Without a tag it has no buttons.
+function question(id, wait, holdTag) {
   const rec = parse(wait.recommendation) || {};
   const options = String(wait.options || "approve|deny|fail").split("|").filter(Boolean);
   const hold = String(wait.step || "").startsWith("core:hold:");
@@ -28,10 +29,22 @@ function question(id, wait) {
   const lines = [`${who}: ${wait.question}`];
   // a question that carries its evidence (queue-fixes D13) already ends with the recommendation: it is shown as it is
   if (rec.option && !String(wait.question).includes(`I recommend ${rec.option} (${rec.confidence}): `)) lines.push(`I recommend: ${rec.option} (${rec.confidence}): ${rec.why}`);
-  if (hold) lines.push("approval hold: not from Discord; answer it in the terminal with tmux-ctl engine signal");
-  const buttons = hold ? [] : options.slice(0, 25).map((o, i) => ({ label: o.slice(0, 80), style: o === rec.option ? STYLE.success : STYLE.secondary,
+  const buttons = hold ? (holdTag ? [
+    { label: "Approve", style: STYLE.success, custom_id: `ab:desk:${id}:hold:approve:${holdTag}` },
+    { label: "Deny", style: STYLE.secondary, custom_id: `ab:desk:${id}:hold:deny:${holdTag}` },
+  ] : []) : options.slice(0, 25).map((o, i) => ({ label: o.slice(0, 80), style: o === rec.option ? STYLE.success : STYLE.secondary,
     custom_id: `ab:desk:${id}:opt:${i}` }));
   return { id, type: "question", text: cut(lines.join("\n")), buttons };
+}
+
+// An answer stored for its turn (engine-keeps-going): the question card's new text, in place (`edit`), with no buttons.
+// A first line too long for one message is cut, never the answered line.
+function edited(id, firstLine, answer, answeredAt, holder) {
+  const at = new Date(answeredAt * 1000).toISOString().slice(11, 16); // UTC HH:MM
+  const tail = `answered ${answer} at ${at}Z; resumes when ${holder} is done`;
+  const room = TEXT_MAX - tail.length - 1;
+  const head = firstLine.length > room ? `${firstLine.slice(0, room - 1)}…` : firstLine;
+  return { id, type: "question", edit: true, text: `${head}\n${tail}`, buttons: [] };
 }
 
 // phase: started | queued | waiting | done | failed
@@ -39,4 +52,4 @@ function lead(id, phase, ask, more) {
   return { id, type: "lead", text: cut(`on-demand lead ${phase}: ${ask}${more ? ` (${more})` : ""}`), buttons: [] };
 }
 
-module.exports = { reply, confirm, question, lead, TEXT_MAX, STYLE };
+module.exports = { reply, confirm, question, edited, lead, TEXT_MAX, STYLE };

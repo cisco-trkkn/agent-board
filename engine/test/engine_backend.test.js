@@ -262,7 +262,7 @@ fs.mkdirSync(require("node:path").dirname(r),{recursive:true});fs.writeFileSync(
     // a second call is a second engine process: a backend that started no window
     const make = () => claudeTmux.createBackend({
       session: sess, tmuxCtl: ctl, statusDir,
-      tmuxArgs: ["-L", tmux.socket, "-f", "/dev/null"], env,
+      tmuxArgs: ["-L", tmux.socket, "-f", "/dev/null"], env, transcriptRoot: path.join(root, "projects"),
     });
     const backend = make();
     return {
@@ -421,6 +421,140 @@ fs.mkdirSync(require("node:path").dirname(r),{recursive:true});fs.writeFileSync(
         assert.deepEqual(limitStates(ev.filter((x) => x.type === "status")), [want], kind);
       } finally { ctx.cleanup(); env.restore(); }
     }
+  });
+
+  // The second line is as Claude Code printed it in a tool result (s1-engine-owns-panes_review12-1.log, line 33):
+  // two spaces, U+23BF, a space and a no-break space before the sentence.
+  // Mutation: the /^\s*You've hit/ anchor without the optional U+23BF -> the prefixed row reports nothing.
+  test("claude-tmux: the limit line is detected plain and behind the ⎿ tool-result prefix", async () => {
+    const sentence = "You've hit your 5-hour limit · resets 5:10pm (America/New_York)";
+    for (const line of [sentence, `  ⎿  ${sentence}  `]) {
+      const env = tmpEnv();
+      const ctx = await makeClaudeTmux(env.root, `printf "${line}\\n"; sleep 60`);
+      try {
+        await ctx.backend.start(ctx.job({}));
+        let ev = [];
+        const end = Date.now() + 3000;
+        while (Date.now() < end && !ev.some((x) => x.state && x.state.endsWith("_limit"))) { ev.push(...ctx.backend.poll()); await sleep(100); }
+        assert.deepEqual(limitStates(ev.filter((x) => x.type === "status")), ["usage_limit"], JSON.stringify(line));
+      } finally { ctx.cleanup(); env.restore(); }
+    }
+  });
+
+  // The limit states of a pane that shows `rows`, polled for the whole window.
+  async function paneLimits(rows) {
+    const env = tmpEnv();
+    const ctx = await makeClaudeTmux(env.root, `printf "${rows.join("\\n")}\\n"; sleep 60`);
+    try {
+      await ctx.backend.start(ctx.job({}));
+      const seen = [];
+      const end = Date.now() + 2500;
+      while (Date.now() < end) { seen.push(...ctx.backend.poll()); await sleep(100); }
+      return limitStates(seen.filter((x) => x.type === "status"));
+    } finally { ctx.cleanup(); env.restore(); }
+  }
+  const LIMIT_ROW = "  ⎿  You've hit your 5-hour limit · resets 5:10pm (America/New_York)";
+  const PROMPT_BOX = ["─".repeat(40), "❯ ", "─".repeat(40)];
+
+  // Mutation: drop the "· resets" tail -> this tool output reports a model limit.
+  test("claude-tmux: a ⎿ tool-output row without '· resets' is not a limit", async () => {
+    assert.deepEqual(await paneLimits(["  ⎿  You've hit your rate limit for this API, retrying"]), []);
+  });
+
+  // Mutation: no later-output check -> a limit line the session has worked past pauses the engine again.
+  test("claude-tmux: a limit line followed by assistant output is not current", async () => {
+    assert.deepEqual(await paneLimits([LIMIT_ROW, "", "⏺ Reading the file."]), []);
+  });
+
+  // Mutation: count the prompt as later output -> a live limit, always drawn above the input box, is missed.
+  test("claude-tmux: a limit line with only the prompt box below it is detected", async () => {
+    assert.deepEqual(await paneLimits([LIMIT_ROW, "", ...PROMPT_BOX]), ["usage_limit"]);
+  });
+
+  // Mutation: judge the first limit line instead of the lowest -> the new limit under old output is missed.
+  test("claude-tmux: a new limit line below older output is detected", async () => {
+    assert.deepEqual(await paneLimits([LIMIT_ROW, "⏺ Reading the file.", LIMIT_ROW, ...PROMPT_BOX]), ["usage_limit"]);
+  });
+
+  // A resumed pane redraws the session's old limit line, so the pane text alone cannot say whether the limit is new:
+  // the transcript must hold a limit row dated at or after the resume. Fixture origin: fixtures/README-limit.md.
+  const OLD_LIMIT = fs.readFileSync(path.join(__dirname, "fixtures/limit-transcript.jsonl"), "utf8");
+  const limitRowAt = (ms) => JSON.stringify({ ...JSON.parse(OLD_LIMIT), timestamp: new Date(ms).toISOString() }) + "\n";
+  const SID = "786b3b70-bb9d-402d-b73d-e4d0eedfd86c";
+
+  // A started job whose pane shows a limit line, then resumed into a second pane that shows it too.
+  async function resumedPane(t) {
+    const env = tmpEnv(); t.after(() => env.restore());
+    const ctx = await makeClaudeTmux(env.root, `printf "${LIMIT_ROW}\\n"; sleep 60`); t.after(() => ctx.cleanup());
+    const first = await ctx.backend.start(ctx.job({}));
+    first.session_id = SID;
+    const before = Date.now();
+    const next = await ctx.backend.resume(first, "go on");
+    const file = path.join(env.root, "projects", "-slug", `${SID}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const states = async (backend, pane, ms = 2000) => {
+      const seen = [];
+      const end = Date.now() + ms;
+      while (Date.now() < end) { seen.push(...backend.poll()); await sleep(100); }
+      return limitStates(seen.filter((x) => x.type === "status" && x.handle.pane === pane));
+    };
+    const status = (state, updatedAt) => {
+      fs.mkdirSync(paths.statusDir(), { recursive: true });
+      fs.writeFileSync(path.join(paths.statusDir(), "resumed.json"), JSON.stringify({ pane: next.pane, session_id: SID, state, updatedAt, tool: null }));
+    };
+    return { env, ctx, first, next, file, before, states, status };
+  }
+
+  // Mutation: no transcript check on a resumed handle -> the redrawn old line reports a limit.
+  test("claude-tmux: a resumed pane with only the old limit row in its transcript reports no limit", async (t) => {
+    const r = await resumedPane(t);
+    fs.writeFileSync(r.file, OLD_LIMIT);
+    assert.ok(r.next.resumedMs >= r.before && r.next.resumedMs <= Date.now(), "the handle carries its launch time");
+    assert.deepEqual(await r.states(r.ctx.backend, r.next.pane), []);
+  });
+
+  // Mutation: drop every limit line of a resumed handle -> the new limit is missed.
+  test("claude-tmux: a resumed pane reports a limit once its transcript has a limit row after the launch", async (t) => {
+    const r = await resumedPane(t);
+    fs.writeFileSync(r.file, OLD_LIMIT);
+    assert.deepEqual(await r.states(r.ctx.backend, r.next.pane, 1000), []);
+    fs.appendFileSync(r.file, limitRowAt(Date.now()));
+    assert.deepEqual(await r.states(r.ctx.backend, r.next.pane), ["usage_limit"]);
+  });
+
+  // Mutation: adopt() drops resumedMs -> the adopted pane is read as a fresh launch and reports the old line.
+  test("claude-tmux: adopt keeps a resumed pane's launch time", async (t) => {
+    const r = await resumedPane(t);
+    fs.writeFileSync(r.file, OLD_LIMIT);
+    const b2 = r.ctx.make();
+    assert.equal(await b2.adopt(r.ctx.job({}), { ...r.next }), true);
+    assert.deepEqual(await r.states(b2, r.next.pane), []);
+    fs.appendFileSync(r.file, limitRowAt(Date.now()));
+    assert.deepEqual(await r.states(b2, r.next.pane), ["usage_limit"]);
+  });
+
+  // Mutation: treat an unreadable transcript as "new limit", or as "never" -> one of the two asserts fails.
+  for (const [name, make] of [
+    ["no transcript", () => {}],
+    ["an unreadable transcript", (file) => fs.mkdirSync(file)],
+    ["a transcript without timestamps", (file) => fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(OLD_LIMIT), timestamp: undefined }) + "\n")],
+  ]) {
+    test(`claude-tmux: with ${name}, a resumed pane's limit line counts only after the first busy record`, async (t) => {
+      const r = await resumedPane(t);
+      make(r.file);
+      assert.deepEqual(await r.states(r.ctx.backend, r.next.pane, 1000), []);
+      r.status("busy", 100);
+      assert.deepEqual(await r.states(r.ctx.backend, r.next.pane, 500), []);
+      r.status("ready", 101);
+      assert.deepEqual(await r.states(r.ctx.backend, r.next.pane), ["usage_limit"]);
+    });
+  }
+
+  test("claude-tmux: a freshly launched pane needs no transcript row", async (t) => {
+    const r = await resumedPane(t);
+    fs.writeFileSync(r.file, OLD_LIMIT);
+    assert.equal(r.first.resumedMs, undefined);
+    assert.deepEqual(await r.states(r.ctx.backend, r.first.pane), ["usage_limit"]);
   });
 
   test("claude-tmux: a busy handle's pane is not captured", async (t) => {

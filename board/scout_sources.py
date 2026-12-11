@@ -160,6 +160,8 @@ def _check_url(kind, url):
     if kind == "discord_channel":
         if not CHANNEL_RE.match(url or ""):
             raise Refusal("a discord_channel url must be a channel id (15-22 digits)")
+    elif kind == "plugin" and url == "~/.claude/plugins":
+        return   # the builtin row's url (the fetcher reads the installed plugins, not the url): a removed one can be re-added
     elif not (url or "").startswith("https://") or not urllib.parse.urlsplit(url).netloc:
         raise Refusal("url must start with https://")
 
@@ -273,15 +275,15 @@ def detect(url, taken=None):
     return {"kind": "html_links", "url": url, "name": name, "prefix": urllib.parse.urlsplit(url).path.rstrip("/") + "/"}
 
 
-def add_url(url, name=None, kind=None, why="", now=None, st=None):
+def add_url(url, name=None, kind=None, why="", now=None, st=None, prefix=None):
     """The one add path (the CLI, a #scout request, /source): detect() picks kind, url and name unless kind is given.
-    st: see add_source."""
+    prefix: an html_links source's link prefix (default: from the url's path). st: see add_source."""
     if kind is None:
         d = detect(url)
         kind, url, name = d["kind"], d["url"], name or d["name"]
     elif not name:
         name = request_name(url, _taken())
-    return add_source(name, kind, url, why, now=now, st=st)
+    return add_source(name, kind, url, why, prefix=prefix, now=now, st=st)
 
 
 def add_source(name, kind, url, why="", prefix=None, now=None, st=None):
@@ -314,15 +316,18 @@ def add_source(name, kind, url, why="", prefix=None, now=None, st=None):
     return row
 
 
-def remove_source(name):
-    with _lock():
+def remove_source(name, wait=None):
+    """Remove one source -> (its index in the list before the removal, its row). wait: as _lock (Busy after that many
+    seconds); None blocks. Refusal when no source has that name."""
+    with _lock(wait):
         st = load()
-        keep = [s for s in st["sources"] if s["name"] != name]
-        if len(keep) == len(st["sources"]):
+        at = next((i for i, s in enumerate(st["sources"]) if s["name"] == name), None)
+        if at is None:
             raise Refusal(f"unknown source {name!r}")
-        st["sources"] = keep
+        row = st["sources"].pop(at)
         st["health"].pop(name, None)
         save(st)
+    return at, row
 
 
 def test_source(name):
@@ -740,6 +745,7 @@ def main(argv=None):
     a.add_argument("--kind")
     a.add_argument("--url", required=True)
     a.add_argument("--why", default="")
+    a.add_argument("--prefix")
     sp.add_parser("list")
     for c in ("remove", "test"):
         sp.add_parser(c).add_argument("name")
@@ -755,7 +761,7 @@ def main(argv=None):
             n, m, f = poll()
             print(f"poll: {n} new from {m} sources, {f} failed")
         elif args.sub == "add":
-            row = add_url(args.url, args.name, args.kind, args.why)
+            row = add_url(args.url, args.name, args.kind, args.why, prefix=args.prefix)
             print(f"added {row['name']} ({row['kind']})")
         elif args.sub == "list":
             st = load()

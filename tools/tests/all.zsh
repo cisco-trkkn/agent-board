@@ -61,16 +61,17 @@ if want statusline && [[ -z $tier && -d claude/statusline/tests ]]; then add sta
 if want hooks;  then for f in claude/hooks/tests/test-*.sh(N); do sel $f && add "hooks/${f:t}" "bash $f" $f; done; fi
 if want engine && [[ -f engine/package.json ]]; then
   ef=(); eq=()   # gating engine files (one node job), quarantined ones (a job each)
+  nt="node --test --test-timeout=600000"   # per file too: a stuck engine file fails and is named
   for f in engine/test/*.test.js(N); do
     sel $f || continue
     if hdr $f quarantine:; then eq+=$f; else ef+=$f; fi
   done
   if [[ -n $tier ]]; then
-    (( ${#ef} )) && add engine-fast "cd engine && node --test ${(j: :)${(@q)ef#engine/}}" '' $(( 2 * ${#ef} ))
-  elif (( ! ${#eq} )); then add engine "cd engine && node --test test/*.test.js"
-  elif (( ${#ef} )); then add engine "cd engine && node --test ${(j: :)${(@q)ef#engine/}}"
+    (( ${#ef} )) && add engine-fast "cd engine && $nt ${(j: :)${(@q)ef#engine/}}" '' $(( 2 * ${#ef} ))
+  elif (( ! ${#eq} )); then add engine "cd engine && $nt test/*.test.js"
+  elif (( ${#ef} )); then add engine "cd engine && $nt ${(j: :)${(@q)ef#engine/}}"
   fi
-  for f in $eq; do add "engine/${f:t}" "cd engine && node --test ${(q)f#engine/}" $f; done
+  for f in $eq; do add "engine/${f:t}" "cd engine && $nt ${(q)f#engine/}" $f; done
 fi
 n=${#J_name}
 if (( ${#jobs_want} )); then   # --job: only the named jobs, in the order given, serially and alone (the engine reruns a red job by itself)

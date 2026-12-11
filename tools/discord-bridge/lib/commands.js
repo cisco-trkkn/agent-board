@@ -27,6 +27,7 @@ const DESCRIPTIONS = {
   tasks: "Show a project's task list", lead: "Check, restart or hand off a project's lead", gauth: 'Re-authenticate Google for a project',
   'new-project': 'Set up a new project and its own bot',
   source: 'Add a scout source from a URL',
+  sources: 'List the scout sources, with a Remove button each',
 };
 const NOT_SET_UP = 'Ops bot not set up (tmux-ctl discord ops-channels).';
 const FORMS = {
@@ -36,8 +37,8 @@ const FORMS = {
 
 // project: the base name of a project bridge's dir (unused in ops mode).
 function payload(ops, project) {
-  // /new-project runs in the command center: project bots do not register it. /source is the agent-board project bot's alone.
-  const skip = (name) => (name === 'new-project' && !ops) || (name === 'source' && (ops || project !== SOURCE_PROJECT));
+  // /new-project runs in the command center: project bots do not register it. /source and /sources are the agent-board project bot's alone.
+  const skip = (name) => (name === 'new-project' && !ops) || ((name === 'source' || name === 'sources') && (ops || project !== SOURCE_PROJECT));
   return Object.keys(DESCRIPTIONS).filter((name) => !skip(name)).map((name) => {
     const c = { name, description: DESCRIPTIONS[name], type: 1 };
     if (name === 'source') {
@@ -45,7 +46,7 @@ function payload(ops, project) {
         { name: 'name', description: 'Source name (default: from the URL)', type: 3, max_length: SOURCE_NAME_MAX, required: false }];
     } else if (name === 'new-project') {
       c.options = [{ name: 'name', description: 'Resume the unfinished setup of this project', type: 3, max_length: PROJECT_MAX, required: false }];
-    } else if (name !== 'approvals') {
+    } else if (name !== 'approvals' && name !== 'sources') {
       c.options = [{ name: 'project', description: 'Project name', type: 3, max_length: PROJECT_MAX, required: ops && NEEDS_PROJECT.has(name) && name !== 'queue' }];
     }
     if (name === 'lead') {
@@ -153,6 +154,20 @@ async function handleCommand(i, ctx) {
     }
     ctx.notePrompt(mid, i.channelId); // the result after the ✅ is an edit op on this reply
     event({ type: 'source', via: 'slash', url: url.slice(0, SOURCE_URL_MAX), name: String(i.options?.getString?.('name') ?? '').trim().slice(0, SOURCE_NAME_MAX), iid: String(i.id), channel_id: String(i.channelId), message_id: mid });
+    return;
+  }
+  if (name === 'sources') { // the board answers with the list (an ireply op); its Remove / Prev / Next edits arrive as edit ops keyed scout-src:<message id>
+    if (ctx.ops || own !== SOURCE_PROJECT) { await ctx.answer(i, 'Not available here.'); return; }
+    await i.deferReply(); // public, like /source: an edit op fetches the message by id in its channel
+    ctx.keep(i);
+    let mid;
+    try { mid = String((await i.fetchReply()).id); } catch (e) {
+      ctx.say(`/sources: reply not readable: ${ctx.snip(e?.message)}`);
+      try { await i.editReply({ content: 'Could not read the reply; run /sources again.', allowedMentions: ctx.NO_MENTIONS }); } catch { /* nothing more to say */ }
+      return;
+    }
+    ctx.notePrompt(mid, i.channelId);
+    event({ type: 'sources', iid: String(i.id), channel_id: String(i.channelId), message_id: mid });
     return;
   }
   if (name === 'queue' && ctx.ops && !project) { // one card per lead, posted by the board

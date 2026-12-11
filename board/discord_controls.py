@@ -10,6 +10,7 @@ import os
 import shutil
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import analytics_post
@@ -19,6 +20,7 @@ import discord_ideas
 import discover_post
 import dream_discord
 import improve_discord
+import scout_list
 import scout_post
 import scout_sources
 import tc_env
@@ -83,7 +85,7 @@ def _scout(project, ev, allow, add_line):
     """(audit action, target, result) for an `ab:scout:` click or reply (checked before the dialog consumer, which takes every reply), else None."""
     user, kind = str(ev.get("user") or ""), str(ev.get("type") or "")
     cid, key = str(ev.get("custom_id") or ""), str(ev.get("key") or "")
-    if kind == "click" and cid.startswith("ab:scout:"):
+    if kind == "click" and cid.startswith("ab:scout:") and not scout_list.is_list_click(cid):   # /sources buttons: _scout_source
         return "click", cid, scout_post.click(user, cid, time.time(), add_line=lambda t: add_line(project, t)) if user in allow else "rejected"
     if kind == "reply" and key.startswith("ab:scout:"):
         return "scout-reply", key, scout_post.reply(user, key, ev.get("text"), time.time()) if user in allow else "rejected"
@@ -107,6 +109,13 @@ def _scout_source(project, ev, allow):
         if kind == "source":
             target = str(ev.get("url") or ev.get("text") or "")
             return "scout-source", target, scout_sources.discord_request(ev, time.time()) if user in allow else "rejected"
+        if kind == "sources":   # /sources
+            return "scout-sources", "list", scout_list.list_event(ev) if user in allow else "rejected"
+        if kind == "click" and scout_list.is_list_click(ev.get("custom_id")):
+            cid = str(ev.get("custom_id"))
+            if user not in allow:
+                return "scout-sources", cid, "rejected"
+            return ("scout-sources",) + scout_list.click(cid, ev.get("message_id"))
         if kind == "react" and str(ev.get("emoji") or "").replace("\ufe0f", "") == scout_sources.CHECK:
             mid = str(ev.get("message_id") or "")
             if ev.get("scout") is not True and not scout_sources.is_pending(mid):
@@ -123,6 +132,13 @@ def _scout_source(project, ev, allow):
         print(f"discord_controls: scout source failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         return "scout-source", str(ev.get("url") or ev.get("text") or ev.get("message_id") or ""), "error"
     return None
+
+
+def _hm(created):
+    try:
+        return datetime.fromisoformat(str(created).replace("Z", "+00:00")).strftime("%H:%M")
+    except ValueError:
+        return "??:??"
 
 
 def consume_events(d, project, state, run, add_line, lead_run=None, spawn=None):
@@ -160,6 +176,13 @@ def consume_events(d, project, state, run, add_line, lead_run=None, spawn=None):
                     add_line(project, tpl.format(" ".join(str(ev.get("excerpt") or "").split())))
                     result = "queued"
                 discord_feed.audit_append(d, user, "react", str(ev.get("emoji") or ""), result)
+            elif kind == "missed":   # the user's own message, delivered late: typed to the lead like a plain message
+                if user not in allow:
+                    result = "rejected"
+                else:
+                    add_line(project, f"[Discord] missed while offline ({_hm(ev.get('created'))}Z): {' '.join(str(ev.get('text') or '').split())}")
+                    result = "queued"
+                discord_feed.audit_append(d, user, "missed", str(ev.get("message_id") or ""), result)
             elif kind in ("slash", "modal", "read", "rejected") and _cross_denied(project, ev, user):
                 discord_feed.audit_append(d, user, kind, f"{ev.get('project')}:{ev.get('command') or ev.get('form') or ev.get('what') or ''}", "rejected")
             elif kind in ("slash", "modal", "read", "rejected"):

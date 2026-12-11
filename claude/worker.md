@@ -2,6 +2,8 @@
 
 A line from the engine outranks every workflow rule. Run engine commands one per call, with nothing chained.
 
+Inside an engine job (`ENGINE_JOB` set) you start no agents: no `Agent` or `Workflow` call and no `claude` command in Bash (`claude --version`, `-v` or `--help` alone excepted). The engine's hold hook denies them; the engine reviews the job's work after it.
+
 You are an agent started by this project's lead session: either a worker (Claude in your own git
 worktree and tmux window, with one task; this file is your system prompt) or a teammate (a member of
 the lead's agent team, told by the lead's prompt to read this file). The user is not watching your

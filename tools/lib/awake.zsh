@@ -3,9 +3,25 @@
 # State: $TC_STATE_DIR/awake.json = {"pid", "caffeinatePid", "since"} plus "lid": true, "watchdogPid" in lid mode (spec §1b).
 # `on --queue` watches the tmux server instead (a relay replaces the lead, not the server) and records "queue": true;
 # a plain `on` over a live plain hold that watches another pid re-points it (spec 2026-11-10-queue-reliability §4).
+# `on --lead` (a Discord lead) keeps its own hold apart: $TC_STATE_DIR/awake-leads.json = [{"pid", "caffeinatePid", "since"}],
+# one `caffeinate -i -s -w <lead pid>` per lead, so two projects' leads never take each other's hold; `off` leaves them, `off --all` ends them.
 # TC_AWAKE_ANCESTOR (tests): the command-name substring that marks the claude ancestor (default: claude).
 
 _aw_file() { print -r -- "$TC_STATE_DIR/awake.json" }
+_aw_leads_file() { print -r -- "$TC_STATE_DIR/awake-leads.json" }
+# The live lead holds, one "<lead pid>\t<caffeinatePid>\t<since>" line each; entries whose caffeinate is dead are dropped from the file.
+_aw_leads_live() {
+  local lf="$(_aw_leads_file)" line lp lcp ls n=0 keep="[]"
+  [[ -f "$lf" ]] || return 0
+  for line in ${(f)"$(jq -r '.[] | [.pid, .caffeinatePid, .since] | @tsv' "$lf" 2>/dev/null)"}; do
+    lp="${${(ps:\t:)line}[1]}"; lcp="${${(ps:\t:)line}[2]}"; ls="${${(ps:\t:)line}[3]}"
+    _aw_alive "$lcp" caffeinate || continue
+    print -r -- "$lp"$'\t'"$lcp"$'\t'"$ls"
+    keep="$(print -r -- "$keep" | jq -c --argjson p "$lp" --argjson c "$lcp" --arg s "$ls" '. + [{pid:$p, caffeinatePid:$c, since:$s}]')"
+    (( n++ ))
+  done
+  if (( n )); then print -r -- "$keep" > "$lf.$$" && mv "$lf.$$" "$lf"; else rm -f "$lf"; fi
+}
 _aw_comm() { local c; c="$(ps -o comm= -p "$1" 2>/dev/null)"; print -r -- "${c:t}" }   # command name of pid $1 ('' when gone)
 # Is pid $1 a claude? Claude Code runs as .../claude/versions/<n.n.n>, so its basename is a version number:
 # match the command name against $2 (TC_AWAKE_ANCESTOR, default claude) as a substring of the basename OR as a whole path component.
@@ -92,12 +108,26 @@ awake_cmd() {
   local f="$(_aw_file)" cur cp since
   case "$sub" in
     on)
-      local pid="" lid=0 queue=0 old="" usage="usage: tmux-ctl awake on [--queue | --pid N] [--lid]"
+      local pid="" lid=0 queue=0 lead=0 old="" usage="usage: tmux-ctl awake on [--queue | --pid N] [--lid] [--lead]"
       while (( $# )); do
-        case "$1" in --pid) pid="$2"; shift 2 ;; --lid) lid=1; shift ;; --queue) queue=1; shift ;; *) print -u2 -r -- "$usage"; return 2 ;; esac
+        case "$1" in --pid) pid="$2"; shift 2 ;; --lid) lid=1; shift ;; --queue) queue=1; shift ;; --lead) lead=1; shift ;; *) print -u2 -r -- "$usage"; return 2 ;; esac
       done
       (( queue )) && [[ -n "$pid" ]] && { print -u2 -r -- "$usage"; return 2 }
+      (( lead && (queue || lid) )) && { print -u2 -r -- "$usage"; return 2 }
       [[ -z "$pid" || "$pid" == <-> ]] || { print -u2 -r -- "$usage"; return 2 }   # before anything is killed or written
+      if (( lead )); then   # a lead's own hold: its own caffeinate in awake-leads.json, never awake.json
+        [[ -n "$pid" ]] || pid="$(_aw_claude_pid)" || { print -r -- "awake: no claude ancestor; pass --pid"; return 1 }
+        local lf="$(_aw_leads_file)" lines
+        lines="$(_aw_leads_live)"
+        if [[ $'\n'"$lines" == *$'\n'"$pid"$'\t'* ]]; then print -r -- "awake: already on (lead $pid)"; return 0; fi
+        caffeinate -i -s -w "$pid" >/dev/null 2>&1 </dev/null &!
+        cp=$!
+        since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        if [[ -f "$lf" ]]; then jq -c --argjson p "$pid" --argjson c "$cp" --arg s "$since" '. + [{pid:$p, caffeinatePid:$c, since:$s}]' "$lf" > "$lf.$$" && mv "$lf.$$" "$lf"
+        else jq -nc --argjson p "$pid" --argjson c "$cp" --arg s "$since" '[{pid:$p, caffeinatePid:$c, since:$s}]' > "$lf"; fi
+        print -r -- "awake: on (pid $cp, watching $pid)"
+        return 0
+      fi
       if (( queue )); then   # the tmux server outlives every lead of the queue
         pid="$(tc_tmux display -p '#{pid}' 2>/dev/null)"
         [[ "$pid" == <-> ]] || { print -r -- "awake: no tmux server; run on without --queue"; return 1 }
@@ -132,7 +162,9 @@ awake_cmd() {
       (( lid )) && _aw_lid_on
       _aw_stale_warn; return 0 ;;
     off)
-      local lidwas=0 wd
+      local lidwas=0 wd all=0 lines lp lcp
+      [[ "$1" == --all ]] && { all=1; shift }
+      (( $# )) && { print -u2 -r -- "usage: tmux-ctl awake off [--all]"; return 2 }
       if [[ -f "$f" ]]; then
         cp="$(jq -r '.caffeinatePid // empty' "$f" 2>/dev/null)"
         wd="$(jq -r '.watchdogPid // empty' "$f" 2>/dev/null)"
@@ -148,13 +180,29 @@ awake_cmd() {
         if _aw_rule 0; then _aw_release
         else print -r -- "awake: lid hold still on: install the rule (tmux-ctl awake lid-setup) or run: sudo pmset -a disablesleep 0"; fi
       fi
+      lines="$(_aw_leads_live)"
+      if (( all )); then   # every lead hold goes too
+        for lp in ${(f)lines}; do lcp="${${(ps:\t:)lp}[2]}"; kill "$lcp" 2>/dev/null; done
+        rm -f "$(_aw_leads_file)"
+      elif [[ -n "$lines" ]]; then
+        local -a lpids=(); for lp in ${(f)lines}; do lpids+=("${${(ps:\t:)lp}[1]}"); done
+        if (( $#lpids == 1 )); then print -r -- "awake: queue hold dropped; lead hold kept (pid $lpids[1])"
+        else print -r -- "awake: queue hold dropped; lead holds kept (pids ${(j: :)lpids})"; fi
+        return 0
+      fi
       print -r -- "awake: off" ;;
     status)
+      local slines sl
+      slines="$(_aw_leads_live)"
       if cur="$(_aw_current)"; then
         local -a c=("${(@ps:\t:)cur}")
         print -r -- "on (pid $c[1], watching $c[2], since $c[3])"
-        _aw_queue_recorded && print -r -- "queue: on"
+      elif [[ -n "$slines" ]]; then
+        local -a c=("${(@ps:\t:)${${(f)slines}[1]}}")
+        print -r -- "on (pid $c[2], watching $c[1], since $c[3])"
       else print -r -- "off"; fi
+      _aw_queue_recorded && print -r -- "queue: on"
+      for sl in ${(f)slines}; do print -r -- "lead: ${${(ps:\t:)sl}[1]}"; done
       if _aw_lid_recorded; then print -r -- "lid: on"; else print -r -- "lid: off"; fi
       _aw_stale_warn
       _aw_power ;;
@@ -215,6 +263,6 @@ awake_cmd() {
       done
       [[ -n "$pstart" ]] && print -r -- "$pstart – … $preason"
       return 0 ;;
-    *) print -u2 "usage: tmux-ctl awake on [--queue | --pid N] [--lid] | off | status | sleeps <since> [--all] | lid-setup"; return 2 ;;
+    *) print -u2 "usage: tmux-ctl awake on [--queue | --pid N] [--lid] [--lead] | off [--all] | status | sleeps <since> [--all] | lid-setup"; return 2 ;;
   esac
 }

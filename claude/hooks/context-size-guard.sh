@@ -41,8 +41,28 @@ if [ -n "$sid" ]; then
 fi
 
 k=$((tokens / 1000))
-msg="🛑 CONTEXT AT ${k}K TOKENS (limit ${THRESHOLD}). Run /handoff: it checkpoints the team, writes a handoff doc and asks before switching this window to a fresh orchestrator. Or /compact to stay here. (The lead may hand off on its own.)"
-ctx="IMPORTANT: This session's context is ${k}K tokens, past the user's ${THRESHOLD}-token budget. If you are the agent-board lead (the orchestrator in a tmux dev session's claude window), run the agent-board:handoff skill yourself at the next safe point, with a one-line argument naming the next session's focus. Otherwise begin your reply with one short, prominent line strongly recommending the user run /handoff (it checkpoints the team, writes the doc, and asks before relaying to a fresh orchestrator in this window). Suggest a one-line /handoff argument describing what the next session should focus on. Then answer their message normally."
+# Claude Code's own used percentage, from the statusLine tap (claude/statusline/agent-board-statusline) for this
+# session: $TC_STATE, else ${TMPDIR:-/tmp}/tmux-ctl-<uid> (tc_env.state_dir's rule), then statusline/<sid>.json.
+# Shown only when the tap is this session's, received within 600 s and numeric; any failure keeps the plain text.
+pct=
+case "$sid" in
+  ''|*[!A-Za-z0-9-]*) ;;
+  *)
+    tdir="${TMPDIR:-/tmp}"
+    tap="${TC_STATE:-${tdir%/}/tmux-ctl-$(id -u)}/statusline/$sid.json"
+    pct=$(jq -r --arg sid "$sid" --argjson now "$(date +%s)" \
+      'select(.session_id == $sid) | (.received_at | numbers) as $r | select($now - $r <= 600)
+       | .context_window.used_percentage | numbers | round' "$tap" 2>/dev/null)
+    case "$pct" in ''|*[!0-9]*) pct= ;; esac
+    ;;
+esac
+pct_msg= pct_ctx=
+if [ -n "$pct" ]; then
+  pct_msg=", ${pct}% OF CLAUDE CODE'S LIMIT"
+  pct_ctx=" (${pct}% of Claude Code's limit)"
+fi
+msg="🛑 CONTEXT AT ${k}K TOKENS${pct_msg} (limit ${THRESHOLD}). Run /handoff: it checkpoints the team, writes a handoff doc and asks before switching this window to a fresh orchestrator. Or /compact to stay here. (The lead may hand off on its own.)"
+ctx="IMPORTANT: This session's context is ${k}K tokens${pct_ctx}, past the user's ${THRESHOLD}-token budget. If you are the agent-board lead (the orchestrator in a tmux dev session's claude window), run the agent-board:handoff skill yourself at the next safe point, with a one-line argument naming the next session's focus. Otherwise begin your reply with one short, prominent line strongly recommending the user run /handoff (it checkpoints the team, writes the doc, and asks before relaying to a fresh orchestrator in this window). Suggest a one-line /handoff argument describing what the next session should focus on. Then answer their message normally."
 if [ "$event" != "UserPromptSubmit" ]; then
   msg="$msg If you are a teammate, tell the lead in your next message."
   ctx="$ctx If you are a teammate, tell the lead in your next message."

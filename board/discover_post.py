@@ -247,8 +247,12 @@ def click(project, user, cid, now):
             if not hit:
                 return "unknown"
             night, it = hit
-            done = findings.decide(st, it, act, now,
-                                   lambda it: ideas.add(project, f"{it['title']}: {it['why']} (evidence: {it['summary']})"))
+            def file_idea(it):
+                line = ideas.add(project, f"{it['title']}: {it['why']} (evidence: {it['summary']})")
+                it["filed"] = {"project": project, "at": _iso(now), "idea": line}   # the improve adapter drafts a proposal from it
+                return line
+
+            done = findings.decide(st, it, act, now, file_idea)
             if done.startswith("already"):
                 return done
             _write(project, st)

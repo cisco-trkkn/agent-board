@@ -1,5 +1,5 @@
 "use strict";
-const { git, existsAt, show, findPlan } = require("./git.js");
+const { git, existsAt, show, findPlan, ownFiles } = require("./git.js");
 const { parseManifest } = require("./manifest.js");
 
 const EXCLUDED = "docs/superpowers/";
@@ -24,9 +24,8 @@ function computeFacts(repo, spec, base, head) {
   const parsed = parseManifest(text);
   if (parsed.error) throw noManifest();
   const mf = parsed.manifest;
-  const d = git(repo, ["diff", "--no-renames", "--name-only", `${base}..${head}`]);
-  if (d.rc !== 0) throw new Error(`cannot diff ${base}..${head}`);
-  const touched = d.out.split("\n").filter((p) => p && !p.startsWith(EXCLUDED));
+  const touched = ownFiles(repo, base, head);
+  if (!touched) throw new Error(`cannot diff ${base}..${head}`);
   const writes = mf.writes.filter((w) => !w.path.startsWith(EXCLUDED));
   const touchedSet = new Set(touched);
   const violations = writes.filter((w) => w.mode === "append" && touchedSet.has(w.path) && appendViolation(repo, base, head, w.path)).map((w) => w.path);

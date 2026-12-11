@@ -48,8 +48,8 @@ test('payload: 8 chat-input commands; project option required per mode', () => {
   const o = commands.payload(true), p = commands.payload(false);
   assert.deepStrictEqual(o.map((c) => c.name), names);
   assert.deepStrictEqual(p.map((c) => c.name), names.filter((n) => n !== 'new-project')); // project bots register /ideas but not /new-project
-  // /source: the agent-board project bot only, never the ops bot or another project's bot
-  assert.deepStrictEqual(commands.payload(false, 'agent-board').map((c) => c.name), [...names.filter((n) => n !== 'new-project'), 'source']);
+  // /source and /sources: the agent-board project bot only, never the ops bot or another project's bot
+  assert.deepStrictEqual(commands.payload(false, 'agent-board').map((c) => c.name), [...names.filter((n) => n !== 'new-project'), 'source', 'sources']);
   assert.deepStrictEqual(commands.payload(false, 'myproj').map((c) => c.name), p.map((c) => c.name));
   assert.deepStrictEqual(commands.payload(true, 'agent-board').map((c) => c.name), names);
   assert.ok(o.every((c) => c.type === 1));

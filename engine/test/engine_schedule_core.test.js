@@ -204,6 +204,13 @@ function cliWorld() {
   const w = world();
   const d = dbm.open(PROJECT);
   schedule.add(d, { name: "echo1", rule: "daily 03:30", command: "echo hi; exit 3", cwd: os.tmpdir(), skip_if_weekly_usage: 85, env: {} }, Date.now() / 1000);
+  // run-now with no engine waits for the pane's rc file for timeout_min (default 120): 30 s here, so a pane that never
+  // writes it fails the test instead of holding the file
+  dbm.tx(d, () => {
+    const cur = d.prepare("SELECT * FROM timers WHERE id='schedule:echo1'").get();
+    const row = dbm.put(d, "timers", { ...cur, payload: JSON.stringify({ ...JSON.parse(cur.payload), timeout_min: 0.5 }) });
+    dbm.event(d, { kind: "test_arm", rows: [{ table: "timers", row }] });
+  });
   d.close();
   w.eng.stop(); // no engine running unless a test starts one
   w.run = async (args) => {

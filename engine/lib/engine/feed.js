@@ -7,7 +7,7 @@ const { redact } = require("./redact");
 
 const CRITICAL = new Set(["fail_spec", "engine_error"]);
 const DECISION = new Set(["park", "awaiting_you", "stale_wait", "watch_ask"]);
-const PROGRESS = new Set(["job_done", "review", "integrated", "spec_done"]);
+const PROGRESS = new Set(["job_done", "review", "integrated", "spec_done", "spec_dropped", "drop_refused"]);
 
 // A watchdog firing is a progress line (one row per firing, with its rule number), but for an ask: the ask's own
 // `watch_ask` line is the one that reaches the user.

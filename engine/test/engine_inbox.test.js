@@ -196,7 +196,7 @@ test("signal returns rc 2 unless the spec is awaiting_you with an open wait; wri
     assert.equal(r[0].spec, "s");
     assert.match(r[0].source_id, /^[0-9a-f-]{36}$/);
     assert.notEqual(r[0].source_id, r[1].source_id);
-    assert.deepEqual(JSON.parse(r[0].payload), { answer: "deny", note: "no thanks" });
+    assert.deepEqual(JSON.parse(r[0].payload), { answer: "deny", note: "no thanks", wait: "s@1" }); // it names the wait it answers
   } finally { f.done(); }
 });
 

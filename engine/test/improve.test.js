@@ -1,4 +1,5 @@
 "use strict";
+// quarantine: 2026-12-11 flaky teardown: ENOTEMPTY rmdir of the scratch dir in "a restarted engine keeps the stored variants"
 // Trials on engine-run specs (improve spec 2026-11-16 section 4): overlays in the briefs, challenger skill copies,
 // per-spec routing, the Code Mode env and `--variants` on metrics start, all from `tmux-ctl improve variants`.
 // Every test runs the fake backend against scratch git repos; TC_ENGINE_DIR, TC_STATE and TC_OBSERVER_DIR are temp dirs.

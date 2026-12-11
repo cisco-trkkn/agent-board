@@ -38,14 +38,14 @@ const task = (verifyCommand = "true") => ({
 
 // The fake backend has no adopt (a fresh process has no memory of a worker started by a dead one), so the matrix
 // preloads one into the child engines: adopt replays the job's scripted steps from now, the way the real backend finds
-// a still-running pane and keeps watching it. Without it a job that was running at the kill is a gone window: a new attempt.
+// a still-running pane (same pane, same session) and keeps watching it. Without it a job that was running at the kill is a gone window: a new attempt.
 const ADOPT_PRELOAD = `"use strict";
 const fake = require(${JSON.stringify(path.resolve(__dirname, "../lib/engine/backend/fake.js"))});
 const create = fake.createBackend;
 fake.createBackend = (opts) => {
   const b = create(opts);
   const adopted = new Set();
-  if (process.env.ENGINE_TEST_ADOPT) b.adopt = async (job, handle) => { adopted.add(job.id); const h = await b.start(job); h.pane = handle.pane; return true; };
+  if (process.env.ENGINE_TEST_ADOPT) b.adopt = async (job, handle) => { adopted.add(job.id); const h = await b.start(job); h.pane = handle.pane; h.session_id = handle.session_id; return true; };
   const poll = b.poll;
   // an adopted pane's statuses the dead engine already took in are not sent again; the rest, and the report, are
   b.poll = () => {
@@ -92,6 +92,8 @@ function project(t, o = {}) {
   fs.writeFileSync(ctl, `#!/bin/sh\necho "$@" >> "${log}"\n`
     + `if [ "$1 $2" = "metrics start" ]; then touch "${marker}"; ${slow}exit 0; fi\n`
     + `if [ "$1 $2 $3" = "metrics has start" ]; then [ -f "${marker}" ] && exit 0; exit 1; fi\n`
+    + `if [ "$1 $2" = "metrics record" ]; then touch "${marker}-record"; exit 0; fi\n`
+    + `if [ "$1 $2 $3" = "metrics has run" ]; then [ -f "${marker}-record" ] && exit 0; exit 1; fi\n` // as the real `metrics has run`: done only once a record ran
     + `echo fresh\nexit 0\n`, { mode: 0o755 });
   const scriptFile = path.join(env.root, "script.json");
   fs.writeFileSync(scriptFile, JSON.stringify(o.script || GOOD));
@@ -104,7 +106,12 @@ function project(t, o = {}) {
 const run = steps.run;
 steps.run = (d, desc, ...rest) => { if (String(desc.key).startsWith("metrics_start:")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${o.preDelayMs}); return run(d, desc, ...rest); };
 ` : "";
-  fs.writeFileSync(preload, ADOPT_PRELOAD + delayPre);
+  // o.finishDelayMs: a start_worker step's result is written that long after its `dispatched` event, so a kill lands between
+  const delayFinish = o.finishDelayMs ? `const st = require(${JSON.stringify(path.resolve(__dirname, "../lib/engine/steps.js"))});
+const finish = st.finish;
+st.finish = (d, desc, ...rest) => { if (String(desc.key).startsWith("start_worker:")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${o.finishDelayMs}); return finish(d, desc, ...rest); };
+` : "";
+  fs.writeFileSync(preload, ADOPT_PRELOAD + delayPre + delayFinish);
   childEnv.NODE_OPTIONS = `--require=${preload}`;
   if (o.adopt) childEnv.ENGINE_TEST_ADOPT = "1";
   const runArgs = ["run", SPEC, "--integration", "keep", "--batch", "b1", "--backend", "fake"];
@@ -123,6 +130,17 @@ steps.run = (d, desc, ...rest) => { if (String(desc.key).startsWith("metrics_sta
       return child;
     },
     resume: (script = scriptFile) => p.run(["resume", "--backend", "fake", "--script", script]),
+    // `engine resume` as a child that is not waited for: with a spec parked it idles until the answer
+    spawnResume(script = scriptFile) {
+      const child = cp.spawn("node", [ENGINE, "resume", "--backend", "fake", "--script", script], { cwd: wt, env: childEnv, stdio: ["ignore", "pipe", "pipe"] });
+      t.after(() => { try { child.kill("SIGKILL"); } catch (_) { /* gone */ } });
+      let out = "";
+      child.stdout.on("data", (b) => { out += b; });
+      child.stderr.on("data", (b) => { out += b; });
+      child.out = () => out;
+      child.exited = new Promise((r) => child.once("exit", r));
+      return child;
+    },
     dbExists: () => fs.existsSync(path.join(env.engineDir, "demo.sqlite")),
     // a read-only look at the database; null while the engine has not created it
     peek(fn) {
@@ -130,7 +148,11 @@ steps.run = (d, desc, ...rest) => { if (String(desc.key).startsWith("metrics_sta
       const d = db.open("demo");
       try { return fn(d); } finally { d.close(); }
     },
-    kinds: () => p.peek((d) => d.prepare("SELECT kind FROM events ORDER BY seq").all().map((e) => e.kind)) || [],
+    // the metrics record's own step events are left out, by step key: its child exits on its own clock, so where its
+    // step_done lands is a race (core.recordMetrics); `records()` and `recordSteps()` pin the record itself
+    kinds: () => p.peek((d) => d.prepare("SELECT kind FROM events WHERE COALESCE(json_extract(detail, '$.key'), '') NOT LIKE 'metrics_record%' ORDER BY seq").all().map((e) => e.kind)) || [],
+    records: () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter((l) => l.startsWith("metrics record ")).length : 0),
+    recordSteps: () => p.peek((d) => d.prepare("SELECT key, state FROM steps WHERE key LIKE 'metrics_record%'").all().map((r) => ({ ...r }))) || [],
     check: () => p.run(["rebuild", "--check"]),
   };
   t.after(() => {
@@ -223,11 +245,14 @@ test("kill at each distinct event kind of a run, then resume: same final state a
         assert.deepEqual(want.slice(0, 3), ["spec_added", "step_intent", "step_done"], "the reference starts with the metrics start pair");
         // The other end has one order too: the engine emits the integrate's result in a later tick than the one that starts
         // it, so the last job's close_window step comes first, then the integrate's own two steps (commit_ledger,
-        // metrics_record), and nothing follows spec_done.
+        // metrics_record), and nothing follows spec_done (kinds() leaves the record's own step events out, by key).
         assert.deepEqual(want.slice(want.indexOf("integrate_requested")), ["integrate_requested",
-          "step_intent", "step_done", "step_intent", "step_done", "step_intent", "step_done", "integrated", "spec_done"],
+          "step_intent", "step_done", "step_intent", "step_done", "integrated", "spec_done"],
         "the reference ends with the close_window pair, the integrate's steps, its result and the spec's end");
         assert.deepEqual(sequence(p.kinds()), want, "same event-kind sequence, resume-only kinds excluded");
+        // the record itself, whatever the kill point: one step row and one `metrics record` call across both engines
+        assert.deepEqual(p.recordSteps().map((r) => r.key), [`metrics_record:${SPEC}`], "one record step");
+        assert.equal(p.records(), 1, "one `metrics record` call across both engines");
 
         // no job with a valid report runs twice: one `dispatched` event per job id, and no later attempt of a job
         // that was done (or whose valid report was on disk) when the engine died
@@ -248,6 +273,27 @@ test("kill at each distinct event kind of a run, then resume: same final state a
   const text = fs.readFileSync(tally, "utf8");
   if (failures.length) console.log(`kill-point tally:\n${text}`);
   assert.deepEqual(failures, [], `kill points that failed:\n${text}`);
+});
+
+// A loaded runner reaches this window by chance in the matrix above; here the kill is held in it.
+// Killed at the second job's start: its session id differs from the first one a fresh fake backend would hand out.
+test("kill between dispatched and step_done of a start_worker: resume finishes the step, same event-kind sequence", async (t) => {
+  const ref = project(t, { adopt: true });
+  const full = ref.run(["run", SPEC, "--integration", "keep", "--batch", "b1", "--backend", "fake", "--script", ref.scriptFile]);
+  assert.equal(full.code, 0, full.err + full.out);
+  const want = sequence(ref.kinds()); // read before the next project: peek opens the latest project's database
+  const p = project(t, { adopt: true, finishDelayMs: 2000 });
+  const child = p.spawnRun();
+  await until(() => p.kinds().filter((k) => k === "dispatched").length === 2, "the second dispatched");
+  child.kill("SIGKILL");
+  await child.exited;
+  const intents = () => p.peek((d) => plain(d.prepare("SELECT kind FROM steps WHERE state='intent'").all()));
+  assert.deepEqual(intents(), [{ kind: "start_worker" }], "killed with the start_worker step at intent");
+  const r = p.resume();
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.deepEqual(intents(), [], "no step is left at intent");
+  assert.deepEqual(sequence(p.kinds()), want, "same event-kind sequence, resume-only kinds excluded");
+  assert.equal(p.check().code, 0);
 });
 
 // ---- the metrics start window (run by the core's first tick, after spec_added) --------------------------------------
@@ -314,8 +360,9 @@ test("without adopt a worker running at the kill gets a second attempt; jobs wit
 
 // ---- signals (acceptance 2) ------------------------------------------------------------------------------------
 
-// Part 2: `engine resume` runs the queue's loop, so it no longer waits on a parked spec nobody has answered: it fails
-// it with its wait kept and exits; the second answer and a second resume finish the spec.
+// `engine resume` runs the queue's loop: while the spec waits on the user it idles (engine-keeps-going A1), fails
+// nothing, and the second answer, given to the live resume, finishes the spec.
+// Mutation: "the loop fails a parked spec when nothing is runnable" -> the resume exits before the second answer.
 test("a signal written before the kill and one written after the resume are each applied once", async (t) => {
   const script = {
     implement1: worker(BLOCKED), implement2: worker(BLOCKED),
@@ -338,17 +385,22 @@ test("a signal written before the kill and one written after the resume are each
   await child.exited;
 
   // resume applies signal one (whether or not the dead engine had drained it), parks again at the second task, and
-  // with nothing runnable ends: the spec is failed as awaiting you, its wait kept
-  const r1 = p.resume(sf);
-  assert.equal(r1.code, 0, r1.err + r1.out);
-  assert.match(r1.out, /^awaiting you: \S+: /m);
-  assert.equal(p.peek((d) => d.prepare("SELECT COUNT(*) AS n FROM waits WHERE answered_at IS NOT NULL").get().n), 1, "signal one answered the first wait");
-  assert.equal(p.peek((d) => d.prepare("SELECT COUNT(*) AS n FROM waits WHERE answered_at IS NULL").get().n), 1, "the second park's wait is open");
-  assert.match(p.peek((d) => d.prepare("SELECT state || ' ' || outcome AS s FROM specs").get().s), /^awaiting_you failed — awaiting you: /);
+  // with nothing runnable idles: the spec stays awaiting you with no outcome, its wait open
+  const r1 = p.spawnResume(sf);
+  let code = null;
+  r1.exited.then((c) => { code = c; });
+  const counts = () => p.peek((d) => [d.prepare("SELECT COUNT(*) AS n FROM waits WHERE answered_at IS NOT NULL").get().n, d.prepare("SELECT COUNT(*) AS n FROM waits WHERE answered_at IS NULL").get().n]);
+  await until(() => code !== null || String(counts()) === "1,1", "the second park");
+  await sleep(1500); // many ticks with nothing runnable
+  assert.equal(code, null, `engine resume exited while the spec waits on the user: ${r1.out()}`);
+  assert.deepEqual(counts(), [1, 1], "signal one answered the first wait; the second park's wait is open");
+  assert.equal(p.peek((d) => d.prepare("SELECT state || ' ' || COALESCE(outcome, '-') AS s FROM specs").get().s), "awaiting_you -");
+  assert.equal(p.peek((d) => d.prepare("SELECT COUNT(*) AS n FROM events WHERE kind IN ('parked_failed','queue_finished')").get().n), 0);
   const s2 = p.run(["signal", SPEC, "approve", "--note", "two"]);
   assert.equal(s2.code, 0, s2.err);
-  const r2 = p.resume(sf);
-  assert.equal(r2.code, 0, r2.err + r2.out);
+  assert.doesNotMatch(s2.out, /no engine is running/, "signal two reaches the idling resume");
+  assert.equal(await r1.exited, 0, r1.out());
+  assert.match(r1.out(), /^outcome: /m);
 
   const sig = p.peek((d) => d.prepare("SELECT detail FROM events WHERE kind='signal' ORDER BY seq").all().map((e) => JSON.parse(e.detail).note));
   assert.deepEqual(sig, ["one", "two"], "each signal applied once, in order");

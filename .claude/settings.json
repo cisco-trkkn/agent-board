@@ -1,0 +1,27 @@
+{
+  "skillOverrides": {
+    "docs-architecture": "user-invocable-only",
+    "docs-compose": "user-invocable-only",
+    "docs-explainer": "user-invocable-only",
+    "docs-report": "user-invocable-only",
+    "docs-runbook": "user-invocable-only",
+    "gitlab-ci-loop": "user-invocable-only",
+    "frontend-design": "user-invocable-only",
+    "dataviz": "user-invocable-only",
+    "artifact-design": "user-invocable-only",
+    "artifact-diagramming": "user-invocable-only",
+    "artifact-capabilities": "user-invocable-only",
+    "keybindings-help": "user-invocable-only",
+    "fewer-permission-prompts": "user-invocable-only",
+    "claude-approvals": "user-invocable-only",
+    "claude-api": "user-invocable-only",
+    "computer-use": "user-invocable-only",
+    "ship-local": "user-invocable-only",
+    "steward": "user-invocable-only",
+    "anthropic-skills:chrome-browser": "user-invocable-only",
+    "anthropic-skills:deep-research": "user-invocable-only",
+    "anthropic-skills:docs": "user-invocable-only",
+    "anthropic-skills:skill-creator": "user-invocable-only",
+    "find-skills": "user-invocable-only"
+  }
+}

@@ -88,6 +88,21 @@ class TestReader(Base):
             self.assertEqual(ctxsize.context_tokens(p), 1007, block)
             self.assertEqual(ctxsize.context_tokens(p2), 1007, block)
 
+    def test_synthetic_line_is_no_turn(self):
+        # after a rate limit or API error Claude Code writes a "<synthetic>" assistant line with all-zero usage
+        def line(rid, model, ctx):
+            return json.dumps({"type": "assistant", "isSidechain": False, "requestId": rid, "message": {"model": model, "usage": {
+                "input_tokens": ctx, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 0}}}) + "\n"
+        error = line("r2", "<synthetic>", 0)
+        p = self.tmp(line("r1", "claude-x", 248746) + error)
+        self.assertEqual(ctxsize.context_tokens(p), 248746)
+        self.assertEqual(cli("last", p), (0, "248746"))
+        self.assertEqual([t["context"] for t in ctxsize.turns(p)], [248746])
+        only = self.tmp(error)  # no real turn: no size, not 0
+        self.assertIsNone(ctxsize.context_tokens(only))
+        self.assertIsNone(ctxsize.peak(only))
+        self.assertEqual(cli("last", only), (0, ""))
+
     def test_bad_input_returns_none(self):
         d = tempfile.mkdtemp()
         for p in (os.path.join(d, "missing"), self.tmp(""), self.tmp("not json\n{broken\n"), self.tmp("[1,2]\n3\n\"s\"\nnull\n")):

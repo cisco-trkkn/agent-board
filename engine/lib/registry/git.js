@@ -58,4 +58,41 @@ function findPlan(repo, spec) {
   return { path: h.path, text: h.text, ref: h.ref || null };
 }
 
-module.exports = { git, existsAt, show, mainRoot, findPlan };
+const EXCLUDED = "docs/superpowers/";
+
+// The rev arguments that exclude the target's work from head's commits, by how head reached main:
+// on main's first-parent line (fast-forwarded): none; merged into main: `^M^1`, M the oldest first-parent
+// commit of main that contains head; not in main (unmerged, rebased, squashed): `^main`. `main` is
+// refs/heads/main, else refs/remotes/origin/main (a PR checkout on CI has no local branch); always the full
+// ref, so a tag or a path named `main` cannot stand in.
+function ownTarget(repo, head) {
+  const main = ["refs/heads/main", "refs/remotes/origin/main"]
+    .find((ref) => git(repo, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]).rc === 0);
+  if (!main) return []; // deliberate: with neither ref there is no target, so no exclusion
+  const fp = git(repo, ["rev-list", "--first-parent", main, "--"]);
+  if (fp.rc !== 0) return [];
+  const chain = fp.out.split(/\s+/).filter(Boolean); // newest first
+  if (chain.includes(head)) return [];
+  const contains = (c) => git(repo, ["merge-base", "--is-ancestor", head, c]).rc === 0;
+  if (!chain.length || !contains(chain[0])) return [`^${main}`];
+  let lo = 0, hi = chain.length; // chain[lo] contains head; nothing from hi on does:
+  while (hi - lo > 1) { // containment only grows along the first-parent line
+    const mid = (lo + hi) >> 1;
+    if (contains(chain[mid])) lo = mid; else hi = mid;
+  }
+  return [`^${chain[lo]}^1`];
+}
+
+// ownFiles(repo, base, head) -> string[]|null: the paths changed by the non-merge commits of base..head that
+// the target did not bring in (see ownTarget), without docs/superpowers/; null when git fails.
+// board/metrics.py _own_files is the same rule.
+function ownFiles(repo, base, head) {
+  const full = git(repo, ["rev-parse", "--verify", "-q", `${head}^{commit}`]);
+  if (full.rc !== 0 || !full.out.trim()) return null;
+  const log = git(repo, ["-c", "core.quotePath=false", "log", "--no-merges", "--no-renames", "--name-only", "--format=",
+    `${base}..${head}`, ...ownTarget(repo, full.out.trim())]);
+  if (log.rc !== 0) return null;
+  return [...new Set(log.out.split("\n").filter((p) => p && !p.startsWith(EXCLUDED)))];
+}
+
+module.exports = { git, existsAt, show, mainRoot, findPlan, ownFiles };

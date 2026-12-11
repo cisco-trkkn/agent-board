@@ -62,6 +62,14 @@ function mk(t) {
     alerts: (id) => h.of("stale_wait", id).map((e) => e.detail.text),
     spec: (id) => h.eng.db.prepare("SELECT * FROM specs WHERE id=?").get(id),
     wait: (id) => h.eng.db.prepare("SELECT * FROM waits WHERE spec=? ORDER BY asked_at DESC LIMIT 1").get(id),
+    // the forced end (`engine stop`, core finish({ force: true })): a parked spec keeps the engine up otherwise
+    async end() {
+      for (let i = 0; i < 200; i++) {
+        await h.at(clock.t + 5);
+        if (await h.eng.finish({ force: true })) return;
+      }
+      assert.fail("the queue did not reach its end");
+    },
     signal: (id, answer = "approve") => assert.deepEqual(inbox.signal(h.eng.db, id, answer, undefined, clock.t), { rc: 0 }),
     // the file the tasks window reads; no half-written copy is ever left beside it
     stale() {
@@ -139,26 +147,21 @@ async function holdOne(h, answerAfter) {
   return { asked, answered: h.wait(S1).answered_at };
 }
 
-// Mutations: "only open waits are stale" -> no alert for the held answer; "count a held answer's age from asked_at" ->
-// an alert 30 min after the question.
-test("a held answer is posted on the same 30/90 schedule, counted from the answer", async (t) => {
+// Mutation: "count a held answer's age from answered_at and post it" -> an alert 30 min after the answer.
+test("a held answer is never posted", async (t) => {
   const h = mk(t);
   const { asked, answered } = await holdOne(h, 10 * MIN);
   await h.at(asked + 30 * MIN);
-  await h.at(answered + 30 * MIN - 1);
-  assert.deepEqual(h.alerts(), []);
   await h.at(answered + 30 * MIN);
-  assert.deepEqual(h.alerts(), [posted(30, S1, Q1)]);
-  await h.at(answered + 60 * MIN);
-  await h.at(answered + 90 * MIN - 1);
-  assert.equal(h.alerts().length, 1);
   await h.at(answered + 90 * MIN);
-  assert.deepEqual(h.alerts().slice(1), [posted(90, S1, Q1)]);
+  await h.at(answered + 150 * MIN);
+  assert.deepEqual(h.alerts(), []);
+  assert.deepEqual(h.stale(), {});
   assert.equal(rebuild.check("demo").rc, 0);
 });
 
-// Mutation: "repeat on the last alert's age alone" -> an alert 10 min after the answer.
-test("an alerted wait answered later is not posted again until its held answer is 30 min old", async (t) => {
+// Mutation: "post a held answer once the last alert is 60 min old" -> a second alert after the answer.
+test("an alerted wait answered later is not posted again", async (t) => {
   const h = mk(t);
   h.enqueue("one"); h.enqueue("two", { runner: "lead" });
   await h.until(() => (h.spec(S1) || {}).state === "awaiting_you" && (h.spec(S2) || {}).state === "running", "one parked, the lead's turn");
@@ -170,12 +173,11 @@ test("an alerted wait answered later is not posted again until its held answer i
   assert.equal(h.of("answer_held", S1).length, 1);
   assert.deepEqual(h.stale(), {}, "the answered wait leaves the list");
   const answered = h.wait(S1).answered_at;
-  await h.at(answered + 10 * MIN); // 60 min and more since the last alert
-  await h.at(answered + 30 * MIN - 1);
-  assert.deepEqual(h.alerts(), [posted(30, S1, Q1)]);
+  await h.at(answered + 10 * MIN);
   await h.at(answered + 30 * MIN);
-  assert.deepEqual(h.alerts(), [posted(30, S1, Q1), posted(30, S1, Q1)]);
-  assert.deepEqual(h.stale(), { [S1]: { since: answered, min: 30 } });
+  await h.at(answered + 90 * MIN);
+  assert.deepEqual(h.alerts(), [posted(30, S1, Q1)]);
+  assert.deepEqual(h.stale(), {});
 });
 
 // Mutation: "skip lead-run specs" -> no alert.
@@ -238,18 +240,33 @@ test("stale.json lists a stale spec with its minutes, atomically, and drops it o
   assert.deepEqual(h.stale(), {});
 });
 
-// Mutation: "never remove an entry" -> the spec stays listed after its held answer is applied.
-test("a held answer is listed until it is applied", async (t) => {
+// Mutation: "list a held answer" -> the spec is in stale.json on the tick its answer is stored.
+test("a held answer leaves stale.json on the tick it is stored", async (t) => {
   const h = mk(t);
-  const { answered } = await holdOne(h, 10 * MIN);
+  const { answered } = await holdOne(h, 40 * MIN);
   assert.deepEqual(h.stale(), {});
   await h.at(answered + 40 * MIN);
-  assert.deepEqual(h.stale(), { [S1]: { since: answered, min: 40 } });
+  assert.deepEqual(h.stale(), {});
   assert.deepEqual(queue.done(h.eng.db, S2, "merged abc1234", h.clock.t), { rc: 0 });
   await h.at(h.clock.t + 5); // the lead's turn ends
   await h.at(h.clock.t + 5); // the held answer is applied
   assert.equal(h.of("signal", S1).length, 1);
   assert.deepEqual(h.stale(), {});
+});
+
+// Mutation: "skip a spec once it has any answered wait" -> a new open wait is never posted.
+test("a held answer replaced by an open question is posted again", async (t) => {
+  const h = mk(t);
+  const { answered } = await holdOne(h, 10 * MIN);
+  await h.at(answered + 60 * MIN);
+  assert.deepEqual(h.alerts(), []);
+  const asked2 = h.clock.t + 10;
+  inbox.openWait(h.eng.db, { spec: S1, step: "core:step:y", question: "second?", kind: "cannot_tell", recommendation: policy.ASK_DEFAULTS.cannot_tell }, asked2);
+  await h.at(asked2 + 30 * MIN - 1);
+  assert.deepEqual(h.alerts(), []);
+  await h.at(asked2 + 30 * MIN);
+  assert.deepEqual(h.alerts(), ["[Engine] still awaiting you (30 min): " + S1 + ": second?"]);
+  assert.deepEqual(h.stale(), { [S1]: { since: asked2, min: 30 } });
 });
 
 // A file left by an engine that stopped is replaced on the first tick. Mutation: "write only when the list differs from
@@ -276,15 +293,18 @@ test("a stale.json that cannot be written does not stop the engine, and is writt
   assert.deepEqual(h.stale(), { [S1]: { since: t0, min: 30 } });
 });
 
-// The queue's end fails a spec still parked (failParked): its open wait is over for D14, and no tick follows to say so.
+// A forced end fails a spec still parked (failParked): its open wait is over for D14, and no tick follows to say so.
+// Until then the spec keeps its entry: the engine idles and the reminders go on (engine_idle.test.js).
 // Mutations: "do not rewrite the file at the queue's end" -> the entry stays; "list a failed spec's open wait" -> a
 // later engine lists and posts it again.
-test("a queue that ends with a spec still parked drops its entry, and a later engine does not post it", async (t) => {
+test("a forced end with a spec still parked drops its entry, and a later engine does not post it", async (t) => {
   const h = mk(t);
   const t0 = await h.parkOne();
   await h.at(t0 + 30 * MIN);
   assert.deepEqual(h.stale(), { [S1]: { since: t0, min: 30 } });
-  assert.equal(await queue.run(h.eng, { project: "demo" }), 0);
+  assert.equal(await h.eng.finish(), false, "not forced: it idles");
+  assert.deepEqual(h.stale(), { [S1]: { since: t0, min: 30 } });
+  await h.end();
   assert.equal(h.of("parked_failed", S1).length, 1);
   assert.deepEqual(h.stale(), {});
   h.clock.t = t0 + 100 * MIN;
@@ -294,11 +314,11 @@ test("a queue that ends with a spec still parked drops its entry, and a later en
   assert.deepEqual(h.alerts(), [posted(30, S1, Q1)]);
 });
 
-// Mutation: "skip every spec a queue's end has failed" -> its held answer, given in a later queue, is never posted.
-test("a failed parked spec answered in a later queue, the answer held, is posted again", async (t) => {
+// Mutation: "post a held answer" -> the failed spec's held answer is posted 30 min after it.
+test("a parked spec a forced end failed, answered in a later queue, the answer held, is not posted", async (t) => {
   const h = mk(t);
   await h.parkOne();
-  assert.equal(await queue.run(h.eng, { project: "demo" }), 0);
+  await h.end();
   h.enqueue("two", { runner: "lead", batch: "b2" });
   await h.until(() => (h.spec(S2) || {}).state === "running", "the lead's turn");
   h.signal(S1);
@@ -306,6 +326,6 @@ test("a failed parked spec answered in a later queue, the answer held, is posted
   assert.equal(h.of("answer_held", S1).length, 1);
   const answered = h.wait(S1).answered_at;
   await h.at(answered + 30 * MIN);
-  assert.deepEqual(h.alerts(), [posted(30, S1, Q1)]);
-  assert.deepEqual(h.stale(), { [S1]: { since: answered, min: 30 } });
+  assert.deepEqual(h.alerts(), []);
+  assert.deepEqual(h.stale(), {});
 });
