@@ -21,7 +21,7 @@ import metrics  # noqa: E402
 import tc_env  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
-RANK_TIMEOUT = 600
+RANK_TIMEOUT = 900
 FAIL_POST_AT = 3
 KEEP_RUNS = 14
 MAX_ITEMS = 5
@@ -122,6 +122,15 @@ def _parse_result(text):
     return json.loads(t)
 
 
+def _save_output(run_dir, out, err):
+    """The model's stdout and stderr in the run dir, kept even when the call timed out, so a stalled night is diagnosable."""
+    for name, text in (("model-output.txt", out), ("model-stderr.txt", err)):
+        try:
+            (Path(run_dir) / name).write_text(text or "")
+        except OSError:
+            pass
+
+
 def run_model(run_dir, prompt):
     """(failure text or None, items-or-None, info)."""
     argv = [os.environ.get("TC_DISCOVER_CLAUDE") or "claude", "-p", "--model", "sonnet", "--effort", "medium", "--restricted",
@@ -136,12 +145,10 @@ def run_model(run_dir, prompt):
     try:
         out, err = proc.communicate(prompt, timeout=RANK_TIMEOUT)
     except subprocess.TimeoutExpired:
-        dream._kill_group(proc)
+        out, err = dream._kill_group(proc)
+        _save_output(run_dir, out, err)
         return "model timeout", None, {}
-    try:
-        (Path(run_dir) / "model-output.txt").write_text(out or "")
-    except OSError:
-        pass
+    _save_output(run_dir, out, err)
     if proc.returncode != 0:
         return f"model exit {proc.returncode}", None, {}
     res = None

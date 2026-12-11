@@ -1199,6 +1199,27 @@ test("resume: an adopted job's heartbeat and no-progress deadlines are re-armed 
   assert.deepEqual(rebuild.check("demo").diffs, []);
 });
 
+// Mutation: handleOf without resumedMs, or the dispatch not storing it -> the restarted engine adopts the pane as a
+// fresh launch.
+test("resume: a resumed pane's launch time is stored with the job and handed back to adopt", async (t) => {
+  const h = mk(t, { smallSessions: true, script: { implement1: worker(DONE), review1: worker(FINDINGS(1)) } });
+  const resume = h.backend.resume;
+  h.backend.resume = async (...a) => ({ ...(await resume(...a)), resumedMs: 1234567 });
+  h.add();
+  await h.until(() => h.jobs().some((j) => j.kind === "fix" && j.state === "running"));
+  assert.equal(h.backend.calls.filter((c) => c.method === "resume").length, 1);
+  h.eng.stop();
+  const clock = h.clock;
+  const backend = wrap(fake.createBackend({ script: {}, now: () => clock.t }), clock);
+  const adopted = [];
+  backend.adopt = async (job, handle) => { adopted.push([job.kind, handle.resumedMs]); return true; };
+  const e2 = core.start({ project: "demo", repo: h.wt, now: () => clock.t, tmuxCtl: path.join(h.env.root, "tmux-ctl"), backend,
+    integrate: async () => ({ outcome: "merged" }), finalize: async () => {}, tell: () => {}, notify: () => {}, transcriptRoot: h.env.root });
+  t.after(() => e2.stop());
+  await e2.resume();
+  assert.deepEqual(adopted, [["fix", 1234567]]);
+});
+
 // ---- final review fixes (I1, I3) ----------------------------------------------------------------------------
 // Mutations run for these guards: the /^failed/ revert test of core.js back in place -> the I1 core test fails (no revert);
 // the adoption row built from the pending job again -> the I3 test fails (brief and report null).

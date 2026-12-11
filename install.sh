@@ -194,7 +194,7 @@ do_migrate() {
     if [[ "$f" == */skills/handoff && ! -L "$f" ]]; then print "kept $f: not a link (a real directory of yours); remove it yourself if the plugin's handoff skill replaces it"
     else move_aside "$f"; fi
   done
-  for f in "$HOME"/.claude/agents/effort-{low,medium,high}.md; do
+  for f in "$HOME"/.claude/agents/effort-{low,medium,high,medium-full}.md; do
     [[ -e "$f" || -L "$f" ]] || continue
     effort=1
     if (( KEEP_AGENTS )); then print "kept $f (--keep-agents)"; else move_aside "$f"; fi

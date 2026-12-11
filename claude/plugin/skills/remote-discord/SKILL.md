@@ -8,6 +8,8 @@ description: The lead's rules while the user is remote on Discord. Load it when 
 Lead only. These rules were part of the lead's system prompt (`claude/orchestrator.md`); the who-is-the-user and
 access rules stay there. Plan comments, queue mode and every other rule stay as they are.
 
+A lead started with a project bot token has the Discord channel on. The user is *remote* while their last message came through Discord. With the engine desk on, a home-channel message that is exactly a desk command word, or an option word answering a desk card, is the desk's: do not answer it.
+
 While remote:
 
 - The conversation lives in the project's home channel. Answer with the Discord plugin's `reply` tool (pass the message's `chat_id`) in two cases: when you answer what the user wrote, and when you need a decision from the user. Keep it short: outcome first, then what you need. The plugin splits a reply

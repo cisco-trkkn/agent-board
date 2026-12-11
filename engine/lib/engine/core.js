@@ -299,7 +299,10 @@ function start(opts) {
     return (e && (parse(e.detail) || {}).variants) || [];
   };
   const withDetail = (job, d) => ({ ...job, detail: JSON.stringify(d) });
-  const handleOf = (job) => ({ job: job.id, window: job.window, pane: job.pane, session_id: job.session_id || undefined });
+  const handleOf = (job) => {
+    const resumedMs = detailOf(job).pane_resumed_ms; // set when the pane was launched by a resume
+    return { job: job.id, window: job.window, pane: job.pane, session_id: job.session_id || undefined, ...(resumedMs ? { resumedMs } : {}) };
+  };
   const lastEvent = (spec, kind) => {
     const e = db.prepare("SELECT * FROM events WHERE spec=? AND kind=? ORDER BY seq DESC LIMIT 1").get(spec, kind);
     return e ? { ...e, detail: parse(e.detail) || {} } : null;
@@ -526,7 +529,7 @@ function start(opts) {
     const ny = endNeedsYou(job, t);
     const rows = [...cancelTimers(job.id), ["jobs", { ...job, ...ny.fields, state: "failed", ended_at: t, head: gitHead(wtOf(spec)) }], ...ny.rows];
     const proto = { kind: job.kind, task: job.task === null ? undefined : job.task, tier: job.tier, model: job.model };
-    const carry = { ...d, deadline: undefined, dl: undefined, nudged_at: undefined, told_at: undefined, parked: undefined, resumed_at: undefined, reserved: undefined };
+    const carry = { ...d, deadline: undefined, dl: undefined, nudged_at: undefined, told_at: undefined, parked: undefined, resumed_at: undefined, reserved: undefined, pane_resumed_ms: undefined };
     let next = null;
     let exhausted = false;
     let asked = {}; // trust_dialog: what the park asks, kept with the failure so the replay of its commands reads no disk
@@ -1608,6 +1611,7 @@ function start(opts) {
     const running = { ...ready, state: "running", started_at: t, window: handle.window || ready.window, pane: handle.pane,
       session_id: handle.session_id || null, base: gitHead(wt) };
     lastState.delete(job.id);
+    d.pane_resumed_ms = handle.resumedMs; // undefined for a fresh start; adopt() gets it back through handleOf
     const r = deadlineRows(running, d, t + HEARTBEAT_S);
     emit("dispatched", { spec: spec.id, job: job.id, rows: r.rows, task: job.task === null ? "-" : job.task, window: running.window,
       tier: job.tier, model: job.model, how, text: `${running.window} (${job.tier}, ${job.model})` });
