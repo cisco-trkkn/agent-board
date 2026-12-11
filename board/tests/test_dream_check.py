@@ -341,6 +341,31 @@ class SourceIdsTest(unittest.TestCase):
         report = rep(sources=[{"entry": self.NEW[:60], "ref": self.REF}])
         self.assertIsNone(dc.check(EMPTY, EMPTY, doc(map=[self.NEW]), EMPTY, report))
 
+    def test_a_merge_of_nothing_old_is_an_added_entry(self):
+        old = e("an old fact")
+        for frm in (["- no such entry"], []):
+            report = rep(changed={**REPORT["changed"], "merged": [{"into": self.NEW[:60], "from": frm}]})
+            self.assertEqual(dc.check(doc(map=[old]), EMPTY, doc(map=[old, self.NEW]), EMPTY, report),
+                             "added entry has no source: " + self.NEW[:60], frm)
+            self.assertEqual(dc.counts(doc(map=[old]), EMPTY, doc(map=[old, self.NEW]), EMPTY, report)["added"], 1, frm)
+
+    def test_a_merge_with_one_old_from_needs_no_source(self):
+        old = e("an old fact")
+        new = e("an old fact and more, in a line longer than sixty characters in all", date="2026-12-05")
+        merged = [{"into": new[:60], "from": ["- no such entry", old[:60]]}]
+        report = rep(changed={**REPORT["changed"], "merged": merged})
+        self.assertIsNone(dc.check(doc(map=[old]), EMPTY, doc(map=[new]), EMPTY, report))
+
+    def test_lint_bad_agrees_with_context(self):
+        good = ["- a · 2026-12-04", "- a · 2026-12-04 · src:abc234",
+                "- a · 2026-12-04 · src:abc234,zzzzzz · archived 2026-12-05 · stale: x gone"]
+        bad = ["- a · src:abc234 · 2026-12-02", "- a · 2026-12-04 · src:ABC234",
+               "- a · 2026-12-04 · src:abc234 · src:abc234", "- a · 2026-12-04 · archived 2026-12-05 · src:abc234",
+               "- a · 2026-12-04 · src:abc234 · stale: x gone · src:abc234 gone",
+               "- a · src:abc234 · 2026-12-02 · src:abc234"]
+        self.assertEqual(dc.lint_ids(["\n".join(good + bad)], set())["bad"], bad)
+        self.assertEqual([l for l in good + bad if context._bad_src(l)], bad)
+
     def test_report_sources_shape(self):
         self.assertIsNone(dc.report_problem(REPORT))
         for ref in (self.REF, "inputs/reports/r1.md:12"):

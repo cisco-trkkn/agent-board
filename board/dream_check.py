@@ -84,9 +84,10 @@ def lost(old_lines, new_lines, merged):
 
 
 def added(old_lines, new_lines, merged):
-    """The new lines that are neither an old entry nor the target of a declared merge."""
+    """The new lines that are neither an old entry nor the target of a merge of at least one old entry."""
     old_bases = {base(l) for l in old_lines}
-    intos = {m.get("into") for m in merged}
+    old_starts = {l[:60] for l in old_lines}
+    intos = {m.get("into") for m in merged if old_starts.intersection(m.get("from", []))}
     return [l for l in new_lines if base(l) not in old_bases and l[:60] not in intos]
 
 
@@ -214,14 +215,23 @@ def counts(old_core, old_archive, new_core, new_archive, report):
     return {"merged": n_merged, "archived": archived, "stale": stale, "added": len(added(old, new, merged))}
 
 
+def _bad_src(line):
+    """context._bad_src: a ` · src:` that is not the one well-formed group right after the entry's date."""
+    n = line.count(" · src:")
+    if not n:
+        return False
+    m = ENTRY_RE.match(line)
+    return n > 1 or not (m and m.group(2))
+
+
 def lint_ids(texts, record_ids):
     """{"orphans": records no line cites, "dangling": [(id, line start)] cited with no record,
-    "bad": entry lines with a src: that do not parse} over the file texts."""
+    "bad": entry lines with a malformed or misplaced src:} over the file texts."""
     lines = [l for t in texts for l in t.split("\n") if l.startswith("- ")]
     cited = [(rid, l) for l in lines for rid in sorted(ids_of(l))]
     return {"orphans": sorted(set(record_ids) - {rid for rid, _ in cited}),
             "dangling": [(rid, l[:60]) for rid, l in cited if rid not in record_ids],
-            "bad": [l for l in lines if " · src:" in l and not ENTRY_RE.match(l)]}
+            "bad": [l for l in lines if _bad_src(l)]}
 
 
 def diff(old_core, old_archive, new_core, new_archive, project):
