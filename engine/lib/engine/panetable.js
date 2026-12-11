@@ -3,7 +3,7 @@
 const crypto = require("node:crypto");
 
 const PANE_COLS = ["pane", "project", "session", "window", "role", "name", "worktree", "brief", "session_id", "owner",
-  "started_at", "closed_at", "close_outcome"];
+  "started_at", "closed_at", "close_outcome", "closed_pid", "closed_sid"];
 
 // Insert a pane, or update only the columns `row` names.
 function upsertPane(db, row) {
@@ -20,8 +20,11 @@ function livePanes(db, project) {
   return db.prepare("SELECT * FROM panes WHERE project=? AND closed_at IS NULL ORDER BY started_at, pane").all(project);
 }
 
-function markClosed(db, pane, outcome, now) {
-  db.prepare("UPDATE panes SET closed_at=?, close_outcome=? WHERE pane=?").run(now, outcome, pane);
+// `agent` = { pid, session_id }: who was closed, as far as the closer knows. tmux reuses pane ids, so snapshot.adopt
+// keeps the close only while the pane still holds that agent.
+function markClosed(db, pane, outcome, now, agent = {}) {
+  db.prepare("UPDATE panes SET closed_at=?, close_outcome=?, closed_pid=?, closed_sid=? WHERE pane=?")
+    .run(now, outcome, agent.pid > 0 ? agent.pid : null, agent.session_id || null, pane);
 }
 
 // A wait is open while it is neither answered nor cleared; one open wait per (rule, subject, cond).

@@ -63,7 +63,7 @@ test("start: a worker's row, its _launch argv and a pane_start event", () => {
   assert.equal(real(w)[0].env.TC_SESSION, "s");
   const row = pt.getPane(w.db, "%9");
   assert.deepEqual({ ...row }, { pane: "%9", project: "p", session: "s", window: "w1", role: "worker", name: "w1", worktree: "/wt", brief: "/b/brief.md",
-    session_id: null, owner: null, started_at: 1000, closed_at: null, close_outcome: null });
+    session_id: null, owner: null, started_at: 1000, closed_at: null, close_outcome: null, closed_pid: null, closed_sid: null });
   const ev = events(w);
   assert.equal(ev.length, 1);
   assert.equal(ev[0].kind, "pane_start");

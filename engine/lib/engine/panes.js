@@ -95,8 +95,10 @@ async function close(ctx, pane, now) {
     }
   }
   const t = clock.now();
-  if (!pt.getPane(ctx.db, pane)) pt.upsertPane(ctx.db, { pane, project: ctx.project });
-  pt.markClosed(ctx.db, pane, outcome, t);
+  const tab = pt.getPane(ctx.db, pane);
+  if (!tab) pt.upsertPane(ctx.db, { pane, project: ctx.project });
+  // who was closed: the snapshot's row from when the close began; with none, the session the table last saw there
+  pt.markClosed(ctx.db, pane, outcome, t, row || { session_id: tab && tab.session_id });
   edb.event(ctx.db, { kind: "pane_close", ts: t, pane, outcome, verified: outcome !== "failed" });
   return { outcome, verified: outcome !== "failed" };
 }

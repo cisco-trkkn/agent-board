@@ -40,8 +40,18 @@ function read(ctx, now) {
   return s;
 }
 
+// Is the agent in snapshot row `p` the one the table's close was of? The root pid and the session id, each compared when
+// both sides know it; they must all match, and at least one must be there to compare.
+function closedAgent(known, p) {
+  const pids = Boolean(known.closed_pid && p.pid > 0);
+  const sids = Boolean(known.closed_sid && p.session_id);
+  return (pids || sids) && (!pids || known.closed_pid === p.pid) && (!sids || known.closed_sid === p.session_id);
+}
+const NOT_CLOSED = { closed_at: null, close_outcome: null, closed_pid: null, closed_sid: null };
+
 // Upsert every pane of the snapshot; a teammate's owner is the pane of the lead whose `teammates` names it.
 // A pane the snapshot no longer lists stays open in the table: closing is panes.js's.
+// A closed pane id that holds another agent (a new tmux server reuses ids; an agent started by hand) is open again.
 function adopt(db, snap, now) {
   const leadOf = new Map();
   for (const p of snap.panes) for (const n of p.teammates || []) leadOf.set(`${p.session}\0${n}`, p.pane);
@@ -52,7 +62,9 @@ function adopt(db, snap, now) {
       const owner = leadOf.get(`${p.session}\0${p.name}`);
       if (owner) row.owner = owner;
     }
-    if (!pt.getPane(db, p.pane)) row.started_at = now;
+    const known = pt.getPane(db, p.pane);
+    if (!known) row.started_at = now;
+    else if (known.closed_at !== null && p.state !== "gone" && !closedAgent(known, p)) Object.assign(row, NOT_CLOSED);
     pt.upsertPane(db, row);
   }
 }
