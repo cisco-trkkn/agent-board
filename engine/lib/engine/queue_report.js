@@ -106,7 +106,7 @@ function render({ db, project, outputs = {}, now }) {
   const out = [`# Queue report ${dateOf(q, now)}`, "", `Written by the engine (${project}).`, "", "## Specs", ""];
   const evs = (spec, kind) => db.prepare("SELECT * FROM events WHERE spec=? AND kind=? ORDER BY seq").all(spec, kind).map((e) => ({ ...e, d: parse(e.detail) }));
   for (const s of q.specs) {
-    out.push(`### ${s.id}`, "", `- Outcome: ${s.outcome || s.state}`, `- Runner: ${s.runner}`, `- Branch: ${s.branch || "-"}`);
+    out.push(`### ${s.id}`, "", `- Outcome: ${redact(s.outcome || s.state)}`, `- Runner: ${s.runner}`, `- Branch: ${s.branch || "-"}`);
     const merged = evs(s.id, "integrated").filter((e) => e.d.merge).pop();
     if (merged) out.push(`- Merge commit: ${merged.d.merge}`);
     for (const f of evs(s.id, "flake")) out.push(`- flaky: ${(f.d.jobs || []).join(", ")}`);
