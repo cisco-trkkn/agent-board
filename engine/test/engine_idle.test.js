@@ -249,6 +249,7 @@ test("a restart while idling idles again and repeats no line", async (t) => {
   const wait = h.wait(S1).id;
   // the kill: the lock is free, and the preflight of `tmux-ctl engine start` finds work
   h.eng.stop();
+  require("node:child_process").execFileSync("git", ["init", "-q", h.wt]); // the preflight refuses a folder outside the project's repo
   const err = [];
   assert.equal(await cli.main(["start", "--preflight", "--project", PROJECT], { out: () => {}, err: (s) => err.push(s), cwd: h.wt, stdin: () => "" }), 0, err.join(""));
   h.eng = { stop() {} }; // restart() stops the old one

@@ -17,6 +17,7 @@ const paths = require("./paths");
 const { loadConfig, integrationAllowed, SITE_RECS } = require("./policy");
 
 const TEST_TIMEOUT = 30 * 60 * 1000;
+const PULL_TIMEOUT_MS = 60000; // each of the pull's fetch and merge
 const TAIL_LINES = 40; // the `tail` of a test run's result
 const PROTECTED = new Set(["main", "master"]);
 // A terminal outcome that is not a success: `failed — …` and `denied: <question>` (the only strings the engine emits).
@@ -208,10 +209,10 @@ function testsWithRerun(ctx, cwd, spec, phase) {
     const jobs = evidence.summaryJobs(first.output);
     if (!jobs) return red({ state: "none", why: "no FAIL line in the output" });
     const again = await logged(ctx, cwd, spec, "rerun", [evidence.rerunArgv(cfg.test_rerun, jobs)], cfg.test_ok);
-    if (again.error) return red({ state: "none", why: `the rerun did not start: ${again.error}` });
+    if (again.error) return red({ state: "none", why: `the rerun did not start: ${again.error}`, log: again.log });
     if (!again.ok) {
       const { ran, why } = evidence.rerunRan(again.output, jobs, again.rc);
-      return red(ran ? { state: "still_red", log: again.log, rc: again.rc } : { state: "none", why });
+      return red(ran ? { state: "still_red", log: again.log, rc: again.rc } : { state: "none", why, log: again.log });
     }
     const logs = [first.log, again.log];
     specEvent(ctx, spec, "flake", { phase, jobs, logs, text: `flaky: ${jobs.join(", ")}` });
@@ -242,6 +243,101 @@ function liveCheckoutBusy(ctx) {
   return null;
 }
 
+// ---- git state of the main checkout (engine git safety) --------------------------------------------------------
+
+const OP_HEADS = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
+const ignoredPath = (p) => p.startsWith(".claude/") || p.startsWith("docs/superpowers/metrics/");
+const sha12 = (s) => String(s).slice(0, 12);
+// The sha `name` (a head file or ref) resolves to in the main checkout, or null.
+function headOf(ctx, name) {
+  const r = git(ctx, ctx.repo, ["rev-parse", "-q", "--verify", `${name}^{commit}`]);
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+// The operations under way: [{head, sha}] for each head file present.
+const underWay = (ctx) => OP_HEADS.map((head) => ({ head, sha: headOf(ctx, head) })).filter((o) => o.sha);
+const named = (ops) => ops.map((o) => `${o.head} ${sha12(o.sha)}`).join(", ");
+// The paths a `git diff` names, a rename as both of its paths; null when git cannot say.
+function diffPaths(ctx, args) {
+  const r = git(ctx, ctx.repo, ["diff", "--name-only", "--no-renames", "-z", ...args]);
+  return r.status === 0 ? [...new Set(r.stdout.split("\0").filter(Boolean))] : null;
+}
+// Staged paths, unmerged ones included; null when git cannot say.
+const stagedPaths = (ctx) => diffPaths(ctx, ["--cached"]);
+// Unstaged and untracked paths (porcelain Y column not blank), the engine's own folders left out.
+function dirtyPaths(ctx) {
+  const r = git(ctx, ctx.repo, ["status", "--porcelain"]);
+  if (r.status !== 0) return [];
+  return r.stdout.split("\n").filter((l) => l.length > 3 && l[1] !== " ").map((l) => l.slice(3).replace(/^"|"$/g, "")).filter((p) => !ignoredPath(p));
+}
+// What the main checkout holds besides HEAD: "MERGE_HEAD <sha12>; staged: a, b; dirty: c", or "nothing".
+function leftState(ctx) {
+  const ops = underWay(ctx);
+  const staged = stagedPaths(ctx) || [];
+  const dirty = dirtyPaths(ctx);
+  const parts = [ops.length ? named(ops) : null, staged.length ? `staged: ${staged.join(", ")}` : null, dirty.length ? `dirty: ${dirty.join(", ")}` : null];
+  return parts.filter(Boolean).join("; ") || "nothing";
+}
+// The proof that the operation under way is the engine's own: `head` names `sha`, ORIG_HEAD and HEAD are `pre`, no
+// other head file exists, and nothing is staged outside what differs between `pre` and `sha`.
+function ownOperation(ctx, { head, sha, pre }) {
+  if (!sha || !pre || headOf(ctx, head) !== sha || headOf(ctx, "ORIG_HEAD") !== pre || headOf(ctx, "HEAD") !== pre) return false;
+  if (underWay(ctx).some((o) => o.head !== head)) return false;
+  const changed = diffPaths(ctx, [pre, sha]);
+  const staged = stagedPaths(ctx);
+  if (changed === null || staged === null) return false;
+  const mine = new Set(changed);
+  return staged.every((p) => mine.has(p));
+}
+// The second proof for a merge found after a restart, when the user has had time to work in it: the index and the
+// merge's files are still what `git merge <sha>` on HEAD leaves, conflicts included. false when git cannot say.
+function untouchedMerge(ctx, sha) {
+  // `HEAD` and the full sha are the names `git merge <sha>` writes on its conflict markers
+  const m = git(ctx, ctx.repo, ["merge-tree", "--write-tree", "--no-messages", "-z", "HEAD", sha]);
+  if (m.error || (m.status !== 0 && m.status !== 1)) return false; // 1: with conflicts
+  const [tree, ...conflicts] = m.stdout.split("\0").filter(Boolean); // each conflict as `ls-files -s` prints it
+  const nameOf = (entry) => entry.slice(entry.indexOf("\t") + 1);
+  const unmerged = new Set(conflicts.map(nameOf));
+  const listed = git(ctx, ctx.repo, ["ls-tree", "-r", "-z", "--full-tree", tree]);
+  const index = git(ctx, ctx.repo, ["ls-files", "-s", "-z"]);
+  if (listed.status !== 0 || index.status !== 0) return false;
+  const merged = listed.stdout.split("\0").filter(Boolean).filter((e) => !unmerged.has(nameOf(e)))
+    .map((e) => { const [mode, , oid] = e.slice(0, e.indexOf("\t")).split(" "); return `${mode} ${oid} 0\t${nameOf(e)}`; });
+  const lines = (entries) => entries.sort().join("\0");
+  if (lines([...merged, ...conflicts]) !== lines(index.stdout.split("\0").filter(Boolean))) return false;
+  return workTreeHolds(ctx, tree, [diffPaths(ctx, ["HEAD", sha]), diffPaths(ctx, ["HEAD", tree]), [...unmerged]]);
+}
+// Whether the files named in `lists` are in the main checkout's work tree as `tree` has them, read through a throwaway
+// index so git applies its own filters, modes and links. A file the user wrote where the merge deleted one is untracked:
+// `git merge --abort` refuses to overwrite it unless it is gitignored, which it overwrites: so no file may exist at a
+// path `tree` lacks.
+function workTreeHolds(ctx, tree, lists) {
+  if (lists.includes(null)) return false;
+  const mine = new Set(lists.flat());
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "engine-merge-"));
+  try {
+    const own = (args) => spawn(ctx, "git", ["-C", ctx.repo, ...args], { env: { ...envOf(ctx), GIT_INDEX_FILE: path.join(tmp, "index") } });
+    if (own(["read-tree", tree]).status !== 0 || own(["update-index", "-q", "--refresh"]).error) return false;
+    const differs = own(["diff-files", "--name-only", "--ignore-submodules=all", "-z"]);
+    if (differs.status !== 0 || differs.stdout.split("\0").some((p) => mine.has(p))) return false;
+    const held = own(["ls-files", "-z"]);
+    if (held.status !== 0) return false;
+    const inTree = new Set(held.stdout.split("\0"));
+    const exists = (p) => { try { fs.lstatSync(path.join(ctx.repo, p)); return true; } catch { return false; } };
+    return ![...mine].some((p) => !inTree.has(p) && exists(p));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+// Why the engine may not start an operation in the main checkout, or null: one under way, a dirty or busy checkout.
+function checkoutRefusal(ctx) {
+  const ops = underWay(ctx);
+  if (ops.length) return `${named(ops)} in progress`;
+  const busy = liveCheckoutBusy(ctx);
+  if (busy === "dirty") return leftState(ctx);
+  if (busy === "busy") return "a git process is running in it";
+  return busy;
+}
+
 // ---- steps --------------------------------------------------------------------------------------------------
 
 function mergeKey(ctx, spec) {
@@ -254,19 +350,34 @@ function mergeKey(ctx, spec) {
 
 function doMerge(ctx, spec) {
   const key = mergeKey(ctx, spec);
-  const done = steps.getRow(ctx.db, key);
-  if (!(done && done.state === "done")) {
-    const busy = liveCheckoutBusy(ctx);
-    if (busy) return parked("live checkout is mid-change", SITE_RECS.live_checkout);
+  const row = steps.getRow(ctx.db, key);
+  const done = !!row && row.state === "done";
+  if (!done) {
+    // an engine killed during its own merge left it half done: aborted under both proofs, then merged again
+    const was = row && row.state === "intent" ? row.result || {} : {};
+    if (ownOperation(ctx, { head: "MERGE_HEAD", sha: was.sha, pre: was.pre }) && untouchedMerge(ctx, was.sha)) git(ctx, ctx.repo, ["merge", "--abort"]);
+    const why = checkoutRefusal(ctx);
+    if (why) return parked(`live checkout is mid-change: ${why}`, SITE_RECS.live_checkout);
     const cur = must(git(ctx, ctx.repo, ["rev-parse", "--abbrev-ref", "HEAD"]), "rev-parse");
     if (cur !== target(ctx)) return parked(`live checkout is on ${cur}, not ${target(ctx)}`, SITE_RECS.live_checkout);
   }
   try {
-    const r = run(ctx, spec, "merge", key, { branch: spec.branch, target: target(ctx) }, () => {
-      const m = git(ctx, ctx.repo, ["merge", "--no-ff", "-m", `Merge branch '${spec.branch}'\n\nEngine-Step: ${key}`, spec.branch]);
+    const facts = { branch: spec.branch, target: target(ctx) };
+    // what the proof needs: HEAD before the merge, and the commit merged
+    if (!done) {
+      facts.pre = must(git(ctx, ctx.repo, ["rev-parse", "HEAD"]), "rev-parse");
+      facts.sha = must(git(ctx, ctx.repo, ["rev-parse", "--verify", `${spec.branch}^{commit}`]), "rev-parse");
+    }
+    const r = run(ctx, spec, "merge", key, facts, () => {
+      const { pre, sha } = facts;
+      if (typeof ctx.beforeMerge === "function") ctx.beforeMerge(); // test seam: what the user does between the checks and the merge
+      const m = git(ctx, ctx.repo, ["merge", "--no-ff", "-m", `Merge branch '${spec.branch}'\n\nEngine-Step: ${key}`, sha]);
       if (m.status !== 0) {
+        const first = (m.stdout || m.stderr || "").trim().split("\n")[0];
+        // a merge git refused to start, or one the user started since the checks, is not the engine's to abort
+        if (!ownOperation(ctx, { head: "MERGE_HEAD", sha, pre })) throw new Error(`merge refused, left as found: ${leftState(ctx)}: ${first}`);
         git(ctx, ctx.repo, ["merge", "--abort"]);
-        throw new Error(`merge conflict: ${(m.stdout || m.stderr || "").trim().split("\n")[0]}`);
+        throw new Error(`merge conflict: ${first}`);
       }
       return { branch: spec.branch, target: target(ctx), merge: must(git(ctx, ctx.repo, ["rev-parse", "HEAD"]), "rev-parse") };
     });
@@ -504,8 +615,10 @@ function prMerge(ctx, spec, url, head, round = 0) {
 
 // Why a `git pull` failed: git puts the fetch progress on stderr and CONFLICT on stdout, so both are read for its last
 // fatal, error or CONFLICT line, with the file names indented under it; else the last line of the two.
-function pullReason(r) {
+function pullReason(r, timeoutMs) {
+  if (r.error && r.error.code === "ETIMEDOUT") return `timed out after ${Math.round(timeoutMs / 1000)} s`;
   if (r.error) return r.error.message;
+  if (r.signal) return `killed by ${r.signal}`;
   const lines = `${r.stdout}\n${r.stderr}`.split("\n");
   let at = -1;
   lines.forEach((l, i) => { if (/^(fatal|error|CONFLICT)/.test(l)) at = i; });
@@ -516,20 +629,31 @@ function pullReason(r) {
 }
 
 // Brings the target in the main checkout up to the merge on the remote, when it is clean and on the target. The caller
-// holds the main lock. No step row: a repeated pull changes nothing. -> why nothing moved, or null.
+// holds the main lock. Fetch and merge are two processes, each with a timeout: a kill of `git pull` leaves its merge
+// child running. It never aborts what it cannot prove its own: a failed merge is aborted only under ownOperation,
+// else what it left is named. No step row: a repeated pull changes nothing. -> why nothing moved, or null.
 function pullTarget(ctx) {
-  const busy = liveCheckoutBusy(ctx);
-  if (busy) return busy;
+  const why = checkoutRefusal(ctx);
+  if (why) return why;
   const cur = (git(ctx, ctx.repo, ["rev-parse", "--abbrev-ref", "HEAD"]).stdout || "").trim();
   if (cur !== target(ctx)) return `on ${cur}`;
-  // a merge the user has not committed: the pull would fail, and the abort below would throw that merge away
-  if (git(ctx, ctx.repo, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]).status === 0) return "a merge is in progress";
-  // LC_ALL=C: the abort is decided on git's own words
-  const r = spawn(ctx, "git", ["-C", ctx.repo, "pull", "--no-rebase", "origin", target(ctx)], { env: { ...envOf(ctx), LC_ALL: "C" } });
-  if (!r.error && r.status === 0) return null;
-  // aborted only when this pull says it left a merge: one the user started while it fetched makes it fail too
-  if (/^(Automatic merge failed|Not committing merge)/m.test(`${r.stdout}\n${r.stderr}`)) git(ctx, ctx.repo, ["merge", "--abort"]);
-  return `pull failed: ${pullReason(r)}`;
+  const pre = headOf(ctx, "HEAD");
+  const tmo = ctx.pullTimeoutMs || PULL_TIMEOUT_MS;
+  // LC_ALL=C: the reason is read from git's own words
+  const env = { ...envOf(ctx), LC_ALL: "C" };
+  const f = spawn(ctx, "git", ["-C", ctx.repo, "fetch", "origin", target(ctx)], { env, timeout: tmo });
+  // a fetch moves nothing in the checkout
+  if (f.error || f.status !== 0) return `pull failed: ${pullReason(f, tmo)}`;
+  const sha = headOf(ctx, "FETCH_HEAD");
+  const m = spawn(ctx, "git", ["-C", ctx.repo, "merge", "--no-edit", "FETCH_HEAD"], { env, timeout: tmo });
+  if (!m.error && m.status === 0) return null;
+  const reason = pullReason(m, tmo);
+  if (ownOperation(ctx, { head: "MERGE_HEAD", sha, pre })) {
+    git(ctx, ctx.repo, ["merge", "--abort"]);
+    return `pull failed: ${reason}`;
+  }
+  const left = leftState(ctx);
+  return `pull failed: ${reason}${left === "nothing" ? "" : `; left as found: ${left}`}`;
 }
 
 // GitHub: watch the checks, merge, pull. The PR's checks were the post-merge run. -> {outcome}: a park's is "parked",
@@ -564,14 +688,20 @@ function autoMerge(ctx, spec, url) {
 
 // The ledger commit: `merge` -> the target branch in the main checkout (after the merge); `mr` and `keep` -> the
 // spec branch in the spec worktree, so the main checkout never moves (for `mr` it runs before the push).
-function commitLedger(ctx, spec, outcome = "") {
+// `specBranch` (a dropped spec): the spec branch whatever the stored answer and the outcome, and only in a checkout
+// that is on that branch. The spec's worktree may be gone, or be the user's by now: nothing is written anywhere else.
+function commitLedger(ctx, spec, outcome = "", { specBranch = false } = {}) {
   const rel = path.join("docs/superpowers/ledgers", path.basename(spec.plan || spec.id).replace(/\.md$/, ""));
   const file = path.join(rel, "progress.md");
   // A failed or denied spec never merged: its ledger goes on the spec branch whatever the stored answer.
-  const onSpecBranch = spec.integration === "mr" || spec.integration === "keep" || isFailure(outcome);
+  const onSpecBranch = specBranch || spec.integration === "mr" || spec.integration === "keep" || isFailure(outcome);
   const dir = onSpecBranch ? (spec.worktree || ctx.worktree) : ctx.repo;
   const branch = onSpecBranch ? spec.branch : target(ctx);
   run(ctx, spec, "commit_ledger", `commit_ledger:${spec.id}`, { branch, dir }, () => {
+    if (specBranch) {
+      const cur = git(ctx, dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
+      if (cur.error || cur.status !== 0 || cur.stdout.trim() !== branch) throw new Error(`no checkout of ${branch} at ${dir}: the ledger is not committed`);
+    }
     const events = ctx.db.prepare("SELECT kind, detail FROM events WHERE spec=? ORDER BY seq").all(spec.id);
     fs.mkdirSync(path.join(dir, rel), { recursive: true });
     fs.writeFileSync(path.join(dir, file), ledger.render(events));
@@ -601,8 +731,14 @@ function metricsRecordArgv(ctx, spec, outcome) {
 }
 
 // commit_ledger, metrics_record (only with a batch; its failure is recorded, never thrown), worktree_remove (only when `removeWorktree`).
-function finalize(ctx, spec, outcome, { removeWorktree = false } = {}) {
-  commitLedger(ctx, spec, outcome);
+// `dropped` (`engine drop` of a parked spec): the ledger goes on the spec branch whatever the outcome says, and a ledger
+// that cannot be committed is a failed step like a failed record: the user's drop still ends the spec.
+function finalize(ctx, spec, outcome, { removeWorktree = false, dropped = false } = {}) {
+  if (dropped) {
+    try { commitLedger(ctx, spec, outcome, { specBranch: true }); } catch (_) { /* steps.run already wrote the failed row and its step_failed event */ }
+  } else {
+    commitLedger(ctx, spec, outcome);
+  }
   // Measurement never blocks a spec: no batch -> no step at all; a failing record stays a failed step and finalize goes on.
   if (!ctx.noMetrics && spec.batch != null && spec.batch !== "") { // noMetrics: the engine core records off the tick
     try {
@@ -777,20 +913,37 @@ function revertHead(ctx) {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
-// `git revert` of the merge and its commit. A revert in progress is the engine's own only when it is of this merge and
-// `own`: the step row was at intent before this attempt (the engine was killed before its commit), and it is finished.
-// A user's revert looks the same to git, so any other one halts, as staged changes do: nothing is started or aborted. A
-// failure aborts the revert of this merge it leaves, and nothing else: `--abort` also drops staged changes, and after a
+// `git revert` of the merge and its commit. It throws; `revert` turns the throw into the revert park. A revert in progress
+// is the engine's own only when it is of this merge and `own`: the step row was at intent before this attempt (the engine
+// was killed before its commit). It is then finished only when the staged tree is exactly the revert's. Any other start
+// needs a checkout that is the engine's to change: no operation under way, nothing staged or dirty, on the target branch.
+// A failure aborts the revert of this merge it leaves, and nothing else: `--abort` also drops staged changes, and after a
 // revert git refused to start it would end the user's cherry-pick.
 function revertMerge(ctx, sha, key, own) {
-  const underWay = revertHead(ctx);
-  if (underWay && !(own && underWay === sha)) throw new Error("git revert failed: another revert is in progress in the main checkout");
-  if (!underWay && git(ctx, ctx.repo, ["diff", "--cached", "--quiet"]).status !== 0) {
-    throw new Error("git revert failed: the main checkout has staged changes");
+  const theirs = revertHead(ctx);
+  const commit = () => must(git(ctx, ctx.repo, ["commit", "-q", "-m", `Revert merge ${sha12(sha)}\n\nEngine-Step: ${key}`]), "git commit");
+  if (own && theirs === sha) {
+    const m = git(ctx, ctx.repo, ["merge-tree", "--write-tree", `--merge-base=${sha}`, "HEAD", `${sha}^1`]);
+    const w = git(ctx, ctx.repo, ["write-tree"]);
+    const want = m.status === 0 ? m.stdout.split("\n")[0].trim() : null;
+    if (!want || w.status !== 0 || w.stdout.trim() !== want) {
+      throw new Error(`a revert of ${sha12(sha)} is under way with changes it did not make: ${leftState(ctx)}`);
+    }
+    commit();
+    return { merge: sha, revert: must(git(ctx, ctx.repo, ["rev-parse", "HEAD"]), "rev-parse") };
   }
+  const why = checkoutRefusal(ctx);
+  if (why) throw new Error(`the main checkout is mid-change: ${why}`);
+  // checkoutRefusal passes what is staged in the engine's own folders, which the revert would commit or its abort drop
+  const staged = stagedPaths(ctx);
+  if (staged === null) throw new Error("cannot read what is staged in the main checkout");
+  if (staged.length) throw new Error(`the main checkout is mid-change: staged: ${staged.join(", ")}`);
+  const cur = git(ctx, ctx.repo, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  const branch = cur.status === 0 ? cur.stdout.trim() : "?";
+  if (branch !== target(ctx)) throw new Error(`the main checkout is on ${branch}, not ${target(ctx)}`);
   try {
     must(git(ctx, ctx.repo, ["revert", "-m", "1", "--no-commit", sha]), "git revert");
-    must(git(ctx, ctx.repo, ["commit", "-q", "-m", `Revert merge ${sha.slice(0, 12)}\n\nEngine-Step: ${key}`]), "git commit");
+    commit();
   } catch (e) {
     if (revertHead(ctx) === sha) git(ctx, ctx.repo, ["revert", "--abort"]);
     throw e;
@@ -798,8 +951,9 @@ function revertMerge(ctx, sha, key, own) {
   return { merge: sha, revert: must(git(ctx, ctx.repo, ["rev-parse", "HEAD"]), "rev-parse") };
 }
 
-// Reverts the spec's merge under the main lock. -> {outcome: "reverted"}, or {outcome: "waiting"} while another spec
-// holds the lock: the caller tries again on a later tick.
+// Reverts the spec's merge under the main lock. -> {outcome: "reverted"}; {outcome: "waiting"} while another spec holds
+// the lock (the caller tries again on a later tick); or the revert park {outcome: "parked", question, recommendation,
+// options: "approve|fail", merge}, never a throw for a git failure.
 function revert(ctx, spec) {
   const row = ctx.db.prepare("SELECT key FROM steps WHERE spec=? AND kind='merge' AND state='done' ORDER BY created_at DESC LIMIT 1").get(spec.id);
   if (!row) return parked("no merge to revert");
@@ -811,9 +965,11 @@ function revert(ctx, spec) {
   try {
     const r = run(ctx, spec, "revert", key, { merge: sha }, () => revertMerge(ctx, sha, key, was === "intent"));
     return { outcome: "reverted", merge: sha, revert: r.result.revert };
+  } catch (e) {
+    return { ...parked(`revert of ${spec.id}'s merge ${sha12(sha)} not done: ${e.message}`, SITE_RECS.revert_blocked), options: "approve|fail", merge: sha };
   } finally {
     locks.release(ctx.db, locks.MAIN, spec.id);
   }
 }
 
-module.exports = { isFailure, run: runIntegrate, revert, finalize, metricsRecordArgv, runTests, withLock, liveCheckoutBusy, mergeBranch, TEST_TIMEOUT };
+module.exports = { isFailure, run: runIntegrate, revert, finalize, metricsRecordArgv, runTests, withLock, liveCheckoutBusy, underWay, leftState, ownOperation, checkoutRefusal, mergeBranch, TEST_TIMEOUT };

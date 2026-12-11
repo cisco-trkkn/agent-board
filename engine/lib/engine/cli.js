@@ -22,11 +22,12 @@ const lead = lazy("./lead");
 const queue = lazy("./queue");
 const schedule = lazy("./schedule");
 const locks = lazy("./locks");
+const repoStore = lazy("./repo");
 const desk = lazy("../desk");
 const deskLead = lazy("../desk/lead");
 
 const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "schedule", "wake", "merge-branch",
-  "inbox-add", "ask", "say", "note", "stop"];
+  "repo", "inbox-add", "ask", "say", "note", "stop"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
 const ANSWERS = ["approve", "deny", "fail"];
 const OK_OUTCOME = /^(merged|mr|kept)/;
@@ -250,6 +251,13 @@ function lockWait(d, s) {
   return text ? `  ${text}` : "";
 }
 
+// `  drop refused: <why>` for a spec whose newest refused drop has no later drop waiting for the engine, else "".
+function dropRefused(d, s) {
+  if (s.state === "done" || d.prepare("SELECT 1 FROM inbox WHERE spec=? AND kind='drop' AND state='new' LIMIT 1").get(s.id)) return "";
+  const e = d.prepare("SELECT json_extract(detail, '$.why') AS why FROM events WHERE spec=? AND kind='drop_refused' ORDER BY seq DESC LIMIT 1").get(s.id);
+  return e ? `  drop refused: ${e.why}` : "";
+}
+
 // The wait of a parked spec that holds an answer not applied yet (engine-keeps-going: answered = settled), else null.
 function heldAnswer(d, s) {
   if (s.state !== "awaiting_you") return null;
@@ -311,12 +319,12 @@ function cmdStatus(args, io) {
     if (p.pos.length === 0) {
       const specs = d.prepare("SELECT * FROM specs ORDER BY position, created_at").all();
       if (!specs.length) { io.out("no specs"); return 0; }
-      for (const s of specs) io.out(`${s.id}  ${shownState(d, s)}  ${s.outcome || "-"}  ${s.integration}${s.push ? "+push" : ""}${lockWait(d, s)}`);
+      for (const s of specs) io.out(`${s.id}  ${shownState(d, s)}  ${s.outcome || "-"}  ${s.integration}${s.push ? "+push" : ""}${lockWait(d, s)}${dropRefused(d, s)}`);
       return 0;
     }
     const s = d.prepare("SELECT * FROM specs WHERE id=?").get(p.pos[0]);
     if (!s) { io.err(`engine: status: no such spec ${p.pos[0]}\n`); return 1; }
-    io.out(`${s.id}  ${shownState(d, s)}  ${s.outcome || "-"}${lockWait(d, s)}`);
+    io.out(`${s.id}  ${shownState(d, s)}  ${s.outcome || "-"}${lockWait(d, s)}${dropRefused(d, s)}`);
     io.out(`  integration ${s.integration}${s.push ? " +push" : ""}  batch ${s.batch || "-"}  branch ${s.branch || "-"}  worktree ${s.worktree || "-"}`);
     const lower = d.prepare("SELECT 1 FROM jobs WHERE spec=? AND ended_at IS NOT NULL AND started_at IS NOT NULL AND tokens IS NULL LIMIT 1").get(s.id);
     io.out(`  attempts ${s.spent_attempts || 0}/${s.budget_attempts == null ? "-" : s.budget_attempts} · tokens ${s.spent_tokens || 0}/${s.budget_tokens == null ? "-" : s.budget_tokens}${lower ? " (lower bound)" : ""}`);
@@ -446,14 +454,16 @@ function realPath(file, hops = 0) {
   return path.join(realPath(up, hops), path.basename(file));
 }
 
-// Why `file` is not a spec of this project, or null. The repo is the main checkout of `dir`; `checkout` is the checkout
-// `dir` is in, which for a linked worktree may lie outside the main checkout's folder. A `dir` outside git owns no spec.
-function foreignSpec(dir, checkout, file) {
+// Why `file` is not a spec of this project (`{why}`), or its path relative to the top level of the checkout that holds
+// it (`{rel}`). The repo is the main checkout of `dir`; `checkout` is the checkout `dir` is in, which for a linked
+// worktree may lie outside the main checkout's folder, and comes first so its spec is relative to that worktree. A `dir`
+// outside git owns no spec.
+function specOf(dir, checkout, file) {
   const inGit = git(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) !== null;
   const repo = inGit ? mainRoot(dir) : dir;
   const target = realPath(file);
-  const inside = inGit && [repo, checkout].some((root) => root && target.startsWith(realPath(root) + path.sep));
-  return inside ? null : `${file} is outside ${repo}: enqueue it in its own project`;
+  const root = inGit ? [checkout, repo].find((r) => r && target.startsWith(realPath(r) + path.sep)) : null;
+  return root ? { rel: path.relative(realPath(root), target) } : { why: `${file} is outside ${repo}: enqueue it in its own project` };
 }
 
 // Writes one inbox row and nothing else. A spec of this repo that the engine cannot run is queued for the lead, never
@@ -474,8 +484,9 @@ function cmdEnqueue(args, io) {
   const from = f.worktree ? path.resolve(io.cwd, f.worktree) : io.cwd;
   const worktree = git(from, ["rev-parse", "--show-toplevel"]);
   if (f.worktree && !worktree) { io.err(`engine: enqueue: --worktree ${f.worktree} is not a git checkout\n`); return 2; }
-  const foreign = foreignSpec(from, worktree, path.resolve(io.cwd, spec.split("#")[0]));
-  if (foreign) { io.err(`engine: enqueue: ${foreign}\n`); return 2; }
+  const found = specOf(from, worktree, path.resolve(io.cwd, spec.split("#")[0]));
+  if (found.why) { io.err(`engine: enqueue: ${found.why}\n`); return 2; }
+  const stored = found.rel + (spec.includes("#") ? spec.slice(spec.indexOf("#")) : "");
   const refusal = worktree && integrationRefusal(loadConfig(mainRoot(worktree)), f.integration); // no checkout: no engine.json to read
   if (refusal) { io.err(`engine: enqueue: ${refusal}\n`); return 2; }
   let runner = f.runner;
@@ -484,25 +495,38 @@ function cmdEnqueue(args, io) {
   if (runner === "engine") {
     if (f.gate) why = "a gated spec runs under the lead";
     else if (!worktree) why = "not inside a git checkout";
-    else if (!fs.existsSync(path.resolve(worktree, spec.split("#")[0]))) why = `no such spec file: ${spec.split("#")[0]}`;
-    else ({ why = null, plan = null } = planCheck(worktree, spec));
+    else if (!fs.existsSync(path.resolve(worktree, found.rel))) why = `no such spec file: ${found.rel}`;
+    else ({ why = null, plan = null } = planCheck(worktree, stored));
     if (why) runner = "lead";
   }
   const d = db.open(project);
   try {
-    const have = d.prepare("SELECT state FROM specs WHERE id=?").get(spec);
-    if (have) { io.err(`engine: enqueue: ${spec} is already in the database (${have.state})\n`); return 1; }
-    queue.enqueue(d, spec, { runner, integration: f.integration, push: pushConsent(f), batch: f.batch, gate: f.gate || null, worktree: worktree || null,
+    const bad = repoStore.check(d, worktree || from, "enqueue");
+    if (bad) { io.err(`engine: enqueue: ${stored} is not in ${project}'s repo ${repoStore.shown(bad.stored || "")}\n`); return 2; }
+    const have = d.prepare("SELECT state FROM specs WHERE id=?").get(stored);
+    if (have) { io.err(`engine: enqueue: ${stored} is already in the database (${have.state})\n`); return 1; }
+    queue.enqueue(d, stored, { runner, integration: f.integration, push: pushConsent(f), batch: f.batch, gate: f.gate || null, worktree: worktree || null,
       branch: (worktree && git(worktree, ["branch", "--show-current"])) || null, plan, ...budget, ...(why ? { reason: why } : {}) }, Date.now() / 1000);
   } finally { d.close(); }
   if (why) io.err(`engine: enqueue: ${why}: queued for the lead\n`);
-  io.out(`queued ${spec} (${runner})`);
+  io.out(`queued ${stored} (${runner})`);
   return 0;
 }
 
 // --preflight: 0 when the lock is free and there is something to run (R12: the --unfinished predicate, or a new enqueue
 // row); 4 when an engine already runs (R5: for the caller that is as good as started); 1 with nothing to do.
-function preflight(project, io) {
+function startRefusal(project, repoDir, save) {
+  if (!dbExists(project) && !save) return null;
+  const d = db.open(project);
+  try {
+    const bad = repoStore.check(d, repoDir, "start", { save });
+    return bad ? `${repoStore.shown(bad.here || repoDir)} is not ${project}'s repo ${repoStore.shown(bad.stored || "")}: tmux-ctl engine repo <path> resets it` : null;
+  } finally { d.close(); }
+}
+
+function preflight(project, io, repoDir) {
+  const refusal = startRefusal(project, repoDir, false);
+  if (refusal) { io.err(`engine: start: ${refusal}\n`); return 2; }
   if (engineRunning(project)) { io.err(`engine: start: an engine is already running for ${project}\n`); return START_RUNNING; }
   let todo = false;
   if (dbExists(project)) {
@@ -518,10 +542,12 @@ async function cmdStart(args, io) {
   if (p.error || p.pos.length) { io.err(`engine: start: ${p.error || "usage: engine start [--preflight] [--here] [--project P] [--backend claude-tmux|fake] [--script F]"}\n`); return 2; }
   const project = resolveProject(p.flags, io);
   if (!project) return 2;
-  if (p.flags.preflight) return preflight(project, io);
+  const repo = mainRoot(git(io.cwd, ["rev-parse", "--show-toplevel"]) || io.cwd);
+  if (p.flags.preflight) return preflight(project, io, repo);
   const running = () => { io.err(`engine: start: an engine is already running for ${project}\n`); return START_RUNNING; };
   if (engineRunning(project)) return running();
-  const repo = mainRoot(git(io.cwd, ["rev-parse", "--show-toplevel"]) || io.cwd);
+  const refusal = startRefusal(project, repo, true);
+  if (refusal) { io.err(`engine: start: ${refusal}\n`); return 2; }
   let eng;
   try { eng = startCore({ project, repo, out: io.out }, p.flags, p.flags.backend || "claude-tmux"); } catch (e) {
     if (/^engine already running/.test(String(e && e.message))) return running(); // another start took the lock in between
@@ -534,6 +560,24 @@ async function cmdStart(args, io) {
   } finally {
     eng.stop();
   }
+}
+
+function cmdRepo(args, io) {
+  const p = parseArgs(args);
+  if (p.error || p.pos.length !== 1) { io.err(`engine: repo: ${p.error || "usage: engine repo <path> [--project P]"}\n`); return 2; }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  const dir = path.resolve(io.cwd, p.pos[0]);
+  const common = repoStore.commonDir(dir);
+  if (!common) { io.err(`engine: repo: ${p.pos[0]} is not a git checkout\n`); return 2; }
+  const d = db.open(project);
+  try {
+    const busy = d.prepare("SELECT id, state FROM specs WHERE state NOT IN ('done','awaiting_you') ORDER BY position LIMIT 1").get();
+    if (busy) { io.err(`engine: repo: ${busy.id} is ${busy.state}: reset the repo when nothing is queued or running\n`); return 1; }
+    repoStore.record(d, common, "user");
+  } finally { d.close(); }
+  io.out(`${project}'s repo is ${repoStore.shown(common)}`);
+  return 0;
 }
 
 function cmdDone(args, io) {
@@ -584,8 +628,8 @@ function cmdDrop(args, io) {
     const r = queue.drop(d, spec, p.flags.outcome, Date.now() / 1000);
     if (r.rc !== 0) { io.err(`engine: drop: ${r.msg}\n`); return r.rc; }
   } finally { d.close(); }
-  io.out(`dropped ${spec}: ${p.flags.outcome}`);
-  if (!engineRunning(project)) io.out("no engine is running: tmux-ctl engine start continues the queue");
+  io.out(`drop of ${spec} sent: the engine applies it at its next tick; engine status and the feed show the result`);
+  if (!engineRunning(project)) io.out("no engine is running: tmux-ctl engine start applies the drop");
   return 0;
 }
 
@@ -904,6 +948,7 @@ async function main(argv, io0) {
       case "ask": return cmdAsk(rest, io);
       case "say": return cmdSay(rest, io);
       case "note": return cmdNote(rest, io);
+      case "repo": return cmdRepo(rest, io);
       case "stop": return cmdStop(rest, io);
       default: return cmdRebuild(rest, io);
     }
