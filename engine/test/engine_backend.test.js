@@ -423,6 +423,24 @@ fs.mkdirSync(require("node:path").dirname(r),{recursive:true});fs.writeFileSync(
     }
   });
 
+  // The second line is as Claude Code printed it in a tool result (s1-engine-owns-panes_review12-1.log, line 33):
+  // two spaces, U+23BF, a space and a no-break space before the sentence.
+  // Mutation: the /^\s*You've hit/ anchor without the optional U+23BF -> the prefixed row reports nothing.
+  test("claude-tmux: the limit line is detected plain and behind the ⎿ tool-result prefix", async () => {
+    const sentence = "You've hit your 5-hour limit · resets 5:10pm (America/New_York)";
+    for (const line of [sentence, `  ⎿  ${sentence}  `]) {
+      const env = tmpEnv();
+      const ctx = await makeClaudeTmux(env.root, `printf "${line}\\n"; sleep 60`);
+      try {
+        await ctx.backend.start(ctx.job({}));
+        let ev = [];
+        const end = Date.now() + 3000;
+        while (Date.now() < end && !ev.some((x) => x.state && x.state.endsWith("_limit"))) { ev.push(...ctx.backend.poll()); await sleep(100); }
+        assert.deepEqual(limitStates(ev.filter((x) => x.type === "status")), ["usage_limit"], JSON.stringify(line));
+      } finally { ctx.cleanup(); env.restore(); }
+    }
+  });
+
   test("claude-tmux: a busy handle's pane is not captured", async (t) => {
     const env = tmpEnv(); t.after(() => env.restore());
     const ctx = await makeClaudeTmux(env.root, "sleep 60"); t.after(() => ctx.cleanup());

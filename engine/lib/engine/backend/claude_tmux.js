@@ -239,7 +239,7 @@ function createBackend(opts) {
         const cap = tmux(["capture-pane", "-p", "-J", "-t", h.pane, "-S", "-40"]);
         const text = cap.status === 0 ? cap.stdout : "";
         const quiet = { updatedAt: Math.floor(Date.now() / 1000), tool: null, lastToolAt: null, turnStartedAt: null };
-        const m = wantLimit ? /^\s*You've hit your (\S+(?: \S+)?) limit/m.exec(text) : null;
+        const m = wantLimit ? /^\s*(?:⎿\s*)?You've hit your (\S+(?: \S+)?) limit/m.exec(text) : null;
         if (m) {
           e.limitSent = true;
           out.push({ handle: h, type: "status", state: USAGE_KINDS.has(m[1]) ? "usage_limit" : "model_limit", ...quiet });
