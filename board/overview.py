@@ -320,24 +320,7 @@ def _is_claude(cmd):
     return False
 
 
-# Secrets a command line can carry; redact() runs before a command is shown anywhere or written to kills.jsonl (run watch M5).
-# A value is the rest of its word; one that starts quoted is hidden up to the closing quote (or the end of the line), also
-# in the '"'"' and '\'' forms that `ps` shows for a quote inside claude's eval '…'.
-_VALUE = r"""(?=\S)(?:'"'"'.*?(?:'"'"'|$)|'\\''.*?(?:'\\''|$)|"(?:\\.|[^"\\])*(?:"|$)|'[^']*(?:'|$))?\S*"""
-_REDACT = [
-    (re.compile(r"(--(?:token|password|secret)=)" + _VALUE), r"\1***"),
-    (re.compile(r"(Bearer\s+)" + _VALUE), r"\1***"),
-    (re.compile(r"\b([A-Za-z0-9_]*(?:TOKEN|KEY|SECRET|PASS)[A-Za-z0-9_]*=)" + _VALUE), r"\1***"),
-    # up to the last @ of the word: a password may hold @ or / (a URL with a port and a later @ loses more than it must)
-    (re.compile(r"(://[^/\s:]*:)\S*@"), r"\1***@"),
-]
-
-
-def redact(cmd):
-    s = str(cmd or "")
-    for rx, sub in _REDACT:
-        s = rx.sub(sub, s)
-    return s
+from redact import _REDACT, _VALUE, redact  # noqa: E402,F401  (moved to board/redact.py; re-exported for overview's own callers, server.py, discord_feed.py, discover_tests.py and the run-watch tests)
 
 
 def run_roots(pid, procs, kids, root=False):

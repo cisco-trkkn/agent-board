@@ -26,8 +26,12 @@
 #   tmux-ctl agents                        worker status + last lines
 #   tmux-ctl artifact <path> [--kind K]    show a file in the board's artifacts panel
 #   tmux-ctl idea  <text>                  file an idea for after the plan (never act on it now)
-#   tmux-ctl context show|path|add <section> "<entry>"
-#                                          the project's shared agent context file (lead curates; sections Map, How to run, Gotchas, Decisions)
+#   tmux-ctl context show|path|add <section> "<entry>" --source <ref> [--words "<text>"]
+#                                          the project's shared agent context file (lead curates; sections Map, How to run, Gotchas, Decisions);
+#                                          <ref> is commit:<sha>, report:<path>[:<line>], session:<id>:<line> or user:<date> (with --words)
+#   tmux-ctl context recall <id>           the evidence behind an entry's src:<id>
+#   tmux-ctl context show --unsourced      the entries with no source, core and archive
+#   tmux-ctl context lint                  malformed src: lines, ids with no record (exit 1); uncited source records are listed, no failure
 #   tmux-ctl context search <words…>       entries of the core and the archive containing every word
 #   tmux-ctl context dream <project>|--all [--dry-run] [--force]  the nightly consolidation run (works outside tmux; --dry-run changes nothing)
 #   tmux-ctl context dream-report [project]  the last run's record, summary, proposals and contradictions
@@ -51,6 +55,7 @@
 #                                          session is gone; at the timeout kill the ones left (exit 3)
 #   tmux-ctl teammates                     this lead's teammates: name, window alive yes/no, busy/idle, last stop HH:MM, first line
 #                                          (from the Stop-hook status files plus the `✦` windows); `no teammates` when none
+#   tmux-ctl handoff-state [--boundary]     the handoff doc's factual sections (queue, tasks, engine, ledgers, teammates) as Markdown
 #   tmux-ctl handoff-mark [--clear]        a self-started handoff marks this session as not yet relayed (the Stop guard
 #                                          blocks its stops until `relay` runs); --clear removes the mark (handoff skill only)
 #   tmux-ctl lead-restart <project> [--resume | --doc <handoff>]
@@ -676,15 +681,27 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
   context)
     sub="$1"; [[ -n "$sub" ]] && shift
     case "$sub" in
-      show|path) python3 -I "${0:A:h:h}/board/context.py" "$sub" --project "$FEEDKEY" ;;
+      show) python3 -I "${0:A:h:h}/board/context.py" show --project "$FEEDKEY" "$@" ;;
+      path) python3 -I "${0:A:h:h}/board/context.py" path --project "$FEEDKEY" ;;
       add)
-        [[ -n "$1" && -n "$2" ]] || die 'usage: tmux-ctl context add <Map|How to run|Gotchas|Decisions> "<entry>"'
+        [[ -n "$1" && -n "$2" ]] || die 'usage: tmux-ctl context add <Map|How to run|Gotchas|Decisions> "<entry>" --source <ref> [--words "<text>"]'
         sec="$1"; shift
-        python3 -I "${0:A:h:h}/board/context.py" add --project "$FEEDKEY" --section "$sec" -- "$*" ;;
+        copt=(); ctext=()
+        while (( $# )); do
+          case "$1" in
+            --source|--words) [[ $# -ge 2 ]] || die "tmux-ctl context add: $1 needs a value"; copt+=("$1" "$2"); shift 2 ;;
+            *) ctext+=("$1"); shift ;;
+          esac
+        done
+        python3 -I "${0:A:h:h}/board/context.py" add --project "$FEEDKEY" --section "$sec" "${copt[@]}" -- "${ctext[*]}" ;;
+      recall)
+        [[ -n "$1" ]] || die 'usage: tmux-ctl context recall <id>'
+        python3 -I "${0:A:h:h}/board/context.py" recall --project "$FEEDKEY" "$1" ;;
+      lint) python3 -I "${0:A:h:h}/board/context.py" lint --project "$FEEDKEY" ;;
       search)
         [[ -n "$1" ]] || die 'usage: tmux-ctl context search <words…>'
         python3 -I "${0:A:h:h}/board/context.py" search --project "$FEEDKEY" -- "$@" ;;
-      *) die 'usage: tmux-ctl context show | path | add <section> "<entry>" | search <words…>' ;;
+      *) die 'usage: tmux-ctl context show [--unsourced] | path | add <section> "<entry>" --source <ref> [--words "<text>"] | search <words…> | recall <id> | lint' ;;
     esac ;;
 
   awake)
@@ -730,6 +747,10 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     wg_clear "${wg_done[@]}"
     print -r -- "wait-gone: killed ${(j: :)wg_left} after ${wg_to}s"
     exit 3 ;;
+
+  handoff-state)   # spec 2026-12-04-context-provenance goal 6: the handoff doc's factual sections, from live state
+    [[ $# -eq 0 || ( $# -eq 1 && "$1" == --boundary ) ]] || die "usage: tmux-ctl handoff-state [--boundary]"
+    python3 -I "${TC_SELF:h:h}/board/handoff_state.py" --session "$SESSION" --root "$PWD" "$@" ;;
 
   handoff-mark)   # spec 2026-11-10-queue-reliability §3: read by claude/plugin/scripts/lead-stop-guard.sh
     [[ $# -eq 0 || ( $# -eq 1 && "$1" == --clear ) ]] || die "usage: tmux-ctl handoff-mark [--clear]"
@@ -884,7 +905,7 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     exec python3 -I "${0:A:h:h}/board/metrics.py" "$@" ;;
 
   ""|-h|--help|help)
-    sed -n '2,88p' "$0" | sed 's/^# \{0,1\}//' ;;
+    sed -n '2,93p' "$0" | sed 's/^# \{0,1\}//' ;;
 
   *) die "unknown command '$cmd' (tmux-ctl help)" ;;
 esac

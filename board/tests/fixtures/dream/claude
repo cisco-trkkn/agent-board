@@ -75,6 +75,30 @@ def consolidate(merge=False):
     report(merged, sum(len(v) for v in a_s.values()))
 
 
+def add_entry(ref="inputs/ledgers/s1/progress.md:2", fn="core.md"):
+    """The good run plus one new Gotchas entry; ref=None leaves its source out of the report."""
+    consolidate()
+    today = datetime.date.today().isoformat()
+    line = f"- the lock is per process (files: board/context.py) · {today}"
+    if fn == "archive.md":
+        line += f" · archived {today}"
+    pre, secs = split(open(fn).read())
+    secs["## Gotchas"].append(line)
+    open(fn, "w").write(join(pre, secs))
+    r = json.load(open("out/report.json"))
+    r["changed"]["added"] = 1
+    if ref:
+        r["sources"] = [{"entry": line[:60], "ref": ref}]
+    with open("out/report.json", "w") as f:
+        json.dump(r, f)
+
+
+def drop_id():
+    t = re.sub(r" · src:[a-z2-7,]+", "", open("core.md").read(), count=1)
+    open("core.md", "w").write(t)
+    report()
+
+
 def lose():
     consolidate()
     for fn in ("core.md", "archive.md"):
@@ -106,6 +130,18 @@ elif mode == "overcap":
     report()
 elif mode == "lost":
     lose()
+elif mode == "add_sourced":
+    add_entry()
+elif mode == "add_sourced_archive":
+    add_entry(fn="archive.md")
+elif mode == "add_from_report":
+    add_entry(ref="inputs/reports/r1.md:2")
+elif mode == "add_unsourced":
+    add_entry(ref=None)
+elif mode == "add_bad_line":
+    add_entry(ref="inputs/ledgers/s1/progress.md:99")
+elif mode == "drop_id":
+    drop_id()
 elif mode == "badreport":
     consolidate()
     open("out/report.json", "w").write("not json")
