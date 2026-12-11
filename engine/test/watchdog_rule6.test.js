@@ -1,0 +1,230 @@
+"use strict";
+// Watchdog rule 6, an agent with no transcript file r6_transcript_s after its start is restarted once, then asked about
+// (watchdog/rule6.js): real ticks on a scratch engine db with recording seams.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const pt = require("../lib/engine/panetable");
+const { CAPS, P, lead, worker, teammate, world, engine, tick, events, fired, waitRows, typed, signal } = require("./watchdog_helpers");
+
+const rule6 = () => require("../lib/engine/watchdog/rule6");
+const S = CAPS.r6_transcript_s;
+const bare = (o = {}) => worker({ transcript_exists: false, ...o });
+const okLead = (o = {}) => lead({ transcript_exists: true, ...o });
+const mk = (t, panes, o = {}) => world(t, { panes, rules: [rule6()], ...o });
+
+// the pane table says `pane` started `ago` before the next tick
+const started = (w, pane, ago) => pt.upsertPane(w.db, { pane, project: P, started_at: w.t + CAPS.tick_s - ago });
+// move the clock so that the next tick runs `age` after `pane` started
+const at = (w, pane, age) => { w.t = pt.getPane(w.db, pane).started_at + age - CAPS.tick_s; };
+const acts = (w) => fired(w).map((e) => [e.rule, e.action, e.pane, e.ok]);
+const restarts = (w) => fired(w).filter((e) => e.action === "restart");
+const asks = (w) => fired(w).filter((e) => e.action === "ask");
+const timers = (w) => w.db.prepare("SELECT subject, stage FROM watch_timers WHERE rule=6 ORDER BY subject").all().map((r) => [r.subject, r.stage]);
+const openAsks = (w) => waitRows(w).filter((r) => r.cleared_at === null);
+
+// a world whose worker %3 has just been restarted by the rule into %9
+async function restarted(t) {
+  const w = mk(t, [okLead(), bare()]);
+  started(w, "%3", S + 1);
+  await tick(w);
+  w.panes = [okLead(), bare({ pane: "%9", pid: 99 })];
+  return w;
+}
+
+test("no transcript 61 s after its start: one restart", async (t) => {
+  const w = mk(t, [okLead(), bare()]);
+  started(w, "%3", S + 1);
+  await tick(w);
+  assert.deepEqual(acts(w), [[6, "restart", "%3", true]]);
+  assert.equal(restarts(w)[0].new_pane, "%9");
+  assert.equal(w.launches.length, 1);
+});
+
+test("59 s after its start nothing is done, and 2 s later it is", async (t) => {
+  const w = mk(t, [okLead(), bare()]);
+  started(w, "%3", S - 1);
+  await tick(w);
+  assert.deepEqual(fired(w), []);
+  at(w, "%3", S + 1);
+  await tick(w, engine(w));
+  assert.equal(restarts(w).length, 1);
+});
+
+test("a pane the engine did not start is timed from when it was first seen", async (t) => {
+  const w = mk(t, [okLead(), bare()]);
+  await tick(w); // snapshot.adopt sets started_at
+  assert.equal(pt.getPane(w.db, "%3").started_at, w.t);
+  at(w, "%3", S - 1);
+  await tick(w);
+  assert.deepEqual(fired(w), []);
+  at(w, "%3", S + CAPS.tick_s);
+  await tick(w);
+  assert.equal(restarts(w).length, 1);
+});
+
+test("the transcript appears: the timer is dropped and nothing is done", async (t) => {
+  const w = mk(t, [okLead(), bare()]);
+  started(w, "%3", 30);
+  await tick(w);
+  assert.deepEqual(timers(w), [["%3", 0]]);
+  w.panes = [okLead(), worker({ transcript_exists: true })];
+  at(w, "%3", S + 100);
+  await tick(w);
+  assert.deepEqual(timers(w), []);
+  assert.deepEqual(fired(w), []);
+});
+
+test("a lead with no transcript is restarted too", async (t) => {
+  const w = mk(t, [lead({ transcript_exists: false })]);
+  started(w, "%1", S + 1);
+  await tick(w);
+  assert.deepEqual(restarts(w).map((e) => [e.pane, e.ok]), [["%1", true]]);
+});
+
+test("an engine job's pane, and a pane that is gone, are left alone", async (t) => {
+  for (const o of [{ role: "job" }, { state: "gone" }]) {
+    const w = mk(t, [okLead(), bare(o)]);
+    started(w, "%3", 600);
+    await tick(w);
+    await tick(w);
+    assert.deepEqual(fired(w), [], JSON.stringify(o));
+    assert.deepEqual(timers(w), [], JSON.stringify(o));
+  }
+});
+
+test("still none 61 s after the restart: one question, restart|close|leave, and no second restart", async (t) => {
+  const w = await restarted(t);
+  at(w, "%9", S - 1);
+  await tick(w);
+  assert.equal(fired(w).length, 1, "the new pane has S seconds of its own");
+  at(w, "%9", S + 1);
+  await tick(w, engine(w));
+  // mutation: no stage carried to the new pane -> a second restart instead of the ask
+  assert.deepEqual(acts(w), [[6, "restart", "%3", true], [6, "ask", "%9", true]]);
+  assert.deepEqual(openAsks(w).map((r) => [r.subject, r.options]), [["%9", "restart|close|leave"]]);
+  for (let i = 0; i < 10; i++) await tick(w, engine(w));
+  assert.equal(fired(w).length, 2);
+  assert.equal(w.launches.length, 1);
+});
+
+test("the restart's new pane is a new subject: the old one's timer goes", async (t) => {
+  const w = await restarted(t);
+  await tick(w);
+  assert.deepEqual(timers(w), [["%9", 1]]);
+});
+
+test("the old pane listed as gone after the restart changes nothing", async (t) => {
+  const w = await restarted(t);
+  w.panes = [okLead(), bare({ state: "gone", pid: 0 }), bare({ pane: "%9", pid: 99 })];
+  at(w, "%9", S + 1);
+  await tick(w);
+  assert.deepEqual(asks(w).map((e) => e.pane), ["%9"]);
+  assert.equal(restarts(w).length, 1);
+});
+
+test("the restarted agent's transcript appears: no question", async (t) => {
+  const w = await restarted(t);
+  await tick(w);
+  w.panes = [okLead(), worker({ pane: "%9", pid: 99, transcript_exists: true })];
+  at(w, "%9", S + 100);
+  await tick(w);
+  assert.deepEqual(timers(w), []);
+  assert.equal(fired(w).length, 1);
+});
+
+test("a lead restarted in its own pane is asked about, not restarted again", async (t) => {
+  const w = mk(t, [lead({ transcript_exists: false })]);
+  w.ctx.launch = (argv, env) => {
+    if (env.TC_AGENT_DRYRUN !== "1") w.launches.push(argv);
+    return { status: 0, stdout: env.TC_AGENT_DRYRUN === "1" ? "DRYRUN\n" : "launched %1\t/repo\n", stderr: "" };
+  };
+  started(w, "%1", S + 1);
+  await tick(w);
+  w.panes = [lead({ pid: 12, transcript_exists: false })];
+  at(w, "%1", S - 1);
+  await tick(w);
+  assert.equal(fired(w).length, 1);
+  at(w, "%1", S + 1);
+  await tick(w, engine(w));
+  assert.deepEqual(acts(w), [[6, "restart", "%1", true], [6, "ask", "%1", true]]);
+  assert.equal(w.launches.length, 1);
+});
+
+test("a later start in the same pane is a new agent: restarted once in its turn", async (t) => {
+  const w = mk(t, [okLead(), bare()]);
+  started(w, "%3", 30);
+  await tick(w);
+  w.t += 600;
+  started(w, "%3", 10);
+  await tick(w);
+  assert.deepEqual(fired(w), []);
+  at(w, "%3", S + 1);
+  await tick(w);
+  assert.equal(restarts(w).length, 1);
+});
+
+test("a restart whose close failed is followed by the question, not by another try", async (t) => {
+  const w = mk(t, [okLead(), bare()]);
+  w.ctx.pidCommand = () => "claude"; // outlives every step
+  started(w, "%3", S + 1);
+  await tick(w);
+  await tick(w);
+  assert.deepEqual(acts(w), [[6, "restart", "%3", false], [6, "ask", "%3", true]]);
+  for (let i = 0; i < 10; i++) await tick(w);
+  assert.equal(fired(w).length, 2);
+  assert.equal(events(w, "pane_close").length, 1);
+});
+
+test("a restart that closed the pane and could not start it still asks, though the pane is gone", async (t) => {
+  const w = mk(t, [okLead(), bare()]);
+  w.ctx.launch = (argv, env) => (env.TC_AGENT_DRYRUN === "1" ? { status: 0, stdout: "DRYRUN\n" } : { status: 1, stderr: "no room" });
+  started(w, "%3", S + 1);
+  await tick(w);
+  w.panes = [okLead(), bare({ state: "gone", pid: 0 })];
+  await tick(w);
+  await tick(w);
+  assert.deepEqual(acts(w), [[6, "restart", "%3", false], [6, "ask", "%3", true]]);
+  assert.equal(openAsks(w).length, 1);
+});
+
+test("a teammate's lead is told to swap it, and the user is asked if nothing changes", async (t) => {
+  const w = mk(t, [okLead({ teammates: ["m1"] }), teammate({ transcript_exists: false })]);
+  started(w, "%4", S + 1);
+  await tick(w);
+  assert.deepEqual(typed(w, "%1"), ["[Engine] swap teammate m1 (rule 6)"]);
+  assert.deepEqual(restarts(w).map((e) => [e.pane, e.ok, e.outcome]), [["%4", true, "asked_lead"]]);
+  assert.deepEqual(typed(w, "%4"), []);
+  assert.equal(w.launches.length, 0);
+  await tick(w);
+  assert.equal(fired(w).length, 1, "the lead has S seconds to do it");
+  w.t += S;
+  await tick(w);
+  assert.deepEqual(asks(w).map((e) => e.pane), ["%4"]);
+  assert.equal(typed(w, "%1").length, 1);
+});
+
+test("the question is cleared when the transcript appears, or the pane goes", async (t) => {
+  for (const later of [[okLead(), worker({ pane: "%9", pid: 99, transcript_exists: true })], [okLead()]]) {
+    const w = await restarted(t);
+    at(w, "%9", S + 1);
+    await tick(w);
+    assert.equal(openAsks(w).length, 1);
+    w.panes = later;
+    await tick(w);
+    assert.deepEqual(openAsks(w), []);
+    assert.deepEqual(timers(w), []);
+  }
+});
+
+test("the answer `close` closes the pane that was asked about", async (t) => {
+  const w = await restarted(t);
+  at(w, "%9", S + 1);
+  await tick(w);
+  assert.equal((await signal(["pane:%9", "close"])).rc, 0);
+  await tick(w);
+  assert.deepEqual(typed(w, "%9"), ["/exit"]);
+});
+
+test("the rule table lists rule 6", () => {
+  assert.ok(require("../lib/engine/watchdog/rules").includes(rule6()));
+});
