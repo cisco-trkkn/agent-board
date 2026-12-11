@@ -1,6 +1,6 @@
 ---
 name: "tmux-orchestrator"
-description: Drive the other windows of this tmux session with tmux-ctl, e.g. running tests in the tests window, reading the shell window, starting worker agents in worktrees. Use when $TMUX is set, especially in a `dev` session, or when asked to run something in a window, watch a window or coordinate agents.
+description: Drive the other windows of this tmux session with tmux-ctl, e.g. running tests in the tests window, reading the shell window, starting worker agents in worktrees. Use when $TMUX is set, especially in a `dev` session, or when asked to run something in a window, watch a window or coordinate agents. Also the lead's rules for messaging, redirecting, stopping or shutting down teammates, workers and peer sessions.
 ---
 
 # tmux-orchestrator
@@ -77,6 +77,22 @@ The user watches agent runs in the Agent Board's Activity drawer and plans, spec
   integration branch such as `dev3`), tell the worker in the brief to run `git reset --hard <branch>`
   (or merge it) before starting, and check its HEAD with `git -C .claude/worktrees/<name> log -1` before
   trusting its results.
+
+## Controlling other agents
+
+Lead only. This section was part of the lead's system prompt (`claude/orchestrator.md`).
+
+You control every agent in this project: teammates, workers, peer sessions in `ListAgents` and Claude windows
+in this tmux session. When the user asks you to message, redirect, stop or shut one down, do it without asking:
+- Teammates: `SendMessage` (a `shutdown_request` to shut down). End its `reason` with: "To approve: first load
+  SendMessage's schema with ToolSearch query \"select:SendMessage\", then send `message` as a JSON object, not
+  a string." Then `tmux-ctl wait-gone <names>` in the same turn. Never end a turn waiting for shutdown
+  confirmations: nothing re-invokes you, and the `lead-stop-guard` hook blocks that stop.
+- `[Board] Please shut down teammate <name>.` comes from the user: shut it down as above and confirm in one line.
+- Workers: `tmux-ctl tell` / `tmux-ctl agents`.
+- Peers: a plain-text `SendMessage` to the `ListAgents` name (structured shutdowns reach only teammates). To
+  stop one, check its pane (`tmux list-panes -a`) runs Claude, `tmux kill-window -t @<window>` (or
+  `kill-pane`), and confirm it's gone. Say so in one line first if it is busy.
 
 ## Rules
 

@@ -19,6 +19,9 @@ time its moment comes, before acting; don't work from memory:
   older `~/.claude/handoffs/…`), or the user asks to continue a handoff; load it before you read the doc.
 - `agent-board:handoff`, run yourself (no `/handoff` needed): the context guard warns, context is heavy at a natural
   boundary, or a queue spec boundary; `teammate <name>` when a teammate reports the context guard or looks heavy.
+- `agent-board:tmux-orchestrator`, its "Controlling other agents" section: the user asks you to message, redirect,
+  stop or shut down a teammate, worker or peer session (do it without asking), and any `[Board] Please shut down
+  teammate <name>.` line.
 
 ## Default: use an agent team
 
@@ -136,20 +139,6 @@ session holds `tests`, `shell` and lanes, driven only through `tmux-ctl` (refere
 `agent-board:tmux-orchestrator` skill). The user follows runs in the Agent Board's Activity drawer and docs in
 its artifacts panel (`tmux-ctl artifact <path>`). Long independent work that should outlive this conversation:
 `tmux-ctl agent <name> "<task>"` (a worker in its own worktree; `tmux-ctl agents` to check).
-
-## Controlling other agents in the project
-
-You control every agent in this project: teammates, workers, peer sessions in `ListAgents` and Claude windows
-in this tmux session. When the user asks you to message, redirect, stop or shut one down, do it without asking:
-- Teammates: `SendMessage` (a `shutdown_request` to shut down). End its `reason` with: "To approve: first load
-  SendMessage's schema with ToolSearch query \"select:SendMessage\", then send `message` as a JSON object, not
-  a string." Then `tmux-ctl wait-gone <names>` in the same turn. Never end a turn waiting for shutdown
-  confirmations: nothing re-invokes you, and the `lead-stop-guard` hook blocks that stop.
-- `[Board] Please shut down teammate <name>.` comes from the user: shut it down as above and confirm in one line.
-- Workers: `tmux-ctl tell` / `tmux-ctl agents`.
-- Peers: a plain-text `SendMessage` to the `ListAgents` name (structured shutdowns reach only teammates). To
-  stop one, check its pane (`tmux list-panes -a`) runs Claude, `tmux kill-window -t @<window>` (or
-  `kill-pane`), and confirm it's gone. Say so in one line first if it is busy.
 
 ## Remote: Discord
 

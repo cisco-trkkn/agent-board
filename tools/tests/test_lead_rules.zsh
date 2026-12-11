@@ -20,4 +20,7 @@ check "handoff trigger in orchestrator.md" grep -qF -- '- `agent-board:handoff`,
 check "handoff skill no longer cites orchestrator.md Resume lean" test -z "$(grep -F 'orchestrator.md "Resume lean"' "$SK/handoff/SKILL.md")"
 check "queue-mode no longer cites Handing off on your own" test -z "$(grep -F '"Handing off on your own"' "$SK/queue-mode/SKILL.md")"
 check "no file cites the Not now cases of the lead rules" test -z "$(grep -rF '"Not now" cases of the lead rules' "$R/claude")"
+# Task 4: controlling other agents
+moved "Controlling other agents" "$SK/tmux-orchestrator/SKILL.md" '(structured shutdowns reach only teammates)'
+check "tmux-orchestrator trigger in orchestrator.md" grep -qF -- '- `agent-board:tmux-orchestrator`, its "Controlling other agents" section' "$O"
 tt_done
