@@ -9,7 +9,7 @@ user's work: time saved, failures avoided, cost. A tidier repo is not a reason b
 finding that repeats (high `count`) and that costs the user something every week over a one-off nit.
 
 Rules:
-- Never propose an item that changes `claude/orchestrator.md` or its lead skills (`claude/plugin/skills/queue-mode/`, `claude/plugin/skills/remote-discord/`, `claude/plugin/skills/engine-queue/`), the worker rules (`claude/worker.md`) or
+- Never propose an item that changes `claude/orchestrator.md` or its lead skills (`claude/plugin/skills/queue-mode/`, `claude/plugin/skills/remote-discord/`, `claude/plugin/skills/engine-queue/`, `claude/plugin/skills/resume-lead/`, `claude/plugin/skills/handoff/`, `claude/plugin/skills/tmux-orchestrator/`), the worker rules (`claude/worker.md`) or
   `claude/discover.md`. Drop those candidates.
 - Use only keys that appear in `collected.json`. Do not invent candidates.
 - `evidence_refs` are indexes into that candidate's own `evidence` list, as integers.
