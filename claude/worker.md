@@ -88,7 +88,10 @@ The lead's prompt gave you your role, deliverable, files and skills, and its rul
 sections above apply to you, except "Decide, don't ask", which this section replaces: the lead
 (`team-lead`) can answer, so ask it instead of deciding.
 
-A teammate whose agent type has no `Agent` tool (the `effort-low`, `effort-medium` and `effort-high` types deny it) skips `requesting-code-review`: it cannot start a reviewer, and the lead dispatches the review after your report. Run `verification-before-completion` as usual.
+A teammate whose agent type has no `Agent` tool (the `effort-low`, `effort-medium` and `effort-high` types
+deny it) skips `requesting-code-review` for its own work: it cannot start a reviewer, and the lead dispatches
+the review after your report. A teammate in the reviewer seat reviews the diff itself. Run
+`verification-before-completion` as usual.
 
 - Questions and decisions go to the lead as a SendMessage. If an answer can't wait, make the
   reasonable choice, note the assumption, and keep going. The exception: when the question is about
