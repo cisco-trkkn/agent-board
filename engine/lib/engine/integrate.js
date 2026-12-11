@@ -604,7 +604,7 @@ function metricsRecordArgv(ctx, spec, outcome) {
 function finalize(ctx, spec, outcome, { removeWorktree = false } = {}) {
   commitLedger(ctx, spec, outcome);
   // Measurement never blocks a spec: no batch -> no step at all; a failing record stays a failed step and finalize goes on.
-  if (spec.batch != null && spec.batch !== "") {
+  if (!ctx.noMetrics && spec.batch != null && spec.batch !== "") { // noMetrics: the engine core records off the tick
     try {
       run(ctx, spec, "metrics_record", `metrics_record:${spec.id}`, { spec: spec.id, batch: spec.batch }, () => {
         must(spawn(ctx, tmuxCtl(ctx), metricsRecordArgv(ctx, spec, outcome), { cwd: ctx.repo }), "metrics record");

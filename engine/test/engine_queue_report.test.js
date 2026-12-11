@@ -89,7 +89,15 @@ function mk(t, o = {}) {
         return n("SELECT COUNT(*) AS n FROM specs") === h.enqueued && n("SELECT COUNT(*) AS n FROM specs WHERE state IN ('done','awaiting_you')") === h.enqueued;
       }, "every spec at rest");
       if (jump) clock.t = Date.UTC(2026, 0, 2, 0, 20, 0) / 1000;
-      assert.equal(await queue.run(eng, { project: "demo" }), 0);
+      // queue.run's loop with a forced end (`engine stop`): a spec still parked keeps the engine up otherwise
+      for (let i = 0; ; i++) {
+        await queue.step(eng, "demo");
+        assert.equal(eng.halted, null);
+        if (await eng.finish({ force: true })) break;
+        assert.ok(i < 600, "the queue did not reach its end");
+        clock.t += 5;
+      }
+      require("../lib/engine/lead").publish("demo", eng.db); // the queue finished line
     },
   };
   t.after(() => { eng.stop(); env.restore(); repo.cleanup(); });
@@ -426,4 +434,19 @@ test("render: a flake event shows as `- flaky: <jobs>` under its spec", (t) => {
   const md = qr.render({ db: d, project: "demo", outputs: {}, now: () => 1 });
   // mutation: drop the flake loop -> no flaky line
   assert.ok(md.slice(md.indexOf("### docs/s.md"), md.indexOf("## Awaiting you")).includes("- flaky: engine, zsh/test_x.zsh\n"), md);
+});
+
+test("the report counts agent denies per spec", (t) => {
+  const env = tmpEnv(); t.after(() => env.restore());
+  const d = dbm.open("demo");
+  const ids = ["docs/a.md", "docs/b.md"];
+  ids.forEach((id, position) => {
+    dbm.put(d, "specs", { id, position, runner: "engine", state: "done", outcome: "merged", integration: "merge", push: 0, batch: null, created_at: 1, updated_at: 1 });
+    dbm.event(d, { spec: id, kind: "spec_added", ts: 1, queued: true, rows: [] });
+  });
+  for (const name of [null, "reviewer-fix10"]) dbm.event(d, { spec: ids[0], job: "a:implement1:1", kind: "agent_denied", ts: 2, name, subagent_type: null });
+  const md = qr.render({ db: d, project: "demo", outputs: {}, now: () => 1 });
+  const [a, b] = [md.slice(md.indexOf("### docs/a.md"), md.indexOf("### docs/b.md")), md.slice(md.indexOf("### docs/b.md"), md.indexOf("## Awaiting you"))];
+  assert.ok(a.includes("\n- Agent calls denied: 2\n"), a);
+  assert.ok(b.includes("\n- Agent calls denied: 0\n"), b);
 });

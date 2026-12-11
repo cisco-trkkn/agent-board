@@ -289,20 +289,64 @@ def _spec_core(spec):
     return re.sub(r"#part-\d+$", "", spec)
 
 
+_PLAN_LISTING = {}   # (repo, ref, tip oid) -> [(path, blob oid)]; a branch tip names an immutable tree
+_PLAN_BLOBS = {}     # blob oid -> text; raw per-blob data, independent of the spec asked for
+
+
+def _blob_oid(data):
+    """The id `git hash-object` gives these bytes, computed without a process."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _cat_blobs(repo, oids):
+    """{oid: text} for the blobs, read by one `git cat-file --batch`."""
+    p = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch"], input="".join(o + "\n" for o in oids).encode(),
+                       capture_output=True)
+    out, i, got = p.stdout, 0, {}
+    while i < len(out):
+        nl = out.index(b"\n", i)
+        head = out[i:nl].split()
+        if len(head) != 3 or head[1] != b"blob":   # "<oid> missing"
+            i = nl + 1
+            continue
+        size = int(head[2])
+        got[head[0].decode()] = out[nl + 1:nl + 1 + size].decode("utf-8", "replace")
+        i = nl + 1 + size + 1
+    return got
+
+
 def find_plan(repo, spec):
     """(plan path, text, ref) of the plan whose header names the spec, else None. Working tree first, then branches."""
     core = _spec_core(spec)
-    sources = []
+    sources, wt = [], {}
     for f in sorted((Path(repo) / "docs/superpowers/plans").glob("*.md")):
-        sources.append(("", str(f.relative_to(repo)), f.read_text()))
-    rc, refs = _git_try(repo, "for-each-ref", "--format=%(refname)", "refs/heads")
-    for ref in refs.split() if rc == 0 else []:
-        rc, names = _git_try(repo, "ls-tree", "--name-only", ref, "docs/superpowers/plans/")
-        for n in names.split() if rc == 0 else []:
-            if n.endswith(".md"):
-                rc, text = _git_try(repo, "show", f"{ref}:{n}")
-                if rc == 0:
-                    sources.append((ref, n, text))
+        rel = str(f.relative_to(repo))
+        data = f.read_bytes()
+        wt[rel] = _blob_oid(data)
+        sources.append(("", rel, data.decode()))
+    rc, out = _git_try(repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads")
+    listed = []   # (ref, [(path, oid)]) in for-each-ref order
+    for line in out.splitlines() if rc == 0 else []:
+        ref, tip = line.split()
+        key = (str(repo), ref, tip)
+        if key not in _PLAN_LISTING:
+            rc, tree = _git_try(repo, "ls-tree", "-r", ref, "docs/superpowers/plans/")
+            ents = []
+            for tl in tree.splitlines() if rc == 0 else []:
+                meta, _, n = tl.partition("\t")
+                m = meta.split()
+                if len(m) == 3 and m[1] == "blob" and n.endswith(".md"):
+                    ents.append((n, m[2]))
+            _PLAN_LISTING[key] = ents
+        listed.append((ref, _PLAN_LISTING[key]))
+    # a branch blob equal to the working tree's file (same path, same id) adds nothing: the working tree wins the tie
+    need = {o for _, ents in listed for n, o in ents if wt.get(n) != o and o not in _PLAN_BLOBS}
+    if need:
+        _PLAN_BLOBS.update(_cat_blobs(repo, sorted(need)))
+    for ref, ents in listed:
+        for n, o in ents:
+            if wt.get(n) != o and o in _PLAN_BLOBS:
+                sources.append((ref, n, _PLAN_BLOBS[o]))
     part = re.search(r"#part-(\d+)$", spec)
     hits = []
     for ref, path, text in sources:
