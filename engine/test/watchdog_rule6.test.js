@@ -19,7 +19,7 @@ const at = (w, pane, age) => { w.t = pt.getPane(w.db, pane).started_at + age - C
 const acts = (w) => fired(w).map((e) => [e.rule, e.action, e.pane, e.ok]);
 const restarts = (w) => fired(w).filter((e) => e.action === "restart");
 const asks = (w) => fired(w).filter((e) => e.action === "ask");
-const timers = (w) => w.db.prepare("SELECT subject, stage FROM watch_timers WHERE rule=6 ORDER BY subject").all().map((r) => [r.subject, r.stage]);
+const timers = (w) => w.db.prepare("SELECT subject, stage FROM watch_timers WHERE rule=6 AND cond='no_transcript' ORDER BY subject").all().map((r) => [r.subject, r.stage]);
 const openAsks = (w) => waitRows(w).filter((r) => r.cleared_at === null);
 
 // a world whose worker %3 has just been restarted by the rule into %9
@@ -223,6 +223,120 @@ test("the answer `close` closes the pane that was asked about", async (t) => {
   assert.equal((await signal(["pane:%9", "close"])).rc, 0);
   await tick(w);
   assert.deepEqual(typed(w, "%9"), ["/exit"]);
+});
+
+test("a start that has had its transcript is never restarted, whatever later snapshots say", async (t) => {
+  const w = mk(t, [okLead(), worker({ transcript_exists: true })]);
+  started(w, "%3", 600);
+  await tick(w);
+  // panes.py says false when the agent-status record is missing or stale (after sleep, just after /clear or /resume)
+  w.panes = [okLead(), bare({ state: "spinner" })];
+  await tick(w);
+  w.t += 600;
+  await tick(w, engine(w)); // kept in the database: an engine restart does not forget it
+  assert.deepEqual(fired(w), []);
+  assert.equal(w.launches.length, 0);
+});
+
+test("a pane missing from a snapshot keeps the transcript it had", async (t) => {
+  const w = mk(t, [okLead(), worker({ transcript_exists: true })]);
+  started(w, "%3", 600);
+  await tick(w);
+  w.panes = [okLead()];
+  await tick(w);
+  w.panes = [okLead(), bare()];
+  await tick(w);
+  assert.deepEqual(fired(w), []);
+});
+
+test("a new start in a pane that had a transcript is timed afresh", async (t) => {
+  const w = mk(t, [okLead(), worker({ transcript_exists: true })]);
+  started(w, "%3", 600);
+  await tick(w);
+  w.panes = [okLead(), bare()];
+  started(w, "%3", S + 1);
+  await tick(w);
+  assert.equal(restarts(w).length, 1);
+});
+
+test("the restarted pane missing from a snapshot, at once or later, is not restarted again", async (t) => {
+  for (const before of [0, 1]) {
+    const w = await restarted(t);
+    const listed = w.panes;
+    for (let i = 0; i < before; i++) await tick(w);
+    w.panes = [okLead()];
+    await tick(w);
+    w.panes = listed;
+    at(w, "%9", S + 1);
+    await tick(w);
+    await tick(w);
+    assert.deepEqual(acts(w), [[6, "restart", "%3", true], [6, "ask", "%9", true]], `ticks before: ${before}`);
+    assert.equal(w.launches.length, 1);
+  }
+});
+
+test("a pane that drops out after the question comes back to a question, never to another restart", async (t) => {
+  const w = await restarted(t);
+  const listed = w.panes;
+  at(w, "%9", S + 1);
+  await tick(w);
+  w.panes = [okLead()];
+  await tick(w);
+  w.panes = listed;
+  for (let i = 0; i < 10; i++) await tick(w);
+  assert.equal(restarts(w).length, 1);
+  assert.equal(w.launches.length, 1);
+  assert.equal(openAsks(w).length, 1);
+});
+
+test("the new agent exits at once and no pane is listed: the user is still asked, once", async (t) => {
+  for (const gone of [[], [bare({ pane: "%9", state: "gone", pid: 0 })]]) {
+    const w = await restarted(t);
+    w.panes = [okLead(), ...gone];
+    at(w, "%9", S - 1);
+    await tick(w);
+    assert.equal(fired(w).length, 1, "not before the new start's time is up");
+    at(w, "%9", S + 1);
+    await tick(w);
+    for (let i = 0; i < 10; i++) await tick(w, engine(w));
+    assert.deepEqual(acts(w), [[6, "restart", "%3", true], [6, "ask", "%9", true]]);
+    assert.deepEqual(openAsks(w).map((r) => r.subject), ["%9"]);
+  }
+});
+
+test("a restart that could not start asks, though no snapshot lists the pane at all", async (t) => {
+  const w = mk(t, [okLead(), bare()]);
+  w.ctx.launch = (argv, env) => (env.TC_AGENT_DRYRUN === "1" ? { status: 0, stdout: "DRYRUN\n" } : { status: 1, stderr: "no room" });
+  started(w, "%3", S + 1);
+  await tick(w);
+  w.panes = [okLead()];
+  for (let i = 0; i < 10; i++) await tick(w);
+  assert.deepEqual(acts(w), [[6, "restart", "%3", false], [6, "ask", "%3", true]]);
+  assert.equal(openAsks(w).length, 1);
+});
+
+test("a question about an unlisted pane is cleared when the agent turns up with its transcript", async (t) => {
+  const w = await restarted(t);
+  w.panes = [okLead()];
+  at(w, "%9", S + 1);
+  await tick(w);
+  assert.equal(openAsks(w).length, 1);
+  w.panes = [okLead(), worker({ pane: "%9", pid: 99, transcript_exists: true })];
+  await tick(w);
+  assert.deepEqual(openAsks(w), []);
+  assert.deepEqual(timers(w), []);
+});
+
+test("a teammate whose pane goes after its lead was told is the lead's swap: no question", async (t) => {
+  const w = mk(t, [okLead({ teammates: ["m1"] }), teammate({ transcript_exists: false })]);
+  started(w, "%4", S + 1);
+  await tick(w);
+  w.panes = [okLead()];
+  w.t += S;
+  await tick(w);
+  await tick(w);
+  assert.deepEqual(asks(w), []);
+  assert.deepEqual(timers(w), []);
 });
 
 test("the rule table lists rule 6", () => {

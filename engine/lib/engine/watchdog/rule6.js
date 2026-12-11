@@ -4,67 +4,85 @@
 // r6_transcript_s later, or when that restart failed, the user is asked.
 // A stretch is one start in one pane, kept as the timer's data.since. The timer's `since` is when its stage was reached:
 // stage 0 seen, 1 restarted, 2 asked. A restart is not a new stretch: its timer follows the agent to the new pane id (or
-// to the new start, for a lead respawned in place) at stage 1.
+// to the new start, for a lead respawned in place) at stage 1, and is kept while no snapshot lists that agent: one that
+// exited at once, or never started, is still asked about. A teammate's pane that goes is its lead's doing: dropped.
+// Two marks outlive the timer, each for one (pane, started_at):
+//   SEEN   this start has had its transcript. panes.py also says false when the agent-status record is missing or stale
+//          (after sleep, just after /clear or /resume), so the rule never fires for such a start again.
+//   SPENT  this start has had its restart, or came from one: whatever drops its timer, it is never restarted again.
 const pt = require("../panetable");
 const { lastFiring } = require("./index");
 
 const N = 6;
 const COND = "no_transcript";
+const SEEN = "transcript_seen";
+const SPENT = "restarted";
 const ROLES = new Set(["lead", "worker", "teammate"]);
 
 const dataOf = (timer) => { try { return JSON.parse(timer.data) || {}; } catch (_) { return {}; } };
 
 function check(snap, mem, now, caps, ctx) {
   const rows = new Map(snap.panes.map((p) => [p.pane, p]));
-  const startOf = (pane) => { const known = pt.getPane(ctx.db, pane); return known ? known.started_at : null; };
+  const tabOf = (pane) => pt.getPane(ctx.db, pane) || null;
+  const timers = () => mem.list().filter((m) => m.cond === COND);
+  const marked = (pane, mark, started) => { const m = mem.get(pane, mark); return Boolean(m) && dataOf(m).since === started; };
+  const setMark = (pane, mark, started) => { if (!marked(pane, mark, started)) mem.set(pane, mark, { since: now, data: JSON.stringify({ since: started }) }); };
 
-  // a restart that gave the agent a new pane id: its timer moves there
-  for (const m of mem.list()) {
-    if (m.stage !== 1 || dataOf(m).carried) continue;
+  // a restart that gave the agent a new pane id or a new start: its timer moves there, listed yet or not
+  for (const m of timers()) {
+    const was = dataOf(m);
+    if (m.stage !== 1 || was.carried) continue;
     const f = lastFiring(ctx.db, N, m.subject);
-    if (!f || f.action !== "restart" || !f.new_pane || f.new_pane === m.subject || !rows.has(f.new_pane)) continue;
-    mem.set(f.new_pane, COND, { since: m.since, stage: 1, data: JSON.stringify({ since: startOf(f.new_pane), carried: true }) });
-    mem.drop(m.subject, COND);
+    const tab = f && f.action === "restart" && f.new_pane ? tabOf(f.new_pane) : null;
+    if (!tab || (f.new_pane === m.subject && tab.started_at === was.since)) continue;
+    if (f.new_pane !== m.subject) mem.drop(m.subject, COND);
+    mem.set(f.new_pane, COND, { since: m.since, stage: 1, data: JSON.stringify({ since: tab.started_at, carried: true }) });
+    setMark(f.new_pane, SPENT, tab.started_at);
   }
 
   const holding = new Set();
   const actions = [];
-  for (const row of snap.panes) {
-    const started = startOf(row.pane);
-    if (!ROLES.has(row.role) || row.transcript_exists !== false || started === null) continue;
-    let timer = mem.get(row.pane, COND);
-    let data = timer ? dataOf(timer) : null;
-    // a restart that failed can leave its pane `gone`: that one is still asked about
-    const f = timer && timer.stage === 1 ? lastFiring(ctx.db, N, row.pane) : null;
-    const failed = Boolean(data && data.failed) || Boolean(f && f.action === "restart" && !f.ok);
-    if (row.state === "gone" && !failed) continue;
-    holding.add(row.pane);
+  for (const pane of new Set([...rows.keys(), ...timers().map((m) => m.subject)])) {
+    const row = rows.get(pane) || null;
+    const tab = tabOf(pane);
+    const started = tab ? tab.started_at : null;
+    const role = row ? row.role : tab && tab.role;
+    if (!ROLES.has(role) || started === null) continue;
+    if (row && row.transcript_exists === true) setMark(pane, SEEN, started);
+    if ((row && row.transcript_exists !== false) || marked(pane, SEEN, started)) continue;
 
-    if (timer && data.since !== started) {
-      if (timer.stage === 1 && !data.carried && f && f.new_pane === row.pane) {
-        data = { since: started, carried: true };   // respawned in place by our restart
-        mem.set(row.pane, COND, { since: timer.since, stage: 1, data: JSON.stringify(data) });
-      } else {
-        mem.clear(row.pane, COND);
-        timer = null;
-      }
+    let timer = mem.get(pane, COND);
+    if (timer && dataOf(timer).since !== started) {   // another start in this pane
+      mem.clear(pane, COND);
+      timer = null;
     }
-    const stage = timer ? timer.stage : 0;
-    const at = (n, extra = {}) => mem.set(row.pane, COND, { since: now, stage: n, data: JSON.stringify({ since: started, ...extra }) });
+    const data = timer ? dataOf(timer) : {};
+    const f = timer && timer.stage === 1 && !data.carried ? lastFiring(ctx.db, N, pane) : null;
+    const failed = Boolean(data.failed) || Boolean(f && f.action === "restart" && !f.ok);
+    const away = !row || row.state === "gone";
+    // a pane that is not there is followed only after our restart of it, or once asked about as such
+    const followed = Boolean(timer) && role !== "teammate" && (timer.stage === 1 || Boolean(data.away || data.failed));
+    if (away && !followed) continue;
+    holding.add(pane);
+
+    const at = (n, extra = {}) => mem.set(pane, COND, { since: now, stage: n, data: JSON.stringify({ since: started, ...extra }) });
+    const name = (row && row.name) || tab.name;
     const mins = Math.floor((now - started) / 60);
-    const base = { subject: row.pane, cond: COND, target: row.pane };
-    if (stage === 0 && now - started >= caps.r6_transcript_s) {
-      actions.push({ ...base, kind: "restart", reason: "rule 6", text: `${row.name} (${row.pane}) has no transcript ${mins} min after its start: restart` });
+    const base = { subject: pane, cond: COND, target: pane };
+    if (!timer && marked(pane, SPENT, started)) at(1, { carried: true });
+    else if ((!timer || timer.stage === 0) && now - started >= caps.r6_transcript_s) {
+      actions.push({ ...base, kind: "restart", reason: "rule 6", text: `${name} (${pane}) has no transcript ${mins} min after its start: restart` });
       at(1);
-    } else if (stage === 1 && (failed || now - Math.max(started, timer.since) >= caps.r6_transcript_s)) {
+      setMark(pane, SPENT, started);
+    } else if (timer && timer.stage === 1 && (failed || now - Math.max(started, timer.since) >= caps.r6_transcript_s)) {
       const why = failed ? "and its restart failed" : "after one restart";
-      actions.push({ ...base, kind: "ask", text: `${row.name} (${row.pane}) still has no transcript ${why}`, options: ["restart", "close", "leave"] });
-      at(2, failed ? { failed: true } : {});
+      actions.push({ ...base, kind: "ask", text: `${name} (${pane}) still has no transcript ${why}`, options: ["restart", "close", "leave"] });
+      at(2, { ...(failed ? { failed: true } : {}), ...(away ? { away: true } : {}) });
     } else if (!timer) at(0);
   }
-  // the transcript is there, or the pane is gone: its next agent starts afresh
+  // the transcript is there, or the pane went by other hands: its next agent starts afresh
   const asked = ctx.db.prepare("SELECT subject FROM watch_waits WHERE rule=? AND cond=? AND cleared_at IS NULL").all(N, COND);
-  for (const subject of new Set([...mem.list().map((m) => m.subject), ...asked.map((w) => w.subject)])) {
+  for (const subject of new Set([...timers().map((m) => m.subject), ...asked.map((w) => w.subject)])) {
     if (!holding.has(subject)) mem.clear(subject, COND);
   }
   return actions;
