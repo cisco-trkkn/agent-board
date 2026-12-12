@@ -60,6 +60,27 @@ bf="$(row w2 | jq -r '.[0].brief // empty')"
 check "command-line task: the row's brief file holds the task" eval '[[ -n "$bf" && -r "$bf" && "$(<"$bf")" == "$task" ]]'
 check "command-line task: brief file is mode 600" eval '[[ -n "$bf" && "$(mode "$bf")" == 600 ]]'
 
+# 3b. --brief on something only this process can read (a pipe, <(...), its own stdin): the engine's _launch cannot read it
+# again, so the task goes to a kept brief file
+piped="Goal: a brief that only the caller of agent can read, once."
+print -r -- "$piped" > "$work/piped.md"
+kept() { local b="$(row "$1" | jq -r '.[0].brief // empty')"; [[ "$b" == "$TC_STATE/agents/tt-$1.brief."* && "$(<"$b")" == "$piped" ]] }
+print -r -- "$piped" | agent p1 --brief /dev/stdin; rc=$?
+check "piped --brief /dev/stdin: exit 0"           test $rc -eq 0
+check "piped --brief /dev/stdin: the task is kept" kept p1
+agent p2 --brief <(print -r -- "$piped"); rc=$?
+check "--brief <(...): exit 0"                     test $rc -eq 0
+check "--brief <(...): the task is kept"           kept p2
+agent p3 --brief /dev/stdin < "$work/piped.md"; rc=$?
+check "redirected --brief /dev/stdin: exit 0"      test $rc -eq 0
+check "redirected --brief /dev/stdin: the task is kept" kept p3
+left=($TC_STATE/agents/tt-p1.brief.*(N))
+print -r -- "$piped" | agent p1 --brief /dev/stdin; rc=$?
+check "refused piped brief: exit 2"                test $rc -eq 2
+check "refused piped brief: no brief file left behind" test "$(print -rl -- $TC_STATE/agents/tt-p1.brief.*(N))" = "${(F)left}"
+agent p1 --brief "$work/piped.md"; rc=$?
+check "refused --brief file: the caller's file is kept" eval '(( rc == 2 )) && [[ -s "$work/piped.md" ]]'
+
 # 4. --trust: the trust line still reaches stdout
 agent w3 --trust --brief "$brief"; rc=$?
 check "--trust: exit 0"                test $rc -eq 0

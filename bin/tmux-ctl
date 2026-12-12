@@ -698,8 +698,10 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
       launch_pane
       print -u2 "tmux-ctl: engine not running: pane not registered"
     else
-      bfile="$briefile"
-      if [[ -z "$briefile" ]]; then
+      bfile="$briefile"; made=0
+      # _launch reads the brief again, in another process: a pipe is empty by then and /dev/stdin is the engine's own
+      if [[ ! -f "$briefile" || "${briefile:a}" == (/dev|/proc)/* ]]; then
+        made=1
         # kept, not removed after the launch: the pane's row names it and a restart reads it again. A new name each time,
         # so a refused re-launch never overwrites a running worker's
         bfile="$( umask 077; mkdir -p "$STATE/agents" && mktemp "$STATE/agents/${SESSION//[^A-Za-z0-9._-]/_}-$name.brief.XXXXXX" )" &&
@@ -713,7 +715,7 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
       eout="$(TC_TMUX_CTL="$TC_SELF" node --no-warnings "${TC_SELF:h:h}/engine/bin/engine.js" "${eargs[@]}" 2>"$errf")"; erc=$?
       eerr="$(<"$errf")"; rm -f "$errf"
       if (( erc != 0 )); then
-        [[ -z "$briefile" ]] && rm -f "$bfile"
+        (( made )) && rm -f "$bfile"
         elines=("${(@f)eerr}")   # an array even for one line: the last one is the engine's
         eerr="${elines[-1]#engine: }"; eerr="${eerr#pane: }"
         die "${${eerr#tmux-ctl: }:-engine pane start failed (status $erc)}"
