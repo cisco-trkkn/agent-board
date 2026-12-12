@@ -39,6 +39,7 @@ const snapshot = require("../snapshot");
 const feed = require("../feed");
 const act = require("./act");
 const waits = require("./waits");
+const leadState = require("../lead_state");
 
 const edb = new Proxy({}, { get: (_, k) => require("../db")[k] });
 
@@ -203,6 +204,8 @@ async function tick(ctx, now) {
 
   waits.sweepCards(ctx);
   feed.append(ctx.project, feed.beat(ctx.project, now, st.n, snap.panes.length));
+  // lead-state.json for the Discord bridge. A state a close of this tick made old is corrected on the next.
+  try { leadState.tick(ctx, snap, now); } catch (e) { warn(`lead_state: ${line(e)}`); }
 
   // the context swap: last, and only on a snapshot no close of this tick made old (the next tick's is seconds away)
   if (ctx.swap !== false && !closed) {
