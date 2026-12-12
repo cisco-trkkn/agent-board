@@ -167,12 +167,14 @@ def write_inputs(out_dir, sessions, cap=CAP):
     `[cut: …]` line. A `## <YYYY-MM-DD>` line goes before the first message of each day. -> {sid: kept count}."""
     rows = sorted(((ts, sid, ln, role, text) for sid, ms in sessions.items() for ln, ts, role, text in ms), reverse=True)
     keep, used, cut = {}, 0, {}
-    for ts, sid, ln, role, text in rows:
+    for i, (ts, sid, ln, role, text) in enumerate(rows):
         line = f"L{ln}: {role}: {text}\n"
         size = len(line.encode("utf-8"))
         if used + size > cap:
-            cut[sid] = cut.get(sid, 0) + 1
-            continue
+            # the rows are newest first: nothing after the first one that does not fit may be kept
+            for _ts, rsid, _ln, _role, _text in rows[i:]:
+                cut[rsid] = cut.get(rsid, 0) + 1
+            break
         used += size
         keep.setdefault(sid, []).append((ln, ts, line))
     out_dir = Path(out_dir)

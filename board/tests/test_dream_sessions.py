@@ -174,6 +174,11 @@ class WriteInputsTest(Base):
         S.write_inputs(out, msgs, cap=100)
         self.assertEqual((out / "s2.md").read_text().split("\n")[-2],
                          "[cut: 1 older message(s) left out, over the nightly cap of 100 bytes]")
+        # a newer row that does not fit stops the older, smaller ones too (mutation: `break` -> `continue` keeps "old")
+        big = {"s1": [(1, "2026-12-10T00:00:00Z", "user", "old")],
+               "s2": [(2, "2026-12-11T12:00:00Z", "user", "huge " + "h" * 300)]}
+        self.assertEqual(S.write_inputs(out, big, cap=120), {})
+        self.assertFalse((out / "s1.md").exists())
 
     def test_default_cap_is_200_kb(self):
         self.assertEqual(S.CAP, 200 * 1024)
