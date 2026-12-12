@@ -28,6 +28,7 @@ After you stop, the script checks your files and throws the whole night's work a
 - `core.md` is over the cap in bytes;
 - a line in either file is not a valid entry line, or a heading is missing or out of order;
 - `out/report.json` is missing or does not have the shape below.
+- a double-quoted span of 8 or more characters in a new entry is not found verbatim in the cited session excerpt (the quote check).
 
 A run that archives too little or merges nothing is still a good run. A run that loses one entry, or changes one
 character of an entry it was not merging, is a failed run. When you are unsure about a step, take the choice that
@@ -48,6 +49,7 @@ notes or scratch files.
 | `inputs/ledgers/<name>/progress.md` | Run logs of the project's recent pieces of work, one directory per spec. Each `Ruling:` line is a decision the lead agent had to make mid-run; other lines record review findings, fix rounds and blocked tasks. |
 | `inputs/reports/*.md` | Recent reports on the project's runs. |
 | `inputs/observer/*.md` | Recent notes about how the agents' skills and rules behaved. |
+| `inputs/sessions/<session id>.md` | One file per lead session: a heading, the day, then `L<n>: <who>: <text>` lines, where `L<n>` is the transcript line and `<who>` is one of four roles: `assistant`, `user`, `user (Discord)` or `user (answer)`. Only the user's own words and the lead's text are kept. |
 | `inputs/gitlog.txt` | `git log --name-status` since the last consolidation: what changed in the repo. |
 | `inputs/missing-files.txt` | One repo-relative path per line: every path cited by an entry that no longer exists in the repo. Empty when there are none. |
 | `out/report.json` | Your report. You write it last. |
@@ -176,6 +178,11 @@ result. Do that Grep before you write any file, and read what it returns.
   for the line that states the fact. "First 60 characters" is counted as for a merge (step 3), on the line as it
   stands in the file. A new entry with no source item, or a ref whose line is blank or missing, fails the night: add
   only entries you can cite.
+- **New entries from lead sessions.** Grep `inputs/sessions/` for decisions, causes and how-to-run facts that are not
+  already in the file. Add only facts that will still hold next week, at most five in all with the New entries above.
+  Each line is `L<n>: <who>: <text>`, where `<who>` is `assistant`, `user`, `user (Discord)` or `user (answer)`. Quote
+  the user's words in double quotes, copied exactly, with the date. A question is never recorded as a decision. Declare
+  each one as a `sources` item whose ref is `inputs/sessions/<session id>.md:<line>` of the `L…` line you cite.
 - **Proposals.** These are for the user, about the project's rules, skills and workflow, which you must not change
   yourself. In the `Ruling:` lines, and in problem lines if you Grep for them too (review findings, fix rounds,
   `BLOCKED`), look for the same ruling or the same problem recurring in **three or more different specs** (three different
@@ -283,7 +290,7 @@ quoted to exactly 60; the `into` line is the first 60 characters of the merged l
 - `changed.merged`: one item per merge, `[]` when you merged nothing.
 - `changed.archived`: how many entries you moved from the core to the archive. `changed.stale`: how many entries
   you newly marked stale. `changed.added`: how many new entries you wrote. Plain integers; the script recounts them.
-- `sources`: one item per new entry (step 5), `[]` when you added nothing.
+- `sources`: one item per new entry (step 5), `[]` when you added nothing. A ref is `inputs/ledgers/…`, `inputs/reports/…` or `inputs/sessions/<session id>.md:<line>`.
 - `contradictions` and `proposals`: `[]` when there are none. Every key is present even when empty.
 - `summary`: two or three plain sentences for the user's phone on what you kept in the core and why, and anything
   they should look at. No markdown.
