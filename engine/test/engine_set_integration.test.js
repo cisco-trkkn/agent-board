@@ -114,3 +114,68 @@ test("a row left from before the spec started is dropped by the core with the re
   assert.equal(h.events("integration_set").length, 0);
   assert.equal(rebuild.check("demo").rc, 0);
 });
+
+// ---- the command line ---------------------------------------------------------------------------------------------
+
+const cli = require("../lib/engine/cli");
+const SENT = (spec, what) => `set-integration of ${spec} sent: ${what}; the engine applies it at its next tick\n`;
+const USAGE = "engine: set-integration: usage: engine set-integration <spec> merge|mr|keep [--push (implied by mr)] [--project P]\n";
+// the real command line, in this process, from the repo's main checkout: {rc, out, err}
+async function run(h, args) {
+  let out = "";
+  let err = "";
+  const rc = await cli.main(["set-integration", ...args, "--project", "demo"], { out: (s) => { out += `${s}\n`; }, err: (s) => { err += s; }, cwd: h.main });
+  return { rc, out, err };
+}
+
+test("set-integration <queued spec> mr: exit 0, the sent line, and after one tick mr with push 1", async (t) => {
+  const h = mk(t);
+  await h.queued();
+  assert.deepEqual(await run(h, [A, "mr"]), { rc: 0, out: SENT(A, "mr with push"), err: "" });
+  await h.step();
+  assert.deepEqual([h.spec(A).integration, h.spec(A).push], ["mr", 1]);
+  assert.equal(rebuild.check("demo").rc, 0);
+});
+
+// Mutation: drop the `--push` from pushConsent's argument (push only from mr) -> push stays 0.
+test("--push with keep stores push 1; keep without --push stores push 0", async (t) => {
+  const h = mk(t);
+  await h.queued();
+  assert.deepEqual(await run(h, [A, "keep", "--push"]), { rc: 0, out: SENT(A, "keep with push"), err: "" });
+  await h.step();
+  assert.deepEqual([h.spec(A).integration, h.spec(A).push], ["keep", 1]);
+  assert.deepEqual(await run(h, [A, "keep"]), { rc: 0, out: SENT(A, "keep"), err: "" });
+  await h.step();
+  assert.deepEqual([h.spec(A).integration, h.spec(A).push], ["keep", 0]);
+});
+
+// Mutation: remove the integrationRefusal check from cmdSetIntegration -> exit 0 and a row.
+test("a value engine.json integrations excludes: exit 2 with the policy text and no inbox row", async (t) => {
+  const h = mk(t);
+  await h.queued();
+  h.write("docs/superpowers/engine.json", JSON.stringify({ integrations: ["mr", "keep"] }));
+  assert.deepEqual(await run(h, [A, "merge"]), { rc: 2, out: "",
+    err: "engine: set-integration: integration merge is not allowed in this project (engine.json integrations: mr, keep)\n" });
+  assert.deepEqual(h.rows(), []);
+});
+
+test("a running or done spec: exit 1 with the reason and no inbox row", async (t) => {
+  const h = mk(t);
+  await h.queued();
+  assert.deepEqual(await run(h, [L, "mr"]), { rc: 1, out: "", err: `engine: set-integration: ${L} is running: only a queued spec can change\n` });
+  assert.equal(queue.done(h.eng.db, L, "merged abc1234", h.clock.t).rc, 0);
+  await h.step();
+  assert.deepEqual(await run(h, [L, "mr"]), { rc: 1, out: "", err: `engine: set-integration: ${L} is done: only a queued spec can change\n` });
+  assert.deepEqual(h.rows(), []);
+});
+
+test("an unknown spec, a bad value, a missing or extra argument and an unknown flag: exit 2 and no row", async (t) => {
+  const h = mk(t);
+  await h.queued();
+  assert.deepEqual(await run(h, ["docs/nope.md", "mr"]), { rc: 2, out: "", err: "engine: set-integration: docs/nope.md is not in the queue\n" });
+  for (const args of [[A, "bogus"], [A], [], [A, "mr", "extra"]]) {
+    assert.deepEqual(await run(h, args), { rc: 2, out: "", err: USAGE }, args.join(" "));
+  }
+  assert.deepEqual(await run(h, [A, "mr", "--force"]), { rc: 2, out: "", err: `engine: set-integration: unknown option --force: ${USAGE.slice("engine: set-integration: ".length)}` });
+  assert.deepEqual(h.rows(), []);
+});

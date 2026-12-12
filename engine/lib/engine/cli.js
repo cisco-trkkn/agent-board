@@ -1,6 +1,6 @@
 "use strict";
 // The engine's command line (spec sections 5 and 6): run, status, events, resume, signal, rebuild, the queue's
-// enqueue, start, done and drop, and merge-branch (the improve loop's merge entry).
+// enqueue, start, done, drop and set-integration, and merge-branch (the improve loop's merge entry).
 // main(argv, io) resolves to the exit code; io = {out, err, cwd} (defaults: stdout, stderr, process.cwd()).
 const fs = require("node:fs");
 const path = require("node:path");
@@ -26,7 +26,7 @@ const repoStore = lazy("./repo");
 const desk = lazy("../desk");
 const deskLead = lazy("../desk/lead");
 
-const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "schedule", "wake", "merge-branch",
+const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "set-integration", "schedule", "wake", "merge-branch",
   "repo", "inbox-add", "ask", "say", "note", "stop"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
 const ANSWERS = ["approve", "deny", "fail"];
@@ -633,6 +633,34 @@ function cmdDrop(args, io) {
   return 0;
 }
 
+const SET_INTEGRATION_USAGE = "usage: engine set-integration <spec> merge|mr|keep [--push (implied by mr)] [--project P]";
+
+// Changes a queued spec's integration and push: one inbox row, which the engine drains. engine.json `integrations`
+// refuses a value as it does for `engine enqueue`; push is `--push`, or implied by mr, else 0.
+function cmdSetIntegration(args, io) {
+  const p = parseArgs(args);
+  if (p.error || p.pos.length !== 2 || !["merge", "mr", "keep"].includes(p.pos[1])) {
+    io.err(`engine: set-integration: ${p.error ? `${p.error}: ` : ""}${SET_INTEGRATION_USAGE}\n`);
+    return 2;
+  }
+  const [spec, integration] = p.pos;
+  const top = git(io.cwd, ["rev-parse", "--show-toplevel"]);
+  const refusal = top && integrationRefusal(loadConfig(mainRoot(top)), integration); // no checkout: no engine.json to read
+  if (refusal) { io.err(`engine: set-integration: ${refusal}\n`); return 2; }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  if (!dbExists(project)) { io.err(`engine: set-integration: ${spec} is not in the queue\n`); return 2; }
+  const push = pushConsent({ push: p.flags.push, integration });
+  const d = db.open(project);
+  try {
+    const r = queue.setIntegration(d, spec, integration, push, Date.now() / 1000);
+    if (r.rc !== 0) { io.err(`engine: set-integration: ${r.msg}\n`); return r.rc; }
+  } finally { d.close(); }
+  io.out(`set-integration of ${spec} sent: ${integration}${push ? " with push" : ""}; the engine applies it at its next tick`);
+  if (!engineRunning(project)) io.out("no engine is running: tmux-ctl engine start applies the change");
+  return 0;
+}
+
 // `engine stop`: one inbox row asking the running engine to end its idle queue on purpose. Refused with no engine, or
 // while a spec is at work, integrating or queued (the core asks the same question again when it drains the row).
 function cmdStop(args, io) {
@@ -941,6 +969,7 @@ async function main(argv, io0) {
       case "start": return await cmdStart(rest, io);
       case "done": return cmdDone(rest, io);
       case "drop": return cmdDrop(rest, io);
+      case "set-integration": return cmdSetIntegration(rest, io);
       case "schedule": return await cmdSchedule(rest, io);
       case "wake": return await cmdWake(rest, io);
       case "merge-branch": return cmdMergeBranch(rest, io);
