@@ -76,6 +76,27 @@ function drop(db, spec, outcome, now) {
   return { rc: 0 };
 }
 
+// Why `engine set-integration` may not change the spec, or null when it may: only a queued spec has not used its
+// integration yet. The command and the core's drain ask the same question.
+function setIntegrationRefusal(db, spec) {
+  const s = db.prepare("SELECT state FROM specs WHERE id=?").get(spec);
+  if (!s) return `${spec} is not in the queue`;
+  return s.state === "queued" ? null : `${spec} is ${s.state}: only a queued spec can change`;
+}
+
+// `engine set-integration`: as `drop`, returns the exit code and message and writes only the inbox. An unknown spec is a
+// usage error (2), a started one a refusal (1). Each row takes the next source id, so a refused or applied one does not
+// swallow the next.
+function setIntegration(db, spec, integration, push, now) {
+  if (!db.prepare("SELECT 1 FROM specs WHERE id=?").get(spec)) return { rc: 2, msg: `${spec} is not in the queue` };
+  const why = setIntegrationRefusal(db, spec);
+  if (why) return { rc: 1, msg: why };
+  const n = db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE spec=? AND source='user' AND kind='set_integration'").get(spec).n;
+  inbox.insert(db, { source: "user", source_id: n ? `set_integration:${spec}#${n + 1}` : `set_integration:${spec}`, spec, kind: "set_integration",
+    payload: { integration, push } }, now);
+  return { rc: 0 };
+}
+
 // Integrate-only (queue-fixes D10): all the spec has left is its tests and merge. Its newest wait has step `integrate`
 // (tests red before the merge), or was asked while it was integrating (a park raised by the integrate itself, or
 // after it), or its PR is open and watched or merged (a `pr_watch` row, D12). An answer to such a parked spec is
@@ -134,4 +155,4 @@ async function run(eng, { project }) {
   }
 }
 
-module.exports = { reportHooks, enqueue, done, drop, dropRefusal, dropPending, integrateOnly, active, holder, stopRefusal, openSpecs, unfinished, pendingEnqueue, step, run };
+module.exports = { reportHooks, enqueue, done, drop, dropRefusal, dropPending, setIntegration, setIntegrationRefusal, integrateOnly, active, holder, stopRefusal, openSpecs, unfinished, pendingEnqueue, step, run };

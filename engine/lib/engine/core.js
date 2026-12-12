@@ -878,6 +878,23 @@ function start(opts) {
     return undefined;
   }
 
+  // `engine set-integration`: the user changes a queued spec's integration and push. The command refused a spec that
+  // had started; one may have started since, and its integrate step may already use the old value: refused here too.
+  // The event carries the spec row, so `engine rebuild` replays the change.
+  function onSetIntegration(row) {
+    const why = queue.setIntegrationRefusal(db, row.spec);
+    if (why) {
+      emit("set_integration_refused", { spec: row.spec, why, text: `set-integration of ${row.spec} refused: ${why}` });
+      return { drop: why };
+    }
+    const spec = get("specs", row.spec);
+    const p = parse(row.payload) || {};
+    const push = p.push ? 1 : 0;
+    emit("integration_set", { spec: spec.id, rows: [["specs", { ...spec, integration: p.integration, push, updated_at: now() }]],
+      integration: p.integration, push, text: `${p.integration}${push ? " with push" : ""}` });
+    return undefined;
+  }
+
   // A drained `approval` row (spec 13): the hook denied a stop-class call of a running job. The job is marked held and
   // the spec parks with the exact call; what the answer needs (the job and the call) is stored with the park.
   function onHold(row) {
@@ -922,6 +939,7 @@ function start(opts) {
       if (row.kind === "enqueue") return onEnqueue(row);
       if (row.kind === "done") return onDone(row);
       if (row.kind === "drop") return onDrop(row);
+      if (row.kind === "set_integration") return onSetIntegration(row);
       if (row.kind === "stop") return onStop(row);
       return { drop: `unknown user row kind ${row.kind}` };
     }
