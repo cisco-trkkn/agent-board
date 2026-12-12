@@ -505,8 +505,9 @@ function cmdEnqueue(args, io) {
     if (bad) { io.err(`engine: enqueue: ${stored} is not in ${project}'s repo ${repoStore.shown(bad.stored || "")}\n`); return 2; }
     const have = d.prepare("SELECT state FROM specs WHERE id=?").get(stored);
     if (have) { io.err(`engine: enqueue: ${stored} is already in the database (${have.state})\n`); return 1; }
+    // the branch is the spec's own only when its checkout is: --worktree given, or an engine request (enqueued from its worktree)
     queue.enqueue(d, stored, { runner, integration: f.integration, push: pushConsent(f), batch: f.batch, gate: f.gate || null, worktree: worktree || null,
-      branch: (worktree && git(worktree, ["branch", "--show-current"])) || null, plan, ...budget, ...(why ? { reason: why } : {}) }, Date.now() / 1000);
+      branch: (worktree && (f.worktree || f.runner === "engine") && git(worktree, ["branch", "--show-current"])) || null, plan, ...budget, ...(why ? { reason: why } : {}) }, Date.now() / 1000);
   } finally { d.close(); }
   if (why) io.err(`engine: enqueue: ${why}: queued for the lead\n`);
   io.out(`queued ${stored} (${runner})`);

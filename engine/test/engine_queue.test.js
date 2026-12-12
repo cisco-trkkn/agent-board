@@ -300,6 +300,35 @@ test("enqueue: no .tasks.json, no plan naming the spec, a missing spec file and 
   assert.deepEqual(runners, ["lead", "lead", "lead", "lead"]);
 });
 
+// ---- the branch a spec records -----------------------------------------------------------------------------------
+
+// Mutations: "the branch expression back to the enqueuer's checkout" -> SPEC_L's branch is main and its report line
+// `- Branch: main`; "drop `f.worktree ||` from the condition" -> SPEC_A's branch is null; "drop `f.runner === \"engine\"`"
+// -> SPEC_G's branch is null.
+test("enqueue records a branch only for the spec's own checkout: none from the main checkout, the --worktree branch, and an engine spec's own", async (t) => {
+  const p = project(t);
+  const main = { cwd: p.repo.dir };
+  assert.equal(p.enqueue(SPEC_L, "lead", [], main).code, 0); // the lead's main checkout, no --worktree
+  assert.equal(p.enqueue(SPEC_A, "lead", ["--worktree", p.wt], main).code, 0); // --worktree: that checkout's branch
+  const g = p.enqueue(SPEC_G, "engine"); // from its worktree; no plan names it, so it is handed to the lead
+  assert.equal(g.code, 0, g.err);
+  assert.match(g.err, /queued for the lead/);
+  const s = p.start();
+  await p.until(() => p.yourTurn(SPEC_L).length === 1, "the your-turn line of the first lead-run spec");
+  assert.deepEqual([SPEC_L, SPEC_A, SPEC_G].map((id) => [p.spec(id).runner, p.spec(id).branch]),
+    [["lead", null], ["lead", "spec-demo"], ["lead", "spec-demo"]]);
+  for (const id of [SPEC_L, SPEC_A, SPEC_G]) {
+    await p.until(() => p.yourTurn(id).length === 1, `the your-turn line of ${id}`);
+    assert.equal(p.run(["done", id, "--outcome", "kept"]).code, 0);
+  }
+  assert.equal(await s.exit, 0, s.out());
+  const rel = `docs/superpowers/reports/${new Date(p.events("spec_added")[0].ts * 1000).toISOString().slice(0, 10)}-queue.md`;
+  const text = fs.readFileSync(path.join(p.repo.dir, rel), "utf8");
+  assert.ok(text.includes(`### ${SPEC_L}\n\n- Outcome: kept\n- Runner: lead\n- Branch: -\n`), text);
+  assert.ok(text.includes(`### ${SPEC_A}\n\n- Outcome: kept\n- Runner: lead\n- Branch: spec-demo\n`), text);
+  assert.equal(p.run(["rebuild", "--check"]).code, 0);
+});
+
 // ---- preflight ---------------------------------------------------------------------------------------------------
 
 // Mutation: "preflight skips the lock" -> exit 0 while another engine holds it.
