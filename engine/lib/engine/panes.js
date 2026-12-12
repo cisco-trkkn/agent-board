@@ -134,7 +134,7 @@ function launchCall(opts) {
 
 // Start a lead, worker or job pane and record it. opts = { role, window, session, dir, brief, name, resume, model, effort,
 // env (K=V list or object, for the agent's process), trust, launchEnv (for _launch itself), dryRun }.
-// -> { pane, window, worktree, said } (said: what _launch printed). dryRun runs _launch's own checks and starts nothing.
+// -> { pane, window, worktree, printed: { out, err } } (printed: what _launch wrote to each stream). dryRun runs _launch's own checks and starts nothing.
 // Throws _launch's last line when it refuses; then no row and no event are written.
 function start(ctx, opts, now) {
   const { argv, env, window } = launchCall(opts);
@@ -149,7 +149,8 @@ function start(ctx, opts, now) {
   pt.upsertPane(ctx.db, { pane, project: ctx.project, session: opts.session || null, window, role: opts.role, name: opts.name || window,
     worktree: root || opts.dir || null, brief: opts.brief || null, session_id: opts.resume || null, owner: null, started_at: now, closed_at: null, close_outcome: null });
   edb.event(ctx.db, { kind: "pane_start", ts: now, pane, window, role: opts.role, session: opts.session || null, resume: opts.resume || null });
-  return { pane, window, worktree: root, said: `${r.stdout || ""}\n${r.stderr || ""}` };
+  const printed = { out: r.stdout || "", err: r.stderr || "" };
+  return { pane, window, worktree: root, printed };
 }
 
 const SWAP_REASON = /^(context \d+K|rule [56])$/;

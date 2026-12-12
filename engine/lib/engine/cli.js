@@ -973,7 +973,7 @@ function cmdNote(args, io) {
 
 const PANE_USAGE = "usage: engine pane close|health <pane> [--project P] | pane restart <pane> [--reason \"context <N>K|rule 5|rule 6\"] [--project P] | " +
   "pane swap <pane> [--doc <doc>] [--project P] | " +
-  "pane start --role lead|worker|job --window <w> [--session <s>] [--dir <worktree>] [--brief <file>] [--name <n>] [--resume <sid>] [--model <m>] [--effort <e>] [--env K=V]… [--project P]";
+  "pane start --role lead|worker|job --window <w> [--session <s>] [--dir <worktree>] [--brief <file>] [--name <n>] [--resume <sid>] [--model <m>] [--effort <e>] [--env K=V]… [--trust] [--project P]";
 const PANE_FLAGS = new Set(["--role", "--window", "--session", "--dir", "--brief", "--name", "--resume", "--model", "--effort", "--reason", "--doc"]);
 const PANE_OWN = { "--reason": "restart", "--doc": "swap" };   // the one verb, besides none, that takes the flag
 const PANE_ROLES = ["lead", "worker", "job"];
@@ -983,7 +983,9 @@ async function cmdPane(args, io) {
   const usage = (why) => { io.err(`engine: pane: ${why ? why + ": " : ""}${PANE_USAGE}\n`); return 2; };
   // --env repeats: one K=V for the agent's process each time
   const envs = []; const rest = [];
+  let trust = false;   // no value either, and pane start's alone
   for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--trust") { trust = true; continue; }
     if (args[i] !== "--env") { rest.push(args[i]); continue; }
     if (!/^[A-Z][A-Z0-9_]*=/.test(args[i + 1] || "")) return usage("--env needs NAME=value");
     envs.push(args[++i]);
@@ -994,7 +996,7 @@ async function cmdPane(args, io) {
   const f = p.flags;
   if (verb === "start") {
     if (p.pos.length !== 1 || !PANE_ROLES.includes(f.role) || (!f.window && f.role !== "lead") || f.reason || f.doc) return usage();
-  } else if (!["close", "health", "restart", "swap"].includes(verb) || p.pos.length !== 2 || envs.length
+  } else if (!["close", "health", "restart", "swap"].includes(verb) || p.pos.length !== 2 || envs.length || trust
     || [...PANE_FLAGS].some((k) => f[k.slice(2)] !== undefined && PANE_OWN[k] !== verb)) return usage();
   if (f.doc !== undefined && !f.doc.trim()) return usage("--doc needs a path");
   const project = resolveProject(p.flags, io);
@@ -1015,7 +1017,10 @@ async function cmdPane(args, io) {
     if (verb === "start") {
       const at = (x) => (x ? path.resolve(io.cwd, x) : undefined);
       const r = panes.start(ctx, { role: f.role, window: f.window, session: f.session || process.env.TC_SESSION || undefined, dir: at(f.dir), brief: at(f.brief),
-        name: f.name, resume: f.resume, model: f.model, effort: f.effort, env: envs }, now);
+        name: f.name, resume: f.resume, model: f.model, effort: f.effort, env: envs, trust }, now);
+      // what _launch said besides its `launched` line (the trust lines, a warning), each on the stream it used
+      for (const l of r.printed.out.split("\n")) if (l && !l.startsWith("launched ")) io.out(l);
+      if (r.printed.err) io.err(r.printed.err);
       io.out(`started ${r.pane} in ${r.window}`);
       return 0;
     }

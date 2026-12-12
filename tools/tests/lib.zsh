@@ -16,6 +16,7 @@ tt_setup() {   # tt_setup [windows...]  (default: claude shell tests)
   TT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/tctest.XXXXXX")"
   TT_DIR="${TT_DIR:A}"
   export TC_STATE="$TT_DIR/state"; mkdir -p "$TC_STATE"
+  export TC_ENGINE_DIR="$TT_DIR/engine"   # `tmux-ctl agent` records its pane in the engine's db: never the one under ~/.local/state
   export CLAUDE_CONFIG_DIR="$TT_DIR/claude-config"   # claude-orchestrator heals the discord plugin's .mcp.json under the config dir: never the real one
   export DEV_NO_ENGINE=1   # scratch sessions start no engine; test_dev_engine.zsh turns it on
   export TC_OVERSEER=0   # the dev layout would start a real overseer Claude on the scratch server; test_overseer.zsh turns it on with a seam command

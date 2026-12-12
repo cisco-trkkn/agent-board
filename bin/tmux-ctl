@@ -648,7 +648,7 @@ case "$cmd" in
 
   agent)
     name="$1"; shift
-    force=0; briefile=""; wdir=""; resume=""; model="$TC_DEFAULT_MODEL"; effort="$TC_DEFAULT_EFFORT"; uenv=""; trust=0
+    force=0; briefile=""; wdir=""; resume=""; model="$TC_DEFAULT_MODEL"; effort="$TC_DEFAULT_EFFORT"; uenv=""; trust=0; envs=()
     while [[ "$1" == --* ]]; do
       case "$1" in
         --force) force=1; shift ;;
@@ -663,7 +663,7 @@ case "$cmd" in
                   model="$2"; shift 2 ;;
         --effort) (( ${TC_EFFORTS[(Ie)$2]} )) || die "--effort needs one of: ${TC_EFFORTS}"
                   effort="$2"; shift 2 ;;
-        --env)    env_opt "$2"; shift 2 ;;   # one variable for the worker's process (the engine's per-job env)
+        --env)    env_opt "$2"; envs+=(--env "$2"); shift 2 ;;   # one variable for the worker's process (the engine's per-job env)
         *) die "unknown agent option '$1' (tmux-ctl help)" ;;
       esac
     done
@@ -692,7 +692,37 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     fi
     role=worker; [[ -n "$ENGINE_JOB" ]] && role=job   # the engine's backend names its job in the environment
     aname="$name"
-    launch_pane
+    # the engine records the pane (row, pane_start) and starts it through `_launch`; neither calls back here. A dry run
+    # is launch_pane's own seam (it exits there); with TC_ENGINE=0 or no node the engine adopts the pane at its next snapshot
+    if [[ -n "$TC_AGENT_DRYRUN" || "$TC_ENGINE" == 0 ]] || (( ! $+commands[node] )); then
+      launch_pane
+      print -u2 "tmux-ctl: engine not running: pane not registered"
+    else
+      bfile="$briefile"
+      if [[ -z "$briefile" ]]; then
+        # kept, not removed after the launch: the pane's row names it and a restart reads it again. A new name each time,
+        # so a refused re-launch never overwrites a running worker's
+        bfile="$( umask 077; mkdir -p "$STATE/agents" && mktemp "$STATE/agents/${SESSION//[^A-Za-z0-9._-]/_}-$name.brief.XXXXXX" )" &&
+          print -rn -- "$task" > "$bfile" || die "cannot write brief file in $STATE/agents"
+      fi
+      eargs=(pane start --role "$role" --window "$name" --session "$SESSION" --project "$FEEDKEY" --brief "$bfile" --model "$model" --effort "$effort" "${envs[@]}")
+      [[ -n "$wdir" ]] && eargs+=(--dir "$wdir")
+      [[ -n "$resume" ]] && eargs+=(--resume "$resume")
+      (( trust )) && eargs+=(--trust)
+      errf="$(mktemp "$STATE/agent-err.XXXXXX")" || die "cannot write in $STATE"
+      eout="$(TC_TMUX_CTL="$TC_SELF" node --no-warnings "${TC_SELF:h:h}/engine/bin/engine.js" "${eargs[@]}" 2>"$errf")"; erc=$?
+      eerr="$(<"$errf")"; rm -f "$errf"
+      if (( erc != 0 )); then
+        [[ -z "$briefile" ]] && rm -f "$bfile"
+        elines=("${(@f)eerr}")   # an array even for one line: the last one is the engine's
+        eerr="${elines[-1]#engine: }"; eerr="${eerr#pane: }"
+        die "${${eerr#tmux-ctl: }:-engine pane start failed (status $erc)}"
+      fi
+      [[ -n "$eerr" ]] && print -u2 -r -- "$eerr"
+      elines=("${(@f)eout}")   # what _launch printed (the trust lines), then the engine's own `started %N in <window>`
+      (( ${#elines} > 1 )) && print -rl -- "${(@)elines[1,-2]}"
+      root="${wdir:A}"
+    fi
     print -r -- "started worker '$name' in window $SESSION:$name (worktree ${${wdir:+$root}:-.claude/worktrees/$name})" ;;
 
   _launch)   # internal: the engine's `pane start` (engine/lib/engine/panes.js). Prints `launched <pane><TAB><worktree>`.
