@@ -468,6 +468,7 @@ def _restore_project(dir, cfg, p, name, path, res, fails, opened):
     env = {k: v for k, v in os.environ.items()
            if k not in ("TMUX", "TMUX_PANE", "DISCORD_STATE_DIR", "DEV_NO_LEAD", "DEV_CLAUDE_CMD", "DEV_NO_ATTACH")}
     env["DEV_NO_ATTACH"] = "1"
+    env["DEV_NO_ENGINE"] = "1"   # _resume_engine starts it: started by dev, it would be reported as already running
     lead = p.get("lead")
     if lead:
         env["DEV_CLAUDE_CMD"] = _lead_cmd(cfg, lead)

@@ -18,8 +18,8 @@ name="${name//[.:]/_}"          # tmux session names can't contain . or :
 created=
 if ! tc_tmux has-session -t "=$name" 2>/dev/null; then
   created=1
-  # a server this starts inherits this environment: keep the pane dev may be typed in out of it
-  ( unset TMUX TMUX_PANE; tc_tmux new-session -d -s "$name" -n claude -c "$root" )
+  # a server this starts inherits this environment: keep the pane dev may be typed in out of it, and DEV_NO_ENGINE (this run's only)
+  ( unset TMUX TMUX_PANE DEV_NO_ENGINE; tc_tmux new-session -d -s "$name" -n claude -c "$root" )
   [[ -n "$DEV_NO_LEAD" ]] || tc_tmux send-keys -t "=${name}:claude" "${DEV_CLAUDE_CMD:-${(q)${0:A:h}}/claude-orchestrator}" Enter   # agent team by default; DEV_NO_LEAD: restore of a project that had no lead
   tc_tmux select-window -t "=${name}:claude"
 elif [[ -n "$DEV_CLAUDE_CMD" ]]; then
