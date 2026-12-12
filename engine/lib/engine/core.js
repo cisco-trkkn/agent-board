@@ -822,8 +822,10 @@ function start(opts) {
   function onDone(row) {
     const spec = row.spec ? get("specs", row.spec) : null;
     if (!spec || spec.runner !== "lead" || spec.state !== "running") return { drop: "no lead turn open" };
-    const outcome = String((parse(row.payload) || {}).outcome);
-    emit(realIntegrate.isFailure(outcome) ? "fail_spec" : "spec_done", { spec: spec.id, rows: [["specs", { ...spec, state: "done", outcome, updated_at: now() }]],
+    const p = parse(row.payload) || {};
+    const outcome = String(p.outcome);
+    const branch = p.branch ? { branch: String(p.branch) } : {}; // `engine done --branch`: the spec's own branch; without it the enqueued one stays
+    emit(realIntegrate.isFailure(outcome) ? "fail_spec" : "spec_done", { spec: spec.id, rows: [["specs", { ...spec, state: "done", outcome, ...branch, updated_at: now() }]],
       outcome, by: "lead", text: outcome });
     return undefined;
   }

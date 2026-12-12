@@ -43,10 +43,11 @@ function enqueue(db, spec, payload, now) {
 }
 
 // `engine done`: returns the exit code and message instead of exiting, as inbox.signal does. Writes only the inbox.
-function done(db, spec, outcome, now) {
+// `branch` (from --branch, optional) is the lead-run spec's own branch: the core's done handler records it on the spec.
+function done(db, spec, outcome, now, branch) {
   const s = db.prepare("SELECT runner, state FROM specs WHERE id=?").get(spec);
   if (!s || s.runner !== "lead" || s.state !== "running") return { rc: 2, msg: `no lead turn open for ${spec}` };
-  inbox.insert(db, { source: "user", source_id: `done:${spec}`, spec, kind: "done", payload: { outcome: String(outcome) } }, now);
+  inbox.insert(db, { source: "user", source_id: `done:${spec}`, spec, kind: "done", payload: { outcome: String(outcome), ...(branch ? { branch: String(branch) } : {}) } }, now);
   return { rc: 0 };
 }
 
