@@ -1,6 +1,6 @@
 "use strict";
 // engine pane start / restart. The unit tests run on canned seams (ctx.launch records the `tmux-ctl _launch` argv and
-// environment, ctx.tmux the keys); the last three tests are real runs, each on its own scratch tmux server.
+// environment, ctx.tmux the keys); the last four tests are real runs, each on its own scratch tmux server.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -188,6 +188,40 @@ test("restart: a lead restarts in its window from the session root, not from its
   assert.equal(pt.getPane(w.db, "%1").closed_at, null, "the respawned pane's row is open again");
 });
 
+// a lead a launcher started with a first message (project start's greeting, restore's reboot prompt): the row keeps the file
+const snapLead = { ...snapWorker, pane: "%1", window: "claude", role: "lead", name: "claude", session_id: null, cwd: "/repo" };
+function recordedLead(w, extra = {}) {
+  pt.upsertPane(w.db, { pane: "%1", project: "p", session: "s", window: "claude", role: "lead", name: "claude", worktree: "/repo", brief: "/st/first.md", started_at: 1, ...extra });
+}
+
+test("restart: a lead resumed from its recorded session gets no brief: its first message is not sent again", async () => {
+  const w = world({ snap: [snapLead], newPane: "%1", root: "/repo" });
+  recordedLead(w, { session_id: "sid-l" });   // restore's lead: started with --resume and the reboot prompt
+  const r = await panes.restart(w.ctx, "%1", w.t);
+  assert.equal(r.resume, "sid-l");
+  // the dry run before the close and the start itself: neither names the brief
+  assert.deepEqual(w.launches.map((l) => l.argv), [0, 1].map(() => ["tmux-ctl", "_launch", "--role", "lead", "--window", "claude", "--dir", "/repo", "--resume", "sid-l"]));
+  const row = pt.getPane(w.db, "%1");
+  assert.equal(row.brief, null, "the new row has no brief: a later restart has none to send either");
+  assert.equal(row.session_id, "sid-l");
+});
+
+test("restart: a lead whose session id only the snapshot knows is resumed without its brief too", async () => {
+  const w = world({ snap: [{ ...snapLead, session_id: "sid-s" }], newPane: "%1", root: "/repo" });
+  recordedLead(w);   // project start's lead: started new with the greeting, its session id adopted later
+  await panes.restart(w.ctx, "%1", w.t);
+  assert.deepEqual(real(w)[0].argv, ["tmux-ctl", "_launch", "--role", "lead", "--window", "claude", "--dir", "/repo", "--resume", "sid-s"]);
+});
+
+test("restart: a lead with no session id to resume starts new, with its brief", async () => {
+  const w = world({ snap: [snapLead], newPane: "%1", root: "/repo" });
+  recordedLead(w);
+  const r = await panes.restart(w.ctx, "%1", w.t);
+  assert.equal(r.resume, null);
+  assert.deepEqual(real(w)[0].argv, ["tmux-ctl", "_launch", "--role", "lead", "--window", "claude", "--dir", "/repo", "--brief", "/st/first.md"]);
+  assert.equal(pt.getPane(w.db, "%1").brief, "/st/first.md");
+});
+
 test("restart: a launch that would be refused is found before the close, and nothing is closed", async () => {
   const w = world({ snap: [snapWorker], launchStatus: () => 2 });
   recorded(w, { worktree: "/gone" });
@@ -262,8 +296,7 @@ test("restart: a job's pane is refused before anything happens: its engine job o
   assert.equal(pt.getPane(w.db, "%3").closed_at, null);
 });
 
-const snapLead = { ...snapWorker, pane: "%1", window: "claude", role: "lead", name: "claude", session_id: null, cwd: "/repo" };
-const HOLD = ["set-option", "-p", "-t", "%1", "remain-on-exit", "on"];
+const HOLD =["set-option", "-p", "-t", "%1", "remain-on-exit", "on"];
 const UNHOLD = ["set-option", "-p", "-u", "-t", "%1", "remain-on-exit"];
 
 test("restart: a lead's pane is held through its close and let go of after the start, so a kill of its root process cannot take the window or the session", async () => {
@@ -620,6 +653,33 @@ test("real run: a lead started through _launch closes on /exit and restarts in p
     const { panes: rows, kinds: k } = s.rows("scr");
     assert.deepEqual(k, ["pane_start", "pane_close", "pane_start", "pane_restart"]);
     assert.equal(rows.find((x) => x.pane === lead).closed_at, null, "the row is the running lead's");
+  } finally { await s.cleanup(); }
+});
+
+// What restore does: a lead started with --resume and a first message. Its restart resumes the same session and names
+// no brief, so the new pane's row has none (the fake stands in for the orchestrator command, so the row is what shows it).
+test("real run: a lead started with --resume and a brief restarts resumed, without the brief", { timeout: 180000 }, async (t) => {
+  const s = scratch();
+  if (!s) return t.skip("tmux or zsh is missing");
+  try {
+    const ctl = s.ctl("scr", s.exits);
+    const lead = s.windows("scr").find((x) => x[0] === "claude")[1];
+    const brief = path.join(s.dir, "brief.md");
+    let r = s.engine(ctl, "start", "--role", "lead", "--session", "scr", "--resume", "sid-r", "--brief", brief);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(await until(20, () => s.names("lead").length === 1), "the fake lead started");
+    let row = s.rows("scr").panes.find((x) => x.pane === lead);
+    assert.equal(row.brief, brief, "control: the first start records the brief");
+    assert.equal(row.session_id, "sid-r");
+    assert.ok(await s.snapSees(ctl, lead, "lead"), "tmux-ctl panes --json lists the lead");
+    r = s.engine(ctl, "restart", lead);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    assert.equal(r.stdout.trim(), `restarted ${lead} -> ${lead} (exited, resume sid-r)`);
+    assert.ok(await until(20, () => s.names("lead").length === 2), "the restarted lead runs");
+    row = s.rows("scr").panes.find((x) => x.pane === lead);
+    assert.equal(row.brief, null, "the restart named no brief");
+    assert.equal(row.session_id, "sid-r", "and resumed the same session");
+    assert.equal(row.closed_at, null);
   } finally { await s.cleanup(); }
 });
 

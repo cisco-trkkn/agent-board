@@ -73,7 +73,7 @@ _pj_start() {
   ch="$(jq -r '.channel // empty' "$(_pj_root)/discord/$name/bridge.json" 2>/dev/null)"
   if [[ "$ch" =~ '^[0-9]+$' ]]; then
     # the greeting is the lead's first message. dev starts the lead through `engine pane start --brief`: the file is kept,
-    # the pane's row names it and a restart of that lead reads it again
+    # the pane's row names it, and a restart of that lead reads it again only when there is no session to resume
     brief="$(_pj_root)/discord/$name/greeting.md"
     print -r -- "New project $name, set up from Discord. Post exactly \"hello from $name\" in Discord channel $ch with the reply tool, then wait for the user." > "$brief" \
       || { print -u2 "project: cannot write $brief"; return 1 }

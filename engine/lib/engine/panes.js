@@ -182,8 +182,11 @@ function describe(ctx, pane, now) {
   const role = live("role");
   // a lead starts from its session root (_launch's rule), never from where it has cd'd to
   const dir = (tab && tab.worktree) || (role !== "lead" && row && row.cwd) || undefined;
-  const o = { role, window: live("window"), session: live("session") || undefined, dir, brief: (tab && tab.brief) || undefined, name: live("name") || undefined,
-    resume: live("session_id") || undefined };
+  const resume = live("session_id") || undefined;
+  // a lead's brief is its first message (project start's greeting, restore's reboot prompt), not a task to pick up again:
+  // a resumed lead has had it, and sent again it would be acted on again. A lead with no session to resume starts new with it.
+  const brief = (!(role === "lead" && resume) && tab && tab.brief) || undefined;
+  const o = { role, window: live("window"), session: live("session") || undefined, dir, brief, name: live("name") || undefined, resume };
   return { snap, row, tab, role, o };
 }
 
@@ -219,8 +222,8 @@ async function replace(ctx, pane, now, o, { pid = 0, beforeClose, onClosed } = {
   }
 }
 
-// Restart = the verified close, then the start: same window, worktree and brief, resumed when a session id is recorded.
-// -> { old, pane, window, outcome, verified, resume }; for a teammate { asked, lead[, held] }.
+// Restart = the verified close, then the start: same window, worktree and brief, resumed when a session id is recorded
+// (a resumed lead without its brief: describe). -> { old, pane, window, outcome, verified, resume }; for a teammate { asked, lead[, held] }.
 // A job's pane is refused (code job_pane): its engine job owns it (core.js holds the pane in the job row, resumes or
 // retries it and gives it its ENGINE_* variables), so a second owner here would start a pane the job does not know.
 async function restart(ctx, pane, now, opts = {}) {
