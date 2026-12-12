@@ -121,4 +121,140 @@ fi
 TC_AGENT_DRYRUN=1 agent y1 --brief "$brief"; rc=$?
 check "dry run: exit 0, DRYRUN line"   eval '(( rc == 0 )) && grep -q "^DRYRUN line:" "$work/out"'
 check "dry run: no window, no row"     eval '! has_win y1 && has "$(row y1)" "length == 0"'
+
+# ---- leads: bin/dev, `project start` and restore start theirs through `engine pane start --role lead`, each from
+# outside tmux (TMUX unset, the server named by its socket). TC_LEAD_CMD runs the fake in place of claude-orchestrator.
+# A `claude` that only leaves a mark is first on the scratch server's PATH: a launcher that still typed
+# claude-orchestrator into a pane would run it, never the real claude.
+mkdir -p "$work/stubbin"
+print -r -- "#!/bin/sh
+echo \"\$*\" >> ${(q)work}/real-claude-ran" > "$work/stubbin/claude"; chmod +x "$work/stubbin/claude"
+# a pane started by a command-line tmux client gets that client's PATH, not the server's: the stub goes first on both
+export PATH="$work/stubbin:$PATH"
+tt set-environment -g PATH "$PATH"
+export TC_LEAD_CMD="${(q)TT_DIR}/claude -f ${(q)R}/tools/tests/fixtures/fake_claude_tui.zsh lead1"
+export TC_LAYOUT=/usr/bin/true
+# prows <project> <sql>: as rows, for another project's database
+prows() {
+  [[ -f "$TC_ENGINE_DIR/$1.sqlite" ]] || { print -r -- '[]'; return }
+  node --no-warnings -e 'const { DatabaseSync } = require("node:sqlite");
+const d = new DatabaseSync(process.argv[1], { readOnly: true });
+console.log(JSON.stringify(d.prepare(process.argv[2]).all()));' "$TC_ENGINE_DIR/$1.sqlite" "$2"
+}
+lrow()    { prows "$1" "SELECT * FROM panes WHERE window = 'claude'" }   # the lead's row(s) of project $1
+lstarts() { prows "$1" "SELECT detail FROM events WHERE kind = 'pane_start'" | jq '[.[].detail | fromjson | select(.window == "claude")] | length' }
+lpane()   { tt list-panes -t "=${1}:claude" -F '#{pane_id}' }
+lead_up() { tt capture-pane -p -t "=${1}:claude" 2>/dev/null | grep -q 'auto mode on' }
+dev() { ( DEV_NO_ATTACH=1 "$R/bin/dev" "$@" ) > "$work/out" 2> "$work/err" }
+mkrepo() { mkdir -p "$1"; git -C "$1" init -qb main; git -C "$1" -c user.email=t@e -c user.name=T commit -q --allow-empty -m init }
+
+# 9. bin/dev: a new session's lead has a row and one pane_start; a reattach starts nothing
+mkrepo "$work/devp"
+dev "$work/devp"; rc=$?
+check "dev: exit 0"                    test $rc -eq 0
+check "dev: the ready line"            test "$(<"$work/out")" = "session 'devp' ready"
+check "dev: nothing on stderr"         test ! -s "$work/err"
+check "dev: the claude pane runs the lead" tt_wait 15 lead_up devp
+r="$(lrow devp)"
+check "dev: one row, role lead"        has "$r" 'length == 1 and .[0].role == "lead" and .[0].session == "devp"'
+check "dev: the row names the claude pane" has "$r" ".[0].pane == \"$(lpane devp)\""
+check "dev: the row's worktree is the session root" has "$r" ".[0].worktree == \"$work/devp\""
+check "dev: no brief, no session id"   has "$r" '.[0].brief == null and .[0].session_id == null'
+check "dev: one pane_start event"      test "$(lstarts devp)" = 1
+check "dev: the lead starts in the session root" test "$(tt display -p -t '=devp:claude' '#{pane_current_path}')" = "$work/devp"
+check "dev: the launch line has the lead marker" grep -qF ' AGENT_BOARD_LEAD=1 ' "$TC_STATE/agents/devp-claude.zsh"
+p0="$(lpane devp)"
+dev "$work/devp"; rc=$?
+check "dev again: exit 0"              test $rc -eq 0
+check "dev again: no second pane_start" test "$(lstarts devp)" = 1
+check "dev again: the same pane, still the lead" eval '[[ "$(lpane devp)" == "$p0" ]] && lead_up devp'
+
+# 9b. DEV_NO_LEAD: a session and no lead
+mkrepo "$work/devn"
+DEV_NO_LEAD=1 dev "$work/devn"; rc=$?
+check "DEV_NO_LEAD: exit 0, session"   eval '(( rc == 0 )) && tt has-session -t "=devn"'
+check "DEV_NO_LEAD: no row, no event"  eval 'has "$(lrow devn)" "length == 0" && [[ "$(lstarts devn)" == 0 ]]'
+check "DEV_NO_LEAD: the pane is at a shell" tt_wait 5 tt_pane_is '=devn:claude' zsh
+
+# 9c. TC_ENGINE=0: the lead is launched all the same (through _launch alone), nothing registered
+mkrepo "$work/devq"
+TC_ENGINE=0 dev "$work/devq"; rc=$?
+check "TC_ENGINE=0: exit 0"            test $rc -eq 0
+check "TC_ENGINE=0: the lead runs"     tt_wait 15 lead_up devq
+check "TC_ENGINE=0: no row"            has "$(lrow devq)" 'length == 0'
+check "TC_ENGINE=0: nothing on stderr" test ! -s "$work/err"
+
+# 9d. no node on PATH: the same
+if [[ -x /usr/bin/node || -x /bin/node ]]; then
+  print -r -- "skip - dev with no node on PATH (node is in /usr/bin here)"
+else
+  mkrepo "$work/devr"
+  PATH=/usr/bin:/bin dev "$work/devr"; rc=$?
+  check "dev, no node: exit 0"         test $rc -eq 0
+  check "dev, no node: the lead runs"  tt_wait 15 lead_up devr
+  check "dev, no node: no row"         has "$(lrow devr)" 'length == 0'
+fi
+
+# 9e. the engine's CLI fails (its state dir cannot be made): the lead is launched all the same, with one line saying so
+mkrepo "$work/devs"; : > "$work/notadir"
+TC_ENGINE_DIR="$work/notadir/eng" dev "$work/devs"; rc=$?
+check "engine CLI fails: exit 0"       test $rc -eq 0
+check "engine CLI fails: the lead runs" tt_wait 15 lead_up devs
+check "engine CLI fails: one line on stderr" eval '[[ "$(wc -l < "$work/err" | tr -d " ")" == 1 && "$(<"$work/err")" == "dev: lead not registered with the engine: "* ]]'
+
+# 9f. _launch outside tmux acts only on the session the engine names: with none it refuses and starts nothing
+out="$(env -u TMUX -u TMUX_PANE -u TC_SESSION TMUX_DASH_TMUX_ARGS="-S ${TMUX%%,*}" "$C" _launch --role lead 2>&1)"; rc=$?
+check "_launch outside tmux, no session named: exit 2" test $rc -eq 2
+check "_launch outside tmux, no session named: says so" test "$out" = "tmux-ctl: _launch: no tmux session '' (the engine names it in TC_SESSION)"
+check "_launch outside tmux, no session named: the tt window is untouched" tt_pane_is '=tt:claude' zsh
+
+# 10. tmux-ctl project start: the lead's first message is the greeting, kept as its brief
+greet() { print -r -- "New project $1, set up from Discord. Post exactly \"hello from $1\" in Discord channel $2 with the reply tool, then wait for the user." }
+mkrepo "$HOME/pj1"
+mkdir -p "$TC_STATE/discord/pj1"; print -r -- '{"channel": "4242", "user": "U1"}' > "$TC_STATE/discord/pj1/bridge.json"
+env -u TMUX -u TMUX_PANE "$C" project start pj1 > "$work/out" 2> "$work/err"; rc=$?
+check "project start: exit 0"          test $rc -eq 0
+check "project start: says started"    test "$(<"$work/out")" = "project: started pj1"
+check "project start: nothing on stderr" test ! -s "$work/err"
+check "project start: the claude pane runs the lead" tt_wait 15 lead_up pj1
+r="$(lrow pj1)"
+check "project start: one row, role lead" has "$r" 'length == 1 and .[0].role == "lead" and .[0].session == "pj1"'
+check "project start: the row names the claude pane" has "$r" ".[0].pane == \"$(lpane pj1)\""
+check "project start: one pane_start event" test "$(lstarts pj1)" = 1
+bf="$(print -r -- "$r" | jq -r '.[0].brief // empty')"
+check "project start: the row's brief holds the greeting" eval '[[ -n "$bf" && "$(<"$bf")" == "$(greet pj1 4242)" ]]'
+# what _launch makes of that brief without the seam: the greeting is claude-orchestrator's first message
+dry="$(env -u TMUX -u TMUX_PANE -u TC_LEAD_CMD TMUX_DASH_TMUX_ARGS="-S ${TMUX%%,*}" TC_SESSION=pj1 TC_AGENT_DRYRUN=1 "$C" _launch --role lead --brief "$bf" 2>&1)"
+check "project start: the brief is the lead's first message" eval '[[ "$dry" == *"DRYRUN task: $(greet pj1 4242)"* && "$dry" == *"/bin/claude-orchestrator "* ]]'
+# without a channel: a plain lead, no first message
+mkrepo "$HOME/pj2"
+env -u TMUX -u TMUX_PANE "$C" project start pj2 > "$work/out" 2> "$work/err"; rc=$?
+check "project start, no channel: exit 0" test $rc -eq 0
+check "project start, no channel: the lead runs" tt_wait 15 lead_up pj2
+check "project start, no channel: a lead row without a brief" has "$(lrow pj2)" 'length == 1 and .[0].role == "lead" and .[0].brief == null'
+
+# 11. restore: the lead start board/restore.py builds, run for real (default_cfg: this checkout's tmux-ctl, the scratch server)
+mkrepo "$work/rsp"
+DEV_NO_LEAD=1 dev "$work/rsp"
+sid="0a1b2c3d-1111-2222-3333-444455556666"
+env -u TMUX -u TMUX_PANE python3 - "$R/board" "$work/restore" "$work/rsp" "$sid" > "$work/out" 2> "$work/err" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import restore
+fails = []
+restore._start_lead(sys.argv[2], restore.default_cfg(), "rsp", sys.argv[3], "rsp", {"session_id": sys.argv[4], "model": "opus", "discord": False}, fails)
+print(restore.RESUME_PROMPT)
+sys.exit(1 if fails else 0)
+PY
+rc=$?
+check "restore: the lead start succeeds" test $rc -eq 0
+check "restore: the claude pane runs the lead" tt_wait 15 lead_up rsp
+r="$(lrow rsp)"
+check "restore: one row, role lead, the resumed session" has "$r" "length == 1 and .[0].role == \"lead\" and .[0].session == \"rsp\" and .[0].session_id == \"$sid\""
+check "restore: one pane_start event, with the resume" test "$(prows rsp "SELECT detail FROM events WHERE kind = 'pane_start'" | jq --arg s "$sid" '[.[].detail | fromjson | select(.window == "claude" and .resume == $s)] | length')" = 1
+bf="$(print -r -- "$r" | jq -r '.[0].brief // empty')"
+check "restore: the row's brief holds RESUME_PROMPT" eval '[[ -n "$bf" && -n "$(<"$work/out")" && "$(<"$bf")" == "$(<"$work/out")" ]]'
+check "restore: the step is logged ok" grep -q 'rsp: lead start ok$' "$work/restore/restore.log"
+
+check "no launcher reached the real claude" test ! -e "$work/real-claude-ran"
 tt_done

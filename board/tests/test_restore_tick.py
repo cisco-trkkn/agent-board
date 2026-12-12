@@ -5,7 +5,6 @@ import fcntl
 import io
 import json
 import os
-import shlex
 import sys
 import tempfile
 import unittest
@@ -31,6 +30,7 @@ class Sh:
         self.fail = {}             # substring of " ".join(cmd) -> (rc, out)
         self.dev_makes = lambda path: Path(path).name   # session name bin/dev would create (None: none)
         self.panes = ""            # list-panes output
+        self.sock = "/scratch/a.sock"   # the socket path `display #{socket_path}` answers ("": unknown)
         self.ps = ""
 
     def __call__(self, cmd, env=None, cwd=None):
@@ -53,6 +53,8 @@ class Sh:
             return (0, "") if cmd[-1].lstrip("=") in self.live else (1, "")
         if "list-panes" in cmd:
             return 0, self.panes
+        if "display" in cmd and "#{socket_path}" in cmd:
+            return 0, self.sock + "\n"
         if cmd[0] == "ps":
             return 0, self.ps
         return 0, ""
@@ -100,7 +102,7 @@ class Base(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def cfg(self, **kw):
-        d = dict(sh=self.sh, tmux=TMUX, ctl=["/ctl"], dash_ctl=["/agent-board"], orch="/orch", dev="/dev",
+        d = dict(sh=self.sh, tmux=TMUX, ctl=["/ctl"], dash_ctl=["/agent-board"], dev="/dev",
                  sleep=self.clock.sleep, clock=self.clock, home=str(self.home), pid_alive=lambda p: p in self.alive,
                  now=lambda: 1_800_000_000.0)
         d.update(kw)
@@ -125,38 +127,117 @@ class Restore(Base):
         self.assertEqual(len(c), 1, self.sh.lines())
         return c[0]
 
-    def test_resume_lead_env(self):
+    def lead_call(self):
+        c = self.sh.find("engine pane start")
+        self.assertEqual(len(c), 1, self.sh.lines())
+        return c[0]
+
+    def brief(self):
+        return str(self.dir / "resume-prompt.md")
+
+    # Mutation: "restore starts the lead itself" -> dev starts a plain one too (no DEV_NO_LEAD), or the old DEV_CLAUDE_CMD comes back.
+    def test_dev_opens_the_session_without_a_lead(self):
         self.run_restore(snap(projects=[self.project(model="opus", discord=True)]))
         cmd, env, _ = self.dev_call()
         self.assertEqual(cmd, ["/dev", str(self.proj_a)])
-        want = " ".join(["/orch", "--model", "opus", "--channels", PLUGIN, "--resume", "sid", shlex.quote(restore.RESUME_PROMPT)])
-        self.assertEqual(env["DEV_CLAUDE_CMD"], want)
+        self.assertEqual(env["DEV_NO_LEAD"], "1")
         self.assertEqual(env["DEV_NO_ATTACH"], "1")
-        for k in ("TMUX", "TMUX_PANE", "DISCORD_STATE_DIR", "DEV_NO_LEAD"):
-            self.assertNotIn(k, env)
+        for k in ("TMUX", "TMUX_PANE", "DISCORD_STATE_DIR", "DEV_CLAUDE_CMD"):
+            self.assertIsNone(env.get(k), k)
 
-    def test_no_model_no_discord_flags(self):
+    def test_lead_starts_through_engine_pane_start(self):
+        self.run_restore(snap(projects=[self.project(model="opus", discord=True)]))
+        cmd, env, cwd = self.lead_call()
+        self.assertEqual(cmd, ["/ctl", "engine", "pane", "start", "--role", "lead", "--session", "alpha", "--project", "alpha",
+                               "--model", "opus", "--resume", "sid", "--brief", self.brief()])
+        self.assertEqual(Path(self.brief()).read_text(), restore.RESUME_PROMPT)
+        self.assertEqual(cwd, str(self.proj_a))
+        self.assertEqual(self.sh.find("/orch"), [])
+        lines = self.sh.lines()
+        self.assertLess(lines.index(f"/dev {self.proj_a}"), lines.index(" ".join(cmd)))   # the session first
+        self.assertIn("alpha: lead start ok", self.log())
+
+    # Mutation: "TMUX_DASH_TMUX_ARGS names the session's server" -> absent: the engine CLI would pick its own server.
+    def test_lead_start_runs_outside_tmux_and_names_the_server(self):
+        with mock.patch.dict(os.environ, {"TMUX": "/s,1,0", "TMUX_PANE": "%1", "DISCORD_STATE_DIR": "/d", "DEV_NO_LEAD": "1",
+                                          "DEV_CLAUDE_CMD": "x", "DEV_NO_ATTACH": "1", "TMUX_DASH_TMUX_ARGS": "-L other"}):
+            self.run_restore(snap(projects=[self.project()]))
+        _, env, _ = self.lead_call()
+        self.assertEqual(env.get("TMUX_DASH_TMUX_ARGS"), "-S /scratch/a.sock")
+        for k in ("TMUX", "TMUX_PANE", "DISCORD_STATE_DIR", "DEV_NO_LEAD", "DEV_CLAUDE_CMD", "DEV_NO_ATTACH"):
+            self.assertIsNone(env.get(k), k)
+        self.assertEqual(self.sh.find("display")[0][0], TMUX + ["display", "-p", "-t", "=alpha:", "#{socket_path}"])
+
+    def test_socket_unknown_leaves_the_server_choice_alone(self):
+        self.sh.sock = ""
+        with mock.patch.dict(os.environ, {"TMUX_DASH_TMUX_ARGS": "-L other"}):
+            self.run_restore(snap(projects=[self.project()]))
+        self.assertEqual(self.lead_call()[1].get("TMUX_DASH_TMUX_ARGS"), "-L other")
+
+    def test_no_model_no_model_flag(self):
         self.run_restore(snap(projects=[self.project(model=None)]))
-        self.assertEqual(self.dev_call()[1]["DEV_CLAUDE_CMD"], f"/orch --resume sid {shlex.quote(restore.RESUME_PROMPT)}")
+        self.assertEqual(self.lead_call()[0][4:], ["--role", "lead", "--session", "alpha", "--project", "alpha",
+                                                   "--resume", "sid", "--brief", self.brief()])
 
-    def test_lead_without_session_id_continues(self):
+    # _launch refuses a --model outside its list (TC_MODELS): such a lead starts on the orchestrator's default instead of not at all.
+    def test_model_outside_the_launch_list_is_not_passed(self):
+        self.run_restore(snap(projects=[self.project(model="claude-opus-4-7")]))
+        self.assertNotIn("--model", self.lead_call()[0])
+
+    def test_lead_models_are_the_launch_list(self):
+        text = (Path(restore.REPO) / "tools" / "lib" / "tc-env.zsh").read_text()
+        line = [ln for ln in text.splitlines() if ln.startswith("TC_MODELS=(")]
+        self.assertEqual(len(line), 1, line)
+        self.assertEqual(tuple(line[0][len("TC_MODELS=("):line[0].index(")")].split()), restore.LEAD_MODELS)
+
+    def test_lead_without_session_id_starts_with_the_prompt_alone(self):
         self.run_restore(snap(projects=[self.project(lead=None)]))
-        cmd = self.dev_call()[1]["DEV_CLAUDE_CMD"]
-        self.assertIn(" --continue ", cmd)
+        cmd = self.lead_call()[0]
         self.assertNotIn("--resume", cmd)
+        self.assertNotIn("--continue", cmd)
+        self.assertEqual(cmd[-2:], ["--brief", self.brief()])
 
-    def test_no_lead_sets_no_lead(self):
+    def test_session_and_project_are_the_snapshot_name_not_the_folder(self):
+        sub = self.root / "repo" / "sub"
+        sub.mkdir(parents=True)
+        self.sh.dev_makes = lambda path: "alpha"
+        self.run_restore(snap(projects=[self.project("alpha", sub)]))
+        cmd, _, cwd = self.lead_call()
+        self.assertEqual(cmd[6:10], ["--session", "alpha", "--project", "alpha"])
+        self.assertEqual(cwd, str(sub))
+
+    def test_no_lead_starts_no_lead(self):
         self.run_restore(snap(projects=[self.project(lead=False)]))
         env = self.dev_call()[1]
         self.assertEqual(env["DEV_NO_LEAD"], "1")
-        self.assertNotIn("DEV_CLAUDE_CMD", env)
+        self.assertIsNone(env.get("DEV_CLAUDE_CMD"), "DEV_CLAUDE_CMD")
+        self.assertEqual(self.sh.find("engine pane start"), [])
+        self.assertFalse(Path(self.brief()).exists())
 
     def test_inherited_dev_vars_and_discord_dir_dropped(self):
         with mock.patch.dict(os.environ, {"DEV_CLAUDE_CMD": "x", "DISCORD_STATE_DIR": "/d", "TMUX": "/s,1,0", "TMUX_PANE": "%1"}):
             self.run_restore(snap(projects=[self.project(lead=False)]))
         env = self.dev_call()[1]
         for k in ("DEV_CLAUDE_CMD", "DISCORD_STATE_DIR", "TMUX", "TMUX_PANE"):
-            self.assertNotIn(k, env)
+            self.assertIsNone(env.get(k), k)
+
+    # Mutation: "a failed lead start is a failure of the project" -> swallowed: the report says resumed and nothing else.
+    def test_failed_lead_start_is_reported_and_the_rest_goes_on(self):
+        self.sh.fail["engine pane start"] = (2, "tmux-ctl: _launch: no tmux session 'alpha'\nengine: pane: project folder is gone: /x")
+        res = self.run_restore(snap(projects=[self.project(bridge=True)]))
+        self.assertEqual(res["alpha"]["status"], "restored")
+        self.assertIn("lead start: engine: pane: project folder is gone: /x", res["alpha"]["error"])
+        self.assertEqual(len(self.sh.find("bridge start")), 1)
+
+    def test_dev_failure_starts_no_lead(self):
+        self.sh.fail[f"/dev {self.proj_a}"] = (1, "boom")
+        self.run_restore(snap(projects=[self.project()]))
+        self.assertEqual(self.sh.find("engine pane start"), [])
+
+    def test_live_session_gets_no_second_lead(self):
+        self.sh.live.add("alpha")
+        self.run_restore(snap(projects=[self.project()]))
+        self.assertEqual(self.sh.find("engine pane start"), [])
 
     def test_resume_prompt_text(self):
         self.assertIn("TaskList", restore.RESUME_PROMPT)
@@ -331,10 +412,12 @@ class Report(Base):
         self.assertGreaterEqual(self.clock.t - 5000.0, 120)
         self.assertIn("failed: bridge up", self.texts()[0])
 
-    def test_continued_lead_wording(self):
+    # a lead with no recorded session id cannot be resumed: `engine pane start` has no --continue, so it starts new
+    def test_lead_without_session_wording(self):
         self.bridge_up()
         self.run_restore(snap(projects=[self.project(bridge=True, lead=None)]))
-        self.assertIn("lead continued", self.texts()[0])
+        self.assertIn(": lead started new (no session id) · bridge", self.texts()[0])
+        self.assertNotIn("continued", self.texts()[0])
 
 
 class Marking(Base):

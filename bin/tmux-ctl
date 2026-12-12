@@ -124,9 +124,11 @@ except BaseException:
   return 0
 }
 
-[[ -n "$TMUX" || -z "$1" || "$1" == (-h|--help|help) || "$1" == discord || "$1" == project || ( "$1" == context && "$2" == dream* ) || ( "$1" == gauth && "$2" == config ) || "$1" == lead-restart || "$1" == trust || "$1" == awake || "$1" == discover || "$1" == scout || "$1" == registry || "$1" == engine || "$1" == improve || ( "$1" == metrics && ( "$2" == schedule || "$2" == weekly || "$2" == append || "$2" == has || "$2" == runs || "$2" == gate ) ) ]] || die "not inside tmux"   # discord, context dream*, gauth config, metrics schedule|weekly|append|has|runs|gate (registry calls them; gate is a read-only evaluator), discover, scout, registry, engine, improve, lead-restart, trust and awake work outside tmux (the restore job's launchd run; awake finds the server through tc_tmux)
+[[ -n "$TMUX" || -z "$1" || "$1" == (-h|--help|help) || "$1" == discord || "$1" == project || ( "$1" == context && "$2" == dream* ) || ( "$1" == gauth && "$2" == config ) || "$1" == lead-restart || "$1" == trust || "$1" == awake || "$1" == discover || "$1" == scout || "$1" == registry || "$1" == engine || "$1" == _launch || "$1" == improve || ( "$1" == metrics && ( "$2" == schedule || "$2" == weekly || "$2" == append || "$2" == has || "$2" == runs || "$2" == gate ) ) ]] || die "not inside tmux"   # discord, context dream*, gauth config, metrics schedule|weekly|append|has|runs|gate (registry calls them; gate is a read-only evaluator), discover, scout, registry, engine, _launch, improve, lead-restart, trust and awake work outside tmux (the restore job's launchd run; awake finds the server through tc_tmux)
 if [[ -z "$TMUX" ]]; then
   SESSION=; FEEDKEY=
+  # _launch outside tmux: `engine pane start` run by dev, restore or project start. The engine names the session; no other is guessed
+  [[ "$1" == _launch ]] && SESSION="$TC_SESSION"
 elif [[ -n "$TC_SESSION" ]]; then
   SESSION="$TC_SESSION"
 elif [[ -n "$TMUX_PANE" ]]; then
@@ -1036,7 +1038,7 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     exec python3 -I "${0:A:h:h}/board/metrics.py" "$@" ;;
 
   ""|-h|--help|help)
-    sed -n '2,88p' "$0" | sed 's/^# \{0,1\}//' ;;
+    sed -n '2,90p' "$0" | sed 's/^# \{0,1\}//' ;;
 
   *) die "unknown command '$cmd' (tmux-ctl help)" ;;
 esac

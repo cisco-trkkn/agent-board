@@ -65,20 +65,20 @@ _pj_new() {
 }
 
 _pj_start() {
-  local name="$1" dir="${2:-$HOME/$1}" ch prompt lead
+  local name="$1" dir="${2:-$HOME/$1}" ch brief=""
   dir="${dir:A}"
   [[ -d "$dir" ]] || { print -u2 "project: $dir is not a directory"; return 1 }
   [[ "${dir:t}" == "$name" ]] || { print -u2 "project: the folder is named ${dir:t}, not $name"; return 1 }
   if tc_tmux has-session -t "=$name" 2>/dev/null; then print -r -- "project: $name already running"; return 0; fi
-  lead="${TC_PROJECT_LEAD_CMD:-${_PJ_BIN}/claude-orchestrator}"
   ch="$(jq -r '.channel // empty' "$(_pj_root)/discord/$name/bridge.json" 2>/dev/null)"
   if [[ "$ch" =~ '^[0-9]+$' ]]; then
-    prompt="New project $name, set up from Discord. Post exactly \"hello from $name\" in Discord channel $ch with the reply tool, then wait for the user."
-    DEV_CLAUDE_CMD="${(q)lead} ${(q)prompt}"
-  else
-    DEV_CLAUDE_CMD="${(q)lead}"
+    # the greeting is the lead's first message. dev starts the lead through `engine pane start --brief`: the file is kept,
+    # the pane's row names it and a restart of that lead reads it again
+    brief="$(_pj_root)/discord/$name/greeting.md"
+    print -r -- "New project $name, set up from Discord. Post exactly \"hello from $name\" in Discord channel $ch with the reply tool, then wait for the user." > "$brief" \
+      || { print -u2 "project: cannot write $brief"; return 1 }
   fi
-  DEV_CLAUDE_CMD="$DEV_CLAUDE_CMD" DEV_NO_ATTACH=1 "${_PJ_BIN}/dev" "$dir" >/dev/null 2>&1 \
+  DEV_LEAD_BRIEF="$brief" DEV_NO_ATTACH=1 "${_PJ_BIN}/dev" "$dir" >/dev/null 2>&1 \
     || { print -u2 "project: dev could not start $name"; return 1 }
   tc_tmux has-session -t "=$name" 2>/dev/null || { print -u2 "project: session $name did not start"; return 1 }
   print -r -- "project: started $name"

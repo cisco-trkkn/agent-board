@@ -20,7 +20,8 @@ if ! tc_tmux has-session -t "=$name" 2>/dev/null; then
   created=1
   # a server this starts inherits this environment: keep the pane dev may be typed in out of it, and DEV_NO_ENGINE (this run's only)
   ( unset TMUX TMUX_PANE DEV_NO_ENGINE; tc_tmux new-session -d -s "$name" -n claude -c "$root" )
-  [[ -n "$DEV_NO_LEAD" ]] || tc_tmux send-keys -t "=${name}:claude" "${DEV_CLAUDE_CMD:-${(q)${0:A:h}}/claude-orchestrator}" Enter   # agent team by default; DEV_NO_LEAD: restore of a project that had no lead
+  # DEV_CLAUDE_CMD: a command typed as it is, in place of the lead (tests, a plain claude). It bypasses the engine, which adopts what it starts.
+  [[ -n "$DEV_NO_LEAD" || -z "$DEV_CLAUDE_CMD" ]] || tc_tmux send-keys -t "=${name}:claude" "$DEV_CLAUDE_CMD" Enter
   tc_tmux select-window -t "=${name}:claude"
 elif [[ -n "$DEV_CLAUDE_CMD" ]]; then
   print -ru2 -- "dev: session '$name' already exists — DEV_CLAUDE_CMD was not sent"
@@ -28,10 +29,29 @@ fi
 
 # the session's server, by socket: the layout child targets exactly it, whatever its own environment would resolve to
 sock="$(tc_tmux display -p -t "=${name}:" '#{socket_path}' 2>/dev/null)"
+ctl="${0:A:h}/tmux-ctl"
+# ctl_out <tmux-ctl args…>: tmux-ctl from the project root, outside tmux and pointed at the session's server: it acts on
+# this session whatever pane dev was typed in. Prints what it wrote to stderr; its stdout is dropped.
+ctl_out() { ( cd "$root" && unset TMUX TMUX_PANE && TMUX_DASH_TMUX_ARGS="${sock:+-S ${(q)sock}}" TC_SESSION="$name" "$ctl" "$@" 2>&1 >/dev/null ) }
+# a new session gets its lead (agent team by default) through `engine pane start`: the engine records the pane (a row, a
+# pane_start event) and starts claude-orchestrator in it through `tmux-ctl _launch`; nothing is typed here.
+# DEV_LEAD_BRIEF: a file (absolute path) whose text is the lead's first message (`project start`'s greeting); it is kept,
+# the pane's row names it. DEV_NO_LEAD: no lead (a restore starts its own, resumed).
+# With no engine to record it (TC_ENGINE=0, no node, or its CLI failed) the same _launch runs alone: the engine adopts
+# the pane at its next snapshot.
+if [[ -n "$created" && -z "$DEV_NO_LEAD" && -z "$DEV_CLAUDE_CMD" ]]; then
+  fkey="$(tc_tmux display -p -t "=${name}:" '#{?session_group,#{session_group},#{session_name}}' 2>/dev/null)"
+  largs=(--role lead); [[ -n "$DEV_LEAD_BRIEF" ]] && largs+=(--brief "$DEV_LEAD_BRIEF")
+  lerr=()
+  if [[ "$TC_ENGINE" == 0 ]] || (( ! $+commands[node] )) || ! lerr=("${(@f)$(ctl_out engine pane start "${largs[@]}" --session "$name" --project "${fkey:-$name}")}"); then
+    (( ${#lerr} )) && print -ru2 -- "dev: lead not registered with the engine: ${lerr[-1]:-engine pane start exited non-zero}"
+    lerr=("${(@f)$(ctl_out _launch "${largs[@]}")}") || print -ru2 -- "dev: lead start failed: ${lerr[-1]:-tmux-ctl _launch exited non-zero}"
+  fi
+fi
 # a new session gets its project's engine: outside-tmux path of engine start, so it belongs to this session whatever pane dev was typed in (0 started, 4 already runs)
 # only in a folder that is its own git toplevel: a plain folder under a git ~ would start the engine in ~ and record ~/.git as its repo
 if [[ -n "$created" && -z "$DEV_NO_ENGINE" && "$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)" -ef "$root" ]]; then
-  ( cd "$root" && unset TMUX TMUX_PANE && TMUX_DASH_TMUX_ARGS="${sock:+-S ${(q)sock}}" "${0:A:h}/tmux-ctl" engine start --session "$name" >/dev/null 2>&1 )
+  ( cd "$root" && unset TMUX TMUX_PANE && TMUX_DASH_TMUX_ARGS="${sock:+-S ${(q)sock}}" "$ctl" engine start --session "$name" >/dev/null 2>&1 )
   erc=$?
   (( erc == 0 || erc == 4 )) || print -ru2 -- "dev: engine start failed (rc $erc)"
 fi

@@ -245,7 +245,7 @@ class Scratch(unittest.TestCase):
             subprocess.run(tm + ["new-session", "-d", "-s", "proj", "-c", proj], check=True, env=full)
             subprocess.run(tm + ["new-session", "-d", "-s", "proj-bg", "-c", proj], check=True, env=full)
             subprocess.run(tm + ["set-option", "-t", "=proj-bg:", "@tc_bg", "1"], env=full)
-        cfg = restore.Cfg(tmux=tm[:3], ctl=[str(REPO / "bin" / "tmux-ctl")], dash_ctl=["/usr/bin/true"], orch="/usr/bin/true",
+        cfg = restore.Cfg(tmux=tm[:3], ctl=[str(REPO / "bin" / "tmux-ctl")], dash_ctl=["/usr/bin/true"],
                           dev=str(REPO / "bin" / "dev") if real_dev else "/usr/bin/true", home=root)
         old = dict(os.environ)
         os.environ.clear()
