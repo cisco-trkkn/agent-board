@@ -91,6 +91,14 @@ class ExtractTest(Base):
                                                    "message": {"content": [{"type": "text", "text": text}]}}]))
         self.assertEqual(msgs[0][3], "first ⏎ second ⏎ *** ⏎ *** ⏎ *** ⏎ last")
         self.assertNotIn("MIIEvQ", msgs[0][3])
+        # a lone surrogate (an unpaired \ud83d escape) must not reach the UTF-8 write: mutation = drop the encode in clean
+        bad = self.write("lead2", [{"type": "assistant", "timestamp": TS,
+                                    "message": {"content": [{"type": "text", "text": "bad \ud83d pair"}]}}])
+        msgs, _ = S.extract(bad)
+        self.assertEqual(msgs[0][3], "bad ? pair")
+        out = self.tdir.parent / "inputs" / "sessions"
+        S.write_inputs(out, {"lead2": msgs})
+        self.assertIn("bad ? pair", (out / "lead2.md").read_text(encoding="utf-8"))
 
     def test_unreadable_and_bad_lines(self):
         p = self.write("lead1", ["not json", "[1]", {"type": "summary"}] + lead_rows()[:1])

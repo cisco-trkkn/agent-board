@@ -127,6 +127,7 @@ def kept(d):
 
 def clean(text):
     """Redacted (PEM lines masked over the whole message first, then redact_text) and folded onto one line."""
+    text = text.encode("utf-8", "replace").decode("utf-8")   # a lone surrogate would fail the UTF-8 write
     text = redact.redact_text(redact.mask_pem_lines(text))
     return " ⏎ ".join(l.strip() for l in text.split("\n") if l.strip())
 
