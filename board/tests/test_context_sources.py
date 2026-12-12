@@ -132,6 +132,13 @@ class CaptureTest(RepoBase):
         self.assertEqual(capture("session:sid1:2"), ("session", "session:sid1:2", "ran it: 3 FAIL"))
         self.assertEqual(capture("session:sid1:1")[2], "run the suite")
 
+    def test_session_queued_command_attachment_prompt(self):
+        self.transcript([{"type": "attachment", "attachment": {"type": "queued_command", "prompt": "ship it, from Discord"}},
+                         {"type": "attachment", "attachment": {"type": "hook_success", "content": "ok"}}])
+        self.assertEqual(capture("session:sid1:1")[2], "ship it, from Discord")
+        with self.assertRaises(ValueError):
+            capture("session:sid1:2")
+
     def test_session_tool_result_when_no_text_block(self):
         self.transcript([
             {"message": {"content": [{"type": "tool_result", "content": "exit 1"}]}},
