@@ -37,7 +37,7 @@ const QUIET = /^(deadline|timer_fired|inbox_.*|job_session|step_intent|step_done
 const TICK_MS_FAKE = 100;
 
 const VALUE_FLAGS = new Set(["--integration", "--batch", "--project", "--backend", "--note", "--script", "--budget-attempts", "--budget-tokens",
-  "--runner", "--gate", "--worktree", "--outcome", "--rule", "--skip-if-weekly-usage", "--key", "--proposal"]);
+  "--runner", "--gate", "--worktree", "--outcome", "--rule", "--skip-if-weekly-usage", "--key", "--proposal", "--branch"]);
 const BOOL_FLAGS = new Set(["--push", "--waiting", "--check", "--apply", "--preflight", "--here", "--unfinished", "--dry-run", "--lead"]);
 
 function parseArgs(argv) {
@@ -583,9 +583,9 @@ function cmdRepo(args, io) {
 
 function cmdDone(args, io) {
   const p = parseArgs(args);
-  const usage = () => { io.err(`engine: done: ${p.error || "usage: engine done <spec> --outcome <text> | engine done --lead"}\n`); return 2; };
+  const usage = () => { io.err(`engine: done: ${p.error || "usage: engine done <spec> --outcome <text> [--branch <branch>] | engine done --lead"}\n`); return 2; };
   if (p.flags.lead) { // the on-demand lead declares its ask finished: only then does the desk wrap a free-form one up
-    if (p.error || p.pos.length || p.flags.outcome) return usage();
+    if (p.error || p.pos.length || p.flags.outcome || p.flags.branch) return usage();
     const project = resolveProject(p.flags, io);
     if (!project) return 2;
     const refusal = (d) => (deskLead.active(d) ? null : NO_LEAD);
@@ -601,7 +601,7 @@ function cmdDone(args, io) {
   if (!dbExists(project)) { io.err(`engine: done: no lead turn open for ${spec}\n`); return 2; }
   const d = db.open(project);
   try {
-    const r = queue.done(d, spec, p.flags.outcome, Date.now() / 1000);
+    const r = queue.done(d, spec, p.flags.outcome, Date.now() / 1000, p.flags.branch);
     if (r.rc !== 0) { io.err(`engine: done: ${r.msg}\n`); return r.rc; }
   } finally { d.close(); }
   io.out(`done ${spec}: ${p.flags.outcome}`);

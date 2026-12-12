@@ -329,6 +329,34 @@ test("enqueue records a branch only for the spec's own checkout: none from the m
   assert.equal(p.run(["rebuild", "--check"]).code, 0);
 });
 
+// Mutations: "queue.done leaves branch out of the payload" or "onDone ignores the payload's branch" -> SPEC_L's branch
+// stays null and its report line is `- Branch: -`; "onDone writes branch: p.branch even when absent" -> SPEC_A's
+// branch spec-demo becomes null; "--branch missing from VALUE_FLAGS" -> done exits 2 (unknown option).
+test("engine done --branch sets a lead-run spec's branch; without it the branch is kept; the report prints it and rebuild replays it", async (t) => {
+  const p = project(t);
+  const main = { cwd: p.repo.dir };
+  assert.equal(p.enqueue(SPEC_L, "lead", [], main).code, 0);
+  assert.equal(p.enqueue(SPEC_A, "lead", ["--worktree", p.wt], main).code, 0);
+  const s = p.start();
+  await p.until(() => p.yourTurn(SPEC_L).length === 1, "the your-turn line of SPEC_L");
+  assert.equal(p.run(["done", "--lead", "--branch", "x"]).code, 2, "--branch belongs to a spec's done");
+  const d = p.run(["done", SPEC_L, "--outcome", "merged abc1234", "--branch", "lead-l"]);
+  assert.equal(d.code, 0, d.err);
+  assert.equal(d.out.split("\n")[0], `done ${SPEC_L}: merged abc1234`);
+  await p.until(() => p.yourTurn(SPEC_A).length === 1, "the your-turn line of SPEC_A");
+  assert.equal(p.run(["done", SPEC_A, "--outcome", "kept"]).code, 0);
+  assert.equal(await s.exit, 0, s.out());
+  assert.deepEqual([p.spec(SPEC_L).state, p.spec(SPEC_L).outcome, p.spec(SPEC_L).branch], ["done", "merged abc1234", "lead-l"]);
+  assert.equal(p.spec(SPEC_A).branch, "spec-demo", "no --branch: the enqueued branch stays");
+  const row = p.read((x) => x.prepare("SELECT payload FROM inbox WHERE spec=? AND kind='done'").get(SPEC_L));
+  assert.deepEqual(JSON.parse(row.payload), { outcome: "merged abc1234", branch: "lead-l" });
+  const rel = `docs/superpowers/reports/${new Date(p.events("spec_added")[0].ts * 1000).toISOString().slice(0, 10)}-queue.md`;
+  const text = fs.readFileSync(path.join(p.repo.dir, rel), "utf8");
+  assert.ok(text.includes(`### ${SPEC_L}\n\n- Outcome: merged abc1234\n- Runner: lead\n- Branch: lead-l\n`), text);
+  const chk = p.run(["rebuild", "--check"]);
+  assert.equal(chk.code, 0, chk.out);
+});
+
 // ---- preflight ---------------------------------------------------------------------------------------------------
 
 // Mutation: "preflight skips the lock" -> exit 0 while another engine holds it.
