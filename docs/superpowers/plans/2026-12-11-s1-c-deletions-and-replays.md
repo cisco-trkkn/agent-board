@@ -4,14 +4,15 @@
 
 **Goal:** Finish S1. Delete every watcher and restart path the engine replaces. Replay the four §7 regressions and the hung bg-lane run on a scratch tmux server. Land the hold that keeps the turn and the `leadOnly` tasks. Prove every suite green on the whole branch.
 
-**Architecture:** This is the old S1 plan's Tasks 32 to 46, re-checked against the branch tip `20a4ef18`. The deletions come first, each one after its replacement (parts a and b, already on the branch). Then the audits, the scratch-server replays and the two engine changes, and the full suite run last. A deletion task keeps the board, the bridge and the engine working: each one moves whatever another module still uses before it deletes a file.
+**Architecture:** This is the old S1 plan's Tasks 32 to 46, re-checked against the branch tip `20a4ef18` and refreshed at `65172fbd` (see "Refresh" below the manifest). The deletions come first, each one after its replacement (parts a and b, already on the branch). Then the audits, the scratch-server replays and the two engine changes, and the full suite run last. A deletion task keeps the board, the bridge and the engine working: each one moves whatever another module still uses before it deletes a file.
 
 **Tech Stack:** node ≥ 22.13 (`engine/`, `node:test`, `node:sqlite`), Python 3 stdlib (`board/`, unittest), zsh (`bin/tmux-ctl`, `tools/tests/*.zsh` on a scratch tmux server via `tools/tests/lib.zsh`).
 
 **Spec:** `docs/superpowers/specs/2026-12-11-s1-c-deletions-and-replays-design.md`. Its parent spec is `docs/superpowers/specs/2026-12-04-s1-engine-owns-panes-design.md`, and the old plan is `docs/superpowers/plans/2026-12-04-s1-engine-owns-panes.md`. Executors read the parent spec: this part carries out its design unchanged.
 
 ```json:manifest
-{"spec": "docs/superpowers/specs/2026-12-11-s1-c-deletions-and-replays-design.md", "base": "20a4ef18f912a1b4e6d60af6cadc9e8fd4888db9",
+{"spec": "docs/superpowers/specs/2026-12-11-s1-c-deletions-and-replays-design.md", "base": "65172fbdb25a582fec65dd8bd8edad9ad9e8d6b2",
+ "refreshed_from": {"base": "20a4ef18f912a1b4e6d60af6cadc9e8fd4888db9", "stale_paths": ["bin/tmux-ctl", "board/overview.py", "board/paneclass.py", "board/panes.py", "board/watch.py", "docs/superpowers/improve/protected.txt", "docs/superpowers/plans/2026-12-04-s1-engine-owns-panes.md", "docs/superpowers/run-caps.json", "docs/superpowers/specs/2026-12-04-s1-engine-owns-panes-design.md", "engine/lib/engine/core.js", "engine/lib/engine/feed.js", "engine/lib/engine/queue_report.js", "engine/lib/engine/watch_caps.js", "engine/lib/engine/watchdog/act.js", "engine/test/engine_queue_report.test.js"]},
  "depends_on": [{"spec": "docs/superpowers/specs/2026-12-11-s1-a-watchdog-rules-design.md", "kind": "hard"},
   {"spec": "docs/superpowers/specs/2026-12-11-s1-b-loop-and-launchers-design.md", "kind": "hard"}],
  "writes": [
@@ -90,7 +91,9 @@
   "tools/tests/lib.zsh", "tools/tests/all.zsh", "tools/tests/run-all.zsh", "engine/test/engine_helpers.js", "engine/test/engine_hold.test.js",
   "engine/test/improve_holds.test.js", "engine/test/desk_pass.test.js", "engine/test/engine_queue_parking.test.js",
   "engine/test/engine_strategy.test.js", "engine/test/engine_compile.test.js", "engine/test/engine_queue_report.test.js",
-  "docs/superpowers/improve/protected.txt"],
+  "docs/superpowers/improve/protected.txt", "tools/tests/test_pane_start_launchers.zsh",
+  "engine/lib/engine/watchdog/rule1.js", "engine/lib/engine/watchdog/rule4.js", "engine/lib/engine/watchdog/rule5.js",
+  "engine/lib/engine/watchdog/rule6.js", "engine/lib/engine/watchdog/rule8.js"],
  "produces": ["board watch/heartbeat writer (server.py)", "watchdog_age_s on each overview project", "tmux-ctl discord uninstall-watch",
   "/ideas to the project's lead", "HOLD_KEEP_TURN_S", "hold_kept_turn|hold_resumed_in_place|hold_grace_expired events",
   "leadOnly tasks", "lead_task_skipped|lead_tasks events", "[Engine] lead tasks line"],
@@ -104,6 +107,24 @@
 ```
 
 A deleted file is listed as `modify` in `writes`: the manifest has no delete mode.
+
+**Refresh (2026-12-12, job `s1-c-deletions-and-replays:refresh:1`):** `tmux-ctl registry stale` listed the 15 paths in `refreshed_from`. `base` moves to `65172fbd`, the branch head when the job ran. Like part a's and part b's, this base is a commit of this branch, not of `main`, so `registry stale` keeps printing `stale` until the branch merges.
+
+**Part b is not finished at this base, and the refresh job reported `blocked` for it.** Part b's Tasks 1 to 6 are on the branch. Its Task 7 (the rules) stopped at approval hold `57a72c27-4e0a-4fc1-a8a2-23db6b9c99b7`, and its Tasks 8 to 10 (`board/sessions.py`, the `lead-restart` deletion, the `relay.py` deletion and the `relay` alias) have not started. The spec says this part assumes all of part b's tasks, so no task here starts before they are on the branch (Global Constraints, "Part b first"). Three tasks cannot be right without them: Task 5's proof grep prints the `lead-restart)` case's comment in `bin/tmux-ctl`, Task 12's audit finds `board/relay.py` and `lead-restart` still acting on panes, and Task 20 proves a branch that part b then changes.
+
+Part b's Tasks 8 to 10 edit five files this plan cites by line: `board/server.py` (Tasks 1, 2, 3 and 7), `board/tests/test_discord_wiring.py` (Tasks 3 and 7), `board/tests/test_discord_ops.py` (Task 6), `board/tests/test_paneclass.py` (Task 4) and `bin/tmux-ctl` (Task 8). Their line numbers here are those of `65172fbd`. After part b's last commit, find each cited function, constant or test by its name.
+
+Changed on this branch since the old base (parts a and b, 74 files; 9 of the old manifest's `writes` and 3 of its `reads`):
+- `bin/tmux-ctl`: `help` prints `sed -n '2,90p'`, not `2,88p`, and the `overview)` case moved to `:954-962` (Global Constraints, Task 8 Files and Step 1).
+- `board/panes.py`: `snapshot()`'s `import watch` is at `:241-245` (Task 1). Part a added two docstrings that name `discord_watch` (`:155`, `:164`) beside the comment now at `:31` (Task 5).
+- `engine/lib/engine/watchdog/act.js`: the comment that names `discord_watch.py` is at `:49` (Task 5). The kill action now writes `kills.jsonl` itself (Task 13 names its path).
+- `tools/tests/lib.zsh`: `tt_setup` exports `TC_ENGINE_DIR` and `DEV_NO_ENGINE=1`; `TC_OVERSEER=0` is at `:22` (Tasks 8 and 13).
+- `engine/lib/engine/core.js`: one line added at `:337`, so `desk.leadForSpec` is at `:1780` (Task 10). `NEEDS_YOU_PARK_S` is still `:61` (Task 18).
+- `board/restore.py`, `engine/test/engine_idle.test.js`, `engine/test/engine_stop.test.js` and `engine/lib/engine/queue_report.js` changed, but the lines this plan cites did not move, and no task changed for them. The same holds for the reads `engine/test/engine_queue_parking.test.js` and `engine/test/engine_queue_report.test.js`.
+- The watchdog rules as part a built them differ from four replay criteria, now restated: rule 1 skips a lead with live teammates and needs work pending (Tasks 14 and 15), rule 8 watches a `running` spec (Task 14), rule 5 reads the job's `ended_at` (Task 16), and rule 6 leaves a lead that waits for its first message alone (Task 17).
+- `tools/tests/test_desk_e2e.zsh` is red at this base with 2 failing checks (Task 10 Constraints).
+
+One change is not from staleness: Task 5's proof grep now leaves out `board/tests/fixtures/paneclass`, because a fixture Task 4 moves there names the old directory in its captured text.
 
 ## Lead checklist (not engine tasks)
 
@@ -150,6 +171,7 @@ These are S1's old lead Tasks 46 and 47, copied from the parent spec's "Post-mer
 
 ## Global Constraints
 
+- **Part b first.** This plan assumes every task of part b is on the branch. Before a task's first step, run `test -f board/sessions.py && test ! -e board/relay.py && test -f tools/tests/test_relay_alias.zsh; echo rc=$?`. With `rc=1`, part b's Tasks 8 to 10 are not done: report **BLOCKED: part b is not finished on the branch** and write no code (see "Refresh" above).
 - **One owner.** After this plan, only the engine nudges, Escapes, kills, closes, restarts or swaps a Claude pane. Code outside the engine that still does is a failure (parent spec anti-goal; Task 12 audits it).
 - **Delete only after the replacement is on the branch.** Parts a and b put the replacements there (rules 1 to 10, the always-on loop, `lead-state.json` from the engine, `engine pane start` launchers, `board/sessions.py`, the `relay` alias). If a deletion finds a live caller of the deleted code, move the code the caller needs, or report the caller. Never leave an import of a deleted module.
 - **Protected files** (`docs/superpowers/improve/protected.txt`): `engine/lib/engine/hold.js`, `engine/bin/hold.js`, `claude/worker.md`, `claude/orchestrator.md`, `claude/plugin/hooks/**`, `claude/plugin/skills/{queue-mode,remote-discord,engine-queue}/**`, `.claude/settings*.json` and the `improve` section of `bin/tmux-ctl`. No task writes them. A task that finds one needs a change (a Linux branch in Task 11, a FAIL row in Task 12) records it in its note as `left: protected` and names it in the report for the lead.
@@ -159,7 +181,7 @@ These are S1's old lead Tasks 46 and 47, copied from the parent spec's "Post-mer
 - **Board tests:** `python3 -m unittest board.tests.<module> -v` for one file. The whole board suite runs through `tmux-ctl run -t 2400 tests "(cd <worktree> && python3 -m unittest discover -s board/tests 2>&1 | tail -4); echo rc=\$?"`.
 - **Real-state tests** use a scratch tmux server through `tools/tests/lib.zsh` (`-f /dev/null`, short `TMUX_TMPDIR`; `TMUX`, `TMUX_DASH_TMUX_ARGS` and `TMUX_PANE` unset). They poll with a deadline (never a fixed sleep), kill by PID only the processes they started, in a `trap`, and end with `ps` showing none left. No Verify line uses `timeout` (macOS has none).
 - Never touch the live `agent-board` tmux server, the running engine, the board daemon, the bridges or `~/Library/LaunchAgents` from a task. Read-only reads of live state are allowed only where a task says so.
-- **`tmux-ctl help`** prints its header with a hard-coded `sed -n '2,88p'` range (`bin/tmux-ctl`, the `help)` case). A task that removes or adds a header usage line moves that end line to match. Six test files pin the help output.
+- **`tmux-ctl help`** prints its header with a hard-coded `sed -n '2,90p'` range (`bin/tmux-ctl`, the `help)` case; part b's `daa508de` moved it from 88, which was two lines short). The range ends at the bare `#` line after the last usage line (`#   tmux-ctl metrics <sub> …`). A task that removes or adds a header usage line moves that end line to match. Six test files pin the help output.
 - Commits: conventional with scope (`refactor(board): …`, `feat(engine): …`), staged by path (`git add <paths>`, then `git commit -- <paths>`), ending with the attribution trailer your harness specifies.
 
 **User decisions (already made):**
@@ -191,9 +213,12 @@ These are S1's old lead Tasks 46 and 47, copied from the parent spec's "Post-mer
 **Goal:** `board/server.py` writes the bridge's `watch/heartbeat` itself and adds `watchdog_age_s` (the age of the engine's last `watchdog_beat` feed line) to each overview project. `board/panes.py` owns the run-caps loader, so nothing needs `watch.py` any more.
 
 **Files:**
-- Modify: `board/panes.py` (move `CAPS_FILE`, `DEFAULT_CAPS`, `_caps_logged` and `load_caps` here from `board/watch.py:32-61`; `snapshot()` at `:190-194` calls `load_caps()` and no longer imports `watch`)
+- Modify: `board/panes.py` (move `CAPS_FILE`, `DEFAULT_CAPS`, `_caps_logged` and `load_caps` here from `board/watch.py:32-61`; `snapshot()` at `:241-245` calls `load_caps()` and no longer imports `watch`)
 - Modify: `board/server.py` (`write_heartbeat`, `watchdog_age`, `with_watchdog_age`; call both in `overview_payload()` at `:766-785`)
 - Create: `board/tests/test_server_heartbeat.py`
+
+**Constraints:**
+- This is the plan's first task: run the "Part b first" check (Global Constraints) before Step 1.
 
 **Acceptance Criteria:**
 - [ ] `server.write_heartbeat(ov, now)` writes `<tc_env.state_dir()>/watch/heartbeat` as `{"at": "<%Y-%m-%dT%H:%M:%SZ of now, UTC>", "queue": [<sorted names of projects with a truthy "queue">]}`, atomically (tmp file plus `os.replace`), and never raises (an `OSError` is one stderr line).
@@ -351,10 +376,10 @@ Run: `python3 -m unittest board.tests.test_server_heartbeat -v`. Expected: FAIL 
 
 **Files:**
 - Delete: `tools/discord_watch.py`, `tools/tests/test_discord_watch.py`, the rest of `tools/tests/fixtures/discord-watch/` (12 files left after Task 4)
-- Modify: `tools/lib/discord.zsh` (the `watch` subcommand `:15-16`, the status line `:151`, a new `uninstall-watch` subcommand next to the telegram one at `:234-236`), `tools/tests/test_discord_always_on.zsh` (drop the watch checks; add the uninstall-watch checks), `tools/tests/test_ctl_discord.zsh` (`:12`, `:162`, `:181`: the status line), `board/panes.py:30` and `engine/lib/engine/watchdog/act.js:45` (comments that name `discord_watch.py`: say where the code came from without the file name, e.g. "the former discord watchdog")
+- Modify: `tools/lib/discord.zsh` (the `watch` subcommand `:15-16`, the status line `:151`, a new `uninstall-watch` subcommand next to the telegram one at `:234-236`), `tools/tests/test_discord_always_on.zsh` (drop the watch checks; add the uninstall-watch checks), `tools/tests/test_ctl_discord.zsh` (`:12`, `:162`, `:181`: the status line), `board/panes.py:31`, `:155` and `:164` (a comment and the docstrings of `_discord_token` and `_dc_holder`, which part a added) and `engine/lib/engine/watchdog/act.js:49` (they name `discord_watch`: say where the code came from without the file name, e.g. "the former discord watchdog")
 
 **Acceptance Criteria:**
-- [ ] `git grep -n -E 'discord_watch|discord-watch' -- ':!docs' ':!board/tests/fixtures/discord_feed' | grep -vc 'com.user.agent-board-discord-watch'` → `0`. The only lines left name the legacy launchd label, in `discord.zsh` and its tests. The report prints the full grep.
+- [ ] `git grep -n -E 'discord_watch|discord-watch' -- ':!docs' ':!board/tests/fixtures/discord_feed' ':!board/tests/fixtures/paneclass' | grep -vc 'com.user.agent-board-discord-watch'` → `0`. The only lines left name the legacy launchd label, in `discord.zsh` and its tests. The report prints the full grep. The paneclass fixtures are left out because `idle-with-teammates.txt` is a screen capture whose text names the old fixture directory, and Task 4 moved it byte-identical. A hit in `bin/tmux-ctl` (the `lead-restart)` case's comment) means part b's Task 9 is not on the branch: see "Part b first".
 - [ ] `tmux-ctl discord uninstall-watch` runs `launchctl bootout gui/$(id -u)/com.user.agent-board-discord-watch` and removes `$HOME/Library/LaunchAgents/com.user.agent-board-discord-watch.plist`, printing `discord watch: booted out|not loaded` and `discord watch: plist removed|no plist` (the telegram step's shape).
 - [ ] `tmux-ctl discord status` prints `watch: legacy job loaded, run tmux-ctl discord uninstall-watch` while the label is loaded, and no `watch:` line when it is not.
 - [ ] The test uses a `launchctl` stub on `PATH` and a scratch `HOME`. The real `~/Library/LaunchAgents` count of `agent-board-discord-watch.plist` is the same before and after the run (the test's existing `REAL_PLISTS` check).
@@ -441,7 +466,7 @@ Run: `python3 -m unittest board.tests.test_server_heartbeat -v`. Expected: FAIL 
 
 **Files:**
 - Delete: `bin/claude-overseer`, `bin/tmux-overseer`, `claude/overseer.md`, `claude/overseer-settings.json`, `board/tests/test_overseer.py`
-- Modify: `bin/tmux-dev-layout:84-85`, `bin/tmux-session-closed` (its overseer line), `bin/tmux-ctl` (the two header usage lines `:63-64` and the `overview)` case `:920-928`; the `help)` case's `sed -n '2,88p'` end line moves up by the lines removed), `board/overview.py` (`line` `:530`, `board_overview` `:553`, `local_overview` `:569`, `main` `:580` and the `__main__` block, only where nothing else uses them; keep `build` and `record`), `board/restore.py:24` (keep `SKIP_NAMES = {"overseer"}` and give it a comment: old resurrect snapshots still name the session), `board/tests/test_restore.py` (keep its overseer row), `tools/tests/lib.zsh:20` (drop `TC_OVERSEER=0`), `tools/tests/test_clean_env.zsh:42-49` (drop the overseer leg), `tools/tests/test_tc_tmux_cwd.zsh:18`, `bin/claude-orchestrator:10` and `claude/plugin/scripts/agent-name-guard.sh:5` (comments)
+- Modify: `bin/tmux-dev-layout:84-85`, `bin/tmux-session-closed` (its overseer line), `bin/tmux-ctl` (the two header usage lines `:63-64` and the `overview)` case `:954-962`; the `help)` case's `sed -n '2,90p'` end line moves up by the lines removed), `board/overview.py` (`line` `:530`, `board_overview` `:553`, `local_overview` `:569`, `main` `:580` and the `__main__` block, only where nothing else uses them; keep `build` and `record`), `board/restore.py:24` (keep `SKIP_NAMES = {"overseer"}` and give it a comment: old resurrect snapshots still name the session), `board/tests/test_restore.py` (keep its overseer row), `tools/tests/lib.zsh:22` (drop `TC_OVERSEER=0`), `tools/tests/test_clean_env.zsh:42-49` (drop the overseer leg), `tools/tests/test_tc_tmux_cwd.zsh:18`, `bin/claude-orchestrator:10` and `claude/plugin/scripts/agent-name-guard.sh:5` (comments)
 
 **Acceptance Criteria:**
 - [ ] `git grep -n -i overseer -- bin board claude tools engine ':!docs'` prints only `board/restore.py` (the `SKIP_NAMES` line and its comment), `board/tests/test_restore.py` (its rows) and `board/notify.py`'s docstring that cites the old spec's file name. The report prints the full output.
@@ -453,7 +478,7 @@ Run: `python3 -m unittest board.tests.test_server_heartbeat -v`. Expected: FAIL 
 
 **Steps:**
 
-- [ ] **Step 1:** `git rm` the five files. Remove the layout ensure, the session-closed line and the `overview` case. Fix the `help` sed range: today it ends at the `#   tmux-ctl registry|engine` usage line (line 88). After the edit, set the end line to the output of `grep -n '^#   tmux-ctl registry|engine' bin/tmux-ctl | cut -d: -f1`. Check it by saving `tmux-ctl help` before the edit and diffing it with the output after: only the two `overview` lines differ.
+- [ ] **Step 1:** `git rm` the five files. Remove the layout ensure, the session-closed line and the `overview` case. Fix the `help` sed range: today it is `2,90p` and ends at the bare `#` line (90) that follows the last usage line, `#   tmux-ctl metrics <sub> …` (89). After the edit, set the end line to one less than the output of `grep -n '^# send/run only type' bin/tmux-ctl | cut -d: -f1` (the first line after the header's usage block). Check it by saving `tmux-ctl help` before the edit and diffing it with the output after: only the two `overview` lines differ.
 - [ ] **Step 2:** Trim `overview.py` (check each function with `git grep` first), then `lib.zsh`, `test_clean_env.zsh` and the comments.
 - [ ] **Step 3:** Run the Verify command, `tmux-ctl overview`, `tmux-ctl help | tail -2`, and `run-all.zsh` through `tmux-ctl run`.
 - [ ] **Step 4: Commit** `refactor: delete the overseer and tmux-ctl overview`.
@@ -495,9 +520,12 @@ Run: `python3 -m unittest board.tests.test_server_heartbeat -v`. Expected: FAIL 
 **Goal:** `paths.deskLeads()` and `TC_DESK_LEADS` are removed. Every branch they guarded keeps its leads-off side, and desk code that only the on-demand lead reached is deleted, `engine/lib/desk/read.js` included (assumption C2).
 
 **Files:**
-- Modify: `engine/lib/engine/paths.js:29-32,44`, `engine/lib/desk/index.js` (`:4`, `onMessage` `:55` and its `leads` uses, `busy` `:255-257`, `context()`, `leadForSpec` `:265` if nothing calls it after this task), `engine/lib/engine/lead.js:5-8,98-99` (no skipped `lead_turn`s), `engine/lib/engine/core.js:1779` (no `desk.leadForSpec`)
+- Modify: `engine/lib/engine/paths.js:29-32,44`, `engine/lib/desk/index.js` (`:4`, `onMessage` `:55` and its `leads` uses, `busy` `:255-257`, `context()`, `leadForSpec` `:265` if nothing calls it after this task), `engine/lib/engine/lead.js:5-8,98-99` (no skipped `lead_turn`s), `engine/lib/engine/core.js:1780` (no `desk.leadForSpec`)
 - Delete: `engine/lib/desk/read.js` (and its tests, if a test file requires it), plus any function in `engine/lib/desk/lead.js` or `actions.js` that no caller reaches after the switch is gone (check each with `git grep`)
 - Modify (tests): `engine/test/desk_core.test.js` (`withLeads`, `leadsOn` tests: delete them; `leadsOff` tests become plain tests), `engine/test/desk_cli.test.js:247-257`, `engine/test/desk_hold.test.js:8`, `engine/test/desk_hold_answered.test.js:6`, `engine/test/desk_match.test.js:29-36`, `engine/test/engine_drop.test.js:746-793` (`deskLeadsOn` tests), `engine/test/engine_idle.test.js:7`, `engine/test/engine_stop.test.js:6`, `tools/tests/test_desk_e2e.zsh:2,8`
+
+**Constraints:**
+- `tools/tests/test_desk_e2e.zsh` is red at `65172fbd`, before this task, with 2 failing checks (the refresh job ran it twice). The first, `with nothing left the engine exits`, is this file's own: since part b the engine that `engine start` starts is always on and no longer exits when nothing is left. Change that check in this task: the test ends its engine with `engine stop`, then waits for `engine_done`. The second, `replay matches the live tables` (`watch_timers 7|cursor|seq: missing in replay`), is an engine defect of the branch, not of this file. If it is still red after the first is fixed, leave it, name it in the report, and do not count it against this task's last criterion; Task 20 needs it fixed.
 
 **Acceptance Criteria:**
 - [ ] `git grep -n -E 'deskLeads|TC_DESK_LEADS|readPending|leadForSpec' -- engine tools` prints nothing (printed in the report).
@@ -571,10 +599,11 @@ Run: `python3 -m unittest board.tests.test_server_heartbeat -v`. Expected: FAIL 
 
 **Constraints:**
 - Copy the harness of `tools/tests/test_desk_e2e.zsh` (scratch server through `lib.zsh`, `TC_ENGINE_DIR` in the test dir, an empty scratch git repo as the project's repo, a fake lead command). These differences change behaviour: the engine is always on (part b), so the test stops it by PID in its trap instead of waiting for its own exit; the scratch repo carries `docs/superpowers/run-caps.json` with the scaled `watchdog` timers; `TC_RUN_CAPS` points at a caps file giving `sleep 100000` a 5 s cap; and the aged state is sourced first.
+- Since part b, `tt_setup` (`tools/tests/lib.zsh`) exports `TC_ENGINE_DIR="$TT_DIR/engine"` and `DEV_NO_ENGINE=1` itself: a scratch session starts no engine, and the test starts its own. For a fake Claude started through `tmux-ctl agent` or `engine pane start`, copy `tools/tests/test_pane_start_launchers.zsh` (part b): `TC_AGENT_CMD` runs `fake_claude_tui.zsh` in place of claude, and its `rows` helper reads the scratch engine db read-only.
 
 **Acceptance Criteria:**
 - [ ] The test caps give `sleep 100000` a cap of 5 s, and the scratch repo's `watchdog` section sets `r4_flat_s` to 2 and `tick_s` to 1. The engine runs `start --here` in the scratch session.
-- [ ] `tmux-ctl run tests·mate 'sleep 100000'`, started from the `✦ mate` pane, returns 143 within cap + 2 snapshots + 20 s. The `✦ mate` pane receives the exact rule 4 agent line (Global Constraints), and `kills.jsonl` has one line with `"bg_window": "tests·mate"`.
+- [ ] `tmux-ctl run tests·mate 'sleep 100000'`, started from the `✦ mate` pane, returns 143 within cap + 2 snapshots + 20 s. The `✦ mate` pane receives the exact rule 4 agent line (Global Constraints), and `$TC_STATE/watch/kills.jsonl` (written by `watchdog/act.js`) has one line with `"bg_window": "tests·mate"`.
 - [ ] `sleep 100001`, typed directly into the bg `shell` window with no record, is still alive at the end (checked by PID), and no kill line names it.
 - [ ] The aged state is loaded first: while the run is watched, `tmux-ctl panes --json` lists the 3 agents from it with the right roles.
 - [ ] Every process the test started is killed by PID in a `trap`, and `ps` shows none of them left. The test polls with deadlines and never sleeps a fixed time.
@@ -595,14 +624,14 @@ Run: `python3 -m unittest board.tests.test_server_heartbeat -v`. Expected: FAIL 
 - Create: `tools/tests/test_s1_replay_swap_no_doc.zsh`
 
 **Acceptance Criteria:**
-- [ ] With timers scaled down by the scratch repo's caps file (`r1_idle_s` 3, `swap_soft_tokens` 10): a fake lead whose tap reports 20 tokens, and which ignores the swap line, gets the swap line, then no `pane_close` (no doc), then the rule 1 nudge naming its work, then one ask. With a queued spec and `r8_progress_s` 5, the rule 8 ask fires as well.
-- [ ] The aged state (`aged_state.zsh`) is loaded. Its teammates at `spinner` keep the lead from idling until they are moved to `prompt`. The test checks this no-fire edge first.
+- [ ] With timers scaled down by the scratch repo's caps file (`r1_idle_s` 3, `r1_ask_s` 3, `swap_soft_tokens` 10): a fake lead whose tap reports 20 tokens, and which ignores the swap line, gets the swap line, then no `pane_close` (no doc), then the rule 1 nudge naming its work, then one ask (options `nudge|close|leave`). Rule 1 as built (part a, `engine/lib/engine/watchdog/rule1.js`) fires only with work pending: the lead's `open_tasks` above 0, or a lead-run spec whose turn is open (`runner='lead'`, `state='running'`). The test gives the lead one of the two. Rule 8 as built watches a spec in state `running`, not a queued one: with that lead-run spec open and `r8_progress_s` 5, the rule 8 ask (options `status|drop|leave`) fires as well.
+- [ ] The aged state (`aged_state.zsh`) is loaded. Rule 1 as built skips a lead that has live teammates, whatever their state: the snapshot's `teammates` lists every teammate pane with a status record that is not `gone`. So the two aged teammates keep rule 1 off the lead until their panes are closed. The test checks this no-fire edge first, then closes them.
 - [ ] Cleanup is by PID in a trap, with no fixed sleeps.
 
 **Verify:** `zsh tools/tests/test_s1_replay_swap_no_doc.zsh` → ends `ALL PASS`
 
 ```json:metadata
-{"files": ["tools/tests/test_s1_replay_swap_no_doc.zsh"], "verifyCommand": "zsh tools/tests/test_s1_replay_swap_no_doc.zsh", "acceptanceCriteria": ["swap line sent, no close without doc", "rule 1 nudge then ask; rule 8 ask in queue mode", "aged state; busy teammates hold rule 1", "trap cleanup, no fixed sleeps"], "modelTier": "standard"}
+{"files": ["tools/tests/test_s1_replay_swap_no_doc.zsh"], "verifyCommand": "zsh tools/tests/test_s1_replay_swap_no_doc.zsh", "acceptanceCriteria": ["swap line sent, no close without doc", "rule 1 nudge then ask; rule 8 ask for the running lead-run spec", "aged state; live teammates hold rule 1 until closed", "trap cleanup, no fixed sleeps"], "modelTier": "standard"}
 ```
 
 ---
@@ -615,7 +644,7 @@ Run: `python3 -m unittest board.tests.test_server_heartbeat -v`. Expected: FAIL 
 - Create: `tools/tests/test_s1_replay_chained.zsh`
 
 **Acceptance Criteria:**
-- [ ] The fake lead (at `spinner` while its chain runs) receives the `your turn` line while busy and returns to its prompt without claiming it. Within `r1_idle_s` + 2 ticks its pane shows exactly `[Engine] idle <n> min with work pending: unclaimed your turn for <spec>`, and the feed has a `watchdog` row with `rule: 1`.
+- [ ] The fake lead (at `spinner` while its chain runs) receives the `your turn` line while busy and returns to its prompt without claiming it. Within `r1_idle_s` + 2 ticks its pane shows exactly `[Engine] idle <n> min with work pending: unclaimed your turn for <spec>`, and the feed has a `watchdog` row with `rule: 1`. `<spec>` is the spec's id as enqueued (its path), and the spec is lead-run (`runner='lead'`, `state='running'`: `rule1.js` `work()`). The aged state's two teammates are closed before the lead goes idle: rule 1 skips a lead with live teammates (Task 14).
 - [ ] Mutation check, run once by the implementer: with rule 1's turn lookup removed, the nudge says `0 open tasks` or nothing fires, and the test fails. The report shows that failing run.
 - [ ] The aged state is loaded, cleanup is by PID, and there are no fixed sleeps.
 
@@ -636,7 +665,7 @@ Run: `python3 -m unittest board.tests.test_server_heartbeat -v`. Expected: FAIL 
 
 **Acceptance Criteria:**
 - [ ] `engine pane close <pane>` on a fake that ignores `/exit` gives `pane_close` with outcome `killed`, verified, and the pane's PID is gone. A second fake that also ignores TERM is KILLed (after the same-command check).
-- [ ] A finished job whose window is still held 2 s (the scaled `r5_close_s`) after `finished_at` is closed by rule 5, and the feed has a `watchdog` row with `rule: 5`.
+- [ ] A finished job whose window is still held 2 s (the scaled `r5_close_s`) after the job's `ended_at` is closed by rule 5, and the feed has a `watchdog` row with `rule: 5`. Rule 5 as built (`watchdog/rule5.js`) times a pane from the pane table's `closed_at` or from the `ended_at` of the job that last held it; the `jobs` table has no `finished_at`.
 - [ ] The aged state is loaded, cleanup is by PID, and there are no fixed sleeps.
 
 **Verify:** `zsh tools/tests/test_s1_replay_wrapup_close.zsh` → ends `ALL PASS`
@@ -656,13 +685,14 @@ Run: `python3 -m unittest board.tests.test_server_heartbeat -v`. Expected: FAIL 
 
 **Acceptance Criteria:**
 - [ ] A fake lead started through `engine pane start --role lead` that writes no transcript: after `r6_transcript_s` (scaled to 2 s), one `pane_restart`. After the restart there is still none, so one `watch_ask` with options `restart|close|leave` follows. `engine signal pane:<id> leave` clears it, and nothing more fires.
+- [ ] That fake counts as stuck under rule 6 as built (part a, `engine/lib/engine/watchdog/rule6.js`): a lead at its prompt with a status record (`session_id`) and no token usage is waiting for its first message, and is never restarted. So the no-transcript fake has no agent-status record, or its tap reports token usage, and it is not the aged state's lead. A third fake at its prompt with a fresh status record, no usage and no transcript is never restarted (the second no-fire edge).
 - [ ] A second fake that writes its transcript after 1 s is never restarted (the no-fire edge).
 - [ ] The aged state is loaded, cleanup is by PID, and there are no fixed sleeps.
 
 **Verify:** `zsh tools/tests/test_s1_replay_no_transcript.zsh` → ends `ALL PASS`
 
 ```json:metadata
-{"files": ["tools/tests/test_s1_replay_no_transcript.zsh"], "verifyCommand": "zsh tools/tests/test_s1_replay_no_transcript.zsh", "acceptanceCriteria": ["one restart then one ask restart|close|leave; leave clears", "a transcript-writing fake is never restarted", "aged state, PID cleanup, no fixed sleeps"], "modelTier": "standard"}
+{"files": ["tools/tests/test_s1_replay_no_transcript.zsh"], "verifyCommand": "zsh tools/tests/test_s1_replay_no_transcript.zsh", "acceptanceCriteria": ["one restart then one ask restart|close|leave; leave clears", "the stuck fake has no status record or reports usage; a lead waiting for its first message is never restarted", "a transcript-writing fake is never restarted", "aged state, PID cleanup, no fixed sleeps"], "modelTier": "standard"}
 ```
 
 ---
