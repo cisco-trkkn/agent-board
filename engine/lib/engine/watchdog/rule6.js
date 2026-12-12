@@ -7,9 +7,13 @@
 // makes none while the agent's spec is parked. A restart is not a new stretch: its timer follows the agent to the new pane id (or
 // to the new start, for a lead respawned in place) at stage 1, and is kept while no snapshot lists that agent: one that
 // exited at once, or never started, is still asked about. A teammate's pane that goes is its lead's doing: dropped.
-// Two marks outlive the timer, each for one (pane, started_at):
+// A lead may be started with no first message, and Claude Code writes the transcript at the first user message. So a lead
+// at its prompt, with a fresh status record and no token usage, is waiting for that message and not stuck. Usage with no
+// transcript means it took a turn and is writing none.
+// Three marks outlive the timer, each for one (pane, started_at):
 //   SEEN   this start has had its transcript. panes.py also says false when the agent-status record is missing or stale
 //          (after sleep, just after /clear or /resume), so the rule never fires for such a start again.
+//   IDLE   this lead has been seen waiting like that: a status record that goes stale later does not make it stuck.
 //   SPENT  this start has had its restart, or came from one: whatever drops its timer, it is never restarted again.
 const pt = require("../panetable");
 const waits = require("./waits");
@@ -19,6 +23,7 @@ const N = 6;
 const COND = "no_transcript";
 const SEEN = "transcript_seen";
 const SPENT = "restarted";
+const IDLE = "awaiting_first_message";
 const ROLES = new Set(["lead", "worker", "teammate"]);
 
 const dataOf = (timer) => { try { return JSON.parse(timer.data) || {}; } catch (_) { return {}; } };
@@ -52,6 +57,10 @@ function check(snap, mem, now, caps, ctx) {
     if (!ROLES.has(role) || started === null) continue;
     if (row && row.transcript_exists === true) setMark(pane, SEEN, started);
     if ((row && row.transcript_exists !== false) || marked(pane, SEEN, started)) continue;
+    if (role === "lead" && row && row.state === "prompt" && !row.context_tokens) {
+      if (row.session_id) { setMark(pane, IDLE, started); continue; }
+      if (marked(pane, IDLE, started)) continue;
+    }
 
     let timer = mem.get(pane, COND);
     if (timer && dataOf(timer).since !== started) {   // another start in this pane

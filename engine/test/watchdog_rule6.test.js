@@ -83,6 +83,73 @@ test("a lead with no transcript is restarted too", async (t) => {
   assert.deepEqual(restarts(w).map((e) => [e.pane, e.ok]), [["%1", true]]);
 });
 
+// a lead started with no first message: Claude Code writes the transcript at the first user message, so until then
+// there is none, and the tap has no usage either
+const untouched = (o = {}) => lead({ transcript_exists: false, context_tokens: null, ...o });
+
+test("a lead waiting at its prompt for its first message is left alone", async (t) => {
+  for (const context_tokens of [null, 0]) {
+    const w = mk(t, [untouched({ context_tokens })]);
+    started(w, "%1", S + 15);
+    await tick(w);
+    w.t += S;
+    await tick(w);
+    assert.deepEqual(fired(w), [], `context_tokens ${context_tokens}`);
+    assert.deepEqual(timers(w), []);
+    assert.equal(w.launches.length, 0);
+  }
+});
+
+test("a lead seen waiting stays left alone when its status record goes stale", async (t) => {
+  const w = mk(t, [untouched()]);
+  started(w, "%1", S + 1);
+  await tick(w);
+  w.panes = [untouched({ session_id: null })]; // after sleep
+  w.t += 600;
+  await tick(w, engine(w)); // kept in the database
+  await tick(w);
+  assert.deepEqual(fired(w), []);
+});
+
+test("a lead that took a turn and still has no transcript is restarted", async (t) => {
+  const w = mk(t, [untouched()]);
+  started(w, "%1", S + 1);
+  await tick(w);
+  w.panes = [lead({ transcript_exists: false })];
+  await tick(w);
+  assert.deepEqual(restarts(w).map((e) => e.pane), ["%1"]);
+});
+
+test("a lead that never came up, or sits in a dialog, is still restarted", async (t) => {
+  for (const o of [{ session_id: null }, { state: "question" }]) {
+    const w = mk(t, [untouched(o)]);
+    started(w, "%1", S + 1);
+    await tick(w);
+    assert.equal(restarts(w).length, 1, JSON.stringify(o));
+  }
+});
+
+test("a worker is given its first message at its start: no usage is no excuse", async (t) => {
+  const w = mk(t, [okLead(), bare({ context_tokens: null })]);
+  started(w, "%3", S + 1);
+  await tick(w);
+  assert.equal(restarts(w).length, 1);
+});
+
+test("a restarted lead that comes up waiting is not asked about", async (t) => {
+  const w = mk(t, [untouched({ session_id: null })]);
+  w.ctx.launch = (argv, env) => ({ status: 0, stdout: env.TC_AGENT_DRYRUN === "1" ? "DRYRUN\n" : "launched %1\t/repo\n", stderr: "" });
+  started(w, "%1", S + 1);
+  await tick(w);
+  w.panes = [untouched({ pid: 12 })];
+  at(w, "%1", S + 1);
+  await tick(w);
+  await tick(w);
+  assert.deepEqual(acts(w), [[6, "restart", "%1", true]]);
+  assert.deepEqual(openAsks(w), []);
+  assert.deepEqual(timers(w), []);
+});
+
 test("an engine job's pane, and a pane that is gone, are left alone", async (t) => {
   for (const o of [{ role: "job" }, { state: "gone" }]) {
     const w = mk(t, [okLead(), bare(o)]);
