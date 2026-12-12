@@ -41,5 +41,19 @@ before="$(npre)"
 DEV_NO_ENGINE=1 "$D" "$work/devtwo" >/dev/null 2>&1
 check "DEV_NO_ENGINE=1: no preflight line" test "$(npre)" = "$before"
 check "DEV_NO_ENGINE=1: no engine window" test -z "$(wins devtwo-bg | grep -x engine)"
+# A folder that is not its own git toplevel gets no engine: under a git $HOME it would start in $HOME and record $HOME/.git as its repo.
+mkdir -p "$work/home/plain" "$work/loose"; git -C "$work/home" init -q
+git -C "$work/home" -c user.email=t@e -c user.name=T commit -q --allow-empty -m init
+before="$(npre)"
+err="$(HOME="$work/home" "$D" "$work/home/plain" 2>&1 >/dev/null)"
+check "plain folder under a git HOME: session created" tt has-session -t "=plain"
+check "plain folder under a git HOME: no preflight line" test "$(npre)" = "$before"
+check "plain folder under a git HOME: no engine window" test -z "$(wins plain-bg | grep -x engine)"
+check "plain folder under a git HOME: no failure line" test -z "$(print -r -- "$err" | grep 'engine start failed')"
+before="$(npre)"
+err="$("$D" "$work/loose" 2>&1 >/dev/null)"
+check "plain folder outside git: session created" tt has-session -t "=loose"
+check "plain folder outside git: no preflight line" test "$(npre)" = "$before"
+check "plain folder outside git: no failure line" test -z "$(print -r -- "$err" | grep 'engine start failed')"
 print "  (checked $(wc -l < "$nodelog" | tr -d ' ') log lines)"
 tt_done

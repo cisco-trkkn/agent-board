@@ -44,6 +44,8 @@ class Resume(Base):
         self.sh = EngineSh()
         self.proj_b = self.root / "beta"
         self.proj_b.mkdir()
+        for d in (self.proj_a, self.proj_b):   # an engine is started only in a folder that is its own git toplevel
+            subprocess.run(["git", "init", "-q", str(d)], check=True)
 
     def snap(self, *projects, **kw):
         d = {"boot": 1, "saved_at": 1.0, "restored": False, "awake": None, "projects": list(projects)}
@@ -72,6 +74,23 @@ class Resume(Base):
         self.assertEqual([c for c, _, _ in self.sh.find("engine start")], [["/ctl", "engine", "start", "--session", "beta"]])
         self.assertEqual(res["beta"]["engine"], "up")
         self.assertEqual(self.sh.find("awake on"), [])
+
+    # Mutation: "start the engine for any folder" -> an engine start call that records the outer repo (a git $HOME).
+    def test_folder_that_is_not_its_git_toplevel_starts_no_engine(self):
+        outer = self.root / "outer"
+        plain = outer / "plain"
+        plain.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(outer)], check=True)
+        loose = self.root / "loose"
+        loose.mkdir()
+        self.sh.unfinished.update({"plain": 0, "loose": 0})
+        res = self.run_restore(self.snap(self.project("plain", plain, lead=False), self.project("loose", loose, lead=False)))
+        self.assertEqual([res[n]["status"] for n in ("plain", "loose")], ["restored", "restored"])
+        self.assertEqual(self.sh.find("engine start"), [])
+        self.assertEqual(self.sh.find("awake on"), [])
+        for n in ("plain", "loose"):
+            self.assertNotIn("engine", res[n])
+            self.assertNotIn("error", res[n])
 
     def test_failing_engine_start_is_one_failure_and_others_restore(self):
         self.sh.unfinished.update({"alpha": 0, "beta": 0})
@@ -132,7 +151,7 @@ class Resume(Base):
 
     def test_project_name_is_the_feed_key_not_the_folder(self):
         other = self.root / "folder-name"
-        other.mkdir()
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
         self.sh.unfinished["grp"] = 0
         self.sh.dev_makes = lambda path: "grp"
         self.run_restore(self.snap(self.project("grp", other, lead=False)))
@@ -182,9 +201,14 @@ class RealSnapshot(unittest.TestCase):
             opened[p["name"]] = p["name"]
             restore._resume_engine("/nonexistent", cfg, p, p["name"], p["path"], {}, [], opened)
         status = [c for c, _ in calls if "status" in c]
-        print("real snapshot: %d projects, %d with a folder, %d status calls" % (len(projects), len(existing), len(status)))
-        self.assertEqual(len(status), len(existing))
-        self.assertEqual(len([c for c, _ in calls if "start" in c]), len(existing))
+
+        def toplevel(path):
+            r = subprocess.run(["git", "-C", path, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+            return r.returncode == 0 and os.path.samefile(r.stdout.strip(), path)
+        repos = [p for p in existing if toplevel(p["path"])]
+        print("real snapshot: %d projects, %d with a folder, %d git toplevels, %d status calls" % (len(projects), len(existing), len(repos), len(status)))
+        self.assertEqual(len(status), len(repos))
+        self.assertEqual(len([c for c, _ in calls if "start" in c]), len(repos))
 
 
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("tmux") and shutil.which("git"), "needs tmux and git")

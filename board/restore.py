@@ -491,12 +491,21 @@ def _restore_project(dir, cfg, p, name, path, res, fails, opened):
 ENGINE_UP = ("resumed", "already running")
 
 
+def _is_toplevel(path):
+    """True when path is its own git toplevel. A plain folder under a git $HOME is not: its engine would start in $HOME."""
+    rc, out = _sh(["git", "-C", path, "rev-parse", "--show-toplevel"])
+    try:
+        return rc == 0 and os.path.samefile(out.strip(), path)
+    except OSError:
+        return False
+
+
 def _resume_engine(dir, cfg, p, name, path, res, fails, opened):
-    """Every restored project gets its engine started (spec B4); one whose engine database has an unfinished queue is `resumed`, never a lead.
+    """Every restored project in a git toplevel gets its engine started (spec B4); one whose engine database has an unfinished queue is `resumed`, never a lead.
     `engine status --unfinished` exits 0 for an unfinished queue; `engine start` exits 4 when one already runs.
     --project is the feed key, which is the snapshot's name (the session group, else the session)."""
     session = opened.get(name)
-    if not session or not path or not os.path.isdir(path):
+    if not session or not path or not os.path.isdir(path) or not _is_toplevel(path):
         return
     rc, _ = _safe(cfg.sh, list(cfg.ctl) + ["engine", "status", "--unfinished", "--project", name], cwd=path)
     unfinished = rc == 0   # only an unfinished queue takes the keep-awake hold (ENGINE_UP); every other project just gets its engine

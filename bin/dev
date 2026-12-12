@@ -29,7 +29,8 @@ fi
 # the session's server, by socket: the layout child targets exactly it, whatever its own environment would resolve to
 sock="$(tc_tmux display -p -t "=${name}:" '#{socket_path}' 2>/dev/null)"
 # a new session gets its project's engine: outside-tmux path of engine start, so it belongs to this session whatever pane dev was typed in (0 started, 4 already runs)
-if [[ -n "$created" && -z "$DEV_NO_ENGINE" ]]; then
+# only in a folder that is its own git toplevel: a plain folder under a git ~ would start the engine in ~ and record ~/.git as its repo
+if [[ -n "$created" && -z "$DEV_NO_ENGINE" && "$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)" -ef "$root" ]]; then
   ( cd "$root" && unset TMUX TMUX_PANE && TMUX_DASH_TMUX_ARGS="${sock:+-S ${(q)sock}}" "${0:A:h}/tmux-ctl" engine start --session "$name" >/dev/null 2>&1 )
   erc=$?
   (( erc == 0 || erc == 4 )) || print -ru2 -- "dev: engine start failed (rc $erc)"
