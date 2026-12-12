@@ -312,9 +312,19 @@ def _excerpt(path, line):
     return "\n".join(text.split("\n")[:context_sources.MAX_LINES]).rstrip()
 
 
-def stamp_sources(run_dir, root, report, old_core, old_arch, new_core, new_arch, records, now):
+def _session_source(run_dir, rel, line):
+    """(normalised session ref, excerpt) for an inputs/sessions/<id>.md line: the JSONL line it stands for, read again
+    from the transcript by context_sources.capture. OSError or ValueError when there is none."""
+    jl = dream_sessions.jsonl_line(Path(run_dir) / rel, line)
+    _, ref, excerpt = context_sources.capture(f"session:{Path(rel).name[:-3]}:{jl}", home=str(usage.root().parent))
+    return ref, excerpt
+
+
+def stamp_sources(run_dir, root, report, old_core, old_arch, new_core, new_arch, records, now, from_sessions=None):
     """Give each added entry the id of the input line its `sources` item names (dream_check.check saw there is one).
-    -> (failure text or None, core, archive, records to append). Writes nothing."""
+    An entry cited from inputs/sessions/ gets a `session:` record, and each quote in it must be in that excerpt; it is
+    listed in `from_sessions` as {"entry", "id"}. -> (failure text or None, core, archive, records to append).
+    Writes nothing."""
     old = [l for t in (old_core, old_arch) for _, l in dream_check.parse(t)[0]]
     refs = {s["entry"]: s["ref"] for s in report.get("sources", [])}
     new_records, texts = [], []
@@ -324,13 +334,26 @@ def stamp_sources(run_dir, root, report, old_core, old_arch, new_core, new_arch,
         for l in dream_check.added(old, lines, report["changed"]["merged"]):
             ref = refs[l[:60]]
             rel, line = ref.rsplit(":", 1)
-            try:
-                excerpt = _excerpt(Path(run_dir) / rel, int(line))
-            except (OSError, ValueError):
-                return f"source unreadable: {ref}", new_core, new_arch, []
-            # inputs/ledgers/… and inputs/reports/… are copies of the same paths under the repo's docs/superpowers
-            original = Path(root) / "docs" / "superpowers" / Path(rel).relative_to("inputs")
-            rid, rec = context_sources.make_record(records + new_records, "report", f"report:{original}:{line}", excerpt, now)
+            if rel.startswith("inputs/sessions/"):
+                try:
+                    sref, excerpt = _session_source(run_dir, rel, int(line))
+                except (OSError, ValueError):
+                    return f"source unreadable: {ref}", new_core, new_arch, []
+                q = dream_check.unquoted(l, excerpt)
+                if q:
+                    return f"quote not in source: {q[:60]}", new_core, new_arch, []
+                rid, rec = context_sources.make_record(records + new_records, "session", sref, excerpt, now)
+                if from_sessions is not None:
+                    from_sessions.append({"entry": l[2:82], "id": rid})
+            else:
+                try:
+                    excerpt = _excerpt(Path(run_dir) / rel, int(line))
+                except (OSError, ValueError):
+                    return f"source unreadable: {ref}", new_core, new_arch, []
+                # inputs/ledgers/… and inputs/reports/… are copies of the same paths under the repo's docs/superpowers
+                original = Path(root) / "docs" / "superpowers" / Path(rel).relative_to("inputs")
+                rid, rec = context_sources.make_record(records + new_records, "report", f"report:{original}:{line}",
+                                                       excerpt, now)
             if rec:
                 new_records.append(rec)
             stamped[l] = context.with_id(l, rid)
@@ -519,10 +542,12 @@ def _attempt(res, project, now, root, state, run_dir, run, dry_run):
     if new_core == old_core and new_arch == arch_work:
         res["outcome"] = "unchanged"
         return None
+    from_sessions = []
     bad, new_core, new_arch, new_records = stamp_sources(run_dir, root, report, old_core, arch_work, new_core, new_arch,
-                                                         context_sources.load(project), now)
+                                                         context_sources.load(project), now, from_sessions)
     if bad:
         return bad
+    res["from_sessions"] = from_sessions
     res["outcome"] = "ok"
     res["diff"] = dream_check.diff(old_core, arch_work, new_core, new_arch, project)
     if dry_run:
@@ -539,7 +564,7 @@ def _attempt(res, project, now, root, state, run_dir, run, dry_run):
 
 def _write_run_json(out, res):
     keys = ("project", "run", "outcome", "check", "counts", "cost_usd", "tokens", "duration_s", "proposals", "contradictions", "posted",
-            "lint")
+            "lint", "from_sessions")
     _json_safe_write(out / "run.json", {k: res[k] for k in keys})
 
 
@@ -616,6 +641,8 @@ def render(res):
         s += res["diff"] if res["diff"].endswith("\n") else res["diff"] + "\n"
     if res.get("notice"):
         s += res["notice"] + "\n"
+    for item in res.get("from_sessions") or []:
+        s += f"  + {item['entry']} · src:{item['id']}\n"
     lint = res.get("lint") or {}
     if lint.get("orphans") or lint.get("dangling"):
         s += f"lint: {len(lint['orphans'])} orphan record(s), {len(lint['dangling'])} dangling id(s)\n"

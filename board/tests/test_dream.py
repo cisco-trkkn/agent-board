@@ -864,6 +864,48 @@ class SessionInputTest(SessionBase):
         self.assertIn("L1: user: Read the handoff and continue", self.session_file())
 
 
+class SessionSourceTest(SessionBase):
+    def setUp(self):
+        super().setUp()
+        self.sources = self.D / "p.sources.jsonl"
+
+    def untouched(self, mode, text):
+        before = self.core.read_bytes()
+        rc, out = self.run_dream(mode=mode)
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(out.startswith(f"dream: p failed — {text}"), out)
+        self.assertEqual(self.core.read_bytes(), before)
+        self.assertFalse(self.sources.exists())
+
+    def test_entry_cited_from_a_session_gets_a_session_record(self):
+        rc, out = self.run_dream(mode="add_from_session")
+        self.assertEqual(rc, 0, out)
+        line = next(l for l in self.core.read_text().split("\n") if l.startswith("- the user (2026-12-11)"))
+        [rec] = [json.loads(l) for l in self.sources.read_text().splitlines()]
+        self.assertTrue(line.endswith(f" · src:{rec['id']}"), line)
+        self.assertEqual((rec["kind"], rec["ref"]), ("session", "session:lead1:4"))
+        self.assertEqual(rec["excerpt"], self.DISCORD.replace("ghp_FAKEFAKE1234567890", "***"))
+        run = json.loads((self.last_rundir() / "out/run.json").read_text())
+        self.assertEqual(run["from_sessions"], [{"entry": line[2:82], "id": rec["id"]}])
+        self.assertIn(f"  + {line[2:82]} · src:{rec['id']}\n", out)
+
+    def test_a_quote_the_source_does_not_hold_fails_the_night(self):
+        self.untouched("add_from_session_badquote", "quote not in source: Turn the awake hold off\n")
+
+    def test_citing_a_heading_line_fails_the_night(self):
+        self.untouched("add_from_session_heading", "source unreadable: inputs/sessions/lead1.md:1\n")
+
+    def test_a_gone_transcript_fails_the_night(self):
+        real = dream.prepare
+
+        def prep_then_delete(*a, **kw):
+            marks = real(*a, **kw)
+            self.lead.unlink()
+            return marks
+        with mock.patch.object(dream, "prepare", prep_then_delete):
+            self.untouched("add_from_session", "source unreadable: inputs/sessions/lead1.md:5\n")
+
+
 class ReportTest(DreamBase):
     def test_report_prints_last_run(self):
         out = io.StringIO()
