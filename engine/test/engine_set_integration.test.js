@@ -137,6 +137,19 @@ test("set-integration <queued spec> mr: exit 0, the sent line, and after one tic
   assert.equal(rebuild.check("demo").rc, 0);
 });
 
+// The lead integrates its own spec from its task's metadata, not from the specs row, so the command says so.
+// Mutation: drop the runner check in cmdSetIntegration -> no second line (the engine-run tests above catch the opposite).
+test("a queued lead-run spec: a second line says to set the task's metadata.queue too", async (t) => {
+  const h = mk(t);
+  await h.queued();
+  const L2 = "docs/superpowers/specs/2026-01-04-lead2-design.md";
+  queue.enqueue(h.eng.db, L2, { runner: "lead", integration: "merge", push: 0, batch: "b1", worktree: null, branch: null, plan: null }, h.clock.t);
+  await h.step();
+  assert.equal(h.spec(L2).state, "queued");
+  assert.deepEqual(await run(h, [L2, "mr"]), { rc: 0, err: "", out: SENT(L2, "mr with push")
+    + `${L2} is lead-run: the lead integrates from its task's metadata.queue, not from the engine; set "integration": "mr" and "push": true there too\n` });
+});
+
 // Mutation: drop the `--push` from pushConsent's argument (push only from mr) -> push stays 0.
 test("--push with keep stores push 1; keep without --push stores push 0", async (t) => {
   const h = mk(t);

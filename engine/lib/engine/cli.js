@@ -651,12 +651,15 @@ function cmdSetIntegration(args, io) {
   if (!project) return 2;
   if (!dbExists(project)) { io.err(`engine: set-integration: ${spec} is not in the queue\n`); return 2; }
   const push = pushConsent({ push: p.flags.push, integration });
+  let lead = false;
   const d = db.open(project);
   try {
     const r = queue.setIntegration(d, spec, integration, push, Date.now() / 1000);
     if (r.rc !== 0) { io.err(`engine: set-integration: ${r.msg}\n`); return r.rc; }
+    lead = d.prepare("SELECT runner FROM specs WHERE id=?").get(spec).runner === "lead";
   } finally { d.close(); }
   io.out(`set-integration of ${spec} sent: ${integration}${push ? " with push" : ""}; the engine applies it at its next tick`);
+  if (lead) io.out(`${spec} is lead-run: the lead integrates from its task's metadata.queue, not from the engine; set "integration": "${integration}" and "push": ${!!push} there too`);
   if (!engineRunning(project)) io.out("no engine is running: tmux-ctl engine start applies the change");
   return 0;
 }
