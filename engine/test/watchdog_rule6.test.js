@@ -111,13 +111,74 @@ test("a lead seen waiting stays left alone when its status record goes stale", a
   assert.deepEqual(fired(w), []);
 });
 
-test("a lead that took a turn and still has no transcript is restarted", async (t) => {
+// a lead that waited 10 min for its first message
+async function waited(t) {
   const w = mk(t, [untouched()]);
-  started(w, "%1", S + 1);
+  started(w, "%1", 1);
+  for (let i = 0; i < 600 / CAPS.tick_s; i++) await tick(w);
+  assert.deepEqual(fired(w), []);
+  return w;
+}
+// what a tick sees when the wait ends with no transcript yet: the first turn (Claude Code writes the file a moment after
+// the message), a picker the user opened, or usage from a turn that wrote none
+const AFTER_WAIT = [{ state: "spinner" }, { state: "question" }, { context_tokens: 1000 }];
+
+test("a lead that waited is not restarted by the first tick that sees it out of its wait", async (t) => {
+  for (const o of AFTER_WAIT) {
+    const w = await waited(t);
+    w.panes = [untouched(o)];
+    await tick(w);
+    assert.deepEqual(fired(w), [], JSON.stringify(o));
+    assert.equal(w.launches.length, 0, JSON.stringify(o));
+  }
+});
+
+test("a lead that stops waiting and still has no transcript r6_transcript_s later is restarted, once", async (t) => {
+  for (const o of AFTER_WAIT) {
+    const w = await waited(t);
+    w.panes = [untouched(o)];
+    await tick(w);
+    w.t += S - 1 - CAPS.tick_s;
+    await tick(w); // S - 1 after it was first seen so
+    assert.deepEqual(fired(w), [], JSON.stringify(o));
+    await tick(w);
+    await tick(w);
+    assert.deepEqual(restarts(w).map((e) => e.pane), ["%1"], JSON.stringify(o));
+  }
+});
+
+test("a lead whose transcript appears in its first turn is left alone", async (t) => {
+  const w = await waited(t);
+  w.panes = [untouched({ state: "spinner" })];
   await tick(w);
-  w.panes = [lead({ transcript_exists: false })];
+  w.panes = [okLead({ state: "spinner" })];
+  w.t += S;
   await tick(w);
-  assert.deepEqual(restarts(w).map((e) => e.pane), ["%1"]);
+  assert.deepEqual(fired(w), []);
+  assert.deepEqual(timers(w), []);
+});
+
+test("a lead that waits again is timed afresh the next time it stops waiting", async (t) => {
+  const w = await waited(t);
+  for (let n = 0; n < 3; n++) {
+    w.panes = [untouched({ state: "question" })];
+    for (let i = 0; i < 3; i++) await tick(w); // a picker, open 30 s
+    w.panes = [untouched()];
+    await tick(w);
+    // mutation: the timer kept through the wait -> a restart at the next picker's first tick
+    assert.deepEqual(timers(w), []);
+  }
+  assert.deepEqual(fired(w), []);
+});
+
+test("ticks that did not run are not held against a lead found in its first turn", async (t) => {
+  const w = mk(t, [untouched()]);
+  started(w, "%1", 1);
+  await tick(w);
+  w.t += 600; // the engine was down, or the machine slept
+  w.panes = [untouched({ state: "spinner" })];
+  await tick(w, engine(w));
+  assert.deepEqual(fired(w), []);
 });
 
 test("a lead that never came up, or sits in a dialog, is still restarted", async (t) => {

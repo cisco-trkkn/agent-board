@@ -10,6 +10,9 @@
 // A lead may be started with no first message, and Claude Code writes the transcript at the first user message. So a lead
 // at its prompt, with a fresh status record and no token usage, is waiting for that message and not stuck. Usage with no
 // transcript means it took a turn and is writing none.
+// The wait ends with no transcript yet: the file is written a moment after the first message, and a picker may be opened
+// before it. So a start that was seen waiting is not timed from started_at, long past by then, but from the first tick
+// that saw it out of the wait: it has r6_transcript_s from there, and afresh each time it is seen waiting again.
 // Three marks outlive the timer, each for one (pane, started_at):
 //   SEEN   this start has had its transcript. panes.py also says false when the agent-status record is missing or stale
 //          (after sleep, just after /clear or /resume), so the rule never fires for such a start again.
@@ -79,11 +82,13 @@ function check(snap, mem, now, caps, ctx) {
     const at = (n, extra = {}) => mem.set(pane, COND, { since: now, stage: n, data: JSON.stringify({ since: started, ...extra }) });
     const name = (row && row.name) || tab.name;
     const mins = Math.floor((now - started) / 60);
+    // a start seen waiting has its time from the tick that first saw it stop: its stage-0 timer, which every waiting tick drops
+    const from = marked(pane, IDLE, started) ? (timer ? timer.since : now) : started;
     const base = { subject: pane, cond: COND, target: pane };
     const due = Boolean(timer) && timer.stage === 1 && (failed || now - Math.max(started, timer.since) >= caps.r6_transcript_s);
     const unasked = Boolean(timer) && timer.stage === 2 && !waits.covering(ctx.db, N, pane, COND);
     if (!timer && marked(pane, SPENT, started)) at(1, { carried: true });
-    else if ((!timer || timer.stage === 0) && now - started >= caps.r6_transcript_s) {
+    else if ((!timer || timer.stage === 0) && now - from >= caps.r6_transcript_s) {
       actions.push({ ...base, kind: "restart", reason: "rule 6", text: `${name} (${pane}) has no transcript ${mins} min after its start: restart` });
       at(1);
       setMark(pane, SPENT, started);
