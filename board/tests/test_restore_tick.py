@@ -149,7 +149,7 @@ class Restore(Base):
         self.run_restore(snap(projects=[self.project(model="opus", discord=True)]))
         cmd, env, cwd = self.lead_call()
         self.assertEqual(cmd, ["/ctl", "engine", "pane", "start", "--role", "lead", "--session", "alpha", "--project", "alpha",
-                               "--model", "opus", "--resume", "sid", "--brief", self.brief()])
+                               "--dir", str(self.proj_a), "--model", "opus", "--resume", "sid", "--brief", self.brief()])
         self.assertEqual(Path(self.brief()).read_text(), restore.RESUME_PROMPT)
         self.assertEqual(cwd, str(self.proj_a))
         self.assertEqual(self.sh.find("/orch"), [])
@@ -177,7 +177,7 @@ class Restore(Base):
     def test_no_model_no_model_flag(self):
         self.run_restore(snap(projects=[self.project(model=None)]))
         self.assertEqual(self.lead_call()[0][4:], ["--role", "lead", "--session", "alpha", "--project", "alpha",
-                                                   "--resume", "sid", "--brief", self.brief()])
+                                                   "--dir", str(self.proj_a), "--resume", "sid", "--brief", self.brief()])
 
     # _launch refuses a --model outside its list (TC_MODELS): such a lead starts on the orchestrator's default instead of not at all.
     def test_model_outside_the_launch_list_is_not_passed(self):
@@ -205,6 +205,17 @@ class Restore(Base):
         cmd, _, cwd = self.lead_call()
         self.assertEqual(cmd[6:10], ["--session", "alpha", "--project", "alpha"])
         self.assertEqual(cwd, str(sub))
+
+    # Mutation: "the lead starts in the session's own folder" -> no --dir: _launch picks the main checkout, and a lead
+    # that ran in a linked worktree is resumed in a folder where claude has no such session.
+    def test_lead_starts_in_the_snapshot_path_not_the_main_checkout(self):
+        wt = self.root / "alpha-wt"
+        wt.mkdir()
+        (wt / ".git").write_text("gitdir: /elsewhere/.git/worktrees/alpha-wt\n")   # a linked worktree's .git is a file
+        self.sh.dev_makes = lambda path: "alpha"
+        self.run_restore(snap(projects=[self.project("alpha", wt)]))
+        cmd = self.lead_call()[0]
+        self.assertEqual(cmd[10:12], ["--dir", str(wt)])
 
     def test_no_lead_starts_no_lead(self):
         self.run_restore(snap(projects=[self.project(lead=False)]))

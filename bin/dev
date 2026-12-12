@@ -18,8 +18,10 @@ name="${name//[.:]/_}"          # tmux session names can't contain . or :
 created=
 if ! tc_tmux has-session -t "=$name" 2>/dev/null; then
   created=1
-  # a server this starts inherits this environment: keep the pane dev may be typed in out of it, and DEV_NO_ENGINE (this run's only)
-  ( unset TMUX TMUX_PANE DEV_NO_ENGINE; tc_tmux new-session -d -s "$name" -n claude -c "$root" )
+  # a server this starts keeps this environment for life and gives it to every pane: keep out of it the pane dev may be
+  # typed in and dev's own switches, which are this run's only (a restore's DEV_NO_LEAD or a `project start`'s
+  # DEV_LEAD_BRIEF left there would reach every dev typed in a pane of that server later)
+  ( unset TMUX TMUX_PANE DEV_NO_LEAD DEV_LEAD_BRIEF DEV_CLAUDE_CMD DEV_NO_ENGINE DEV_NO_ATTACH DEV_CLIENT; tc_tmux new-session -d -s "$name" -n claude -c "$root" )
   # DEV_CLAUDE_CMD: a command typed as it is, in place of the lead (tests, a plain claude). It bypasses the engine, which adopts what it starts.
   [[ -n "$DEV_NO_LEAD" || -z "$DEV_CLAUDE_CMD" ]] || tc_tmux send-keys -t "=${name}:claude" "$DEV_CLAUDE_CMD" Enter
   tc_tmux select-window -t "=${name}:claude"
@@ -37,11 +39,13 @@ ctl_out() { ( cd "$root" && unset TMUX TMUX_PANE && TMUX_DASH_TMUX_ARGS="${sock:
 # pane_start event) and starts claude-orchestrator in it through `tmux-ctl _launch`; nothing is typed here.
 # DEV_LEAD_BRIEF: a file (absolute path) whose text is the lead's first message (`project start`'s greeting); it is kept,
 # the pane's row names it. DEV_NO_LEAD: no lead (a restore starts its own, resumed).
+# --dir is the session root: the lead starts where the session does, a linked worktree included (without it _launch
+# picks the main checkout, its rule for a lead that replaces another).
 # With no engine to record it (TC_ENGINE=0, no node, or its CLI failed) the same _launch runs alone: the engine adopts
 # the pane at its next snapshot.
 if [[ -n "$created" && -z "$DEV_NO_LEAD" && -z "$DEV_CLAUDE_CMD" ]]; then
   fkey="$(tc_tmux display -p -t "=${name}:" '#{?session_group,#{session_group},#{session_name}}' 2>/dev/null)"
-  largs=(--role lead); [[ -n "$DEV_LEAD_BRIEF" ]] && largs+=(--brief "$DEV_LEAD_BRIEF")
+  largs=(--role lead --dir "$root"); [[ -n "$DEV_LEAD_BRIEF" ]] && largs+=(--brief "$DEV_LEAD_BRIEF")
   lerr=()
   if [[ "$TC_ENGINE" == 0 ]] || (( ! $+commands[node] )) || ! lerr=("${(@f)$(ctl_out engine pane start "${largs[@]}" --session "$name" --project "${fkey:-$name}")}"); then
     (( ${#lerr} )) && print -ru2 -- "dev: lead not registered with the engine: ${lerr[-1]:-engine pane start exited non-zero}"

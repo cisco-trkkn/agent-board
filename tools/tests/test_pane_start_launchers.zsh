@@ -208,6 +208,22 @@ check "_launch outside tmux, no session named: exit 2" test $rc -eq 2
 check "_launch outside tmux, no session named: says so" test "$out" = "tmux-ctl: _launch: no tmux session '' (the engine names it in TC_SESSION)"
 check "_launch outside tmux, no session named: the tt window is untouched" tt_pane_is '=tt:claude' zsh
 
+# 9g. a session rooted in a linked worktree: its lead starts in that worktree, where dev used to type it, and not in the
+# main checkout (_launch's own choice for a lead without --dir, which is right for a relay and wrong for a new session)
+lcwd() { tt display -p -t "=${1}:claude" '#{pane_current_path}' }
+git -C "$work/devp" worktree add -q "$work/devw" -b devwb
+dev "$work/devw"; rc=$?
+check "worktree session: exit 0, nothing on stderr" eval '(( rc == 0 )) && [[ ! -s "$work/err" ]]'
+check "worktree session: the lead runs"   tt_wait 15 lead_up devw
+check "worktree session: the row's worktree is the session root" has "$(lrow devw)" "length == 1 and .[0].role == \"lead\" and .[0].worktree == \"$work/devw\""
+check "worktree session: the lead starts in the worktree" test "$(lcwd devw)" = "$work/devw"
+check "worktree session: the launch line goes to the worktree" grep -qF "cd -- $work/devw && " "$TC_STATE/agents/devw-claude.zsh"
+# the same with no engine to record it
+git -C "$work/devp" worktree add -q "$work/devx" -b devxb
+TC_ENGINE=0 dev "$work/devx"; rc=$?
+check "worktree session, TC_ENGINE=0: the lead runs" eval '(( rc == 0 )) && tt_wait 15 lead_up devx'
+check "worktree session, TC_ENGINE=0: the lead starts in the worktree" test "$(lcwd devx)" = "$work/devx"
+
 # 10. tmux-ctl project start: the lead's first message is the greeting, kept as its brief
 greet() { print -r -- "New project $1, set up from Discord. Post exactly \"hello from $1\" in Discord channel $2 with the reply tool, then wait for the user." }
 mkrepo "$HOME/pj1"
@@ -232,21 +248,30 @@ env -u TMUX -u TMUX_PANE "$C" project start pj2 > "$work/out" 2> "$work/err"; rc
 check "project start, no channel: exit 0" test $rc -eq 0
 check "project start, no channel: the lead runs" tt_wait 15 lead_up pj2
 check "project start, no channel: a lead row without a brief" has "$(lrow pj2)" 'length == 1 and .[0].role == "lead" and .[0].brief == null'
+# --dir with a linked worktree: the lead starts there
+git -C "$HOME/pj1" worktree add -q "$work/pj3" -b pj3b
+env -u TMUX -u TMUX_PANE "$C" project start pj3 --dir "$work/pj3" > "$work/out" 2> "$work/err"; rc=$?
+check "project start --dir <worktree>: exit 0" test $rc -eq 0
+check "project start --dir <worktree>: the lead runs" tt_wait 15 lead_up pj3
+check "project start --dir <worktree>: the lead starts in the worktree" eval '[[ "$(lcwd pj3)" == "$work/pj3" ]] && has "$(lrow pj3)" ".[0].worktree == \"$work/pj3\""'
 
 # 11. restore: the lead start board/restore.py builds, run for real (default_cfg: this checkout's tmux-ctl, the scratch server)
-mkrepo "$work/rsp"
-DEV_NO_LEAD=1 dev "$work/rsp"
-sid="0a1b2c3d-1111-2222-3333-444455556666"
-env -u TMUX -u TMUX_PANE python3 - "$R/board" "$work/restore" "$work/rsp" "$sid" > "$work/out" 2> "$work/err" <<'PY'
+# rlead <session> <path> <sid>: restore._start_lead for a session dev opened without a lead; prints RESUME_PROMPT
+rlead() {
+  env -u TMUX -u TMUX_PANE python3 - "$R/board" "$work/restore" "$1" "$2" "$3" > "$work/out" 2> "$work/err" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
 import restore
 fails = []
-restore._start_lead(sys.argv[2], restore.default_cfg(), "rsp", sys.argv[3], "rsp", {"session_id": sys.argv[4], "model": "opus", "discord": False}, fails)
+restore._start_lead(sys.argv[2], restore.default_cfg(), sys.argv[3], sys.argv[4], sys.argv[3], {"session_id": sys.argv[5], "model": "opus", "discord": False}, fails)
 print(restore.RESUME_PROMPT)
 sys.exit(1 if fails else 0)
 PY
-rc=$?
+}
+mkrepo "$work/rsp"
+DEV_NO_LEAD=1 dev "$work/rsp"
+sid="0a1b2c3d-1111-2222-3333-444455556666"
+rlead rsp "$work/rsp" "$sid"; rc=$?
 check "restore: the lead start succeeds" test $rc -eq 0
 check "restore: the claude pane runs the lead" tt_wait 15 lead_up rsp
 r="$(lrow rsp)"
@@ -255,6 +280,42 @@ check "restore: one pane_start event, with the resume" test "$(prows rsp "SELECT
 bf="$(print -r -- "$r" | jq -r '.[0].brief // empty')"
 check "restore: the row's brief holds RESUME_PROMPT" eval '[[ -n "$bf" && -n "$(<"$work/out")" && "$(<"$bf")" == "$(<"$work/out")" ]]'
 check "restore: the step is logged ok" grep -q 'rsp: lead start ok$' "$work/restore/restore.log"
+# a lead that ran in a linked worktree is resumed there: claude finds a session by the folder it ran in
+git -C "$work/rsp" worktree add -q "$work/rsw" -b rswb
+DEV_NO_LEAD=1 dev "$work/rsw"
+rlead rsw "$work/rsw" "$sid"; rc=$?
+check "restore, worktree session: the lead start succeeds" test $rc -eq 0
+check "restore, worktree session: the lead runs" tt_wait 15 lead_up rsw
+check "restore, worktree session: the lead starts in the worktree" eval '[[ "$(lcwd rsw)" == "$work/rsw" ]] && has "$(lrow rsw)" ".[0].worktree == \"$work/rsw\" and .[0].session_id == \"$sid\""'
+check "restore, worktree session: the launch line resumes in the worktree" grep -qF "cd -- $work/rsw && " "$TC_STATE/agents/rsw-claude.zsh"
+
+# 12. a tmux server keeps the environment of the process that started it, and every pane takes it. When dev starts the
+# server, none of dev's own switches may stay in it: restore opens its sessions with DEV_NO_LEAD=1 and `project start`
+# with DEV_LEAD_BRIEF, and a dev typed later in a pane of that server would start no lead, or one with that greeting.
+# Server B: a second scratch server that dev itself starts (-f /dev/null; its socket is in TT_DIR, which tt_teardown
+# clears), with every switch bin/dev reads set.
+B_SOCK="$TT_DIR/b.sock"
+B() { "$TT_BIN" -S "$B_SOCK" "$@" }
+trap 'B kill-server 2>/dev/null; tt_teardown' EXIT INT TERM
+blead_up() { B capture-pane -p -t "=${1}:claude" 2>/dev/null | grep -q 'auto mode on' }
+mkrepo "$work/lk1"; mkrepo "$work/lk2"
+print -r -- "a greeting meant for lk1 alone" > "$work/lk1-greeting.md"
+switches=(${(u)${(f)"$(grep -oE 'DEV_[A-Z_]+' "$R/bin/dev")"}})   # every DEV_ name bin/dev mentions
+check "bin/dev reads the switches this case knows" test "${(j: :)${(@o)switches}}" = "DEV_CLAUDE_CMD DEV_CLIENT DEV_LEAD_BRIEF DEV_NO_ATTACH DEV_NO_ENGINE DEV_NO_LEAD"
+# as restore runs it (DEV_NO_LEAD: nothing is started or typed), with the others set too
+( unset TMUX TMUX_PANE
+  for v in $switches; do export "$v=1"; done
+  TMUX_DASH_TMUX_ARGS="-S ${(q)B_SOCK} -f /dev/null" DEV_LEAD_BRIEF="$work/lk1-greeting.md" "$R/bin/dev" "$work/lk1" ) > "$work/out" 2> "$work/err"; rc=$?
+check "dev starts the server: exit 0, the session is on it" eval '(( rc == 0 )) && B has-session -t "=lk1"'
+genv="$(B show-environment -g)"
+check "dev starts the server: its environment is readable" eval '[[ "$genv" == *"TC_STATE=$TC_STATE"* ]]'
+for v in $switches; do
+  check "dev starts the server: no $v in its environment" eval '! grep -q "^$v=" <<< "$genv"'
+done
+# typed in a pane of that server, as a user or a lead there would: the new session gets its lead, without lk1's greeting
+B send-keys -t '=lk1:claude' "DEV_NO_ATTACH=1 DEV_NO_ENGINE=1 ${(q)R}/bin/dev ${(q)work}/lk2" Enter
+check "a later dev on that server: the session gets its lead" tt_wait 20 blead_up lk2
+check "a later dev on that server: a lead row, no greeting" has "$(lrow lk2)" 'length == 1 and .[0].role == "lead" and .[0].brief == null'
 
 check "no launcher reached the real claude" test ! -e "$work/real-claude-ran"
 tt_done

@@ -50,7 +50,7 @@ python3 "$R/board/restore.py" tick; rc=$?
 check "tick exits 0" test $rc -eq 0
 check "session projA exists" S has-session -t "=projA"
 check "session projB exists" S has-session -t "=projB"
-check "lead A: started through engine pane start, with its model, resume sid and the prompt as its brief" grep -qxF -- "engine pane start --role lead --session projA --project projA --model opus --resume 11112222-aaaa-bbbb-cccc-ddddeeeeffff --brief $TC_STATE/restore/resume-prompt.md" "$CTL_LOG"
+check "lead A: started through engine pane start, with its model, resume sid and the prompt as its brief" grep -qxF -- "engine pane start --role lead --session projA --project projA --dir $TT_DIR/projA --model opus --resume 11112222-aaaa-bbbb-cccc-ddddeeeeffff --brief $TC_STATE/restore/resume-prompt.md" "$CTL_LOG"
 check "lead A: one lead start"           test "$(grep -c '^engine pane start ' "$CTL_LOG")" = 1
 check "lead A: the brief is the reboot prompt" grep -q '^The Mac was rebooted .*awake status\.$' "$TC_STATE/restore/resume-prompt.md"
 check "lead A: the start names the session's server and runs outside tmux" test "$(<"$LEAD_SRV")" = "-S $(S display -p '#{socket_path}') TMUX=unset"
@@ -93,7 +93,7 @@ if [[ "$OSTYPE" == darwin* ]] && /sbin/route -n get default >/dev/null 2>&1; the
   check "launchd env: tick exits 0" test $? -eq 0
   check "launchd env: both sessions recreated" test "$(S has-session -t "=projA" 2>&1 && S has-session -t "=projB" 2>&1; print $?)" = 0
   check "launchd env: ctl log has dash start and bridge start" test "$(grep -cE '^(dash start|discord bridge start --project projA)$' "$CTL_LOG")" = 2
-  check "launchd env: lead A started through engine pane start" test "$(grep -c '^engine pane start --role lead --session projA --project projA --model opus --resume 11112222-aaaa-bbbb-cccc-ddddeeeeffff --brief ' "$CTL_LOG")" = 1
+  check "launchd env: lead A started through engine pane start" test "$(grep -c "^engine pane start --role lead --session projA --project projA --dir $TT_DIR/projA --model opus --resume 11112222-aaaa-bbbb-cccc-ddddeeeeffff --brief " "$CTL_LOG")" = 1
   check "launchd env: unfinished engine queue of A: engine start, none for B" test "$(grep -cE '^engine start --session projA$' "$CTL_LOG")" = 1 -a -z "$(grep -F projB "$CTL_LOG")"
   check "launchd env: snapshot marked restored" python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["restored"] is True' "$TC_STATE/restore/snapshot.json"
 else

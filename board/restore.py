@@ -374,7 +374,9 @@ def _start_lead(dir, cfg, name, path, session, lead, fails):
     alone (`pane start` has no --continue). The prompt goes in as a brief file that is kept: the pane's row names it.
     The orchestrator adds the Discord channel itself for a project with a saved token, so no --channels is passed.
     The call runs outside tmux and names the session's server by its socket, as bin/dev does for its own lead;
-    --project is the feed key, which is the snapshot's name."""
+    --project is the feed key, which is the snapshot's name. --dir is the snapshot's path, the session's own folder that
+    dev was just given: without it `_launch` starts a lead in the main checkout, and a lead that ran in a linked
+    worktree would be resumed in a folder where claude has no such session."""
     brief = Path(dir) / "resume-prompt.md"
     try:
         Path(dir).mkdir(parents=True, exist_ok=True)
@@ -383,7 +385,7 @@ def _start_lead(dir, cfg, name, path, session, lead, fails):
         fails.append(("lead start", f"cannot write {brief}: {e}"))
         _log(dir, cfg, f"{name}: lead start failed: cannot write {brief}: {e}")
         return
-    args = ["engine", "pane", "start", "--role", "lead", "--session", session, "--project", name]
+    args = ["engine", "pane", "start", "--role", "lead", "--session", session, "--project", name, "--dir", path]
     if lead.get("model") in LEAD_MODELS:
         args += ["--model", lead["model"]]
     if lead.get("session_id"):
