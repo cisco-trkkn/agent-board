@@ -15,7 +15,9 @@ root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || root="$dir"
 name="${root:t}"
 name="${name//[.:]/_}"          # tmux session names can't contain . or :
 
+created=
 if ! tc_tmux has-session -t "=$name" 2>/dev/null; then
+  created=1
   # a server this starts inherits this environment: keep the pane dev may be typed in out of it
   ( unset TMUX TMUX_PANE; tc_tmux new-session -d -s "$name" -n claude -c "$root" )
   [[ -n "$DEV_NO_LEAD" ]] || tc_tmux send-keys -t "=${name}:claude" "${DEV_CLAUDE_CMD:-${(q)${0:A:h}}/claude-orchestrator}" Enter   # agent team by default; DEV_NO_LEAD: restore of a project that had no lead
@@ -26,6 +28,12 @@ fi
 
 # the session's server, by socket: the layout child targets exactly it, whatever its own environment would resolve to
 sock="$(tc_tmux display -p -t "=${name}:" '#{socket_path}' 2>/dev/null)"
+# a new session gets its project's engine: outside-tmux path of engine start, so it belongs to this session whatever pane dev was typed in (0 started, 4 already runs)
+if [[ -n "$created" && -z "$DEV_NO_ENGINE" ]]; then
+  ( cd "$root" && unset TMUX TMUX_PANE && TMUX_DASH_TMUX_ARGS="${sock:+-S ${(q)sock}}" "${0:A:h}/tmux-ctl" engine start --session "$name" >/dev/null 2>&1 )
+  erc=$?
+  (( erc == 0 || erc == 4 )) || print -ru2 -- "dev: engine start failed (rc $erc)"
+fi
 TMUX_DASH_TMUX_ARGS="${sock:+-S ${(q)sock}}" "${TC_LAYOUT:-${0:A:h}/tmux-dev-layout}" "$name" "$root" 2>/dev/null || true
 
 # attach, or switch the client we are in. Typed in a pane of another tmux server, never nest: say how to attach.

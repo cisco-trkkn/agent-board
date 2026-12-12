@@ -491,19 +491,18 @@ ENGINE_UP = ("resumed", "already running")
 
 
 def _resume_engine(dir, cfg, p, name, path, res, fails, opened):
-    """A project whose engine database has an unfinished queue gets its engine back (spec section 11), never a lead.
+    """Every restored project gets its engine started (spec B4); one whose engine database has an unfinished queue is `resumed`, never a lead.
     `engine status --unfinished` exits 0 for an unfinished queue; `engine start` exits 4 when one already runs.
     --project is the feed key, which is the snapshot's name (the session group, else the session)."""
     session = opened.get(name)
     if not session or not path or not os.path.isdir(path):
         return
     rc, _ = _safe(cfg.sh, list(cfg.ctl) + ["engine", "status", "--unfinished", "--project", name], cwd=path)
-    if rc != 0:
-        return
+    unfinished = rc == 0   # only an unfinished queue takes the keep-awake hold (ENGINE_UP); every other project just gets its engine
     rc, out = _safe(cfg.sh, list(cfg.ctl) + ["engine", "start", "--session", session], cwd=path)
     _step(dir, cfg, name, "engine start", fails, (0 if rc in (0, 4) else rc, out))
     if rc in (0, 4):
-        res["engine"] = "resumed" if rc == 0 else "already running"
+        res["engine"] = ("resumed" if rc == 0 else "already running") if unfinished else "up"
 
 
 def _restore_awake(dir, cfg, awake, snap, opened, shared):

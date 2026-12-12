@@ -64,13 +64,13 @@ class Resume(Base):
         self.assertEqual(res["alpha"]["engine"], "resumed")
         self.assertIn("alpha: engine start ok", self.log())
 
-    # Mutation: "start the engine without the --unfinished check" -> an engine start call for beta.
-    def test_finished_queue_starts_no_engine(self):
-        self.sh.unfinished["alpha"] = 0
-        res = self.run_restore(self.snap(self.project(lead=False), self.project("beta", self.proj_b, lead=False)))
+    # Mutation: "put up in ENGINE_UP" -> an awake on call.
+    def test_finished_queue_starts_the_engine_without_awake(self):
+        res = self.run_restore(self.snap(self.project("beta", self.proj_b, lead=False)))
         self.assertEqual(len(self.sh.find("engine status --unfinished --project beta")), 1)
-        self.assertEqual([c[-1] for c, _, _ in self.sh.find("engine start")], ["alpha"])
-        self.assertNotIn("engine", res["beta"])
+        self.assertEqual([c for c, _, _ in self.sh.find("engine start")], [["/ctl", "engine", "start", "--session", "beta"]])
+        self.assertEqual(res["beta"]["engine"], "up")
+        self.assertEqual(self.sh.find("awake on"), [])
 
     def test_failing_engine_start_is_one_failure_and_others_restore(self):
         self.sh.unfinished.update({"alpha": 0, "beta": 0})
@@ -172,7 +172,7 @@ class RealSnapshot(unittest.TestCase):
 
         def sh(cmd, env=None, cwd=None):
             calls.append((list(cmd), cwd))
-            return 1, ""
+            return (1 if "status" in cmd else 0), ""   # no queue unfinished; the start is recorded only
         projects = snap.get("projects") or []
         existing = [p for p in projects if p.get("path") and os.path.isdir(p["path"])]
         cfg = restore.Cfg(sh=sh, ctl=["/ctl"])
@@ -183,7 +183,7 @@ class RealSnapshot(unittest.TestCase):
         status = [c for c, _ in calls if "status" in c]
         print("real snapshot: %d projects, %d with a folder, %d status calls" % (len(projects), len(existing), len(status)))
         self.assertEqual(len(status), len(existing))
-        self.assertEqual([c for c, _ in calls if "start" in c], [])
+        self.assertEqual(len([c for c, _ in calls if "start" in c]), len(existing))
 
 
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("tmux") and shutil.which("git"), "needs tmux and git")
@@ -203,7 +203,7 @@ class Scratch(unittest.TestCase):
         if unfinished:
             Path(answer).write_text("1")
         node = Path(stubs) / "node"
-        node.write_text('#!/bin/sh\necho "$@" >> "%s"\ncase "$*" in *"status --unfinished"*) [ -e "%s" ]; exit $?;; esac\nsleep 30\n' % (log, answer))
+        node.write_text('#!/bin/sh\necho "$@" >> "%s"\ncase "$*" in *"status --unfinished"*) [ -e "%s" ]; exit $?;; *--preflight*) exit 0;; esac\nsleep 30\n' % (log, answer))
         node.chmod(0o755)
         state = os.path.join(root, "state")
         os.makedirs(os.path.join(state, "restore"))
@@ -238,11 +238,11 @@ class Scratch(unittest.TestCase):
         self.assertIn("proj-bg:engine", wins)
         self.assertFalse([w for w in wins if w.endswith(":claude")], wins)
 
-    def test_finished_gives_no_engine_window(self):
+    def test_finished_gives_an_engine_window_that_is_up(self):
         res, wins, log = self.run_case(False)
-        self.assertNotIn("engine", res["proj"])
-        self.assertNotIn("proj-bg:engine", wins)
-        self.assertGreater(len(wins), 0)
+        self.assertEqual(res["proj"].get("engine"), "up", res)
+        self.assertIn("proj-bg:engine", wins)
+        self.assertFalse([w for w in wins if w.endswith(":claude")], wins)
 
 
 if __name__ == "__main__":
