@@ -113,6 +113,17 @@ check "other session's tap window: no output" "$(run UserPromptSubmit w6)" ""
 # mutation: drop `| numbers | floor` from the tap window read -> "string tap window" warns
 tap w7 w7 "$NOW" null '"200000"'
 check "string tap window: no output" "$(run UserPromptSubmit w7)" ""
+# no-window UserPromptSubmit between the capped and the plain threshold keeps the band PostToolUse recorded
+# mutation: restore the unconditional rm in the below-threshold branch -> "band kept" fails
+B="$T/bandwin"; mkdir -p "$B"; echo 3 > "$B/w9.band"
+o=$(BANDDIR="$B" run UserPromptSubmit w9)
+check "no-window UserPromptSubmit at 160K: silent" "$o" ""
+check "no-window UserPromptSubmit at 160K: band kept" "$([ -e "$B/w9.band" ] && echo present || echo gone)" present
+# a real drop (compact) with no window still forgets the band
+echo 40000 > "$T/tokens"
+o=$(BANDDIR="$B" run UserPromptSubmit w9)
+check "no-window UserPromptSubmit after compact: band removed" "$([ -e "$B/w9.band" ] && echo present || echo gone)" gone
+echo 160000 > "$T/tokens"
 # input and tap disagree: the input wins
 tap w8 w8 "$NOW" null 1000000
 check "input 200K, tap 1M: capped" "$(cnt "$(sm "$(run PostToolUse w8 200000)" .systemMessage)" "$CAP_MSG")" 1

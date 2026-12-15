@@ -62,7 +62,16 @@ fi
 
 if [ "$tokens" -lt "$eff" ]; then
   # Below the threshold (e.g. after /compact): forget the band so the next crossing warns again.
-  [ -n "$sid" ] && rm -f "$sdir/$sid.band" 2>/dev/null
+  # With no known window (UserPromptSubmit, no fresh tap) the 300K threshold may be above the window-capped one that
+  # PostToolUse used, so forget the band only when the size really fell below the stored band (compact).
+  if [ -n "$sid" ]; then
+    if [ -z "$win" ]; then
+      stored=$(cat "$sdir/$sid.band" 2>/dev/null)
+      case "$stored" in ''|*[!0-9]*) ;; *) [ $((tokens / 50000)) -lt "$stored" ] && rm -f "$sdir/$sid.band" 2>/dev/null ;; esac
+    else
+      rm -f "$sdir/$sid.band" 2>/dev/null
+    fi
+  fi
   exit 0
 fi
 
