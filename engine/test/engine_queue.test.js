@@ -607,8 +607,9 @@ test("the lead-lines file holds awaiting you, paused: usage limit until, and sto
   await h.until(() => h.eng.halted !== null);
   await h.step();
   assert.deepEqual(h.texts().map((x) => x.replace(/until .*/, "until T")), [
-    `[Engine] awaiting you: ${SPEC_A}: user gate: task 1 T1`, "[Engine] paused: usage limit until T", "[Engine] stopped: git exploded"]);
-  const want = h.events().filter((e) => ["awaiting_you", "usage_limit", "engine_error"].includes(e.kind)).map((e) => e.seq);
+    `[Engine] awaiting you: ${SPEC_A}: user gate: task 1 T1`, "[Engine] paused: usage limit until T", "[Engine] resumed: limit reset",
+    "[Engine] stopped: git exploded"]);
+  const want = h.events().filter((e) => ["awaiting_you", "usage_limit", "usage_resumed", "engine_error"].includes(e.kind)).map((e) => e.seq);
   assert.deepEqual(h.lines().map((l) => l.seq), want, "one line per qualifying event, at its seq, in order");
   for (const l of h.lines()) assert.deepEqual(Object.keys(l), ["seq", "ts", "text"]);
   assert.equal(lead.publish("demo", h.eng.db), 0);

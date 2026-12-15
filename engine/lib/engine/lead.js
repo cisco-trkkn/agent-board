@@ -18,6 +18,9 @@ const TEXT = {
   stale_wait: (e, d) => d.text, // core.js writes the whole line: the feed's is the same one (queue-fixes D14)
   answer_held: (e, d) => d.text, // likewise: `[Engine] answered: <spec>: <answer>; resumes after <spec>`
   usage_limit: (e, d) => `[Engine] paused: usage limit until ${iso(d.until)}`,
+  engine_paused: (e, d) => d.text,
+  engine_resumed: (e, d) => d.text,
+  usage_resumed: () => "[Engine] resumed: limit reset",
   engine_error: (e, d) => `[Engine] stopped: ${d.error}`,
   engine_stopped: (e, d) => `[Engine] stopped: ${d.text}`,
   queue_finished: (e, d) => `[Engine] queue finished: ${typeof d.report === "string" && d.report ? d.report : "(no report)"}`, // R15

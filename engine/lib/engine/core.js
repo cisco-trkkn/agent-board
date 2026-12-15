@@ -46,6 +46,7 @@ const specDriven = require("./strategy/spec_driven");
 const queue = require("./queue");
 const improve = require("../improve");
 const desk = require("../desk");
+const pause = require("./pause");
 const { stopLine, stopLineDue } = require("../desk/actions");
 
 const TICK_S = 5;
@@ -311,7 +312,7 @@ function start(opts) {
   // Several emits outside the drain in one transaction (the desk's readings and lead steps); inside the drain, its own.
   const atomic = (fn) => (inTx ? fn() : tx(db, () => { inTx = true; try { return fn(); } finally { inTx = false; } }));
   const dctx = deskOn ? desk.context({ db, now, emit, atomic, get, all, project, repo, tmuxCtl, env, effects, session: opts.session,
-    tmuxArgs: opts.tmuxArgs, routing: engineRouting, model: opts.deskModel, lead: opts.deskLead }) : null;
+    tmuxArgs: opts.tmuxArgs, routing: engineRouting, model: opts.deskModel, lead: opts.deskLead, config }) : null;
 
   function flush() {
     for (const e of all("SELECT * FROM events WHERE seq>? ORDER BY seq", publishedSeq)) {
@@ -569,6 +570,27 @@ function start(opts) {
     return until;
   }
   const usagePaused = () => !!db.prepare("SELECT 1 FROM timers WHERE kind='usage_reset' AND fired_at IS NULL LIMIT 1").get();
+  // A user's pause (manual, timed, threshold), desk on or off; the usage limit keeps its own usagePaused() path. A pause
+  // row not yet drained counts too: startQueued runs before the drain, so one written while the engine was down holds.
+  const pausedNow = () => pause.active(db, now()).some((p) => p.kind !== "usage_limit")
+    || !!db.prepare("SELECT 1 FROM inbox WHERE state='new' AND source='user' AND kind='pause' LIMIT 1").get();
+  // A timed pause ends on its own.
+  function pauseTick() {
+    const t = now();
+    const r = db.prepare("SELECT value FROM desk_state WHERE key='pause_until'").get();
+    if (!r || !r.value || Number(r.value) > t) return;
+    emit("engine_resumed", { rows: [["desk_state", { key: "pause_until", value: null, updated_at: t }]], reason: "timer", text: "[Engine] resumed: timer" });
+  }
+  let pauseWritten = null; // the pause file's content this engine wrote last
+  let stoppedByUser = false;
+  function writePause() {
+    try {
+      const text = pause.fileText(db, now(), stoppedByUser);
+      if (text === pauseWritten) return;
+      pause.writeFile(project, text, now());
+      pauseWritten = text;
+    } catch (_) { /* best effort: the board then nags */ }
+  }
 
   // Every end of a held job (A5: a valid report, ready, its window gone, any timeout): it is `escalated`, with no
   // retry, no architect case and no input for the strategy. The answer to its hold starts the job that goes on.
@@ -693,7 +715,7 @@ function start(opts) {
     if (row.kind === "usage_reset") {
       const rows = all("SELECT * FROM jobs WHERE state='backoff'").filter((j) => detailOf(j).wait_usage)
         .map((j) => ["jobs", withDetail({ ...j, state: "pending" }, { ...detailOf(j), wait_usage: false })]);
-      emit("usage_resumed", { spec: row.spec, rows, text: "usage limit reset: dispatching again" });
+      emit("usage_resumed", { spec: row.spec, rows, text: "[Engine] resumed: limit reset" });
       return undefined;
     }
     if (row.kind === "deadline") {
@@ -940,6 +962,8 @@ function start(opts) {
       if (row.kind === "drop") return onDrop(row);
       if (row.kind === "set_integration") return onSetIntegration(row);
       if (row.kind === "stop") return onStop(row);
+      if (row.kind === "pause") { pause.pauseNow(emit, now(), Number((parse(row.payload) || {}).until) || null); return undefined; }
+      if (row.kind === "resume") { pause.resumeNow(emit, db, now()); return undefined; }
       return { drop: `unknown user row kind ${row.kind}` };
     }
     return { drop: `no handler for source ${row.source}` };
@@ -1563,7 +1587,7 @@ function start(opts) {
   async function dispatch() {
     // concurrency 1 for the spec that holds the turn; a parked spec's worker still at its prompt does not block the next spec (A3)
     if (db.prepare("SELECT 1 FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='running' AND s.state!='awaiting_you' LIMIT 1").get()) return;
-    if (deskOn && desk.paused(db)) return; // desk `pause`: a running job finishes, no new one starts
+    if (pausedNow()) return; // any pause: a running job finishes, no new one starts
     const job = all(`SELECT j.* FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='pending' AND s.state NOT IN ('queued','done','awaiting_you') AND ${NOT_LEAD.replace("runner", "s.runner")} ORDER BY j.rowid`)
       .find((j) => !skipPending(j.spec));
     if (!job) return;
@@ -1778,7 +1802,7 @@ function start(opts) {
   // first (oldest answer first), then the next queued spec by position.
   function startQueued() {
     if (holder()) return;
-    if (deskOn && desk.paused(db)) return; // desk `pause`: no spec starts and no held answer is applied
+    if (pausedNow()) return; // any pause: no spec starts and no held answer is applied
     const held = heldSpecs()[0];
     if (held) {
       if (ENDED_AT_PROMPT.includes(held.wait.answer)) {
@@ -1920,7 +1944,12 @@ function start(opts) {
     get stopAsked() { return stopAsked; },
     // the end written by a stop (after queue_finished): the lead's `[Engine] stopped: by the user`
     cancelStop() { stopAsked = false; },
-    recordStop() { emit("engine_stopped", { by: "user", text: "by the user" }); flush(); },
+    recordStop() {
+      emit("engine_stopped", { by: "user", text: "by the user" });
+      stoppedByUser = true;
+      writePause();
+      flush();
+    },
 
     addSpec(s) {
       const row = specRow(s);
@@ -1938,6 +1967,7 @@ function start(opts) {
         for (const l of locks.expire(db, LOCK_MAX_AGE_S, now())) {
           emit("lock_expired", { spec: l.holder, lock: l.name, holder: l.holder, taken_at: l.taken_at, text: `${l.name} lock expired (held by ${l.holder})` });
         }
+        pauseTick();
         startQueued();
         policyCheck();
         inbox.moveDueTimers(db, now());
@@ -1960,7 +1990,7 @@ function start(opts) {
       } catch (e) {
         fail(e);
       } finally {
-        if (!stopped) flush();
+        if (!stopped) { writePause(); flush(); }
       }
     },
 
@@ -2086,6 +2116,7 @@ function start(opts) {
       if (readOr(lockFile).split("\n")[0] === String(process.pid)) fs.rmSync(lockFile, { force: true });
     },
   };
+  writePause(); // a new engine is not one the user stopped
   return E;
 }
 
