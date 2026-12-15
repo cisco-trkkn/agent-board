@@ -52,7 +52,11 @@ check "engine start: a desk row is work"   "$CTL" engine start
 check "a command word gets a Confirm card" wait_for 30 has_card confirm
 tap "$(card confirm 0)" 2000000001 >/dev/null
 check "its tap acts: dispatch is paused"   wait_for 30 paused
-check "with nothing left the engine exits" wait_for 60 engine_done
+# the engine stays up with nothing left: once the free text is handled, `engine stop` ends it
+handled() { [[ "$(sql "SELECT state FROM inbox WHERE source_id='1000000001'")" == done ]] }
+check "the free text is handled" wait_for 30 handled
+"$CTL" engine stop >/dev/null
+check "engine stop ends it" wait_for 60 engine_done
 check "status was answered at once"        test "$(steps 1000000002)" = "message action"
 check "the status reply is the first card" test "$(cards | head -1)" = "reply|0 specs"
 check "free text: only its message event"  test "$(steps 1000000001)" = message

@@ -893,7 +893,10 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
       t rename-window -t "$TMUX_PANE" claude || die "cannot rename the claude-next window"
     fi
     # the alias: the engine swaps the caller's own pane once this turn ends (it records the swap and returns at once)
-    "${0:A}" engine pane swap "$TMUX_PANE" --doc "$doc" || exit $?
+    # without a running engine nothing would swap: fail then, keep the handoff-pending mark, and give the manual start
+    "${0:A}" engine pane swap "$TMUX_PANE" --doc "$doc" --require-engine || { erc=$?
+      print -u2 -r -- "tmux-ctl: relay: not swapped. The lead was not touched. Start the engine and relay again, or give the user this to start the new lead by hand: ${(q)TC_REPO}/bin/claude-orchestrator 'Read $doc and continue from where the previous session left off.'"
+      exit $erc; }
     # the swap is queued: the self-started handoff's mark (handoff-mark) has done its job. Remove the old session's and
     # the caller's own, so a wrong or missing --old-session never leaves the Stop guard blocking the stop the swap waits for.
     for hm in "$old" "$CLAUDE_CODE_SESSION_ID"; do
@@ -980,7 +983,7 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     fi
     export TC_PROJECT="$FEEDKEY"
     [[ -n "$SESSION" ]] && export TC_SESSION="$SESSION"
-    exec node "${0:A:h:h}/engine/bin/engine.js" "$@" ;;
+    exec node --no-warnings "${0:A:h:h}/engine/bin/engine.js" "$@" ;;   # callers read the last line of what it prints
 
   improve)
     [[ -n "$TC_PROJECT" || -z "$TMUX" ]] || export TC_PROJECT="$FEEDKEY"   # inside tmux the project is the session's, as for engine)

@@ -11,8 +11,11 @@ const MISSES_GONE = 2;   // consecutive snapshots a pane may be absent from befo
 const tmuxCtlPath = () => process.env.TC_TMUX_CTL || path.resolve(__dirname, "../../../bin/tmux-ctl");
 
 // ctx.run(argv) -> {status, stdout}. The default runs the tmux-ctl of this install with the leaked variables removed.
-function defaultRun(argv) {
-  const r = cp.spawnSync(tmuxCtlPath(), argv.slice(1), { env: cleanEnv(), encoding: "utf8", timeout: 30000, maxBuffer: 64 * 1024 * 1024 });
+// With `project`, its snapshot is that project's: without TC_SESSION a caller outside a pane (the board) gets the one of
+// tmux's default session.
+function defaultRun(argv, project) {
+  const env = project ? { ...cleanEnv(), TC_SESSION: project } : cleanEnv();
+  const r = cp.spawnSync(tmuxCtlPath(), argv.slice(1), { env, encoding: "utf8", timeout: 30000, maxBuffer: 64 * 1024 * 1024 });
   return { status: r.error ? -1 : r.status, stdout: r.stdout || "" };
 }
 
@@ -69,4 +72,4 @@ function adopt(db, snap, now) {
   }
 }
 
-module.exports = { read, adopt };
+module.exports = { read, adopt, defaultRun };

@@ -40,7 +40,7 @@ stub="$TT_DIR/stub"; mkdir -p "$stub"
 print -r -- '#!/bin/sh
 env | grep -E "$REC" > "$SEEN"' > "$stub/claude"; chmod +x "$stub/claude"
 for l in orchestrator overseer; do
-  env HOME="$RH" PATH="$stub:$PATH" TC_TMUX="$TT_BIN" TC_DISCORD=0 SEEN="$TT_DIR/$l.env" "${LEAKS[@]}" KEEP_ME=1 \
+  env -u TC_ENGINE_DIR HOME="$RH" PATH="$stub:$PATH" TC_TMUX="$TT_BIN" TC_DISCORD=0 SEEN="$TT_DIR/$l.env" "${LEAKS[@]}" KEEP_ME=1 \
     "$R/bin/claude-$l" >/dev/null 2>"$TT_DIR/$l.err"
 done
 check "(c) claude-orchestrator: AGENT_BOARD_LEAD=1 and no other leak name (got: $(leaked "$TT_DIR/orchestrator.env"))" \

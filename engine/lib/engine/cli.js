@@ -972,7 +972,7 @@ function cmdNote(args, io) {
 // ---- pane -------------------------------------------------------------------------------------------------------
 
 const PANE_USAGE = "usage: engine pane close|health <pane> [--project P] | pane restart <pane> [--reason \"context <N>K|rule 5|rule 6\"] [--project P] | " +
-  "pane swap <pane> [--doc <doc>] [--project P] | " +
+  "pane swap <pane> [--doc <doc>] [--require-engine] [--project P] | " +
   "pane start --role lead|worker|job --window <w> [--session <s>] [--dir <worktree>] [--brief <file>] [--name <n>] [--resume <sid>] [--model <m>] [--effort <e>] [--env K=V]… [--trust] [--project P]";
 const PANE_FLAGS = new Set(["--role", "--window", "--session", "--dir", "--brief", "--name", "--resume", "--model", "--effort", "--reason", "--doc"]);
 const PANE_OWN = { "--reason": "restart", "--doc": "swap" };   // the one verb, besides none, that takes the flag
@@ -984,8 +984,10 @@ async function cmdPane(args, io) {
   // --env repeats: one K=V for the agent's process each time
   const envs = []; const rest = [];
   let trust = false;   // no value either, and pane start's alone
+  let needEngine = false;   // swap's alone: record nothing when no engine would act on it
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--trust") { trust = true; continue; }
+    if (args[i] === "--require-engine") { needEngine = true; continue; }
     if (args[i] !== "--env") { rest.push(args[i]); continue; }
     if (!/^[A-Z][A-Z0-9_]*=/.test(args[i + 1] || "")) return usage("--env needs NAME=value");
     envs.push(args[++i]);
@@ -999,6 +1001,7 @@ async function cmdPane(args, io) {
   } else if (!["close", "health", "restart", "swap"].includes(verb) || p.pos.length !== 2 || envs.length || trust
     || [...PANE_FLAGS].some((k) => f[k.slice(2)] !== undefined && PANE_OWN[k] !== verb)) return usage();
   if (f.doc !== undefined && !f.doc.trim()) return usage("--doc needs a path");
+  if (needEngine && verb !== "swap") return usage();
   const project = resolveProject(p.flags, io);
   if (!project) return 2;
   const panes = require("./panes");
@@ -1006,7 +1009,8 @@ async function cmdPane(args, io) {
   const top = git(io.cwd, ["rev-parse", "--show-toplevel"]) || io.cwd;
   const d = verb !== "health" || dbExists(project) ? db.open(project) : null;
   try {
-    const ctx = { db: d, project, caps: caps.load(caps.capsFile(mainRoot(top))), run: undefined, ...(io.paneCtx || {}) };
+    const run = (argv) => require("./snapshot").defaultRun(argv, project);   // --project's panes, whoever calls
+    const ctx = { db: d, project, caps: caps.load(caps.capsFile(mainRoot(top))), run, ...(io.paneCtx || {}) };
     const now = Date.now() / 1000;
     if (verb === "health") {
       const h = panes.health(ctx, pane);
@@ -1044,6 +1048,10 @@ async function cmdPane(args, io) {
       // the swap is recorded and this returns at once: the caller may be the pane itself (the relay alias), whose turn
       // must end before it is closed. The running engine's ticks do the rest.
       const doc = f.doc ? path.resolve(io.cwd, f.doc) : undefined;
+      if (needEngine && !engineRunning(project)) {
+        io.err(`engine: pane: swap: no engine is running for ${project}: nothing queued (tmux-ctl engine start)\n`);
+        return 1;
+      }
       let r;
       try { r = panes.swap(ctx, pane, ctx.clock ? ctx.clock.now() : now, { doc }); } catch (e) {
         if (!["unknown_pane", "no_doc", "job_pane", "gone_pane"].includes(e.code)) throw e;

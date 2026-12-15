@@ -56,4 +56,13 @@ check "claude-next: exits 0"       test $rc -eq 0
 check "claude-next: renamed claude" test "$(tt display -p -t "$lead" '#{window_name}')" = claude
 check "claude-next: swapped"       grep -qF "pane swap $lead --doc $doc" "$nodelog"
 
+# the real engine CLI with no engine running: refused, nothing queued, the mark stays, the manual start line
+rm -f "$STUB/bin/node"; rehash; : > "$TC_STATE/handoff-pending/abc"
+out="$(lrun "$lead" "$doc")"; rc=$?
+check "no engine: exits 1 (rc $rc: $out)" test $rc -eq 1
+check "no engine: says so"         grep -qF 'no engine is running for tt: nothing queued' <<< "$out"
+check "no engine: nothing reported queued" eval '! grep -q "swap of %" <<< "$out"'
+check "no engine: manual start line" grep -qF "claude-orchestrator 'Read $doc and continue" <<< "$out"
+check "no engine: the mark is kept" test -e "$TC_STATE/handoff-pending/abc"
+
 tt_done

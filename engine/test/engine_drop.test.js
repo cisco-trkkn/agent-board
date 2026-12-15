@@ -822,7 +822,7 @@ test("desk on: a question the dropped spec's lead asks after the drop is closed 
 // The case of 2026-11-30: the queue ended with a parked spec and no engine runs. Since engine-keeps-going only a forced
 // end (`engine stop`, finish({ force: true })) leaves that state: an engine idles for a parked spec. Mutation: "queue.unfinished ignores a
 // pending drop" -> start --preflight answers 1 and the drop is never applied.
-test("a parked spec of an ended queue: engine drop, start --preflight 0, engine start applies it and exits 0", async (t) => {
+test("a parked spec of an ended queue: engine drop, start --preflight 0, engine start applies it and stays up until engine stop", async (t) => {
   const h = mk(t);
   h.enqueue(A);
   await h.until(() => h.spec(A) && h.spec(A).state === "awaiting_you");
@@ -833,13 +833,24 @@ test("a parked spec of an ended queue: engine drop, start --preflight 0, engine 
   const childEnv = { ...process.env, HOME: h.env.root, TC_PROJECT: "demo", TC_TMUX_CTL: h.ctl };
   delete childEnv.NODE_TEST_CONTEXT;
   const run = (args) => cp.spawnSync("node", [ENGINE, ...args], { cwd: h.wt, env: childEnv, encoding: "utf8", timeout: 60000 });
-  assert.equal(run(["start", "--preflight"]).status, 1, "nothing to do before the drop");
+  assert.equal(run(["start", "--preflight"]).status, 0, "an always-on engine starts with nothing to do");
   const d = run(["drop", A, "--outcome", "merged (PR 19)"]);
   assert.equal(d.status, 0, d.stderr);
   assert.equal(d.stdout, SENT(A) + NO_ENGINE);
   assert.equal(run(["start", "--preflight"]).status, 0);
-  const s = run(["start", "--here", "--backend", "fake"]);
-  assert.equal(s.status, 0, `${s.stdout}${s.stderr}`);
+  const child = cp.spawn("node", [ENGINE, "start", "--here", "--backend", "fake"], { cwd: h.wt, env: childEnv, stdio: ["ignore", "pipe", "pipe"] });
+  t.after(() => { if (child.exitCode === null) child.kill("SIGKILL"); });
+  let out = "";
+  child.stdout.on("data", (x) => { out += x; });
+  child.stderr.on("data", (x) => { out += x; });
+  const exit = new Promise((done) => child.once("exit", done));
+  const state = () => { const d = require("../lib/engine/db").open("demo"); try { return d.prepare("SELECT state FROM specs WHERE id=?").get(A).state; } finally { d.close(); } };
+  for (const end = Date.now() + 30000; state() !== "done";) {
+    assert.ok(Date.now() < end && child.exitCode === null, `the drop was not applied: ${out}`);
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  assert.equal(run(["stop"]).status, 0);
+  assert.equal(await exit, 0, out);
   const read = require("../lib/engine/db").open("demo");
   try {
     assert.deepEqual(Object.values(read.prepare("SELECT state, outcome FROM specs WHERE id=?").get(A)), ["done", "merged (PR 19)"]);
