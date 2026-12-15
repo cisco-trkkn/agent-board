@@ -91,6 +91,15 @@ function active(db, t) {
 
 const line = (p, t) => `[Engine] paused: ${p.reason}${p.until ? ` until ${fmt(p.until, t)}` : ""}`;
 
+// `[Engine] resumed: <reason>`, naming every pause that still holds (left: the active() entries the resume does not end).
+function resumedText(reason, left, t) {
+  const still = left.map((p) => {
+    const till = p.until > t ? ` until ${fmt(p.until, t)}` : "";
+    return p.kind === "usage_limit" ? `; the usage limit still holds${till}` : `; still paused: ${p.reason}${till}`;
+  });
+  return `[Engine] resumed: ${reason}${still.join("")}`;
+}
+
 // The status lines: one per active pause, then the thresholds set (none set: no line).
 function describe(db, t, config) {
   const out = active(db, t).map((p) => `paused: ${p.reason}${p.until ? ` until ${fmt(p.until, t)}` : ""}`);
@@ -119,10 +128,9 @@ function resumeNow(emit, db, t) {
     if (o) rows.push(row(`usage_pause:${lim}`, null, t), row(`threshold_override:${lim}`, o.resets_at, t));
   }
   if (!rows.length) return "nothing is paused";
-  const text = "[Engine] resumed: by you";
+  const text = resumedText("by you", active(db, t).filter((p) => p.kind === "usage_limit"), t);
   emit("engine_resumed", { rows, reason: "by you", text });
-  const lim = active(db, t).find((p) => p.kind === "usage_limit");
-  return lim ? `${text}; the usage limit still holds until ${fmt(lim.until, t)}` : text;
+  return text;
 }
 
 // A runtime threshold for one limit: a whole 1..100, or "off". One `threshold_set` event; returns the reply text.
@@ -185,4 +193,4 @@ function writeFile(project, text, t) {
 function readFile(project) { try { return JSON.parse(fs.readFileSync(filePath(project), "utf8")); } catch (_) { return null; } }
 
 module.exports = { LIMITS, LABEL, TAP_FRESH_S, parseWhen, fmt, thresholds, tap, active, line, describe, pauseNow, resumeNow, setThreshold,
-  check, startRow, clearRows, thresholdLine, filePath, fileText, writeFile, readFile };
+  resumedText, check, startRow, clearRows, thresholdLine, filePath, fileText, writeFile, readFile };

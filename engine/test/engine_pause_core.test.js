@@ -141,3 +141,28 @@ test("pause events are lead lines and progress feed lines, as written", async (t
   const lines = fs.readFileSync(lead.leadPath("demo"), "utf8").trim().split("\n").map((l) => JSON.parse(l).text);
   assert.deepEqual(lines, want);
 });
+
+// mutation: post the bare "resumed" line -> these fail
+test("a timed pause that ends under a manual pause says the engine is still paused", async (t) => {
+  const h = mk(t);
+  h.add();
+  h.row("pause");
+  h.row("pause", { until: h.clock.t + 60 });
+  await h.ticks(30);
+  assert.deepEqual(h.of("engine_resumed").map((e) => e.detail.text), ["[Engine] resumed: timer; still paused: by you"]);
+  assert.equal(h.of("dispatched").length, 0);
+});
+
+test("a usage reset under a manual pause says the engine is still paused, in the lead line too", async (t) => {
+  const h = mk(t);
+  lead.begin("demo", h.db);
+  h.row("pause");
+  await h.ticks(1);
+  h.db.prepare("INSERT INTO timers (id, spec, job, kind, due_at, payload, fired_at) VALUES ('usage:1', NULL, NULL, 'usage_reset', ?, NULL, NULL)").run(h.clock.t + 1);
+  await h.until(() => h.of("usage_resumed").length === 1);
+  const want = "[Engine] resumed: limit reset; still paused: by you";
+  assert.equal(h.of("usage_resumed")[0].detail.text, want);
+  lead.publish("demo", h.db);
+  const lines = fs.readFileSync(lead.leadPath("demo"), "utf8").trim().split("\n").map((l) => JSON.parse(l).text);
+  assert.deepEqual(lines, ["[Engine] paused: by you", want]);
+});

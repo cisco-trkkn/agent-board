@@ -579,7 +579,8 @@ function start(opts) {
     const t = now();
     const r = db.prepare("SELECT value FROM desk_state WHERE key='pause_until'").get();
     if (!r || !r.value || Number(r.value) > t) return;
-    emit("engine_resumed", { rows: [["desk_state", { key: "pause_until", value: null, updated_at: t }]], reason: "timer", text: "[Engine] resumed: timer" });
+    emit("engine_resumed", { rows: [["desk_state", { key: "pause_until", value: null, updated_at: t }]], reason: "timer",
+      text: pause.resumedText("timer", pause.active(db, t), t) });
   }
   let pauseWritten = null; // the pause file's content this engine wrote last
   let stoppedByUser = false;
@@ -715,7 +716,8 @@ function start(opts) {
     if (row.kind === "usage_reset") {
       const rows = all("SELECT * FROM jobs WHERE state='backoff'").filter((j) => detailOf(j).wait_usage)
         .map((j) => ["jobs", withDetail({ ...j, state: "pending" }, { ...detailOf(j), wait_usage: false })]);
-      emit("usage_resumed", { spec: row.spec, rows, text: "[Engine] resumed: limit reset" });
+      const left = pause.active(db, t).filter((p) => p.kind !== "usage_limit"); // the limit is the pause ending here
+      emit("usage_resumed", { spec: row.spec, rows, text: pause.resumedText("limit reset", left, t) });
       return undefined;
     }
     if (row.kind === "deadline") {

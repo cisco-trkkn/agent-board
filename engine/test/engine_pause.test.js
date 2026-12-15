@@ -63,6 +63,7 @@ test("resume leaves a usage-limit pause and names it", (t) => {
   h.db.prepare("INSERT INTO timers (id, spec, job, kind, due_at, payload, fired_at) VALUES ('usage:1', NULL, NULL, 'usage_reset', ?, NULL, NULL)").run(NOON + 7200);
   pause.pauseNow(h.emit, NOON, null);
   assert.equal(pause.resumeNow(h.emit, h.db, NOON), "[Engine] resumed: by you; the usage limit still holds until 14:00");
+  assert.equal(h.log.at(-1).text, "[Engine] resumed: by you; the usage limit still holds until 14:00", "the event names it too");
   assert.deepEqual(pause.active(h.db, NOON).map((p) => p.kind), ["usage_limit"]);
 });
 
