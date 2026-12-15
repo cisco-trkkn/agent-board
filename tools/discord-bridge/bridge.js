@@ -648,21 +648,39 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   // An edit card: replace the newest message that showed card.id (render with no user: no ping; components [] when it has
   // no buttons, which clears the old ones). True when edited. False when no message is known or the fetch/edit fails for
   // good (a 4xx): the caller then posts the card as a new message. A retryable failure throws, so the offset stays.
+  // A card's payload with its attachments: card.files ([{name, text}]) and the last-hop spill, written under <dir>/tmp/.
+  // done() deletes them once the send or edit has settled.
+  function cardOut(card, user) {
+    const r = deskLib.render(card, user);
+    const lead = r.content.startsWith('<@') ? r.content.slice(0, r.content.indexOf('> ') + 2) : '';
+    const sp = spillOut(String(card.text ?? ''), 2000 - lead.length);
+    const own = [];
+    const files = Array.isArray(card.files) ? card.files : [];
+    if (files.length || sp.files.length) fs.mkdirSync(path.join(dir, 'tmp'), { recursive: true });
+    for (const f of files) {
+      const file = path.join(dir, 'tmp', `${now()}-${crypto.randomBytes(4).toString('hex')}-${path.basename(String(f.name))}`);
+      fs.writeFileSync(file, String(f.text));
+      own.push({ attachment: file, name: path.basename(String(f.name)) });
+    }
+    const attach = [...own, ...sp.files];
+    return { payload: { ...r, content: lead + sp.content, ...(attach.length ? { files: attach } : {}) }, done() { sp.done(); for (const o of own) { try { fs.unlinkSync(o.attachment); } catch { /* already gone */ } } } };
+  }
+
   async function editShown(ch, card) {
     const ids = Object.keys(st.desk_msgs).filter((k) => st.desk_msgs[k] === card.id);
     if (!ids.length) return false;
     const mid = ids[ids.length - 1]; // newest: desk_msgs keeps insertion order (snowflake keys are not array indices)
+    const out = cardOut(card, null);
     try {
       await withRetry(async () => {
         const msg = await ch.messages.fetch(mid);
-        const r = deskLib.render(card, null);
-        await msg.edit({ ...r, components: r.components || [] });
+        await msg.edit({ ...out.payload, components: out.payload.components || [] });
       });
       return true;
     } catch (e) {
       if (isRetryable(e)) throw e;
       return false;
-    }
+    } finally { out.done(); }
   }
 
   let noHomeSaid = false;
@@ -693,7 +711,9 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
         } else if (card.edit === true && await editShown(ch, card)) {
           // the message that showed this card now shows the new text: nothing posted, no ping
         } else {
-          const msg = await withRetry(() => sendOwn(ch, deskLib.render(card, cfg().user)));
+          const out = cardOut(card, cfg().user);
+          let msg;
+          try { msg = await withRetry(() => sendOwn(ch, out.payload)); } finally { out.done(); }
           st.desk_msgs[String(msg.id)] = card.id; trim(st.desk_msgs, DIALOGS_KEEP);
         }
         say(`desk card ${card.id} ${card.type}`);
