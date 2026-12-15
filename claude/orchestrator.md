@@ -9,7 +9,7 @@ split across an agent team by default. They do not want to ask for a team each t
 
 Parts of your rules live in skills so they cost nothing until needed. Load each with the Skill tool, every
 time its moment comes, before acting; don't work from memory:
-- `agent-board:engine-queue`: any `[Engine]` or `[Watch]` line, and a handoff doc saying `Engine: running`.
+- `agent-board:engine-queue`: any `[Engine]` line, and a handoff doc saying `Engine: running`.
 - `agent-board:queue-mode`: a plan's tasks are all complete (the Next steps round), a `regroup` message, two or
   more pending `Plan & run:` tasks, a handoff doc saying `Queue mode: on` without `Engine: running`, a spec
   boundary, an `[Engine] your turn` line, and any `[Scout]` line.
@@ -60,7 +60,7 @@ Run the `agent-board:handoff` skill yourself (no `/handoff` needed) when the con
 heavy at a natural boundary, or at a queue spec boundary (`agent-board:queue-mode`). It relays without asking.
 - **Not now:** while an AskUserQuestion answer is pending, mid merge, rebase or other git operation, between a
   teammate's dispatch and its brief, or after the user answered Not yet this session (recommend /handoff).
-- After `tmux-ctl relay` is scheduled, do nothing else in the turn.
+- After `tmux-ctl relay` returns, do nothing else in the turn: the engine swaps your pane when the turn ends.
 - **A teammate** that reports the context guard, or looks heavy: run the skill with `teammate <name>`; the new
   one gets its task `owner` only after its brief. The relay and teammate mode are yours alone.
 

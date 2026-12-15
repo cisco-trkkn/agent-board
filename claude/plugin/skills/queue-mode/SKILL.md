@@ -1,6 +1,6 @@
 ---
 name: "queue-mode"
-description: The lead's rules for the ideas rounds and the overnight queue. Load it at a Next steps round (a plan's tasks are all complete), on a `regroup` message, when two or more `Plan & run:` tasks are pending, when a handoff doc says `Queue mode: on`, at a spec boundary, and on any `[Engine]`, `[Watch]` or `[Scout]` line.
+description: The lead's rules for the ideas rounds and the overnight queue. Load it at a Next steps round (a plan's tasks are all complete), on a `regroup` message, when two or more `Plan & run:` tasks are pending, when a handoff doc says `Queue mode: on`, at a spec boundary, and on any `[Engine]` or `[Scout]` line.
 ---
 
 # Queue mode and the ideas rounds
@@ -60,7 +60,7 @@ loads them only when a queue or an ideas round is in play. Every other lead rule
 
      A lead that starts while `tmux-ctl engine status --unfinished` exits 0 skips (1) to (3) and loads `agent-board:engine-queue`.
 
-     Once the engine has the queue, its `[Engine]` lines and the night watch's `[Watch]` lines are answered as `agent-board:engine-queue` says.
+     Once the engine has the queue, its `[Engine]` lines are answered as `agent-board:engine-queue` says.
 
      On the engine path the `metrics batch start` of (1) replaces step 1's seq-sdd `batch start` and the up-front planning's batch start, and the engine writes `metrics start` for engine-run specs (the planners do not).
 

@@ -1,6 +1,6 @@
 ---
 name: "engine-queue"
-description: The lead's rules while the engine runs the queue. Load it on any `[Engine]` or `[Watch]` line, and when a handoff doc says `Engine: running` or `tmux-ctl engine status --unfinished` exits 0.
+description: The lead's rules while the engine runs the queue. Load it on any `[Engine]` line, and when a handoff doc says `Engine: running` or `tmux-ctl engine status --unfinished` exits 0.
 ---
 
 # The engine runs the queue
@@ -29,15 +29,16 @@ The engine types nine lines into your window. None asks you to judge a task:
 
 While the engine runs the queue the lead does not write the morning report, does not dispatch, review or merge an engine-run spec, and keeps that spec's `Plan & run:` task pending until the report. A handoff during the queue does not touch the engine; the doc's State of the work says `Engine: running` and lists `tmux-ctl engine status`.
 
-## `[Watch]` lines
+## Lines from the engine's watchdog
 
-- A line starting `[Watch]` is the night watch of the Agent Board (queue mode only), not the user: act on it and do not
-  reply to it. `teammate <name> window is gone`: replace that teammate as "Replacing a stalled teammate" (Rules) says;
-  `teammate <name> has been idle`: read its report, then nudge it with SendMessage if the task is not done;
-  `you have been idle`: continue the queue; `the awake hold dropped`: nothing to do when it ends `ok`, else put the
-  line in the morning report.
-  `killed <name>'s <cmd> after <n> min`: the board killed that teammate's run.
-  It had run past its cap in `docs/superpowers/run-caps.json`, and its CPU time had not risen, with the same processes, on two overviews in a row and for at least 2 minutes.
-  The board sent TERM to the run and its descendants by PID; KILL 10 s later goes only to a PID still in the current ps sample with the same command.
-  The pane's root process is never a run.
-  The teammate got `[Watch] killed <cmd> …: report to the lead` in its own pane. Read its report and decide the task's next step.
+The engine's watchdog types these `[Engine]` lines into your window. Act on each and do not reply to it:
+- `[Engine] nudge: ...` (rule 1): claim the named turn, or work the open tasks.
+- `[Engine] nudge from the user: <question>` (the user's `nudge` answer to a rule 1 question): act as for the rule 1 nudge.
+- A rule 2 line about a teammate: decide that teammate's next step from its last report.
+- A rule 3 warning: check that agent's pane.
+- `[Engine] interrupted <name> after <n> min with no progress: read its report or replace it`: read that agent's report, then replace it or let it go on.
+- `[Engine] you were interrupted after <n> min with no output: continue the queue`: continue the queue.
+- A rule 4 line: read the report or log and decide the task's next step.
+- `[Engine] swap teammate <name> ...`: run `agent-board:handoff teammate <name>`.
+- `[Engine] ... refreshed ...`: nothing to do.
+- A rule 7 post: nothing to do; the engine's `ci_fix` job runs.
