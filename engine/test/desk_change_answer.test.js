@@ -188,6 +188,52 @@ test("a press after the spec resumed changes nothing", async (t) => {
   assert.equal(rebuild.check(PROJECT).rc, 0);
 });
 
+// Mutation: "drop the Confirm closing in onTap's change branch" -> the old Confirm flips the held deny to approve.
+test("a Confirm card left pending from before a Change answer cannot replace the later answer", async (t) => {
+  const h = await arrange(t, PUSH);
+  await h.tap(h.card.buttons[1].custom_id);
+  await h.tap(h.change);
+  const fresh = h.posted()[1];
+  await h.tap(fresh.buttons[0].custom_id);
+  const confirm = h.last();
+  assert.equal(confirm.type, "confirm");
+  await h.tap(fresh.buttons[1].custom_id);
+  await h.tap(h.change);
+  assert.deepEqual(h.edits(confirm.id).at(-1).buttons, []);
+  const signals = h.signals();
+  await h.tap(confirm.buttons[0].custom_id);
+  assert.equal(h.last().text, "expired; ask again");
+  assert.equal(h.signals(), signals);
+  assert.equal(h.answer(), "deny");
+  assert.equal(rebuild.check(PROJECT).rc, 0);
+});
+
+// A spec that ends without its held answer applied. Only a skip can: `engine drop` is refused while the hold's job runs.
+test("after a skip of a spec with a held answer its cards lose their buttons", async (t) => {
+  const h = await arrange(t);
+  await h.tap(h.card.buttons[0].custom_id);
+  await h.tap(h.change);
+  const fresh = h.posted()[1];
+  inbox.insert(h.eng.db, { source: "user", source_id: "skip-1", kind: "message", payload: { text: `skip ${A}`, message_id: "s", author_id: "1" } }, h.clock.t);
+  await h.step();
+  await h.tap(h.last().buttons[0].custom_id);
+  await h.until(() => h.spec(A).state === "done", "skip ended A");
+  await h.step(3);
+  for (const c of [h.card, fresh]) {
+    assert.deepEqual(h.edits(c.id).at(-1), { id: c.id, type: "question", edit: true,
+      text: `${c.text.split("\n")[0]}\nanswered approve; the spec ended`, buttons: [] });
+    assert.notEqual(h.used(c.id), null);
+  }
+  const signals = h.signals();
+  for (const press of [h.change, fresh.buttons[1].custom_id]) {
+    await h.tap(press);
+    assert.equal(h.last().text, "spec ended; nothing to change");
+  }
+  assert.equal(h.posted().length, 2);
+  assert.equal(h.signals(), signals);
+  assert.equal(rebuild.check(PROJECT).rc, 0);
+});
+
 test("the bridge accepts the change tap", () => {
   const bridge = require("../../tools/discord-bridge/lib/desk");
   assert.equal(bridge.TAP_RE.source, desk.TAP.source);

@@ -48,9 +48,9 @@ function edited(id, firstLine, answer, answeredAt, holder, changeTag) {
   return { id, type: "question", edit: true, text: `${head}\n${tail}`, buttons };
 }
 
-// The spec resumed on the answer: every question card of the wait loses its buttons (a press would change nothing).
-function closed(id, firstLine, answer) {
-  const tail = `answered ${answer}; resumed`;
+// The spec resumed on the answer, or ended without it (`how`): every question card of the wait loses its buttons (a press would change nothing).
+function closed(id, firstLine, answer, how) {
+  const tail = `answered ${answer}; ${how}`;
   const room = TEXT_MAX - tail.length - 1;
   const head = firstLine.length > room ? `${firstLine.slice(0, room - 1)}…` : firstLine;
   return { id, type: "question", edit: true, text: `${head}\n${tail}`, buttons: [] };
