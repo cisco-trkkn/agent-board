@@ -824,13 +824,22 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   const isEphemeral = (i) => { const f = i.message?.flags; return typeof f === 'number' ? (f & EPHEMERAL) !== 0 : !!f?.has?.(EPHEMERAL); };
   const NO_MENTIONS = { parse: [] };
   // Ephemeral answer to a click: a new reply, or an update of the ephemeral message the click came from.
-  async function answer(i, content, components) {
+  // files: [{name, text}], written under <dir>/tmp/ and attached under their name; deleted once the reply settles.
+  async function answer(i, content, components, files = []) {
     const sp = spillOut(content, REPLY_MAX);
-    const body = { content: sp.content, allowedMentions: NO_MENTIONS, ...(components ? { components } : {}), ...(sp.files.length ? { files: sp.files } : {}) };
+    const own = [];
+    if (files.length) fs.mkdirSync(path.join(dir, 'tmp'), { recursive: true });
+    for (const f of files) {
+      const file = path.join(dir, 'tmp', `${now()}-${crypto.randomBytes(4).toString('hex')}-${path.basename(f.name)}`);
+      fs.writeFileSync(file, String(f.text));
+      own.push({ attachment: file, name: path.basename(f.name) });
+    }
+    const attach = [...own, ...sp.files];
+    const body = { content: sp.content, allowedMentions: NO_MENTIONS, ...(components ? { components } : {}), ...(attach.length ? { files: attach } : {}) };
     try {
       if (isEphemeral(i)) await i.update({ ...body, components: components || [] });
       else await i.reply({ ...body, flags: EPHEMERAL });
-    } catch (e) { say(`reply failed: ${snip(e?.message)}`); } finally { sp.done(); }
+    } catch (e) { say(`reply failed: ${snip(e?.message)}`); } finally { sp.done(); for (const o of own) { try { fs.unlinkSync(o.attachment); } catch { /* already gone */ } } }
   }
 
   const fence = commands.fence;
@@ -856,7 +865,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (id === 'ab:ops:inbox' || (m = /^ab:ops:files:([^:]+):(\d+)$/.exec(id)) || (m = /^ab:ops:diff:([^:]+)$/.exec(id))) {
       const data = views();
       if (!data || typeof data !== 'object') { await answer(i, 'Board data not available yet.'); read(id); return; }
-      if (id === 'ab:ops:inbox') await answer(i, commands.inboxText(data));
+      if (id === 'ab:ops:inbox') { const r = commands.inboxText(data); await answer(i, r.content, undefined, r.files); }
       else if (id.startsWith('ab:ops:files:')) { const r = filesPage(m[1], Number(m[2]), data); await answer(i, r.content, r.components); }
       else {
         const ev0 = data.evidence?.[m[1]];
