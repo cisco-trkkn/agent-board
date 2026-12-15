@@ -1110,7 +1110,7 @@ class StaleDenyTest(Base):
         self.assertEqual([e["text"] for e in self.feed()], ["denied stale request from prober (window gone)"])
         import discord_feed   # the line reaches Discord: ops_for_events posts a progress event's text whatever its kind
         self.assertEqual([(o["op"], o["text"]) for o in discord_feed.ops_for_events(self.feed(), {})],
-                         [("post", "denied stale request from prober (window gone)")])
+                         [("post", "ℹ️ proj: denied stale request from prober (window gone)")])
         ops = self.ops()
         self.assertEqual([o["op"] for o in ops], ["dialog", "edit"])
         self.assertEqual(ops[1]["key"], ops[0]["key"])
