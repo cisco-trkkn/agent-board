@@ -12,7 +12,7 @@ spec = importlib.util.spec_from_file_location("tmux_dash_server", SERVER)
 server = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(server)
 SEP = server.SEP
-relay = server.relay
+sessions = server.sessions
 
 
 class Fake:
@@ -74,7 +74,7 @@ class RestartOrchestratorTest(unittest.TestCase):
     def test_restarts_in_session_root_not_pane_path(self):
         fake = Fake([(1, "claude", False)], cmd="zsh")
         self.run_act(fake)
-        self.assertEqual(fake.find("respawn-pane")[0], ("respawn-pane", "-k", "-t", "%7", "-c", self.root, relay.login_shell(fake.tmux), "-l"))
+        self.assertEqual(fake.find("respawn-pane")[0], ("respawn-pane", "-k", "-t", "%7", "-c", self.root, sessions.login_shell(fake.tmux), "-l"))
 
     def test_close_session_also_kills_bg_by_exact_name(self):
         fake = Fake([(1, "claude", False)])
@@ -161,9 +161,9 @@ class RestartOrchestratorTest(unittest.TestCase):
     def test_idle_respawns_in_root_then_sends_keys(self):
         fake = Fake([(1, "claude", False)], rows=["> "])
         msg = self.run_act(fake)
-        self.assertEqual(fake.find("respawn-pane")[0], ("respawn-pane", "-k", "-t", "%7", "-c", self.root, relay.login_shell(fake.tmux), "-l"))
+        self.assertEqual(fake.find("respawn-pane")[0], ("respawn-pane", "-k", "-t", "%7", "-c", self.root, sessions.login_shell(fake.tmux), "-l"))
         sk = fake.find("send-keys")
-        self.assertEqual(sk[0], ("send-keys", "-t", "%7", "-l", "--", relay.launch_line(self.root)))
+        self.assertEqual(sk[0], ("send-keys", "-t", "%7", "-l", "--", sessions.launch_line(self.root)))
         self.assertEqual(sk[1], ("send-keys", "-t", "%7", "Enter"))
         self.assertLess(fake.names().index("respawn-pane"), fake.names().index("send-keys"))
         self.assertEqual(msg, "restarted the orchestrator in proj:claude")
@@ -184,7 +184,7 @@ class RestartOrchestratorTest(unittest.TestCase):
         self.assertEqual([r[3] for r in fake.find("respawn-pane")], ["%9"])
         self.assertIn("-P", nw)
         self.assertEqual(nw[nw.index("-F") + 1], "#{pane_id}")
-        self.assertEqual(fake.find("send-keys"), [("send-keys", "-t", "%9", "-l", "--", relay.launch_line(self.root)),
+        self.assertEqual(fake.find("send-keys"), [("send-keys", "-t", "%9", "-l", "--", sessions.launch_line(self.root)),
                                                   ("send-keys", "-t", "%9", "Enter")])
         self.assertEqual(len(fake.find("move-window")), 1)  # index 1 is free
         self.assertEqual(msg, "started an orchestrator in proj:claude")

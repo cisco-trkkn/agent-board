@@ -35,7 +35,7 @@ class PaneSampleTest(unittest.TestCase):
                   mock.patch.object(server, "tmux", side_effect=lambda *a, **k: "\n".join(self.layout)),
                   mock.patch.object(server, "capture_panes", side_effect=lambda ids: {i: self.rows.get(i, []) for i in ids}),
                   mock.patch.object(server, "cached_worktrees", return_value=None),
-                  mock.patch.object(server.relay, "root_for", side_effect=lambda p: p)):
+                  mock.patch.object(server.sessions, "root_for", side_effect=lambda p: p)):
             p.start(); self.addCleanup(p.stop)
         server._last["panes"] = []
 

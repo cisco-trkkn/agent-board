@@ -352,9 +352,9 @@ launch_pane() {
     root="${wdir:A}"
   elif [[ "$role" == lead ]]; then
     # the session root: the project's main checkout, never a worktree or wherever the old lead had cd'd to
-    # (board/relay.py session_root's rule: session path, then root_for)
+    # (board/sessions.py session_root's rule: session path, then root_for)
     sp="$(t display -p -t "=$SESSION:" '#{session_path}' 2>/dev/null)"
-    root="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import relay; r = relay.root_for(sys.argv[2]); print(r) if r else sys.exit(1)' "${TC_SELF:h:h}/board" "$sp")" || die "project folder is gone: ${sp:-(session $SESSION has no path)}"
+    root="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import sessions; r = sessions.root_for(sys.argv[2]); print(r) if r else sys.exit(1)' "${TC_SELF:h:h}/board" "$sp")" || die "project folder is gone: ${sp:-(session $SESSION has no path)}"
   else
     [[ -z "$resume" ]] || die "--resume needs --dir"
     root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "run from inside a git repo (workers get their own worktree)"

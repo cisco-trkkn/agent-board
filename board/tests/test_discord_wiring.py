@@ -543,7 +543,7 @@ class LeadInfosTest(Base):
                 mock.patch.object(server, "capture_panes", lambda ids: {i: ["row"] for i in ids}), \
                 mock.patch.object(server, "classify", lambda cmd, rows, bell, mod: ("claude", status)), \
                 mock.patch.object(server, "mod_states", lambda: {}), \
-                mock.patch.object(server.relay, "session_root", lambda t, p: Path("/root/p")):
+                mock.patch.object(server.sessions, "session_root", lambda t, p: Path("/root/p")):
             return server.lead_infos(["p"], {"p": "sid-1"}, {"p": 99}), seen
 
     def test_state_mapping_and_fields(self):

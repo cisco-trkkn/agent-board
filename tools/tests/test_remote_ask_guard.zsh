@@ -95,8 +95,8 @@ tt rename-session -t '=tt' tt-bg; mkum "$TC_STATE/discord/tt" 1; run "{\"transcr
 check "2b: tmux fallback strips -bg from the session name"   denies "$LEAD"
 tt rename-session -t '=tt-bg' tt
 # the relay's startup prompt reaches the new lead as a row with origin human; it is not a typed prompt (final review I1).
-# The text comes from relay.prompt_for itself, so a change there breaks this test instead of drifting.
-SP="$(cd "$TT_REPO" && python3 -c 'import sys; sys.path.insert(0,"board"); import relay; print(relay.prompt_for("/x/doc.md"))')"
+# The text comes from sessions.prompt_for itself, so a change there breaks this test instead of drifting.
+SP="$(cd "$TT_REPO" && python3 -c 'import sys; sys.path.insert(0,"board"); import sessions; print(sessions.prompt_for("/x/doc.md"))')"
 agoz() { python3 -c 'import sys; from datetime import datetime,timezone,timedelta; print((datetime.now(timezone.utc)-timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z"))'; }
 mkrow() { python3 -c 'import json,sys; rows=[json.loads(l) for l in open(sys.argv[1])][:4]; rows.append({"type":"user","isSidechain":False,"uuid":"s","timestamp":sys.argv[4],"origin":{"kind":"human"},"message":{"role":"user","content":sys.argv[3]}}); open(sys.argv[2],"w").write("".join(json.dumps(r)+"\n" for r in rows))' "$FIX" "$1" "$2" "$3"; }
 mkrow "$tmp/startup.jsonl" "$SP" "$(agoz)"

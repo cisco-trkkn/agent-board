@@ -26,7 +26,7 @@ import discord_ideas
 import gauth
 import ideas
 import newproject
-import relay
+import sessions
 import tc_env
 import usage
 
@@ -223,7 +223,7 @@ def lead_view(info, holders, tap, handoffs, now):
     pct = usage._get(tap.get(sid), "context_window", "used_percentage") if sid else None
     doc = age = None
     if info.get("root"):
-        doc = relay.newest_handoff(info["root"], handoffs)
+        doc = sessions.newest_handoff(info["root"], handoffs)
         if doc:
             try:
                 age = max(0, int(now - os.path.getmtime(doc)))

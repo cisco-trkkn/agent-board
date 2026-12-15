@@ -32,7 +32,7 @@ sys.path.insert(0, str(HERE))
 import tc_env  # noqa: E402
 from paneclass import SHELLS, VERSION_RE, WAITING_RE, WORKING_RE, classify, input_has_text, is_claude_cmd, mod_records, mod_states, spinner_sample, tmux_cmd, usage_limit  # noqa: E402,F401
 TMUX = tmux_cmd()   # which tmux server the board shows: bin/_tc_bins.zsh decides (tmux-dash passes TMUX_DASH_TMUX_ARGS)
-import activity, artifacts, dirs, discord_controls, discord_dialogs, discord_digest, discord_feed, engine_lines, discord_ideas, discord_merge, discord_ops, gitlab_sync, ideas, lead_state, newproject, notify, overview, planview, relay, restore, usage, watch, worktree_safety  # noqa: E402
+import activity, artifacts, dirs, discord_controls, discord_dialogs, discord_digest, discord_feed, engine_lines, discord_ideas, discord_merge, discord_ops, gitlab_sync, ideas, lead_state, newproject, notify, overview, planview, restore, sessions, usage, watch, worktree_safety  # noqa: E402
 from worktree_safety import claude_lock_owner  # noqa: E402,F401
 discord_controls.BIN = BIN   # the controls step runs bin/tmux-ctl (discord_controls.py)
 from urllib.parse import parse_qs, urlsplit  # noqa: E402
@@ -428,10 +428,10 @@ def label_waiting_on_lead(sessions):
 
 
 def _lead_root(p):
-    """The lead view's root: relay.session_root, or "" when the project folder is gone (shown, not raised)."""
+    """The lead view's root: sessions.session_root, or "" when the project folder is gone (shown, not raised)."""
     try:
-        return str(relay.session_root(tmux, p))
-    except relay.FolderGone:
+        return str(sessions.session_root(tmux, p))
+    except sessions.FolderGone:
         return ""
 
 
@@ -474,14 +474,14 @@ def build_state():
     rows_by.update(capture_panes([p for p in ids if p not in rows_by]))   # new since the last build, or after an abort
     _last["panes"] = ids
     mods = mod_states()   # one listing per poll
-    sessions = {}
+    by_sess = {}
     leads = []   # (pane id, pane_pid): kind claude in the session's `claude` window, as index.html orchestrator() picks it
     for f in panes:
         sess, attached, widx, wname, bell, agent, pidx, pid, title, cmd, path, pact, wact, mate = f[:14]
         rows = rows_by[pid]
-        if sess not in sessions:
-            sessions[sess] = {"name": sess, "attached": attached != "0", "windows": {}, "path": relay.root_for(f[15]) or f[15]}
-        s = sessions[sess]
+        if sess not in by_sess:
+            by_sess[sess] = {"name": sess, "attached": attached != "0", "windows": {}, "path": sessions.root_for(f[15]) or f[15]}
+        s = by_sess[sess]
         w = s["windows"].setdefault(widx, {
             "index": int(widx), "name": wname, "bell": bell == "1",
             "worker": agent == "1", "teammate": mate == "1", "active": wact == "1", "panes": [],
@@ -498,11 +498,11 @@ def build_state():
             leads.append((pid, int(f[16])))
     if leads:   # one ps per build, never per pane
         on = discord_leads(leads)
-        for s in sessions.values():
+        for s in by_sess.values():
             for w in s["windows"].values():
                 for p in w["panes"]:
                     p["discord"] = p["id"] in on
-    out = list(sessions.values())
+    out = list(by_sess.values())
     for s in out:  # not on POOL: worktrees() itself waits on POOL jobs
         s["windows"] = sorted(s["windows"].values(), key=lambda w: w["index"])
         s["worktrees"] = cached_worktrees(s["path"])
@@ -803,21 +803,21 @@ def label_targets(run=None):
     """Sessions shaped like build_state's, with each window's current @tc_label; one list-panes, no captures."""
     fmt = SEP.join(["#{session_name}", "#{window_index}", "#{window_name}", "#{@tc_agent}", "#{@tc_teammate}",
                     "#{@tc_bg}", "#{pane_id}", "#{pane_current_path}", "#{@tc_label}", "#{session_path}"])
-    sessions = {}
+    by_sess = {}
     for f in ((run or tmux)("list-panes", "-a", "-F", fmt).splitlines()):
         f = f.split(SEP)
         if len(f) != 10 or f[0].startswith("_web-") or f[5] == "1":
             continue
         sess, widx, wname, agent, mate, _, pid, path, label, start = f
-        if sess not in sessions:
-            sessions[sess] = {"name": sess, "path": relay.root_for(start) or start, "windows": {}}
-        s = sessions[sess]
+        if sess not in by_sess:
+            by_sess[sess] = {"name": sess, "path": sessions.root_for(start) or start, "windows": {}}
+        s = by_sess[sess]
         w = s["windows"].setdefault(widx, {"name": wname, "worker": agent == "1", "teammate": mate == "1",
                                            "label": label, "panes": []})
         w["panes"].append({"id": pid, "path": path})
-    for s in sessions.values():
+    for s in by_sess.values():
         s["windows"] = [s["windows"][k] for k in sorted(s["windows"], key=int)]
-    return list(sessions.values())
+    return list(by_sess.values())
 
 
 def sync_labels(live, run=None):
@@ -929,11 +929,11 @@ def forget_worktrees():
 # ---------------------------------------------------------------- actions
 
 def session_path(sess):
-    """The project's main checkout for sess (relay.session_root); raises relay.FolderGone when the project
+    """The project's main checkout for sess (sessions.session_root); raises sessions.FolderGone when the project
     folder is gone. Not the pane's cwd, which follows the lead's cd into worktrees."""
     if not tmux("display", "-p", "-t", f"={sess}:", "#{session_name}").strip():
         raise RuntimeError(f"no session '{sess}'")
-    return relay.session_root(tmux, sess)
+    return sessions.session_root(tmux, sess)
 
 
 def project_repo(sess):
@@ -1220,7 +1220,7 @@ def restart_orchestrator(sess, confirm):
     if sess.startswith("_web-"):
         raise RuntimeError("that is a browser view, not a project")
     tmux("has-session", "-t", f"={sess}", check=True)
-    root = relay.session_root(tmux, sess)  # the same rule as tmux-ctl relay: the session's start dir, not the pane's cwd
+    root = sessions.session_root(tmux, sess)  # the same rule as tmux-ctl relay: the session's start dir, not the pane's cwd
     wins = []
     for line in tmux("list-windows", "-t", f"={sess}", "-F",
                      f"#{{window_index}}{SEP}#{{window_name}}{SEP}#{{@tc_teammate}}").splitlines():
@@ -1237,14 +1237,14 @@ def restart_orchestrator(sess, confirm):
         if kind == "claude" and status in ("working", "waiting") and not confirm:
             why = "working" if status == "working" else "waiting on you"
             raise RuntimeError(f"the orchestrator is busy ({why}); confirm to restart it anyway")
-        relay.respawn(tmux, pane, root)
+        sessions.respawn(tmux, pane, root)
         verb = "restarted the"
     else:
         pane = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"={sess}:", "-n", "claude",
                     "-c", root, check=True).strip()
         if not any(idx == "1" for idx, _, _ in wins):  # best effort; keys always go to the pane id
             tmux("move-window", "-s", f"={sess}:claude", "-t", f"={sess}:1")
-        relay.respawn(tmux, pane, root)
+        sessions.respawn(tmux, pane, root)
         verb = "started an"
     msg = f"{verb} orchestrator in {sess}:claude"
     if mates:
