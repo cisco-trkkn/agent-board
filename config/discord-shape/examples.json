@@ -1,0 +1,448 @@
+{
+ "check": [
+  {
+   "name": "short one line passes",
+   "text": "queue paused",
+   "ok": true,
+   "codes": []
+  },
+  {
+   "name": "short re-auth post passes",
+   "text": "🔑 agent-board needs Google re-auth: run /gauth agent-board",
+   "ok": true,
+   "codes": []
+  },
+  {
+   "name": "a number answer passes",
+   "text": "1",
+   "ok": true,
+   "codes": []
+  },
+  {
+   "name": "empty is refused",
+   "text": "  ",
+   "ok": false,
+   "codes": [
+    "empty"
+   ]
+  },
+  {
+   "name": "empty with files passes",
+   "text": "",
+   "files": [
+    "/tmp/x.md"
+   ],
+   "ok": true,
+   "codes": []
+  },
+  {
+   "name": "the spec example passes",
+   "text": "⏸ S1 b needs you: budget reached (35/35 attempts)\n**Recommend: approve.** It is progressing (6 tasks done, on Task 7 of 10)\n• Approve: +17 attempts\n• Fail: stop, keep the branch\ndetails attached ↓ (detail.md)",
+   "ok": true,
+   "codes": []
+  },
+  {
+   "name": "no icon on a long reply",
+   "text": "Update\nThe engine finished three specs today and one more is queued for tonight.\n- S1 a merged\n- S2 merged",
+   "ok": false,
+   "codes": [
+    "icon"
+   ]
+  },
+  {
+   "name": "the reshaped reply passes",
+   "text": "✅ engine: three specs merged today\n- S1 a merged\n- S2 merged\n- one more queued for tonight",
+   "ok": true,
+   "codes": []
+  },
+  {
+   "name": "needs you without a bold ask",
+   "text": "⏸ S1 b: budget reached\nShould I approve?\n- Approve: +17 attempts",
+   "ok": false,
+   "codes": [
+    "ask"
+   ]
+  },
+  {
+   "name": "eight bullets",
+   "text": "ℹ️ queue: eight specs waiting\n- a\n- b\n- c\n- d\n- e\n- f\n- g\n- h",
+   "ok": false,
+   "codes": [
+    "bullets"
+   ]
+  },
+  {
+   "name": "seven numbered options count as bullets",
+   "text": "⏸ pick one\n**Which spec next?**\n1. a\n2. b\n3. c\n4. d\n5. e\n6. f\n7. g",
+   "ok": false,
+   "codes": [
+    "bullets"
+   ]
+  },
+  {
+   "name": "a long paragraph",
+   "text": "ℹ️ status: all green\n\n{{45*word word }}",
+   "ok": false,
+   "codes": [
+    "paragraph"
+   ]
+  },
+  {
+   "name": "a multi-line code block",
+   "text": "❌ tests: 2 failed\n```\nFAIL a\nFAIL b\n```",
+   "ok": false,
+   "codes": [
+    "code"
+   ]
+  },
+  {
+   "name": "one command in a code block passes",
+   "text": "⏸ S2: needs a restart\n**Run this:**\n```\ntmux-ctl engine restart\n```",
+   "ok": true,
+   "codes": []
+  },
+  {
+   "name": "two command blocks",
+   "text": "⏸ S2: needs two commands\n**Run these:**\n```\na\n```\n```\nb\n```",
+   "ok": false,
+   "codes": [
+    "code"
+   ]
+  },
+  {
+   "name": "an unclosed code block",
+   "text": "❌ tests: failed\n- see below\n```\nFAIL a",
+   "ok": false,
+   "codes": [
+    "code_open"
+   ]
+  },
+  {
+   "name": "over 1200 characters",
+   "text": "ℹ️ report: long{{5*\n\nword word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word }}",
+   "ok": false,
+   "codes": [
+    "length"
+   ]
+  },
+  {
+   "name": "thirteen short lines",
+   "text": "ℹ️ notes: many lines\none\n\ntwo\n\nthree\n\nfour\n\nfive\n\nsix\n\nseven\n\neight\n\nnine\n\nten\n\neleven\n\ntwelve",
+   "ok": false,
+   "codes": [
+    "lines"
+   ]
+  },
+  {
+   "name": "post caps: 1000 characters",
+   "caps": "post",
+   "text": "ℹ️ post: long{{4*\n\nword word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word }}",
+   "ok": false,
+   "codes": [
+    "length"
+   ]
+  }
+ ],
+ "format": [
+  {
+   "name": "the spec example",
+   "fields": {
+    "kind": "needs_you",
+    "subject": "S1 b",
+    "outcome": "budget reached (35/35 attempts)",
+    "ask": "Recommend: approve.",
+    "bullets": [
+     "Approve: +17 attempts",
+     "Fail: stop, keep the branch"
+    ],
+    "detail": "6 tasks done, on Task 7 of 10\nlast job: Task 7 review round 2"
+   },
+   "body": "⏸ S1 b: budget reached (35/35 attempts)\n**Recommend: approve.**\n• Approve: +17 attempts\n• Fail: stop, keep the branch\ndetails attached ↓ (detail.md)",
+   "thread_parts": [
+    "6 tasks done, on Task 7 of 10\nlast job: Task 7 review round 2"
+   ],
+   "files": [
+    {
+     "name": "detail.md",
+     "text": "6 tasks done, on Task 7 of 10\nlast job: Task 7 review round 2\n"
+    }
+   ]
+  },
+  {
+   "name": "needs you with no ask gets the default ask",
+   "fields": {
+    "kind": "needs_you",
+    "subject": "S2",
+    "outcome": "merge waiting"
+   },
+   "body": "⏸ S2: merge waiting\n**Your answer is needed**",
+   "thread_parts": [],
+   "files": []
+  },
+  {
+   "name": "done with no detail",
+   "fields": {
+    "kind": "done",
+    "subject": "S2",
+    "outcome": "merged"
+   },
+   "body": "✅ S2: merged",
+   "thread_parts": [],
+   "files": []
+  },
+  {
+   "name": "failed, outcome only",
+   "fields": {
+    "kind": "failed",
+    "outcome": "engine error: database locked"
+   },
+   "body": "❌ engine error: database locked",
+   "thread_parts": [],
+   "files": []
+  },
+  {
+   "name": "unknown kind is info",
+   "fields": {
+    "kind": "chatter",
+    "subject": "board",
+    "outcome": "restarted"
+   },
+   "body": "ℹ️ board: restarted",
+   "thread_parts": [],
+   "files": []
+  },
+  {
+   "name": "eight bullets: six shown, two in the detail",
+   "fields": {
+    "kind": "info",
+    "subject": "queue",
+    "outcome": "8 specs",
+    "bullets": [
+     "a",
+     "b",
+     "c",
+     "d",
+     "e",
+     "f",
+     "g",
+     "h"
+    ]
+   },
+   "body": "ℹ️ queue: 8 specs\n• a\n• b\n• c\n• d\n• e\n• f\ndetails attached ↓ (detail.md)",
+   "thread_parts": [
+    "• g\n• h"
+   ],
+   "files": [
+    {
+     "name": "detail.md",
+     "text": "• g\n• h\n"
+    }
+   ]
+  },
+  {
+   "name": "a long outcome is clipped, the whole of it in the detail",
+   "fields": {
+    "kind": "failed",
+    "subject": "S3",
+    "outcome": "{{12*the job failed because }}"
+   },
+   "body": "❌ S3: the job failed because the job failed because the job failed because the job failed because the job failed because the job failed because the job failed because the job failed because the job…\ndetails attached ↓ (detail.md)",
+   "thread_parts": [
+    "the job failed because the job failed because the job failed because the job failed because the job failed because the job failed because the job failed because the job failed because the job failed because the job failed because the job failed because the job failed because"
+   ],
+   "files": [
+    {
+     "name": "detail.md",
+     "text": "the job failed because the job failed because the job failed because the job failed because the job failed because the job failed because the job failed because the job failed because the job failed because the job failed because the job failed because the job failed because\n"
+    }
+   ]
+  },
+  {
+   "name": "a single-line command in a code block",
+   "fields": {
+    "kind": "needs_you",
+    "subject": "S2",
+    "outcome": "engine stopped",
+    "ask": "Start it",
+    "command": "tmux-ctl engine start"
+   },
+   "body": "⏸ S2: engine stopped\n**Start it**\n```\ntmux-ctl engine start\n```",
+   "thread_parts": [],
+   "files": []
+  },
+  {
+   "name": "a multi-line command goes to the detail",
+   "fields": {
+    "kind": "info",
+    "subject": "S2",
+    "outcome": "two steps",
+    "command": "a\nb"
+   },
+   "body": "ℹ️ S2: two steps\ndetails attached ↓ (detail.md)",
+   "thread_parts": [
+    "a\nb"
+   ],
+   "files": [
+    {
+     "name": "detail.md",
+     "text": "a\nb\n"
+    }
+   ]
+  },
+  {
+   "name": "long bullets past 900 move to the detail",
+   "fields": {
+    "kind": "info",
+    "subject": "report",
+    "outcome": "six findings",
+    "bullets": [
+     "{{13*finding one }}",
+     "{{13*finding two }}",
+     "{{11*finding three }}",
+     "{{11*finding four }}",
+     "{{11*finding five }}",
+     "{{13*finding six }}"
+    ]
+   },
+   "body": "ℹ️ report: six findings\n• finding one finding one finding one finding one finding one finding one finding one finding one finding one finding one finding one finding one finding one\n• finding two finding two finding two finding two finding two finding two finding two finding two finding two finding two finding two finding two finding two\n• finding three finding three finding three finding three finding three finding three finding three finding three finding three finding three finding three\n• finding four finding four finding four finding four finding four finding four finding four finding four finding four finding four finding four\n• finding five finding five finding five finding five finding five finding five finding five finding five finding five finding five finding five\ndetails attached ↓ (detail.md)",
+   "thread_parts": [
+    "• finding six finding six finding six finding six finding six finding six finding six finding six finding six finding six finding six finding six finding six"
+   ],
+   "files": [
+    {
+     "name": "detail.md",
+     "text": "• finding six finding six finding six finding six finding six finding six finding six finding six finding six finding six finding six finding six finding six\n"
+    }
+   ]
+  },
+  {
+   "name": "whitespace is flattened",
+   "fields": {
+    "kind": "done",
+    "subject": " S4 a ",
+    "outcome": "merged\n  into main",
+    "bullets": [
+     "  a\n b  ",
+     ""
+    ]
+   },
+   "body": "✅ S4 a: merged into main\n• a b",
+   "thread_parts": [],
+   "files": []
+  }
+ ],
+ "fit": [
+  {
+   "name": "a short line gets the icon",
+   "text": "no lead is running; not passed on: hi",
+   "kind": "info",
+   "body": "ℹ️ no lead is running; not passed on: hi",
+   "thread_parts": [],
+   "files": []
+  },
+  {
+   "name": "a long needs-you text gets the default ask",
+   "text": "merge of S2 waiting\n{{14*evidence line\n}}",
+   "kind": "needs_you",
+   "body": "⏸ merge of S2 waiting\n**Your answer is needed**\ndetails attached ↓ (detail.md)",
+   "thread_parts": [
+    "evidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line"
+   ],
+   "files": [
+    {
+     "name": "detail.md",
+     "text": "evidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\n"
+    }
+   ]
+  },
+  {
+   "name": "a line with an icon keeps it",
+   "text": "✅ S2: merged",
+   "kind": "info",
+   "body": "✅ S2: merged",
+   "thread_parts": [],
+   "files": []
+  },
+  {
+   "name": "a long text: headline and the rest in the detail",
+   "text": "S3 failed: tests red\n{{14*FAIL test_x expected 1 got 2\n}}",
+   "kind": "failed",
+   "body": "❌ S3 failed: tests red\ndetails attached ↓ (detail.md)",
+   "thread_parts": [
+    "FAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2"
+   ],
+   "files": [
+    {
+     "name": "detail.md",
+     "text": "FAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\n"
+    }
+   ]
+  },
+  {
+   "name": "a code block body moves to the detail",
+   "text": "/tasks agent-board\n```\n- [x] Task 1\n- [ ] Task 2\n```",
+   "kind": "info",
+   "body": "ℹ️ /tasks agent-board\ndetails attached ↓ (detail.md)",
+   "thread_parts": [
+    "```\n- [x] Task 1\n- [ ] Task 2\n```"
+   ],
+   "files": [
+    {
+     "name": "detail.md",
+     "text": "```\n- [x] Task 1\n- [ ] Task 2\n```\n"
+    }
+   ]
+  }
+ ],
+ "split": [
+  {
+   "name": "a code fence is closed and reopened",
+   "text": "a\n```\n{{30*l\n}}```\nend",
+   "n": 20,
+   "parts": [
+    "a\n```\nl\nl\nl\nl\nl\n```",
+    "```\nl\nl\nl\nl\nl\nl\n```",
+    "```\nl\nl\nl\nl\nl\nl\n```",
+    "```\nl\nl\nl\nl\nl\nl\n```",
+    "```\nl\nl\nl\nl\nl\nl\n```",
+    "```\nl\n```\nend"
+   ]
+  },
+  {
+   "name": "a short text is one part",
+   "text": "one\ntwo",
+   "n": 1900,
+   "parts": [
+    "one\ntwo"
+   ]
+  },
+  {
+   "name": "a line longer than n is split hard",
+   "text": "{{50*x}}",
+   "n": 20,
+   "parts": [
+    "xxxxxxxxxxxx",
+    "xxxxxxxxxxxx",
+    "xxxxxxxxxxxx",
+    "xxxxxxxxxxxx",
+    "xx"
+   ]
+  }
+ ],
+ "spill": [
+  {
+   "name": "under the limit: unchanged",
+   "text": "short",
+   "limit": 2000,
+   "body": "short",
+   "overflow_is_text": false
+  },
+  {
+   "name": "over the limit: first part plus the marker, the whole as overflow",
+   "text": "{{30*line of text here\n}}",
+   "limit": 200,
+   "body": "line of text here\nline of text here\nline of text here\nline of text here\nline of text here\nline of text here\nline of text here\nline of text here\nline of text here\nfull text attached ↓ (full.md)",
+   "overflow_is_text": true
+  }
+ ]
+}
