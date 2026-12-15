@@ -10,6 +10,7 @@ const commands = require('./lib/commands');
 const watch = require('./lib/watch');
 const liveness = require('./lib/liveness');
 const deskLib = require('./lib/desk');
+const shape = require('../../engine/lib/discord/shape');
 const deskMatch = require('../../engine/lib/desk/match'); // the engine's own command words: the bridge keeps no list
 
 const CARD_MIN_MS = 30000;
@@ -209,6 +210,18 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     for (const k of Object.keys(map).slice(0, Math.max(0, Object.keys(map).length - keep))) delete map[k];
   }
 
+  // The last hop never cuts a body: over `room` it sends shape.spill's first part and attaches the whole text as full.md
+  // (written under <dir>/tmp/); done() deletes that file once the send or edit has settled.
+  function spillOut(text, room = 2000) {
+    const r = shape.spill(String(text ?? ''), room);
+    if (r.overflow === null) return { content: r.body, files: [], done() {} };
+    const tmp = path.join(dir, 'tmp');
+    fs.mkdirSync(tmp, { recursive: true });
+    const file = path.join(tmp, `${now()}-${crypto.randomBytes(4).toString('hex')}-full.md`);
+    fs.writeFileSync(file, r.overflow);
+    return { content: r.body, files: [file], done() { try { fs.unlinkSync(file); } catch { /* already gone */ } } };
+  }
+
   async function opPost(op) {
     const c = cfg();
     let text = String(op.text ?? '');
@@ -229,9 +242,13 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     }
     const paths = Array.isArray(op.files) ? op.files.map(String) : [];
     const { ok, notes } = pickFiles(paths);
-    if (notes.length) text += '\n' + notes.join('\n');
-    payload.content = text.slice(0, 2000);
-    if (ok.length) payload.files = ok;
+    const withNotes = () => (notes.length ? text + '\n' + notes.join('\n') : text);
+    if (ok.length >= MAX_FILES && shape.spill(withNotes(), 2000).overflow !== null) { // full.md takes the 10th slot
+      notes.push(`${path.basename(ok.pop())} not sent (${MAX_FILES} files max)`);
+    }
+    const sp = spillOut(withNotes());
+    payload.content = sp.content;
+    if (ok.length || sp.files.length) payload.files = [...ok, ...sp.files];
     if (Array.isArray(op.rows) && op.rows.length) {
       payload.components = toRows(op.rows);
     } else if (Array.isArray(op.buttons) && op.buttons.length) {
@@ -244,7 +261,8 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
         || !sl.options.every((o) => o && typeof o === 'object' && okStr(o.label) && okStr(o.value))) throw new Error('post: malformed select');
       payload.components = [...(payload.components || []), { type: 1, components: [{ type: 3, custom_id: sl.custom_id, placeholder: String(sl.placeholder ?? '').slice(0, 150), options: sl.options.map((o) => ({ label: o.label, value: o.value })) }] }];
     }
-    const sent = await sendOwn(target, payload);
+    let sent;
+    try { sent = await sendOwn(target, payload); } finally { sp.done(); }
     if (op.key) { st.posts[op.key] = sent.id; trim(st.posts, PROMPTS_KEEP); save(); }
     if (op.delete_files === true) {
       let tmpRoot = null;
@@ -269,9 +287,11 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
       text = `<@${c.user}> ${text}`;
       payload.allowedMentions = { users: [String(c.user)] };
     }
-    payload.content = text.slice(0, 2000);
-    const ch = await (ops ? chan('approvals') : home());
-    const sent = await sendOwn(ch, payload);
+    const sp = spillOut(text);
+    payload.content = sp.content;
+    if (sp.files.length) payload.files = sp.files;
+    let sent;
+    try { sent = await sendOwn(await (ops ? chan('approvals') : home()), payload); } finally { sp.done(); }
     st.dialogs[op.key] = sent.id;
     trim(st.dialogs, DIALOGS_KEEP);
     save();
@@ -301,11 +321,16 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (!cut) buttons.push({ type: 2, style: 3, label: 'Allow once', custom_id: id('allow') });
     buttons.push({ type: 2, style: 4, label: 'Deny', custom_id: id('deny') });
     const ch = await home();
-    const msg = await sendOwn(ch, {
-      content: content.slice(0, 2000),
-      allowedMentions: c.user ? { users: [String(c.user)] } : { parse: [] },
-      components: [{ type: 1, components: buttons }],
-    });
+    const sp = spillOut(content);
+    let msg;
+    try {
+      msg = await sendOwn(ch, {
+        content: sp.content,
+        allowedMentions: c.user ? { users: [String(c.user)] } : { parse: [] },
+        components: [{ type: 1, components: buttons }],
+        ...(sp.files.length ? { files: sp.files } : {}),
+      });
+    } finally { sp.done(); }
     st.prompts[op.key] = msg.id;
     trim(st.prompts, PROMPTS_KEEP);
     save();
@@ -348,10 +373,13 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
       text = `<@${c.user}> ${text}`;
       payload.allowedMentions = { users: [String(c.user)] };
     }
-    payload.content = text.slice(0, REPLY_MAX);
+    const sp = spillOut(text, REPLY_MAX);
+    payload.content = sp.content;
+    if (sp.files.length) payload.files = sp.files;
     if (comps.length) payload.components = comps;
     const ch = await chan('approvals');
-    const msg = await sendOwn(ch, payload);
+    let msg;
+    try { msg = await sendOwn(ch, payload); } finally { sp.done(); }
     st.approvals[key] = msg.id;
     trim(st.approvals, APPROVALS_KEEP);
     save();
@@ -370,10 +398,13 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const ch = await where[1]();
     try {
       const msg = await ch.messages.fetch(where[0][key]);
-      await msg.edit({ content: String(op.text ?? '').slice(0, 2000), components: Array.isArray(op.rows) ? toRows(op.rows) : [] });
+      const sp = spillOut(String(op.text ?? ''));
+      try { await msg.edit({ content: sp.content, components: Array.isArray(op.rows) ? toRows(op.rows) : [], ...(sp.files.length ? { files: sp.files } : {}) }); } finally { sp.done(); }
       if (typeof op.reply === 'string' && op.reply) {
-        try { noteOwn(await msg.reply({ content: op.reply.slice(0, 2000), allowedMentions: { parse: [] } })); }
+        const rp = spillOut(op.reply);
+        try { noteOwn(await msg.reply({ content: rp.content, allowedMentions: { parse: [] }, ...(rp.files.length ? { files: rp.files } : {}) })); }
         catch (e) { say(`edit reply failed: ${snip(e?.message)}`); }
+        finally { rp.done(); }
       }
     } catch (e) {
       if (e?.code !== UNKNOWN_MESSAGE) throw e;
@@ -406,18 +437,22 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   async function opIreply(op) {
     const iid = String(op.iid);
     const k = kept.get(iid);
-    const content = cut(String(op.content ?? ''), REPLY_MAX);
-    if (k && now() - k.at <= IREPLY_TTL_MS) {
-      try {
-        await k.i.editReply({ content, allowedMentions: { parse: [] }, components: Array.isArray(op.components) ? toRows(op.components) : [] });
-        say(`ireply ${snip(iid)}`);
-      } catch (e) { say(`ireply ${snip(iid)} failed: ${snip(e?.message)}`); } // a transient error may have half-landed: never post a duplicate
-      return;
-    }
-    if (op.private === true) { kept.delete(iid); say(`ireply ${snip(iid)} dropped (private)`); return; }
-    kept.delete(iid);
-    const ch = await home();
-    await sendOwn(ch, { content, allowedMentions: { parse: [] }, ...(Array.isArray(op.components) && op.components.length ? { components: toRows(op.components) } : {}) });
+    const sp = spillOut(String(op.content ?? ''), REPLY_MAX);
+    const content = sp.content;
+    const fl = sp.files.length ? { files: sp.files } : {};
+    try {
+      if (k && now() - k.at <= IREPLY_TTL_MS) {
+        try {
+          await k.i.editReply({ content, allowedMentions: { parse: [] }, components: Array.isArray(op.components) ? toRows(op.components) : [], ...fl });
+          say(`ireply ${snip(iid)}`);
+        } catch (e) { say(`ireply ${snip(iid)} failed: ${snip(e?.message)}`); } // a transient error may have half-landed: never post a duplicate
+        return;
+      }
+      if (op.private === true) { kept.delete(iid); say(`ireply ${snip(iid)} dropped (private)`); return; }
+      kept.delete(iid);
+      const ch = await home();
+      await sendOwn(ch, { content, allowedMentions: { parse: [] }, ...fl, ...(Array.isArray(op.components) && op.components.length ? { components: toRows(op.components) } : {}) });
+    } finally { sp.done(); }
     say(`ireply ${snip(iid)} fell back to post`);
   }
 
@@ -553,7 +588,8 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   }
 
   async function opLivenessReply(op) {
-    await sendOwn(await home(), { content: cut(String(op.text), REPLY_MAX), allowedMentions: { parse: [] } });
+    const sp = spillOut(String(op.text), REPLY_MAX);
+    try { await sendOwn(await home(), { content: sp.content, allowedMentions: { parse: [] }, ...(sp.files.length ? { files: sp.files } : {}) }); } finally { sp.done(); }
   }
 
   const handlers = { liveness_reply: opLivenessReply, liveness: opLiveness, create_channel: opCreateChannel, channel_overwrite: opChannelOverwrite, ireply: opIreply, presence: opPresence, approval: opApproval, dialog: opDialog, prompt: opPrompt, edit: opEdit, post: opPost, card: opCard, thread: opThread, archive: opArchive };
@@ -789,11 +825,12 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   const NO_MENTIONS = { parse: [] };
   // Ephemeral answer to a click: a new reply, or an update of the ephemeral message the click came from.
   async function answer(i, content, components) {
-    const body = { content: cut(content, REPLY_MAX), allowedMentions: NO_MENTIONS, ...(components ? { components } : {}) };
+    const sp = spillOut(content, REPLY_MAX);
+    const body = { content: sp.content, allowedMentions: NO_MENTIONS, ...(components ? { components } : {}), ...(sp.files.length ? { files: sp.files } : {}) };
     try {
       if (isEphemeral(i)) await i.update({ ...body, components: components || [] });
       else await i.reply({ ...body, flags: EPHEMERAL });
-    } catch (e) { say(`reply failed: ${snip(e?.message)}`); }
+    } catch (e) { say(`reply failed: ${snip(e?.message)}`); } finally { sp.done(); }
   }
 
   const fence = commands.fence;
@@ -803,8 +840,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (!Array.isArray(files) || !files.length) return { content: 'No file list for this approval.' };
     const pages = Math.ceil(files.length / FILES_PAGE);
     const p = Math.min(Math.max(page, 0), pages - 1);
-    let body = files.slice(p * FILES_PAGE, (p + 1) * FILES_PAGE).map((f) => `${f.path} +${f.add} -${f.del}`).join('\n');
-    body = cut(body, REPLY_MAX - 30);
+    const body = files.slice(p * FILES_PAGE, (p + 1) * FILES_PAGE).map((f) => `${f.path} +${f.add} -${f.del}`).join('\n');
     const btns = [];
     if (p > 0) btns.push({ type: 2, style: 2, label: 'Prev', custom_id: `ab:ops:files:${key}:${p - 1}` });
     if (p < pages - 1) btns.push({ type: 2, style: 2, label: 'Next', custom_id: `ab:ops:files:${key}:${p + 1}` });
@@ -827,7 +863,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
         const want = String(i.values?.[0] ?? '');
         const file = ev0?.files?.find((f) => String(f.path).slice(0, 100) === want);
         const d = ev0?.diffs?.[file ? file.path : want];
-        await answer(i, typeof d === 'string' ? `\`\`\`diff\n${fence(d).slice(0, 1850)}\n\`\`\`` : `No diff stored for ${cut(want, 200)}.`);
+        await answer(i, typeof d === 'string' ? `\`\`\`diff\n${fence(d)}\n\`\`\`` : `No diff stored for ${cut(want, 200)}.`);
       }
       read(id);
       return;
@@ -953,11 +989,15 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const p = st.desk_start;
     if (!desk || p?.nonce !== nonce || now() - p.at >= START_TTL_MS) { await answer(i, 'this prompt has expired'); return; }
     st.desk_start = null; save();
-    const edit = (content) => ({ content: cut(content, REPLY_MAX), allowedMentions: NO_MENTIONS, components: [] });
+    const spills = [];
+    const edit = (content) => { const sp = spillOut(content, REPLY_MAX); spills.push(sp); return { content: sp.content, allowedMentions: NO_MENTIONS, components: [], ...(sp.files.length ? { files: sp.files } : {}) }; };
     let acked = false; // an unanswered click has no reply to edit: a failed start then goes to the home channel
     try { await i.update(edit(choice === 'start' ? 'starting the engine' : 'left stopped; your message is queued for when it starts')); acked = true; } catch (e) { say(`ack failed: ${snip(e?.message)}`); }
     say(`desk start prompt: ${choice}`);
-    if (choice !== 'start') return;
+    try {
+      if (choice === 'start') await startDesk();
+    } finally { for (const sp of spills) sp.done(); }
+    async function startDesk() {
     try { await desk.start(); say('desk: engine start asked'); } catch (e) {
       say(`desk: engine start failed: ${snip(e?.message)}`);
       const line = edit(`engine start failed: ${String(e?.message).replace(/\s+/g, ' ')}`);
@@ -965,6 +1005,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
         if (acked) await i.editReply(line);
         else await sendOwn(await home(), { content: line.content, allowedMentions: NO_MENTIONS });
       } catch (err) { say(`reply failed: ${snip(err?.message)}`); }
+    }
     }
   }
   // A row that could not be written is gone, so the sender is told in the home channel; failed() runs first.

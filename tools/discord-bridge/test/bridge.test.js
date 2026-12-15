@@ -299,12 +299,80 @@ test('files: 12 files send the first 10 and a line for the rest', async () => {
   assert.ok(p.content.includes('2 more files not sent (10 max)'), p.content);
 });
 
-test('files: content stays within 2000 chars with the added lines', async () => {
+const SPILL_LINE = 'full text attached ↓ (full.md)';
+// Record the content of every attached file at the moment the client method is called (the bridge deletes full.md after).
+function snapFiles(s) {
+  const rec = s.client._record.bind(s.client);
+  s.snaps = [];
+  s.client._record = (m, t, p, ...r) => { if (p && Array.isArray(p.files)) s.snaps.push(p.files.map((f) => ({ f, text: fs.readFileSync(f, 'utf8') }))); return rec(m, t, p, ...r); };
+}
+const tmpLeft = (s) => { try { return fs.readdirSync(path.join(s.dir, 'tmp')); } catch { return []; } };
+
+test('files: content stays within 2000 chars with the added lines, and the whole text goes to full.md', async () => {
   const s = setup();
+  snapFiles(s);
   const all = mkfiles(Array.from({ length: 12 }, (_, i) => `f${i}.txt`));
   s.put(post('x'.repeat(3000), { files: all }));
   await s.bridge.tick();
-  assert.ok(s.client.callsOf('send')[0].payload.content.length <= 2000);
+  const p = s.client.callsOf('send')[0].payload;
+  assert.ok(p.content.length <= 2000);
+  assert.ok(p.content.endsWith(SPILL_LINE));
+  assert.ok(p.files.length <= 10, String(p.files.length));
+  assert.ok(p.files.some((f) => f.endsWith('-full.md')));
+  assert.ok(s.snaps[0].find((x) => x.f.endsWith('-full.md')).text.includes('f9.txt not sent (10 files max)'));
+  assert.deepStrictEqual(tmpLeft(s).filter((n) => n.endsWith('-full.md')), []);
+});
+
+test('spill: a 3000-char post sends the first part and attaches full.md, deleted after the send', async () => {
+  const s = setup();
+  snapFiles(s);
+  const text = 'word '.repeat(600).trim();
+  s.put(post(text));
+  await s.bridge.tick();
+  const p = s.client.callsOf('send')[0].payload;
+  assert.ok(p.content.length <= 2000);
+  assert.ok(p.content.endsWith(SPILL_LINE), p.content);
+  assert.strictEqual(p.files.length, 1);
+  assert.ok(p.files[0].startsWith(path.join(s.dir, 'tmp') + path.sep));
+  assert.strictEqual(s.snaps[0][0].text, text);
+  assert.deepStrictEqual(tmpLeft(s), []);
+  assert.deepStrictEqual(s.files(), []);
+});
+
+test('spill: an edit over 2000 chars attaches full.md through msg.edit', async () => {
+  const s = setup();
+  s.put(prompt(['x']));
+  await s.bridge.tick();
+  snapFiles(s);
+  const text = 'line of text\n'.repeat(250).trim();
+  s.put({ op: 'edit', key: '%3:abc', text });
+  await s.bridge.tick();
+  const e = s.client.callsOf('edit');
+  assert.strictEqual(e.length, 1);
+  assert.ok(e[0].payload.content.length <= 2000);
+  assert.ok(e[0].payload.content.endsWith(SPILL_LINE));
+  assert.strictEqual(s.snaps[0][0].text, text);
+  assert.deepStrictEqual(tmpLeft(s), []);
+});
+
+test('spill: an open code fence is closed before the marker', async () => {
+  const s = setup();
+  const text = '```\n' + 'code line\n'.repeat(300);
+  s.put(post(text));
+  await s.bridge.tick();
+  const lines = s.client.callsOf('send')[0].payload.content.split('\n');
+  assert.strictEqual(lines[lines.length - 1], SPILL_LINE);
+  assert.strictEqual(lines[lines.length - 2], '```');
+});
+
+test('spill: 1999 chars go unchanged with no files', async () => {
+  const s = setup();
+  s.put(post('y'.repeat(1999)));
+  await s.bridge.tick();
+  const p = s.client.callsOf('send')[0].payload;
+  assert.strictEqual(p.content, 'y'.repeat(1999));
+  assert.strictEqual(p.files, undefined);
+  assert.deepStrictEqual(tmpLeft(s), []);
 });
 
 function tmpFile(s, name, sub = 'tmp') {
@@ -781,12 +849,14 @@ test('dialog op in project mode: sent to the home channel with the rows, id kept
   assert.deepStrictEqual(s.files(), []);
 });
 
-test('dialog op: mention_user prepends <@user>, text cut to 2000, 200 newest ids kept', async () => {
+test('dialog op: mention_user prepends <@user>, text over 2000 spills to full.md, 200 newest ids kept', async () => {
   const s = setup();
   s.put(dlg({ mention_user: true, text: 'x'.repeat(3000) }));
   await s.bridge.tick();
   const p = s.client.callsOf('send')[0].payload;
-  assert.strictEqual(p.content.length, 2000);
+  assert.ok(p.content.length <= 2000);
+  assert.ok(p.content.endsWith(SPILL_LINE));
+  assert.strictEqual(p.files.length, 1);
   assert.ok(p.content.startsWith('<@U1> xxx'));
   assert.deepStrictEqual(p.allowedMentions, { users: ['U1'] });
   for (let n = 0; n < 205; n++) { s.put(dlg({ key: `p${n}-0123456789abcdef`, rows: [] })); }
