@@ -32,13 +32,13 @@ While the engine runs the queue the lead does not write the morning report, does
 ## Lines from the engine's watchdog
 
 The engine's watchdog types these `[Engine]` lines into your window. Act on each and do not reply to it:
-- `[Engine] nudge: ...` (rule 1): claim the named turn, or work the open tasks.
+- `[Engine] idle <n> min with work pending: <what>` (rule 1): claim the named turn, or work the open tasks.
 - `[Engine] nudge from the user: <question>` (the user's `nudge` answer to a rule 1 question): act as for the rule 1 nudge.
-- A rule 2 line about a teammate: decide that teammate's next step from its last report.
-- A rule 3 warning: check that agent's pane.
+- `[Engine] teammate <name> is gone with its task in progress` and `[Engine] teammate <name> idle <n> min with its task in progress; last report: <report>` (rule 2): decide that teammate's next step from its last report.
+- `[Engine] <name> spinner flat <n> min (output tokens unchanged)` (rule 3 warning): check that agent's pane.
 - `[Engine] interrupted <name> after <n> min with no progress: read its report or replace it`: read that agent's report, then replace it or let it go on.
 - `[Engine] you were interrupted after <n> min with no output: continue the queue`: continue the queue.
-- A rule 4 line: read the report or log and decide the task's next step.
-- `[Engine] swap teammate <name> ...`: run `agent-board:handoff teammate <name>`.
-- `[Engine] ... refreshed ...`: nothing to do.
-- A rule 7 post: nothing to do; the engine's `ci_fix` job runs.
+- `[Engine] killed <cmd> after <n> min (cap <m> min) in <window>, no progress: check its log.` (rule 4): read the report or log and decide the task's next step. The run's own agent gets the same line ending `: report to the lead`.
+- `[Engine] swap teammate <name> (rule 5)`: run `agent-board:handoff teammate <name>`.
+- `[Engine] refreshed <window>: fresh agent from <doc>`: nothing to do.
+- `CI red on <url>[: <failed>]` (rule 7, a post to the spec's thread): nothing to do; the engine's `ci_fix` job runs.
