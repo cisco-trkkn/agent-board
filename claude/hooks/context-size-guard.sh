@@ -8,12 +8,17 @@
 # Without a session_id (or with an unwritable state dir) it warns every time and stores nothing.
 # A run below the threshold deletes the band file, so after /compact the next crossing warns again.
 # Threshold override: export CLAUDE_CONTEXT_WARN_TOKENS=400000
+# Window sources, in order: the input's .context_window.context_window_size (PostToolUse, Stop), the fresh tap's, none.
+# Window cap: the threshold is at most CLAUDE_CONTEXT_WARN_WINDOW_PCT (default 75; 0 = no cap) % of a known window.
 THRESHOLD="${CLAUDE_CONTEXT_WARN_TOKENS:-300000}"
+case "$THRESHOLD" in *[!0-9]*) THRESHOLD=300000 ;; esac
 
 input=$(cat)
 transcript=$(printf '%s' "$input" | jq -r '.transcript_path // empty')
 sid=$(printf '%s' "$input" | jq -r '.session_id // empty')
 event=$(printf '%s' "$input" | jq -r '.hook_event_name // "UserPromptSubmit"')
+win=$(printf '%s' "$input" | jq -r '.context_window.context_window_size? | numbers | floor' 2>/dev/null)
+case "$win" in ''|*[!0-9]*|0|???????????*) win= ;; esac
 [ -n "$transcript" ] && [ -f "$transcript" ] || exit 0
 
 # Context size = everything sent as input on the latest main-thread assistant turn. board/ctxsize.py holds the rule;
@@ -23,7 +28,39 @@ reader="${CLAUDE_CTXSIZE_PY:-$(dirname "$self")/../../board/ctxsize.py}"
 tokens=$(python3 -I "$reader" last "$transcript" 2>/dev/null)
 case "$tokens" in ''|*[!0-9]*) exit 0 ;; esac
 sdir="${CLAUDE_CONTEXT_GUARD_STATE:-$HOME/.local/state/agent-board/context-guard}"
-if [ "$tokens" -lt "$THRESHOLD" ]; then
+
+# The statusLine tap (claude/statusline/agent-board-statusline) for this session: $TC_STATE, else
+# ${TMPDIR:-/tmp}/tmux-ctl-<uid> (tc_env.state_dir's rule), then statusline/<sid>.json. Read only when it is this
+# session's and received within 600 s. One jq call, two lines, each validated on its own: Claude Code's used
+# percentage (rounded; shown in the texts) and the window size (floored; used when the input has none).
+pct= twin=
+case "$sid" in
+  ''|*[!A-Za-z0-9-]*) ;;
+  *)
+    tdir="${TMPDIR:-/tmp}"
+    tap="${TC_STATE:-${tdir%/}/tmux-ctl-$(id -u)}/statusline/$sid.json"
+    tapv=$(jq -r --arg sid "$sid" --argjson now "$(date +%s)" \
+      'select(.session_id == $sid) | (.received_at | numbers) as $r | select($now - $r <= 600)
+       | ((.context_window.used_percentage? | numbers | round) // ""),
+         ((.context_window.context_window_size? | numbers | floor) // "")' "$tap" 2>/dev/null)
+    { IFS= read -r pct; IFS= read -r twin; } <<< "$tapv"
+    case "$pct" in ''|*[!0-9]*) pct= ;; esac
+    case "$twin" in ''|*[!0-9]*|0|???????????*) twin= ;; esac
+    ;;
+esac
+[ -n "$win" ] || win=$twin
+
+# Effective threshold: the smaller of THRESHOLD and wpct% of the window; capped=1 when the window decided it.
+wpct="${CLAUDE_CONTEXT_WARN_WINDOW_PCT:-75}"
+case "$wpct" in ''|*[!0-9]*|????*) wpct=75 ;; esac
+wpct=$((10#$wpct))
+[ "$wpct" -le 100 ] || wpct=75
+eff=$THRESHOLD capped=
+if [ -n "$win" ] && [ "$wpct" -gt 0 ] && [ $((win * wpct / 100)) -lt "$THRESHOLD" ]; then
+  eff=$((win * wpct / 100)) capped=1
+fi
+
+if [ "$tokens" -lt "$eff" ]; then
   # Below the threshold (e.g. after /compact): forget the band so the next crossing warns again.
   [ -n "$sid" ] && rm -f "$sdir/$sid.band" 2>/dev/null
   exit 0
@@ -41,28 +78,19 @@ if [ -n "$sid" ]; then
 fi
 
 k=$((tokens / 1000))
-# Claude Code's own used percentage, from the statusLine tap (claude/statusline/agent-board-statusline) for this
-# session: $TC_STATE, else ${TMPDIR:-/tmp}/tmux-ctl-<uid> (tc_env.state_dir's rule), then statusline/<sid>.json.
-# Shown only when the tap is this session's, received within 600 s and numeric; any failure keeps the plain text.
-pct=
-case "$sid" in
-  ''|*[!A-Za-z0-9-]*) ;;
-  *)
-    tdir="${TMPDIR:-/tmp}"
-    tap="${TC_STATE:-${tdir%/}/tmux-ctl-$(id -u)}/statusline/$sid.json"
-    pct=$(jq -r --arg sid "$sid" --argjson now "$(date +%s)" \
-      'select(.session_id == $sid) | (.received_at | numbers) as $r | select($now - $r <= 600)
-       | .context_window.used_percentage | numbers | round' "$tap" 2>/dev/null)
-    case "$pct" in ''|*[!0-9]*) pct= ;; esac
-    ;;
-esac
+lim=$eff budget="past the user's ${eff}-token budget"
+if [ -n "$capped" ]; then
+  wk=$((win / 1000))
+  lim="${eff}, ${wpct}% of the ${wk}K window"
+  budget="$budget (${wpct}% of this session's ${wk}K window)"
+fi
 pct_msg= pct_ctx=
 if [ -n "$pct" ]; then
   pct_msg=", ${pct}% OF CLAUDE CODE'S LIMIT"
   pct_ctx=" (${pct}% of Claude Code's limit)"
 fi
-msg="🛑 CONTEXT AT ${k}K TOKENS${pct_msg} (limit ${THRESHOLD}). Run /handoff: it checkpoints the team, writes a handoff doc and asks before switching this window to a fresh orchestrator. Or /compact to stay here. (The lead may hand off on its own.)"
-ctx="IMPORTANT: This session's context is ${k}K tokens${pct_ctx}, past the user's ${THRESHOLD}-token budget. If you are the agent-board lead (the orchestrator in a tmux dev session's claude window), run the agent-board:handoff skill yourself at the next safe point, with a one-line argument naming the next session's focus. Otherwise begin your reply with one short, prominent line strongly recommending the user run /handoff (it checkpoints the team, writes the doc, and asks before relaying to a fresh orchestrator in this window). Suggest a one-line /handoff argument describing what the next session should focus on. Then answer their message normally."
+msg="🛑 CONTEXT AT ${k}K TOKENS${pct_msg} (limit ${lim}). Run /handoff: it checkpoints the team, writes a handoff doc and asks before switching this window to a fresh orchestrator. Or /compact to stay here. (The lead may hand off on its own.)"
+ctx="IMPORTANT: This session's context is ${k}K tokens${pct_ctx}, ${budget}. If you are the agent-board lead (the orchestrator in a tmux dev session's claude window), run the agent-board:handoff skill yourself at the next safe point, with a one-line argument naming the next session's focus. Otherwise begin your reply with one short, prominent line strongly recommending the user run /handoff (it checkpoints the team, writes the doc, and asks before relaying to a fresh orchestrator in this window). Suggest a one-line /handoff argument describing what the next session should focus on. Then answer their message normally."
 if [ "$event" != "UserPromptSubmit" ]; then
   msg="$msg If you are a teammate, tell the lead in your next message."
   ctx="$ctx If you are a teammate, tell the lead in your next message."
