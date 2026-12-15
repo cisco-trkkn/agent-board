@@ -54,10 +54,6 @@
 #                                          (from the Stop-hook status files plus the `✦` windows); `no teammates` when none
 #   tmux-ctl handoff-mark [--clear]        a self-started handoff marks this session as not yet relayed (the Stop guard
 #                                          blocks its stops until `relay` runs); --clear removes the mark (handoff skill only)
-#   tmux-ctl lead-restart <project> [--resume | --doc <handoff>]
-#                                          restart the project's lead pane (claude, else claude-next) with a fresh
-#                                          orchestrator: --resume continues its session; else reads --doc or the
-#                                          project's newest handoff. Works outside tmux. Needs a started lead (60 s)
 #   tmux-ctl relay <doc> [--old-session ID] after this turn, restart the claude window as a fresh
 #                                          orchestrator that starts from <doc> (handoff skill only)
 #   tmux-ctl overview [project] [--json]   the overseer digest: one line per open project (plan, in-progress
@@ -124,7 +120,7 @@ except BaseException:
   return 0
 }
 
-[[ -n "$TMUX" || -z "$1" || "$1" == (-h|--help|help) || "$1" == discord || "$1" == project || ( "$1" == context && "$2" == dream* ) || ( "$1" == gauth && "$2" == config ) || "$1" == lead-restart || "$1" == trust || "$1" == awake || "$1" == discover || "$1" == scout || "$1" == registry || "$1" == engine || "$1" == _launch || "$1" == improve || ( "$1" == metrics && ( "$2" == schedule || "$2" == weekly || "$2" == append || "$2" == has || "$2" == runs || "$2" == gate ) ) ]] || die "not inside tmux"   # discord, context dream*, gauth config, metrics schedule|weekly|append|has|runs|gate (registry calls them; gate is a read-only evaluator), discover, scout, registry, engine, _launch, improve, lead-restart, trust and awake work outside tmux (the restore job's launchd run; awake finds the server through tc_tmux)
+[[ -n "$TMUX" || -z "$1" || "$1" == (-h|--help|help) || "$1" == discord || "$1" == project || ( "$1" == context && "$2" == dream* ) || ( "$1" == gauth && "$2" == config ) || "$1" == trust || "$1" == awake || "$1" == discover || "$1" == scout || "$1" == registry || "$1" == engine || "$1" == _launch || "$1" == improve || ( "$1" == metrics && ( "$2" == schedule || "$2" == weekly || "$2" == append || "$2" == has || "$2" == runs || "$2" == gate ) ) ]] || die "not inside tmux"   # discord, context dream*, gauth config, metrics schedule|weekly|append|has|runs|gate (registry calls them; gate is a read-only evaluator), discover, scout, registry, engine, _launch, improve, trust and awake work outside tmux (the restore job's launchd run; awake finds the server through tc_tmux)
 if [[ -z "$TMUX" ]]; then
   SESSION=; FEEDKEY=
   # _launch outside tmux: `engine pane start` run by dev, restore or project start. The engine names the session; no other is guessed
@@ -919,35 +915,6 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     done
     print -r -- "relay scheduled: ${FEEDKEY}:claude restarts with $doc once this turn ends (log: $log)" ;;
 
-  lead-restart)   # spec 2026-11-19-lead-recovery §2: works outside tmux (a Discord /lead, discord-watch)
-    lr_usage="usage: tmux-ctl lead-restart <project> [--resume | --doc <handoff>]"
-    [[ -n "$1" && "$1" != -* ]] || die "$lr_usage"
-    lr_proj="$1"; shift; lr_args=(); lr_resume=0; lr_doc=0
-    while (( $# )); do
-      case "$1" in
-        --resume) lr_resume=1; lr_args+=(--resume); shift ;;
-        --doc) [[ -n "$2" ]] || die "$lr_usage"; lr_doc=1; lr_args+=(--doc "${2:A}"); shift 2 ;;
-        *) die "$lr_usage" ;;
-      esac
-    done
-    (( lr_resume && lr_doc )) && { print -u2 -r -- "lead-restart: --resume and --doc exclude each other. $lr_usage"; exit 2; }
-    lr_sock="$(t display -p '#{socket_path}' 2>/dev/null)"; [[ -n "$lr_sock" ]] && lr_args+=(--socket "$lr_sock")
-    lr_out="$(python3 -I "${0:A:h:h}/board/relay.py" lead-restart "$lr_proj" "${lr_args[@]}")" || exit $?
-    lr_pane="${${(f)lr_out}[2]#pane }"
-    # the bot: the new lead's own MCP server takes a moment to claim the channel
-    source "${0:A:h:h}/tools/lib/discord.zsh"
-    lr_dir="$(_dc_root)/$lr_proj"; lr_bot="no bot"
-    if "$_DC_TOOLS/../claude/plugin/scripts/discord-mcp-launch" --has-token "$lr_dir" 2>/dev/null; then
-      lr_bot="not held"; lr_n="${LEAD_RESTART_BOT_WAIT:-20}"
-      while :; do
-        lr_hold="$(dc_holder "$lr_dir")"
-        [[ -n "$lr_hold" && "${lr_hold#* }" == "$lr_pane" ]] && { lr_bot="held by the new lead"; break }
-        (( lr_n-- > 0 )) || break
-        sleep 1
-      done
-    fi
-    print -r -- "${${(f)lr_out}[1]}; bot: $lr_bot" ;;
-
   panes)
     exec python3 -I "${0:A:h:h}/board/panes.py" --project "$FEEDKEY" "$@" ;;
 
@@ -1038,7 +1005,7 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     exec python3 -I "${0:A:h:h}/board/metrics.py" "$@" ;;
 
   ""|-h|--help|help)
-    sed -n '2,90p' "$0" | sed 's/^# \{0,1\}//' ;;
+    sed -n '2,86p' "$0" | sed 's/^# \{0,1\}//' ;;
 
   *) die "unknown command '$cmd' (tmux-ctl help)" ;;
 esac

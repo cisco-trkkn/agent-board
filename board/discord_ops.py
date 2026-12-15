@@ -26,6 +26,7 @@ import discord_ideas
 import gauth
 import ideas
 import newproject
+import paneclass
 import sessions
 import tc_env
 import usage
@@ -512,6 +513,10 @@ def _worker(d, user, kind, target, iid, fn):
         discord_feed.audit_append(d, user, kind, target, result)
 
 
+def _tmux(*args, check=False):
+    return paneclass.tmux_runner()(*args, check=check)
+
+
 def _lead_event(d, project, user, ev, run, spawn):
     action, iid = ev.get("action"), ev.get("iid")
     if action not in ("restart", "handoff"):
@@ -519,21 +524,31 @@ def _lead_event(d, project, user, ev, run, spawn):
     if run is None:
         _ireply(d, iid, "not available here")
         return "ignored"
-    argv = [str(discord_dialogs.BIN / "tmux-ctl"), "lead-restart", project]
+    try:
+        found = sessions.lead_pane(_tmux, project)
+    except Exception:   # noqa: BLE001 -- no tmux server: the same answer as no lead pane
+        found = None
+    ctl = str(discord_dialogs.BIN / "tmux-ctl")
     if action == "restart":
-        argv.append("--resume")
+        if found:
+            argv = [ctl, "engine", "pane", "restart", found[1], "--project", project]
+        else:
+            argv = [ctl, "engine", "pane", "start", "--role", "lead", "--session", project, "--project", project]
     else:
         doc = ((_load(tc_env.ops_dir() / "views.json").get("leads") or {}).get(project) or {}).get("doc")
         if not doc:
             _ireply(d, iid, f"no handoff doc for {project}")
             return "no handoff doc"
-        argv += ["--doc", str(doc)]
+        if not found:
+            _ireply(d, iid, f"no lead pane for {project}")
+            return "no lead pane"
+        argv = [ctl, "engine", "pane", "swap", found[1], "--doc", str(doc), "--project", project]
 
     def go():
         try:
             out = str(run(argv) or "").strip()
         except Exception as e:   # noqa: BLE001 -- the tool's own error text goes back to the user
-            return "failed", f"lead-restart failed: {_collapse(e, 500) or type(e).__name__}", {}
+            return "failed", f"lead restart failed: {_collapse(e, 500) or type(e).__name__}", {}
         return "restarted", out.splitlines()[-1] if out else f"restarted {project}", {}
     spawn(lambda: _worker(d, user, "slash", f"{project}:lead:{action}", iid, go))
     return "started"

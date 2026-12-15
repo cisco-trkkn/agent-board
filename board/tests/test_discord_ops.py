@@ -1085,6 +1085,22 @@ class LeadGauth(Base):
             self.addCleanup(patcher.stop)
         self.run_out = "restarted a: pane %5"
         self.run_err = None
+        self.tmux_sessions = [("a", "", "")]
+        self.tmux_windows = {"a": [("claude", "@1", "%5")]}
+        patcher = mock.patch.object(ops, "_tmux", self.fake_tmux)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def fake_tmux(self, *a, check=False):
+        sep = "~|~"
+        if a[0] == "list-sessions":
+            return "".join(f"{n}{sep}{g}{sep}{b}\n" for n, g, b in self.tmux_sessions)
+        if a[0] == "list-windows":
+            sess = a[a.index("-t") + 1].lstrip("=").rstrip(":")
+            if sess not in self.tmux_windows:
+                raise RuntimeError(f"can't find session: {sess}")
+            return "".join(f"{n}{sep}{i}{sep}{p}\n" for n, i, p in self.tmux_windows[sess])
+        return ""
 
     def fake_run(self, argv):
         self.runs.append(argv)
@@ -1118,17 +1134,51 @@ class LeadGauth(Base):
         (self.ops / "gauth-pending.json").write_text(json.dumps({"a": {"project": "a", "user": user, "iid": "I2", "url_ts": url_ts}}))
 
     # ---- /lead ----
-    def test_lead_restart_runs_resume_and_ireplies_its_line(self):
+    def ctl(self, *rest):
+        return [str(ops.discord_dialogs.BIN / "tmux-ctl"), "engine", "pane", *rest]
+
+    def test_lead_restart_runs_engine_pane_restart_and_ireplies_its_line(self):
         self.send(self.lead("restart"))
-        self.assertEqual(self.runs, [[str(ops.discord_dialogs.BIN / "tmux-ctl"), "lead-restart", "a", "--resume"]])
+        self.assertEqual(self.runs, [self.ctl("restart", "%5", "--project", "a")])
         self.assertEqual(self.ireplies(), [{"op": "ireply", "iid": "I1", "content": "restarted a: pane %5"}])
         self.assertEqual((self.audit()[-1]["target"], self.audit()[-1]["result"]), ("a:lead:restart", "restarted"))
 
-    def test_lead_handoff_passes_the_newest_doc(self):
+    def test_lead_restart_through_a_grouped_projects_member_session(self):
+        self.tmux_sessions = [("a-web1", "a", ""), ("a-bg", "", "1")]
+        self.tmux_windows = {"a-web1": [("claude", "@1", "%7")]}
+        self.send(self.lead("restart"))
+        self.assertEqual(self.runs, [self.ctl("restart", "%7", "--project", "a")])
+
+    def test_lead_restart_finds_claude_next(self):
+        self.tmux_windows = {"a": [("claude-next", "@2", "%9")]}
+        self.send(self.lead("restart"))
+        self.assertEqual(self.runs, [self.ctl("restart", "%9", "--project", "a")])
+
+    def test_lead_restart_without_a_lead_pane_starts_one(self):
+        self.tmux_windows = {"a": [("shell", "@3", "%1")]}
+        self.send(self.lead("restart"))
+        self.assertEqual(self.runs, [self.ctl("start", "--role", "lead", "--session", "a", "--project", "a")])
+
+    def test_lead_handoff_swaps_the_pane_with_the_newest_doc(self):
         (self.ops / "views.json").write_text(json.dumps({"leads": {"a": {"doc": "/h/new.md"}}}))
         self.send(self.lead("handoff"))
-        self.assertEqual(self.runs[0], [str(ops.discord_dialogs.BIN / "tmux-ctl"), "lead-restart", "a", "--doc", "/h/new.md"])
+        self.assertEqual(self.runs[0], self.ctl("swap", "%5", "--doc", "/h/new.md", "--project", "a"))
         self.assertEqual(self.audit()[-1]["result"], "restarted")
+
+    def test_lead_handoff_through_a_grouped_member_and_claude_next(self):
+        (self.ops / "views.json").write_text(json.dumps({"leads": {"a": {"doc": "/h/new.md"}}}))
+        self.tmux_sessions = [("a-web1", "a", "")]
+        self.tmux_windows = {"a-web1": [("claude-next", "@2", "%9")]}
+        self.send(self.lead("handoff"))
+        self.assertEqual(self.runs[0], self.ctl("swap", "%9", "--doc", "/h/new.md", "--project", "a"))
+
+    def test_lead_handoff_without_a_lead_pane_replies_and_runs_nothing(self):
+        (self.ops / "views.json").write_text(json.dumps({"leads": {"a": {"doc": "/h/new.md"}}}))
+        self.tmux_sessions = []
+        self.send(self.lead("handoff"))
+        self.assertEqual(self.runs, [])
+        self.assertEqual(self.ireplies()[0]["content"], "no lead pane for a")
+        self.assertEqual(self.audit()[-1]["result"], "no lead pane")
 
     def test_lead_handoff_without_a_doc_does_not_restart(self):
         self.send(self.lead("handoff"))
@@ -1137,9 +1187,9 @@ class LeadGauth(Base):
         self.assertEqual(self.audit()[-1]["result"], "no handoff doc")
 
     def test_lead_failure_is_ireplied_and_audited(self):
-        self.run_err = RuntimeError("lead-restart: no claude window")
+        self.run_err = RuntimeError("engine: no claude window")
         self.send(self.lead("restart"))
-        self.assertIn("no claude window", self.ireplies()[0]["content"])
+        self.assertEqual(self.ireplies()[0]["content"], "lead restart failed: engine: no claude window")
         self.assertEqual(self.audit()[-1]["result"], "failed")
 
     def test_lead_bad_action_or_unknown_project_runs_nothing(self):

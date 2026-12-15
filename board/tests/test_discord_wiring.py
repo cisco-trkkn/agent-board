@@ -307,8 +307,8 @@ class FeedStepWiringTest(Base):
             self.assertEqual(rs.call_args[1]["extra_env"], {"TC_SESSION": "p"})
             self.assertEqual(rs.call_args[1]["timeout"], 20)
             rs.reset_mock()
-            captured["lead_run"](["/bin/x", "lead-restart"])   # the same 120 s runner the ops consumer gets
-            self.assertEqual((rs.call_args[0][0], rs.call_args[1]["timeout"]), (["/bin/x", "lead-restart"], 120))
+            captured["lead_run"](["/bin/x", "engine", "pane", "restart"])   # the same 120 s runner the ops consumer gets
+            self.assertEqual((rs.call_args[0][0], rs.call_args[1]["timeout"]), (["/bin/x", "engine", "pane", "restart"], 120))
 
     def test_discord_controls_bin_is_server_bin(self):
         self.assertEqual(server.discord_controls.BIN, server.BIN)

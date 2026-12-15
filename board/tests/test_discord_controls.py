@@ -510,28 +510,37 @@ class ProjectBotLeadGauthTest(Base):
     def slash(self, name="1.json", **ev):
         self.event(name, {"type": "slash", "user": "U1", "iid": "I1", "ts": 1, "project": "p", **ev})
 
+    def lead_tmux(self, name="p"):
+        p = mock.patch.object(self.discord_ops, "_tmux", lambda *a, check=False: (
+            f"{name}~|~~|~\n" if a[0] == "list-sessions" else "claude~|~@1~|~%5\n"))
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_lead_restart_reaches_the_lead_runner(self):
+        self.lead_tmux()
         self.slash(command="lead", action="restart")
         dc.step("p", self.rec(), 100.0, Runner(), self.add, lead_run=self.lead_run, spawn=lambda f: f())
-        self.assertEqual(self.runs, [[str(dc.BIN / "tmux-ctl"), "lead-restart", "p", "--resume"]])
+        self.assertEqual(self.runs, [[str(dc.BIN / "tmux-ctl"), "engine", "pane", "restart", "%5", "--project", "p"]])
         self.assertEqual([o["content"] for o in self.ops() if o["op"] == "ireply"], ["restarted p: pane %5"])
         self.assertEqual((self.audit()[-1]["target"], self.audit()[-1]["result"]), ("p:lead:restart", "restarted"))
 
     def test_lead_falls_back_to_run_like_the_ops_consumer(self):
+        self.lead_tmux()
         self.slash(command="lead", action="restart")
         r = Runner(approve="restarted p")
         dc.step("p", self.rec(), 100.0, r, self.add, spawn=lambda f: f())
-        self.assertEqual(r.calls, [[str(dc.BIN / "tmux-ctl"), "lead-restart", "p", "--resume"]])
+        self.assertEqual(r.calls, [[str(dc.BIN / "tmux-ctl"), "engine", "pane", "restart", "%5", "--project", "p"]])
         self.assertNotIn("not available here", [o.get("content") for o in self.ops()])
 
     def test_event_for_another_project_targets_that_project(self):
         tc_env.discord_dir("q").mkdir(parents=True)
         self.ops_allow(["U1"])
+        self.lead_tmux("q")
         self.slash(command="lead", action="restart", project="q")
         self.slash("2.json", command="gauth", project="q")
         spawned = []
         dc.step("p", self.rec(), 100.0, Runner(), self.add, lead_run=self.lead_run, spawn=lambda f: (spawned.append(f), f()))
-        self.assertEqual(self.runs[0][2:], ["q", "--resume"])
+        self.assertEqual(self.runs[0][2:], ["pane", "restart", "%5", "--project", "q"])
         self.assertIn(("load_config", "q"), self.fg.calls)
         self.assertNotIn(("load_config", "p"), self.fg.calls)
 

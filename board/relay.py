@@ -24,7 +24,7 @@ import paneclass  # noqa: E402
 import tc_env  # noqa: E402
 
 from sessions import (  # noqa: E402
-    SEP, FolderGone, _git_root, _gone_root, lead_pane, launch_line, login_shell, main_checkout, newest_handoff,
+    SEP, FolderGone, _git_root, _gone_root, launch_line, login_shell, main_checkout,
     orchestrator, prompt_for, respawn, root_for, session_root, session_start,
 )
 
@@ -129,12 +129,6 @@ def relay(tmux, sess, doc, state_dir, old_session_id="", attempts=2, start_cap=S
     return f"relayed {sess}:claude to a fresh orchestrator with {doc}"
 
 
-class LeadRestartError(RuntimeError):
-    pass
-
-
-
-
 def session_for_pane(pane, home, state):
     """R6: the newest ~/.claude/sessions/*.json entry whose tmux field ends with .<pane>, else a fresh agent-status record of the pane, else ''."""
     best = (-1, "")
@@ -209,78 +203,12 @@ def carry_to_successor(pane, home, t0_ms, state, old_id, who, sleep):
 
 
 
-LEAD_START_CAP = 60.0
-
-
-def restart_lead(tmux, project, resume=False, doc=None, home=None, state=None, handoffs=None, **timing):
-    """Restart the project's lead pane (spec §2, R3 R4 R6). Everything is checked before anything changes; the respawn
-    command is the pane's own command and ends in a login shell, so the window survives claude's exit. Nothing is typed."""
-    if resume and doc:
-        raise LeadRestartError("usage: lead-restart <project> [--resume | --doc <handoff>]")
-    found = lead_pane(tmux, project)
-    if found is None:
-        raise LeadRestartError(f"no lead pane for {project}")
-    sess, pane, win = found
-    try:
-        root = os.path.realpath(session_root(tmux, sess))
-    except FolderGone as e:
-        raise LeadRestartError(str(e)) from None
-    home = home or default_home()
-    state = state or default_state()
-    if resume:
-        sid = session_for_pane(pane, home, state)
-        if not sid:
-            raise LeadRestartError(f"no session id for {project}'s lead pane {pane}: cannot --resume")
-        args, what = f"--resume {shlex.quote(sid)}", f"resume {sid}"
-    else:
-        d = doc or newest_handoff(root, handoffs or str(tc_env.agent_base() / "handoffs"))
-        if not d:
-            raise LeadRestartError(f"no handoff doc for {root}: pass --doc <file> or --resume")
-        if not os.path.isfile(d):
-            raise LeadRestartError(f"no handoff doc '{d}'")
-        args, what = shlex.quote(prompt_for(d)), f"doc {os.path.basename(d)}"
-    old_id = session_for_pane(pane, home, state)
-    t0_ms = int(time.time() * 1000)
-    if win == "claude-next":
-        tmux("rename-window", "-t", pane, "claude", check=True)
-    shell = os.environ.get("SHELL") or "/bin/zsh"
-    # `-i -c`: an interactive shell has job control, so the orchestrator is the tty's foreground job and tmux (paneclass)
-    # names it, not the wrapper. A plain `-c` (even with set -m) leaves the wrapper in the foreground. -f keeps zsh's rc out of it.
-    inner = f"{shlex.quote(orchestrator())} {args}; exec {shlex.quote(shell)} -l"
-    wrap = f"{shlex.quote(shell)} {'-f ' if os.path.basename(shell) == 'zsh' else ''}-i -c {shlex.quote(inner)}"
-    tmux("respawn-pane", "-k", "-t", pane, "-c", root, wrap, check=True)
-    if not wait_started(tmux, pane, cap=LEAD_START_CAP, **timing):
-        raise LeadRestartError(f"the new lead did not start in {root}; the pane shows:\n{pane_tail(tmux, pane)}")
-    carry_to_successor(pane, home, t0_ms, state, old_id, "lead-restart", timing.get("sleep", time.sleep))
-    return {"project": project, "pane": pane, "what": what}
-
-
-def lead_main(argv):
-    ap = argparse.ArgumentParser(prog="relay.py lead-restart")
-    ap.add_argument("project")
-    ap.add_argument("--resume", action="store_true")
-    ap.add_argument("--doc", default=None)
-    ap.add_argument("--socket", default="")
-    a = ap.parse_args(argv)
-    tmux = paneclass.tmux_runner(["-S", a.socket] if a.socket else [])
-    try:
-        r = restart_lead(tmux, a.project, resume=a.resume, doc=a.doc)
-    except LeadRestartError as e:
-        print(f"lead-restart: {e}", file=sys.stderr)
-        return 1
-    print(f"lead-restart: {r['project']} restarted ({r['what']})")
-    print(f"pane {r['pane']}")
-    return 0
-
-
 def default_state():
     return str(tc_env.state_dir())
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] == ["lead-restart"]:
-        return lead_main(argv[1:])
     ap = argparse.ArgumentParser(description="hand the claude window to a fresh orchestrator")
     ap.add_argument("--session", required=True)
     ap.add_argument("--doc", required=True)
