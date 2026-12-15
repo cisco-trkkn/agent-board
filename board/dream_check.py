@@ -15,7 +15,10 @@ SECTIONS = ("Map", "How to run", "Gotchas", "Decisions")
 ENTRY_RE = re.compile(r"^- .+ · (\d{4}-\d{2}-\d{2})( · src:[a-z2-7]{6}(?:,[a-z2-7]{6})*)?"
                       r"( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?$")
 SRC_RE = re.compile(r" · src:([a-z2-7]{6}(?:,[a-z2-7]{6})*)")
-REF_RE = re.compile(r"inputs/(?:ledgers/[^/]+/progress\.md|reports/[^/]+\.md):[1-9]\d*")
+REF_RE = re.compile(r"inputs/(?:ledgers/[^/]+/progress\.md|reports/[^/]+\.md|sessions/[A-Za-z0-9_-]+\.md):[1-9]\d*")
+QUOTED_RE = re.compile(r'"([^"]*)"|“([^”]*)”')
+REF_FORMS = ("inputs/ledgers/<n>/progress.md:<line>, inputs/reports/<f>.md:<line> "
+             "or inputs/sessions/<id>.md:<line>")
 SUFFIX_RE = re.compile(r"( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?$")
 FILES_RE = re.compile(r"\(files: ([^)]*)\)")
 STALE_RE = re.compile(r" · stale: .+ gone$")
@@ -141,8 +144,25 @@ def report_problem(report):
     for s in sources:
         if not (isinstance(s, dict) and isinstance(s.get("entry"), str) and isinstance(s.get("ref"), str)
                 and REF_RE.fullmatch(s["ref"])):
-            return ("sources item needs entry and ref (inputs/ledgers/<n>/progress.md:<line> "
-                    "or inputs/reports/<f>.md:<line>)")
+            return f"sources item needs entry and ref ({REF_FORMS})"
+    return None
+
+
+def _fold(text):
+    """Whitespace runs and the ` ⏎ ` line marks collapse to one space."""
+    return " ".join(text.replace("⏎", " ").split())
+
+
+def unquoted(line, excerpt):
+    """The first quoted span (8+ characters) of `line` that `excerpt` does not hold, else None.
+
+    Quotes pair left to right, so `"a" and then the other "b"` yields the spans `a` and `b`,
+    never the text between them."""
+    held = _fold(excerpt)
+    for m in QUOTED_RE.finditer(line):
+        span = m.group(1) if m.group(1) is not None else m.group(2)
+        if len(span) >= 8 and _fold(span) not in held:
+            return span
     return None
 
 
