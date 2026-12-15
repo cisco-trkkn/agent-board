@@ -96,7 +96,7 @@ function stateKey(db, action, args) {
 function summary(action, args, db) {
   switch (action) {
     case "answer": {
-      const w = args.hold && db ? inbox.openWaitFor(db, args.spec) : null;
+      const w = args.hold && db ? inbox.answerableWait(db, args.spec) : null;
       return w ? `${args.option} ${slug(args.spec)}: ${w.question}` : `answer ${slug(args.spec)}: ${args.option}`;
     }
     case "pause": return "pause: no new job starts; a running job finishes";
@@ -142,7 +142,7 @@ function run(dctx, action, args, src) {
   const { db, now, emit } = dctx;
   const t = now();
   if (action === "answer") {
-    const w = inbox.openWaitFor(db, args.spec);
+    const w = inbox.answerableWait(db, args.spec);
     if (!w) return { text: "state changed; ask again" };
     // an approval hold is answered only by a hold button whose tag is this wait's own (desk index onTap), never by text
     if (String(w.step || "").startsWith("core:hold:") && !(args.hold && args.hold === holdTag(db, w))) return { text: NEVER_REPLY };
