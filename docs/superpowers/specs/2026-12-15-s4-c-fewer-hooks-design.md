@@ -90,7 +90,7 @@ Evidence (`.claude/reports/measure-hooks.md`, 19 transcripts, 1,436 API calls, 2
 
 - The router's table (script, event, matcher, sync/async, timeout) lives in one data file next to it, so S3 c
   and later work remove a hook by deleting one row. (Lead's call.)
-- Output combining: for PreToolUse the first deny wins and stops the chain; for Stop the first block wins;
+- Output combining: for PreToolUse the first deny wins and stops the chain; for Stop every script runs and one block carries every blocking reason joined in table order (as Claude Code shows them today; teammate-remind marks a reminder sent when it emits, so dropping its reason would lose it);
   additionalContext from several scripts is joined in table order. (Lead's call.)
 - The five dead hooks are deleted outright, not kept behind a flag. (User picked option 2.)
 - The CLAUDE.md nudge's lead check is `AGENT_BOARD_LEAD=1` with no `--agent-name`, as teammate-remind uses. (User:
