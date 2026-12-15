@@ -22,6 +22,7 @@ import analytics_post
 import discord_dialogs
 import discord_controls
 import discord_feed
+import discord_shape
 import discord_ideas
 import gauth
 import ideas
@@ -272,6 +273,41 @@ def render_card(records, tasks_by_project, links, limits, now, floors=None):
         keep -= 1
 
 
+def _shaped(text, kind, d=None):
+    """(text, files) for one outbox op. In shape: the text and no files. Over the caps: with `d` (a post op) the shaped body
+    and the detail files written under <d>/tmp/ (the op then sets delete_files); without `d` (approval, edit, ireply have no
+    files field) the whole icon-prefixed text, which the bridge's last hop spills."""
+    t = "" if text is None else str(text)
+    try:
+        r = discord_shape.fit(t, kind)
+    except Exception as e:   # noqa: BLE001 -- a formatting error never drops the post
+        print(f"discord_ops: shaping failed, posting raw text: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        return t, []
+    if not r["files"]:
+        return r["body"], []
+    if d is None:
+        t = t.replace("\r\n", "\n").strip()
+        icon = discord_shape.RULES["icons"].get(kind) or discord_shape.RULES["icons"]["info"]
+        return (t if discord_shape._has_icon(t) else f"{icon} {t}"), []
+    tmp = Path(d) / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for f in r["files"]:
+        fp = tmp / f"{int(time.time() * 1000)}-{secrets.token_hex(4)}-{f['name']}"
+        fp.write_text(f["text"], encoding="utf-8")
+        paths.append(str(fp))
+    return r["body"], paths
+
+
+def _post_op(d, text, kind, **fields):
+    body, files = _shaped(text, kind, d)
+    op = {"op": "post", "text": body, **fields}
+    if files:
+        op["files"] = files
+        op["delete_files"] = True
+    return op
+
+
 def _link(project):
     """https://discord.com/channels/<guild>/<channel> for the project, '' when either is unknown."""
     d = tc_env.discord_dir(project)
@@ -282,7 +318,7 @@ def _link(project):
 # ---- approvals ----
 def _approve(d, st, project, src_key, kind, text, link="", title="", spec="", now=None, branch=""):
     key = _okey(project, src_key)
-    op = {"op": "approval", "key": key, "kind": kind, "text": text[:2000], "mention_user": True, "project": project}
+    op = {"op": "approval", "key": key, "kind": kind, "text": _shaped(text, "needs_you")[0], "mention_user": True, "project": project}
     if link:
         op["link"] = link
     discord_feed.outbox_write(d, op)
@@ -293,8 +329,8 @@ def _approve(d, st, project, src_key, kind, text, link="", title="", spec="", no
     return key
 
 
-def _edit_ops(d, key, text):
-    discord_feed.outbox_write(d, {"op": "edit", "key": key, "text": text[:2000]})
+def _edit_ops(d, key, text, kind="needs_you"):
+    discord_feed.outbox_write(d, {"op": "edit", "key": key, "text": _shaped(text, kind)[0]})
 
 
 def _trim_open(st):
@@ -358,7 +394,7 @@ def _mirror_events(d, st, project, link, now):
                          title=str(ev.get("text", ""))[:100], spec=str(ev.get("spec") or ""), now=now,
                          branch=str((ev.get("refs") or {}).get("branch") or ""))
             else:
-                discord_feed.outbox_write(d, {"op": "post", "text": text[:2000], "tier": tier, "mention_user": True})
+                discord_feed.outbox_write(d, _post_op(d, text, "failed" if tier == "critical" else "needs_you", tier=tier, mention_user=True))
             st["mirrored"].append(key)
         except Exception as e:   # noqa: BLE001 -- one malformed event is skipped, the offset has moved past it
             print(f"discord_ops: skipped bad feed event ({project}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
@@ -472,7 +508,7 @@ def _spawn_thread(fn):
 
 def _ireply(d, iid, content, **kw):
     if iid:
-        discord_feed.outbox_write(d, {"op": "ireply", "iid": str(iid), "content": str(content)[:1900], **kw})
+        discord_feed.outbox_write(d, {"op": "ireply", "iid": str(iid), "content": _shaped(content, "info")[0], **kw})
 
 
 def _pending_path():
@@ -654,10 +690,8 @@ def _queue_cards(d):
     queue = {p: t for p, t in queue.items() if p in leads}
     for p, text in queue.items():
         sp = specs.get(p) if isinstance(specs.get(p), list) else []
-        op = {"op": "post", "text": str(text), "tier": "progress", "mention_user": False}
-        if len(sp) > 25:
-            op["text"] = (op["text"] + f"\n\u2026 {len(sp) - 25} more")
-        op["text"] = op["text"][:2000]
+        full = str(text) + (f"\n\u2026 {len(sp) - 25} more" if len(sp) > 25 else "")
+        op = _post_op(d, full, "info", tier="progress", mention_user=False)
         if sp:
             op["select"] = {"custom_id": f"ab:ops:spec:{p}", "placeholder": "Pick a spec",
                             "options": [{"label": str(x["label"]), "value": str(x["key"])} for x in sp[:25]]}
@@ -770,7 +804,7 @@ def _default_merge(project, src_key, rec, add_line, now):
 def _edit_both(project, ops_key, src_key, text):
     """Edit the ops copy (`<project>: <text>`) and the project channel's copy (key = the source key)."""
     _edit_ops(tc_env.ops_dir(), ops_key, f"{project}: {text}")
-    discord_feed.outbox_write(tc_env.discord_dir(project), {"op": "edit", "key": src_key, "text": text[:2000]})
+    discord_feed.outbox_write(tc_env.discord_dir(project), {"op": "edit", "key": src_key, "text": _shaped(text, "needs_you")[0]})
 
 
 def _passed(add_line, project, line):

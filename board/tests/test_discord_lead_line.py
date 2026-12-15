@@ -69,7 +69,7 @@ class Add(Base):
         posts = self.replies()
         self.assertEqual(len(posts), 3)
         self.assertEqual((posts[0]["op"], posts[0]["mention_user"]), ("post", False))
-        self.assertEqual(posts[0]["text"], f"no lead is running; not passed on: {LINE}")
+        self.assertEqual(posts[0]["text"], f"ℹ️ no lead is running; not passed on: {LINE}")
 
     def test_with_a_claude_there_the_line_is_queued(self):
         self.command = CLAUDE
@@ -98,7 +98,7 @@ class Held(Base):
         for sessions in (self.sessions("shell"), [{"name": "p", "windows": []}]):
             server.deliver_comments(sessions)
             self.assertEqual(self.pending(), ["[Board] not from Discord"])
-        self.assertEqual([p["text"] for p in self.replies()], [f"no lead is running; not passed on: {LINE}"])
+        self.assertEqual([p["text"] for p in self.replies()], [f"ℹ️ no lead is running; not passed on: {LINE}"])
 
     def test_a_held_line_stays_for_a_lead_that_is_busy_and_with_the_desk_off(self):
         self.command = CLAUDE
