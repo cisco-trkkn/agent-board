@@ -43,6 +43,12 @@ const DEFAULT_BUDGET = { attempts: 60, tokens: 5000000 };
 // BUDGET_WINDOW attempts (its budget_reserve events; all of them when there are fewer), else the spec is looping.
 // events: the spec's events in seq order, each {kind, task}.
 const BUDGET_WINDOW = 10;
+
+// The default caps for a plan of n tasks (engine-desk-controls Part 2): attempts max(60, 5n), tokens in today's ratio.
+function scaledBudget(n) {
+  const attempts = Math.max(DEFAULT_BUDGET.attempts, 5 * (Number(n) || 0));
+  return { attempts, tokens: Math.round((DEFAULT_BUDGET.tokens * attempts) / DEFAULT_BUDGET.attempts) };
+}
 function budgetRecommendation(events) {
   const reserves = [];
   events.forEach((e, i) => { if (e.kind === "budget_reserve") reserves.push(i); });
@@ -105,7 +111,7 @@ function loadConfig(repo) {
   const file = path.join(repo, "docs/superpowers/engine.json");
   let raw;
   try { raw = fs.readFileSync(file, "utf8"); } catch (e) {
-    if (e.code === "ENOENT") return { test: null, test_rerun: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, holds: [], hold_allow_paths: [], pr_watch_timeout_min: PR_WATCH_TIMEOUT_MIN, fix_resume_max_tokens: FIX_RESUME_MAX_TOKENS, integrations: integrationsOf(undefined), raw: "{}" };
+    if (e.code === "ENOENT") return { test: null, test_rerun: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, budget_keys: [], holds: [], hold_allow_paths: [], pr_watch_timeout_min: PR_WATCH_TIMEOUT_MIN, fix_resume_max_tokens: FIX_RESUME_MAX_TOKENS, integrations: integrationsOf(undefined), raw: "{}" };
     throw e;
   }
   const j = JSON.parse(raw);
@@ -113,7 +119,7 @@ function loadConfig(repo) {
   if (j.hold_allow_paths !== undefined && !Array.isArray(j.hold_allow_paths)) throw new Error("engine.json hold_allow_paths must be a list");
   const resumeMax = j.fix_resume_max_tokens === undefined ? FIX_RESUME_MAX_TOKENS : j.fix_resume_max_tokens;
   if (!Number.isInteger(resumeMax) || resumeMax <= 0) throw new Error("engine.json fix_resume_max_tokens must be a positive integer");
-  return { fix_resume_max_tokens: resumeMax, holds: j.holds || [], hold_allow_paths: j.hold_allow_paths || [], test: j.test || null, test_rerun: testRerun(j), test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) },
+  return { fix_resume_max_tokens: resumeMax, holds: j.holds || [], hold_allow_paths: j.hold_allow_paths || [], test: j.test || null, test_rerun: testRerun(j), test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) }, budget_keys: Object.keys(j.budget || {}),
     pr_watch_timeout_min: j.pr_watch_timeout_min || PR_WATCH_TIMEOUT_MIN, integrations: integrationsOf(j.integrations), raw };
 }
 
@@ -125,4 +131,4 @@ const policyHash = (config) =>
   crypto.createHash("sha256")
     .update((config && config.raw !== undefined ? config.raw : "{}") + "\n" + JSON.stringify({ ASK_DEFAULTS, SITE_RECS })).digest("hex");
 
-module.exports = { POLICY_VERSION, ASK_KINDS, ASK_DEFAULTS, SITE_RECS, DEFAULT_BUDGET, BUDGET_WINDOW, budgetRecommendation, recommendationFor, waitProblem, DEFAULT_RETRY, loadConfig, integrationAllowed, integrationRefusal, retryFor, policyHash };
+module.exports = { POLICY_VERSION, ASK_KINDS, ASK_DEFAULTS, SITE_RECS, DEFAULT_BUDGET, BUDGET_WINDOW, budgetRecommendation, scaledBudget, recommendationFor, waitProblem, DEFAULT_RETRY, loadConfig, integrationAllowed, integrationRefusal, retryFor, policyHash };

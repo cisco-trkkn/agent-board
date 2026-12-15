@@ -788,8 +788,10 @@ function start(opts) {
     const row = { position: 0, runner: "engine", integration: "keep", push: 0, batch: null, state: "queued", outcome: null, worktree: repo,
       branch: null, strategy: "spec-driven", backend: "claude-tmux", policy_version: null, policy_hash: null, base: null,
       created_at: t, updated_at: t, ...s };
-    if (row.budget_attempts === undefined || row.budget_attempts === null) row.budget_attempts = config.budget.attempts;
-    if (row.budget_tokens === undefined || row.budget_tokens === null) row.budget_tokens = config.budget.tokens;
+    // a cap from engine.json is stored now; with none, it stays null until spec_started sets it from the plan's size
+    const fromFile = (k) => (config.budget_keys || []).includes(k);
+    if (row.budget_attempts === undefined || row.budget_attempts === null) row.budget_attempts = fromFile("attempts") ? config.budget.attempts : null;
+    if (row.budget_tokens === undefined || row.budget_tokens === null) row.budget_tokens = fromFile("tokens") ? config.budget.tokens : null;
     row.spent_attempts = row.spent_attempts || 0;
     row.spent_tokens = row.spent_tokens || 0;
     return row;
@@ -1798,11 +1800,14 @@ function start(opts) {
         return;
       }
     }
-    plan(spec); // a plan the engine cannot compile is an error before anything starts
+    const compiled = plan(spec); // a plan the engine cannot compile is an error before anything starts
     loadVariants(spec); // engine-run specs only: a lead-run spec carries no trial
     metricsStart(spec); // not for a lead-run spec: the lead runs its own (R17)
     const t = now();
-    emit("spec_started", { spec: spec.id, rows: [["specs", { ...spec, state: "running", policy_version: policy.POLICY_VERSION, policy_hash: hash, updated_at: t }], ...retryRows()],
+    const scaled = policy.scaledBudget(compiled.tasks.length);
+    emit("spec_started", { spec: spec.id, rows: [["specs", { ...spec, state: "running", policy_version: policy.POLICY_VERSION, policy_hash: hash, updated_at: t,
+      budget_attempts: spec.budget_attempts == null ? scaled.attempts : spec.budget_attempts,
+      budget_tokens: spec.budget_tokens == null ? scaled.tokens : spec.budget_tokens }], ...retryRows()],
       text: spec.id });
   }
 
