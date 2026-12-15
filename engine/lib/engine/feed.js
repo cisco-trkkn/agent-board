@@ -35,14 +35,13 @@ function line(project, event) {
   detail = detail && typeof detail === "object" ? detail : {};
   if (event.kind === "desk" && detail.card && typeof detail.card === "object") {
     return { ts: event.ts, src: "desk", project, spec: "", kind: "card", tier: "routine",
-      text: String(detail.card.text || "").replace(/\s+/g, " ").trim().slice(0, 300), refs: {}, card: detail.card };
+      text: String(detail.card.text || "").replace(/\s+/g, " ").trim(), refs: {}, card: detail.card };
   }
   const s = summary(detail);
-  // Two lines are posted whole (the bridge cuts a post at Discord's limit): a stale_wait, as written (queue-fixes D14),
-  // and an awaiting_you, whose evidence and answer command are the ask (D13).
+  // Every line keeps its whole text: the board's relay shapes each post and moves overflow to a detail file.
+  // A stale_wait is kept as written (queue-fixes D14).
   const asWritten = event.kind === "stale_wait";
-  const flat = (asWritten ? s : `${event.kind}${s ? ": " + s : ""}`).replace(/\s+/g, " ").trim();
-  const text = asWritten || event.kind === "awaiting_you" ? flat : flat.slice(0, 300);
+  const text = (asWritten ? s : `${event.kind}${s ? ": " + s : ""}`).replace(/\s+/g, " ").trim();
   return {
     ts: event.ts, src: "engine", project, spec: specName(event.spec), kind: event.kind,
     tier: event.kind === "awaiting_you" && paths.deskOn(project) ? "routine" : tier(event), text,
