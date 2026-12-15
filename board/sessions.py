@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """sessions: the helpers that find a dev session's project root and respawn its lead pane.
-Moved out of relay.py unchanged; relay.py, server.py, discord_ops.py, dream.py and bin/tmux-ctl import them from here."""
+Moved out of the old relay module unchanged; server.py, discord_ops.py, dream.py and bin/tmux-ctl import them from here."""
 import os
 import shlex
 import subprocess

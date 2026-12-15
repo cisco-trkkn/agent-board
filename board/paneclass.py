@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """paneclass: what a tmux pane is doing (claude working/waiting/ready, a shell, a program).
 
-Shared by tmux-dash (server.py) and the handoff relay (relay.py), so both read panes the same way.
+Shared by tmux-dash (server.py) and the session helpers (sessions.py), so both read panes the same way.
 CLI: paneclass.py status <pane-id>   -> prints "<kind> <status>"
 """
 import json

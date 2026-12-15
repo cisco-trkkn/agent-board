@@ -11,7 +11,6 @@ from unittest import mock
 os.environ.setdefault("TMUX_DASH_TOKEN", "test-token")
 BOARD = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BOARD))
-import relay  # noqa: E402
 import sessions  # noqa: E402
 
 REPO = BOARD.parent
@@ -64,15 +63,6 @@ class OrchestratorPathTest(unittest.TestCase):
             sessions.respawn(rec, "%1", "/r", "p")
             self.assertEqual(typed(rec), sessions.launch_line("/r", "p"))
         self.assertEqual(shlex.split(typed(rec))[CD_WORDS:], ["/a b/repo/bin/claude-orchestrator", "p"])
-
-    def test_manual_hint_names_the_absolute_launcher(self):
-        import io
-        from contextlib import redirect_stderr
-        err = io.StringIO()
-        with redirect_stderr(err), mock.patch.object(relay, "relay", side_effect=RuntimeError("x")):
-            os.environ.pop("AGENT_BOARD_REPO", None)
-            relay.main(["--session", "s", "--doc", "/d.md"])
-        self.assertIn(str(REPO / "bin" / "claude-orchestrator"), err.getvalue())
 
 
 if __name__ == "__main__":

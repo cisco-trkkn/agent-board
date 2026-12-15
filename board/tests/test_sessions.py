@@ -1,4 +1,4 @@
-"""The session helpers in board/sessions.py. Copied from test_relay.py, which keeps its own copies until relay.py is deleted."""
+"""The session helpers in board/sessions.py. Moved out of the deleted relay module."""
 import os
 import shlex
 import shutil

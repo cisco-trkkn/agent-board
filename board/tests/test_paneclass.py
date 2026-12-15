@@ -347,8 +347,8 @@ class DialogFixturesTest(unittest.TestCase):
 
 
 class LeadCaptureTest(unittest.TestCase):
-    """Real captures of a lead pane with a task list under the input box (fixtures/relay/README.md)."""
-    FIX = Path(__file__).resolve().parent / "fixtures" / "relay"
+    """Real captures of a lead pane with a task list under the input box (fixtures/lead_capture/README.md)."""
+    FIX = Path(__file__).resolve().parent / "fixtures" / "lead_capture"
 
     def rows(self, name):
         rows = [l.rstrip() for l in (self.FIX / name).read_text().splitlines()]

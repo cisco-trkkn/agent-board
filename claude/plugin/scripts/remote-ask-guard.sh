@@ -98,7 +98,7 @@ def last_user_row(path):
 STARTUP = re.compile(r"^Read \S.* and continue from where the previous session left off\.$")
 
 def is_startup_prompt(r):
-    """The relay's startup prompt (board/relay.py prompt_for) arrives as an origin-human row; it is not a typed prompt."""
+    """The relay's startup prompt (board/sessions.py) arrives as an origin-human row; it is not a typed prompt."""
     c = (r.get("message") or {}).get("content")
     if isinstance(c, list):
         c = "".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
