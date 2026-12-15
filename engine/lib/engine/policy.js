@@ -21,7 +21,7 @@ const SITE_RECS = {
   exhausted: { option: "approve", why: "approve runs the job once more", confidence: "low" },
   unknown_case: { option: "fail", why: "the strategy named a case the engine does not know", confidence: "medium" },
   cost_unknown: { option: "approve", why: "count it as unknown and go on", confidence: "low" },
-  budget_extend: { option: "approve", why: "extend by 50%", confidence: "medium" },
+  budget_extend: { option: "approve", why: "budget too small for a plan this size", confidence: "medium" },
   budget_loop: { option: "fail", why: "the spec is looping", confidence: "medium" },
   refused: { option: "approve", why: "approve sends the case to the architect once more", confidence: "low" },
   // a PR's watch and merge (queue-fixes D12); integrate puts pr_watch_timeout_min in place of `<n>`
@@ -39,6 +39,16 @@ const SITE_RECS = {
   revert_blocked: { option: "approve", why: "approve tries the revert again once the main checkout is clean; fail leaves the red merge on main", confidence: "low" },
 };
 const DEFAULT_BUDGET = { attempts: 60, tokens: 5000000 };
+// The budget park's recommendation (engine-desk-controls Part 2): approve when a task completed within the spec's last
+// BUDGET_WINDOW attempts (its budget_reserve events; all of them when there are fewer), else the spec is looping.
+// events: the spec's events in seq order, each {kind, task}.
+const BUDGET_WINDOW = 10;
+function budgetRecommendation(events) {
+  const reserves = [];
+  events.forEach((e, i) => { if (e.kind === "budget_reserve") reserves.push(i); });
+  const from = reserves.length > BUDGET_WINDOW ? reserves[reserves.length - BUDGET_WINDOW] : 0;
+  return events.slice(from).some((e) => e.kind === "task_complete") ? SITE_RECS.budget_extend : SITE_RECS.budget_loop;
+}
 const PR_WATCH_TIMEOUT_MIN = 60; // how long a PR's checks may stay pending before the engine asks
 const FIX_RESUME_MAX_TOKENS = 100000; // a job resumes an earlier session only while its context is below this
 
@@ -115,4 +125,4 @@ const policyHash = (config) =>
   crypto.createHash("sha256")
     .update((config && config.raw !== undefined ? config.raw : "{}") + "\n" + JSON.stringify({ ASK_DEFAULTS, SITE_RECS })).digest("hex");
 
-module.exports = { POLICY_VERSION, ASK_KINDS, ASK_DEFAULTS, SITE_RECS, DEFAULT_BUDGET, recommendationFor, waitProblem, DEFAULT_RETRY, loadConfig, integrationAllowed, integrationRefusal, retryFor, policyHash };
+module.exports = { POLICY_VERSION, ASK_KINDS, ASK_DEFAULTS, SITE_RECS, DEFAULT_BUDGET, BUDGET_WINDOW, budgetRecommendation, recommendationFor, waitProblem, DEFAULT_RETRY, loadConfig, integrationAllowed, integrationRefusal, retryFor, policyHash };

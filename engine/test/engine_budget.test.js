@@ -130,14 +130,14 @@ test("attempts cap reached before a dispatch: parked with options approve|fail, 
   assert.ok(!/deny/.test(ev.detail.command));
 });
 
-test("cap park recommends fail / the spec is looping when the last three tasks were not clean", async (t) => {
+test("cap park recommends approve once a task completed in the last 10 attempts", async (t) => {
   const h = mk(t, { tasks: tasks(2), script: { ...scriptFor(2, 100) }, config: { budget: { tokens: 300 } } });
   h.add();
   await h.parked();
-  assert.deepEqual(JSON.parse(h.wait().recommendation), { option: "fail", why: "the spec is looping", confidence: "medium" });
+  assert.deepEqual(JSON.parse(h.wait().recommendation), { option: "approve", why: "budget too small for a plan this size", confidence: "medium" });
 });
 
-test("a fix round on one of the last three completed tasks makes the cap recommendation fail", async (t) => {
+test("a fix round on a completed task does not make the cap recommendation fail", async (t) => {
   const h = mk(t, { tasks: tasks(4), script: scriptFor(4, 100), config: { budget: { tokens: 700, attempts: 99 } } });
   h.add();
   await h.until(() => h.of("task_complete").length >= 3);
@@ -146,16 +146,16 @@ test("a fix round on one of the last three completed tasks makes the cap recomme
   await h.parked();
   assert.equal(h.wait().step, "core:budget:cap");
   assert.equal(h.wait().question, "budget reached: attempts 7/99, tokens 700/700");
-  assert.equal(JSON.parse(h.wait().recommendation).option, "fail");
+  assert.equal(JSON.parse(h.wait().recommendation).option, "approve");
 });
 
-test("token cap crossed by scripted counts: parks before the next dispatch, approve / extend by 50% after three clean tasks", async (t) => {
+test("token cap crossed by scripted counts: parks before the next dispatch, approve / budget too small after completed tasks", async (t) => {
   const h = mk(t, { tasks: tasks(4), script: scriptFor(4, 100), config: { budget: { tokens: 600, attempts: 99 } } });
   h.add();
   await h.parked();
   assert.equal(h.of("task_complete").length, 3);
   assert.equal(h.wait().question, "budget reached: attempts 6/99, tokens 600/600");
-  assert.deepEqual(JSON.parse(h.wait().recommendation), { option: "approve", why: "extend by 50%", confidence: "medium" });
+  assert.deepEqual(JSON.parse(h.wait().recommendation), { option: "approve", why: "budget too small for a plan this size", confidence: "medium" });
   const dispatchedBefore = h.of("dispatched").length;
   h.signal("approve");
   await h.until(() => h.of("budget_extended").length === 1);

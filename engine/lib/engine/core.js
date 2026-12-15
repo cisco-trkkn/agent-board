@@ -426,12 +426,9 @@ function start(opts) {
     }
     return u.tokens === null ? { tokens: null, tokens_missing: u.reason, lower_bound: true } : { tokens: u.tokens };
   }
-  // The cap recommendation (8b): approve when the last three completed tasks had no fix round, else fail.
+  // The cap recommendation (engine-desk-controls Part 2): policy.budgetRecommendation over the spec's attempts.
   function capRecommendation(spec) {
-    const last = all("SELECT * FROM events WHERE spec=? AND kind='task_complete' ORDER BY seq DESC LIMIT 3", spec.id).map((e) => (parse(e.detail) || {}).task);
-    const fixes = all("SELECT * FROM events WHERE spec=? AND kind='fix_round'", spec.id).map((e) => (parse(e.detail) || {}).task);
-    if (last.length === 3 && !last.some((n) => fixes.includes(n))) return policy.SITE_RECS.budget_extend;
-    return policy.SITE_RECS.budget_loop;
+    return policy.budgetRecommendation(all("SELECT kind, json_extract(detail, '$.task') AS task FROM events WHERE spec=? AND kind IN ('budget_reserve','task_complete','fix_round') ORDER BY seq", spec.id));
   }
 
   // Arms the job's one deadline timer at `due`; returns the rows to write (the job row carries the timer's id).
