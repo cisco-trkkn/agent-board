@@ -196,7 +196,7 @@
 }
 ```
 
-**Protected-path tasks:** Task 3, Task 4, Task 5, Task 6 (`claude/plugin/hooks/hooks.json`, protected by `claude/plugin/hooks/**`) and Task 15 (`docs/superpowers/improve/protected.txt`, protected by `docs/superpowers/improve/**`) run in the engine run with approval holds: each protected-file write waits for the user's tap. They keep `"leadOnly": true` and "LEAD-RUN" in their text, but the engine ignores the mark and runs them as ordinary jobs.
+**Protected-path tasks:** Task 3, Task 4, Task 5, Task 6 (`claude/plugin/hooks/hooks.json`, protected by `claude/plugin/hooks/**`) and Task 15 (`docs/superpowers/improve/protected.txt`, protected by `docs/superpowers/improve/**`) run in the engine run with approval holds: each protected-file write waits for the user's tap. They keep `"leadOnly": true` in their metadata, but the engine ignores the mark and runs them as ordinary jobs.
 
 **Post-merge tasks:** Task 16 (starts `claude -p`, which an engine job may not) and Task 17 (reads the user's `~/.claude/settings.json` and stages its diff outside the worktree) are not in the engine run or in `.tasks.json`. The lead runs them after the merge: see "Post-merge, lead-side" at the end.
 
@@ -919,12 +919,12 @@ git commit -m "test(plugin): accept a hook registered directly or through hook-r
 {"files": ["tools/tests/test_plugin.zsh", "tools/tests/test_hook_gate.zsh"], "verifyCommand": "zsh tools/tests/test_plugin.zsh && zsh tools/tests/test_hook_gate.zsh", "acceptanceCriteria": ["test_plugin.zsh and test_hook_gate.zsh end ALL PASS with today's hooks.json", "a hook registered both directly and through the router fails its registered check", "the settings.json no-hooks check and the claude/settings.json not-loaded lines are unchanged"], "modelTier": "mechanical"}
 ```
 
-### Task 3: LEAD-RUN: route SessionStart and UserPromptSubmit
+### Task 3: PROTECTED FILE: route SessionStart and UserPromptSubmit
 
 **Goal:** `hooks.json` registers `hook-router.py SessionStart sync` (timeout 10) and `hook-router.py UserPromptSubmit sync` (timeout 15) instead of context-inject, discord-env-scrub and context-recall.
 
 **Files:**
-- Modify: `claude/plugin/hooks/hooks.json` (protected: lead-run)
+- Modify: `claude/plugin/hooks/hooks.json` (protected file: the edit raises an approval hold the user answers; the job proceeds once approved)
 
 **Acceptance Criteria:**
 - [ ] `test_plugin.zsh` and `test_hook_gate.zsh` end `ALL PASS`; context-inject, discord-env-scrub and context-recall pass their `registered` checks through the router.
@@ -976,12 +976,12 @@ git commit -m "feat(hooks): SessionStart and UserPromptSubmit go through hook-ro
 {"files": ["claude/plugin/hooks/hooks.json"], "verifyCommand": "zsh tools/tests/test_plugin.zsh && zsh tools/tests/test_hook_gate.zsh && printf '{\"session_id\":\"s4c-probe\",\"hook_event_name\":\"SessionStart\",\"source\":\"startup\"}' | claude/plugin/scripts/hook-router.py SessionStart sync | grep -c 'Shared project context'", "acceptanceCriteria": ["test_plugin.zsh and test_hook_gate.zsh end ALL PASS with the three hooks routed", "real state: the router on SessionStart injects the user's context file (Shared project context)"], "modelTier": "mechanical", "leadOnly": true, "oneDeliverable": "one hooks.json edit, two events that each have one router line"}
 ```
 
-### Task 4: LEAD-RUN: route PreToolUse
+### Task 4: PROTECTED FILE: route PreToolUse
 
 **Goal:** `hooks.json` registers `hook-router.py PreToolUse sync` (matcher `*`, timeout 50) instead of engine-hold, kill-guard, agent-name-guard, plan-handoff-guard and remote-ask-guard.
 
 **Files:**
-- Modify: `claude/plugin/hooks/hooks.json` (protected: lead-run)
+- Modify: `claude/plugin/hooks/hooks.json` (protected file: the edit raises an approval hold the user answers; the job proceeds once approved)
 
 **Acceptance Criteria:**
 - [ ] `test_plugin.zsh` and `test_hook_gate.zsh` end `ALL PASS`; "engine-hold runs first on PreToolUse" passes through the table.
@@ -1043,12 +1043,12 @@ git commit -m "feat(hooks): PreToolUse goes through hook-router" -- claude/plugi
 {"files": ["claude/plugin/hooks/hooks.json"], "verifyCommand": "zsh tools/tests/test_plugin.zsh && zsh tools/tests/test_hook_gate.zsh && printf '{\"session_id\":\"s4c-probe\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"pkill -f claude\"}}' | claude/plugin/scripts/hook-router.py PreToolUse sync 2>&1 | grep -c '^BLOCKED:'", "acceptanceCriteria": ["test_plugin.zsh and test_hook_gate.zsh end ALL PASS with PreToolUse routed", "real run: kill-guard's exit-2 BLOCKED text passes through the router"], "modelTier": "mechanical", "leadOnly": true}
 ```
 
-### Task 5: LEAD-RUN: route PostToolUse and its Failure
+### Task 5: PROTECTED FILE: route PostToolUse and its Failure
 
 **Goal:** `hooks.json` registers `hook-router.py PostToolUse sync` (timeout 35), `hook-router.py PostToolUse async` (timeout 20, `"async": true`) and `hook-router.py PostToolUseFailure async` (timeout 5, async), all with matcher `*`, instead of the ten direct PostToolUse/PostToolUseFailure entries.
 
 **Files:**
-- Modify: `claude/plugin/hooks/hooks.json` (protected: lead-run)
+- Modify: `claude/plugin/hooks/hooks.json` (protected file: the edit raises an approval hold the user answers; the job proceeds once approved)
 
 **Acceptance Criteria:**
 - [ ] `test_plugin.zsh` and `test_hook_gate.zsh` end `ALL PASS`; bash-mirror, worktree-sweep and artifact-register pass their `registered … async` checks through the router.
@@ -1143,12 +1143,12 @@ git commit -m "feat(hooks): PostToolUse and PostToolUseFailure go through hook-r
 {"files": ["claude/plugin/hooks/hooks.json"], "verifyCommand": "zsh tools/tests/test_plugin.zsh && zsh tools/tests/test_hook_gate.zsh && printf '{\"session_id\":\"s4c-probe\",\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Glob\",\"tool_input\":{\"pattern\":\"x\"},\"cwd\":\"/nonexistent\"}' | claude/plugin/scripts/hook-router.py PostToolUse sync; echo rc=$?", "acceptanceCriteria": ["test_plugin.zsh and test_hook_gate.zsh end ALL PASS with PostToolUse and PostToolUseFailure routed", "real run: the sync router on a PostToolUse Glob payload exits 0"], "modelTier": "mechanical", "leadOnly": true, "oneDeliverable": "one hooks.json edit; PostToolUseFailure carries one of PostToolUse's hooks"}
 ```
 
-### Task 6: LEAD-RUN: route Stop
+### Task 6: PROTECTED FILE: route Stop
 
 **Goal:** `hooks.json` registers `hook-router.py Stop sync` (timeout 40) instead of lead-stop-guard, teammate-stop and teammate-remind; `hooks.json` now holds the 7 router registrations only.
 
 **Files:**
-- Modify: `claude/plugin/hooks/hooks.json` (protected: lead-run)
+- Modify: `claude/plugin/hooks/hooks.json` (protected file: the edit raises an approval hold the user answers; the job proceeds once approved)
 
 **Acceptance Criteria:**
 - [ ] `test_plugin.zsh` and `test_hook_gate.zsh` end `ALL PASS`.
@@ -2341,12 +2341,12 @@ git commit -m "test(hooks): before/after inventory of every hook S4 c kept, move
 {"files": ["claude/hooks/tests/test-hook-inventory.sh"], "verifyCommand": "bash claude/hooks/tests/test-hook-inventory.sh", "acceptanceCriteria": ["test-hook-inventory.sh ends hook-inventory: 0 failed", "deleting the spawn-record row fails its kept check"], "modelTier": "mechanical"}
 ```
 
-### Task 15: LEAD-RUN: the router and its table are protected
+### Task 15: PROTECTED FILE: the router and its table are protected
 
 **Goal:** `docs/superpowers/improve/protected.txt` lists `claude/plugin/scripts/hook-router.py` and `claude/plugin/scripts/hook-routes.tsv` (they now decide whether engine-hold runs), and `board/tests/test_improve_class.py` pins the new count, 27.
 
 **Files:**
-- Modify: `docs/superpowers/improve/protected.txt` (protected: lead-run), `board/tests/test_improve_class.py`
+- Modify: `docs/superpowers/improve/protected.txt` (protected file: the edit raises an approval hold the user answers; the job proceeds once approved), `board/tests/test_improve_class.py`
 
 **Acceptance Criteria:**
 - [ ] `python3 -m unittest board.tests.test_improve_class` ends `OK`; the last glob is still `bin/tmux-ctl#improve`.
