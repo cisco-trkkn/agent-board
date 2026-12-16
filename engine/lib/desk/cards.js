@@ -38,10 +38,11 @@ function question(id, wait, holdTag) {
 }
 
 // An answer stored for its turn (engine-keeps-going): the question card's new text, in place (`edit`), with no buttons.
-// A first line too long for one message is cut, never the answered line.
-function edited(id, firstLine, answer, answeredAt, holder, changeTag) {
+// A first line too long for one message is cut, never the answered line. `when` replaces `resumes when <holder> is
+// done` for an answer that waits for no spec (`resumes next`, `resumes after the pause`).
+function edited(id, firstLine, answer, answeredAt, holder, changeTag, when) {
   const at = new Date(answeredAt * 1000).toISOString().slice(11, 16); // UTC HH:MM
-  const tail = `answered ${answer} at ${at}Z; resumes when ${holder} is done`;
+  const tail = `answered ${answer} at ${at}Z; ${when || `resumes when ${holder} is done`}`;
   const room = TEXT_MAX - tail.length - 1;
   const head = firstLine.length > room ? `${firstLine.slice(0, room - 1)}…` : firstLine;
   const buttons = changeTag ? [{ label: "Change answer", style: STYLE.secondary, custom_id: `ab:desk:${id}:change:${changeTag}` }] : [];

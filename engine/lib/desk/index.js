@@ -213,6 +213,12 @@ function holderOfTurn(db, spec, text) {
   return named ? named[1] : null;
 }
 
+// What a held answer waits for when no spec holds the turn against it and its lead line names none (core.js onSignal):
+// the spec at the turn yields to it, so it waits for the next tick, or for the pause (and the job that spec still
+// runs). The card says it in the line's own words. null for any other line.
+const NO_SPEC = /; (resumes next|resumes after the pause(?: and .+'s \S+ job)?)(?: \(replaces [^)]*\))?$/;
+const waitsForNoSpec = (db, spec, text) => (queue.holder(db, spec) ? null : (NO_SPEC.exec(String(text || "")) || [])[1] || null);
+
 // A database with no cursor yet starts it at its newest event, before the engine's first drain (as lead.begin does for
 // the lead file): the cards of answers held before then are history, and an answer drained at that start still counts.
 function beginAnswered({ db, now, emit }) {
@@ -240,12 +246,13 @@ function answeredCards(dctx) {
     if (!c) continue; // an answered wait gets no card later: nothing to come back for
     const open = inbox.answerableWait(db, c.spec);
     if (!open || open.id !== d.wait) continue;
-    const holder = holderOfTurn(db, c.spec, d.text);
-    if (!holder) continue;
+    const when = waitsForNoSpec(db, c.spec, d.text);
+    const holder = when ? null : holderOfTurn(db, c.spec, d.text);
+    if (!when && !holder) continue;
     // the wait row as this event wrote it: a later answer has its own event, and its own time
     const w = d.rows.find((r) => r.table === "waits").row;
     const t = now();
-    const card = cards.edited(c.id, c.text.split("\n")[0], d.answer, w.answered_at, holder, actions.holdTag(db, open));
+    const card = cards.edited(c.id, c.text.split("\n")[0], d.answer, w.answered_at, holder, actions.holdTag(db, open), when);
     dctx.atomic(() => emit("desk", { step: "answered", spec: c.spec, wait: d.wait, card, rows: [
       ["desk_cards", { ...c, used_at: c.used_at === null ? t : c.used_at }],
       ["desk_state", { key: "answered_seq", value: String(e.seq), updated_at: t }]] }));

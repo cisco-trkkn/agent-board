@@ -79,7 +79,7 @@ const STATUS_SHAPES = {
   reviewer: '{"verdict": "pass" | "findings", "findings": [{"severity": "critical" | "important" | "minor", "task": <n>, "text": "<text>"}]}',
 };
 const STOP = Symbol("stop drain");
-const ENDED_AT_PROMPT = ["worker_busy", "job_ended"]; // how a needs-you wait closes without the user
+const { ENDED_AT_PROMPT } = queue; // how a needs-you wait closes without the user
 const RED_RUN_FIELDS = ["command", "rc", "log", "failed", "rerun"]; // of an integrate result whose tests are red
 const CI_RED_FIELDS = ["mode", "url", "logs", "round", "checks"]; // of an integrate result whose PR is red (`ci_red`)
 const TEST_LOG_DAYS = 14; // how long a merge test run's log is kept (queue-fixes D2)
@@ -760,32 +760,23 @@ function start(opts) {
   // ---- the turn across parked specs (spec section 11) ----
 
   const newestWait = (specId) => db.prepare("SELECT * FROM waits WHERE spec=? ORDER BY asked_at DESC, rowid DESC LIMIT 1").get(specId) || null;
-  // Parked specs whose wait is answered and not applied yet, oldest answer first: a user answer stored while another
-  // spec held the turn, or a needs-you wait its worker ended. A pending drop outranks the answer, and `dropped` is no
-  // answer to apply: it is the wait of an accepted drop that has not ended the spec yet (onDrop).
-  function heldSpecs() {
-    const out = [];
-    for (const spec of all(`SELECT * FROM specs WHERE state='awaiting_you' AND ${NOT_LEAD}`)) {
-      if (inbox.openWaitFor(db, spec.id) || queue.dropPending(db, spec.id)) continue;
-      const wait = newestWait(spec.id);
-      if (!wait || wait.answered_at === null || wait.answer === "dropped") continue;
-      if (!ENDED_AT_PROMPT.includes(wait.answer)) { // a user answer whose signal is written has its commands pending, not its turn
-        const sig = lastEvent(spec.id, "signal");
-        if (sig && sig.detail.wait === wait.id) continue;
-      }
-      out.push({ spec, wait });
-    }
-    return out.sort((x, y) => x.wait.answered_at - y.wait.answered_at);
-  }
+  // Parked specs whose wait is answered and not applied yet, oldest answer first: queue.js, as `engine status` and the
+  // desk ask which spec a held answer waits for.
+  const heldSpecs = () => queue.held(db);
   // Who is at work and who holds the turn: queue.js, so that `engine status` names the same spec.
   const integrateOnly = (spec) => queue.integrateOnly(db, spec);
   const active = () => queue.active(db);
   const holder = (but) => queue.atTurn(db, but);
   // Whether a parked spec may go on now: no other spec holds the turn and no other answered spec is ahead of it.
   const turnFreeFor = (specId) => !holder(specId) && !heldSpecs().some((h) => h.spec.id !== specId);
-  // The spec at the turn when it is about to give it to an answered park (queue.yields; startQueued takes the turn at
-  // the next tick, once no job of that spec runs): no job of its starts meanwhile, or it would keep the turn after all.
-  const yielding = () => { const s = holder(); return s && queue.yields(db, s) && heldSpecs().length ? s : null; };
+  // The spec at the turn when it is about to give it to an answered park: the oldest held answer, the one the turn
+  // goes to, is one it yields to (queue.yields). startQueued takes the turn at the next tick, once no job of that spec
+  // runs: no job of its starts meanwhile, or it would keep the turn after all.
+  const yielding = () => {
+    const s = holder();
+    const first = s && heldSpecs()[0];
+    return first && queue.yields(db, s, first.wait.answered_at) ? s : null;
+  };
   // A queued spec that gave its turn to an answered park and has not had it back: it started once already.
   const yielded = (specId) => (db.prepare("SELECT kind FROM events WHERE spec=? AND kind IN ('spec_added','turn_yielded','turn_returned') ORDER BY seq DESC LIMIT 1")
     .get(specId) || {}).kind === "turn_yielded";
@@ -832,11 +823,18 @@ function start(opts) {
     // another spec holds the turn: the answer is stored on the wait at once and applied when the turn is free; until
     // then a later answer replaces it. With no spec at work, the answered spec ahead of this one goes first.
     // The line names what the answer waits for and nothing else (the desk's card reads it): a spec at the turn that
-    // yields (queue.yields) is not waited for, only the job it still runs; with none, the answer is applied next.
+    // yields (queue.yields) is not waited for, only the job it still runs and a pause, which holds the turn where it
+    // is (startQueued); with neither, the answer is applied next. The turn goes to the oldest held answer: this one
+    // (given now) when no other spec's is held.
     const at = holder(spec.id);
-    const ahead = at && !queue.yields(db, at) ? at : (heldSpecs().find((h) => h.spec.id !== spec.id) || {}).spec;
+    const others = heldSpecs().filter((h) => h.spec.id !== spec.id);
+    const keeps = at && !queue.yields(db, at, others.length ? others[0].wait.answered_at : t);
+    const ahead = keeps ? at : (others[0] || {}).spec;
     const job = ahead ? null : queue.runningJob(db, at.id);
-    const after = ahead ? `resumes after ${ahead.id}` : job ? `resumes after ${at.id}'s ${label(job)} job` : "resumes next";
+    const jobText = job ? `${at.id}'s ${label(job)} job` : "";
+    const after = ahead ? `resumes after ${ahead.id}`
+      : pausedNow() ? `resumes after the pause${job ? ` and ${jobText}` : ""}`
+        : job ? `resumes after ${jobText}` : "resumes next";
     const replaces = wait.answered_at === null ? "" : ` (replaces ${wait.answer})`;
     emit("answer_held", { spec: spec.id, rows: [["waits", answered]], answer: answered.answer, note: answered.note, wait: wait.id,
       text: `[Engine] answered: ${spec.id}: ${answered.answer}; ${after}${replaces}` });
@@ -1855,9 +1853,8 @@ function start(opts) {
   function startQueued() {
     if (pausedNow()) return; // any pause: no spec starts, yields or returns, and no held answer is applied
     const at = holder();
-    if (at && (!queue.yields(db, at) || queue.runningJob(db, at.id))) return;
+    if (at && (!yielding() || queue.runningJob(db, at.id))) return;
     const held = heldSpecs()[0];
-    if (at && !held) return;
     if (held) {
       atomic(() => { // the turn given and taken in one transaction
         if (at) emit("turn_yielded", { spec: at.id, rows: [["specs", { ...at, state: "queued", updated_at: now() }]], to: held.spec.id, text: `to ${held.spec.id}` });

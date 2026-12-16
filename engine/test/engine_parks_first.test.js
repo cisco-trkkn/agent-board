@@ -7,6 +7,7 @@ process.env.TC_DESK = "0";
 for (const k of ["TMUX", "TMUX_PANE", "TMUX_DASH_TMUX_ARGS", "AGENT_BOARD_LEAD", "TC_SESSION", "TC_PROJECT"]) delete process.env[k];
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -36,8 +37,14 @@ const task = (n, meta = {}) => ({
 const GATED = [task(1, { userGate: true })];
 const GATED_TWICE = [task(1, { userGate: true }), task(2, { userGate: true })];
 
+// A refresh job whose worker stops at a permission prompt for longer than the park delay (600 s), then goes on
+const PROMPTED = [{ status: "busy", at: 4 }, { status: "needs-you", at: 8 }, { status: "busy", at: 708 }, { report: DONE, at: 760 }, { status: "ready", at: 780 }];
+const BUSY = [{ status: "busy", at: 1 }]; // a worker that never reports: its job runs until the test ends
+// The call of an approval hold, as the hook writes it (a write outside the worktree: Approve needs no Confirm tap)
+const WRITE = { tool: "Write", input: { file_path: "/elsewhere/x.txt", content: "x" }, rule: "write_outside", path: "/elsewhere/x.txt" };
+
 // o.specs: {one: {tasks, stale}, ...}: each spec has its own plan; `stale` makes its stale check answer stale, so its
-// first job is a refresh job.
+// first job is a refresh job. o.script replaces steps of GOOD.
 function mk(t, o) {
   const env = tmpEnv();
   if (o.desk) homeChannel(PROJECT);
@@ -52,7 +59,7 @@ function mk(t, o) {
   const ctl = path.join(env.root, "tmux-ctl");
   fs.writeFileSync(ctl, `#!/bin/sh\necho "$@" >> "${env.root}/ctl.log"\n${staleIds.length ? `case "$*" in ${staleIds.join("|")}) echo stale; exit 1;; esac\n` : ""}echo fresh\nexit 0\n`, { mode: 0o755 });
   const clock = { t: Date.UTC(2026, 0, 1, 20, 0, 0) / 1000 };
-  const backend = fake.createBackend({ script: GOOD, now: () => clock.t });
+  const backend = fake.createBackend({ script: { ...GOOD, ...o.script }, now: () => clock.t });
   const eng = core.start({
     project: PROJECT, repo: wt, backend, now: () => clock.t, tmuxCtl: ctl,
     integrate: async (s) => ({ outcome: `kept ${s.branch}` }), revert: async () => {}, finalize: async () => {},
@@ -79,7 +86,23 @@ function mk(t, o) {
     row: (kind) => inbox.insert(eng.db, { source: "user", source_id: `${kind}:${++n}`, kind, payload: {} }, clock.t),
     heldText: (id) => h.of("answer_held", id).map((e) => e.detail.text),
     ctlLog: () => fs.readFileSync(path.join(env.root, "ctl.log"), "utf8").split("\n").filter(Boolean),
-    cards: () => fs.readFileSync(paths.feedPath(PROJECT), "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => l.kind === "card").map((l) => l.card),
+    cards: () => { // no feed file before the first line
+      try { return fs.readFileSync(paths.feedPath(PROJECT), "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => l.kind === "card").map((l) => l.card); } catch (_) { return []; }
+    },
+    posted: () => h.cards().filter((c) => c.type === "question" && !c.edit),
+    edits: (id) => h.cards().filter((c) => c.edit && c.id === id),
+    // a button tap, as the bridge writes it
+    async tap(custom_id) {
+      inbox.insert(eng.db, { source: "button", source_id: String(900000 + ++n), kind: "tap", payload: { custom_id, message_id: "m", author_id: "1" } }, clock.t);
+      await h.step();
+    },
+    // an approval hold on the spec's running job, as the hook writes it
+    hold(id) {
+      const job = h.jobs(id).find((j) => j.state === "running");
+      const hid = crypto.randomUUID();
+      inbox.insert(eng.db, { source: "approval", source_id: hid, spec: id, job: job.id, kind: "hold",
+        payload: { hold_id: hid, tool: WRITE.tool, input: WRITE.input, call_hash: crypto.createHash("sha256").update(JSON.stringify(WRITE)).digest("hex"), rule: WRITE.rule, path: WRITE.path } }, clock.t);
+    },
     // B started once: one spec_started, one `metrics start`, and one implement job for task 1, dispatched once
     startedOnce(id) {
       assert.equal(h.of("spec_started", id).length, 1, "one spec_started");
@@ -206,9 +229,9 @@ test("a holder with an implement job started keeps the turn, and the answer_held
   assert.ok(h.seq("spec_done", B) < h.seq("signal", A));
 });
 
-// Mutation: "a holder that resumed from a park yields too" -> A, resumed on the older answer, gives the turn to B at
-// once, and B's line `resumes after <A>` named a spec its answer did not wait for.
-test("a holder that itself resumed from a park does not yield to a later answer", async (t) => {
+// Mutation: "a holder that resumed from a park yields to any answer" -> A, resumed on the older answer, gives the turn
+// to B at once: the two answers swap order.
+test("a holder that resumed from a park keeps the turn against an answer given before it resumed", async (t) => {
   const h = mk(t, { specs: { one: { tasks: GATED }, two: { tasks: GATED }, three: {} } });
   await h.until(() => h.jobStates(C)[0] === "implement1:running", "C's implement job running");
   assert.deepEqual([A, B].map((s) => h.spec(s).state), ["awaiting_you", "awaiting_you"]);
@@ -220,6 +243,53 @@ test("a holder that itself resumed from a park does not yield to a later answer"
   assert.equal(h.of("turn_yielded").length, 0);
   const order = [h.seq("spec_done", C), h.seq("signal", A), h.seq("spec_done", A), h.seq("signal", B)];
   assert.deepEqual(order, order.slice().sort((x, y) => x - y), `by seq: ${order}`);
+});
+
+// Mutation: "a spec that ever parked keeps the turn" (any `waits` row) -> B, back at work on its refresh job, is named
+// as the spec the answer waits for, and A waits for all of B.
+test("a holder that parked during its refresh job and went on yields to an answer given after that", async (t) => {
+  const h = mk(t, { script: { refresh: PROMPTED }, specs: { one: { tasks: GATED }, two: { stale: true } } });
+  await h.until(() => h.spec(B) && h.spec(B).state === "awaiting_you", "B parked at its worker's prompt");
+  assert.equal(h.jobStates(B)[0], "refresh:running");
+  await h.until(() => h.spec(B).state === "running", "B's worker went on");
+  assert.equal(h.eng.db.prepare("SELECT COUNT(*) AS n FROM waits WHERE spec=?").get(B).n, 1, "B has parked once");
+  assert.equal(h.jobStates(B)[0], "refresh:running");
+  h.signal(A);
+  await h.step();
+  assert.deepEqual(h.heldText(A), [`[Engine] answered: ${A}: approve; resumes after ${B}'s refresh job`]);
+  assert.equal(queue.holder(h.eng.db, A), null);
+  await h.until(() => h.jobs(B)[0].state === "done", "B's refresh job done");
+  assert.equal(h.of("signal", A).length, 0);
+  await h.step();
+  assert.equal(h.spec(B).state, "queued");
+  assert.equal(h.of("signal", A).length, 1);
+  await h.until(() => h.spec(B).state === "done", "B done");
+  h.startedOnce(B);
+  assert.ok(h.seq("spec_done", A) < h.seq("turn_returned", B));
+  assert.equal(rebuild.check(PROJECT).rc, 0);
+});
+
+// Mutation: "compare nothing: a resumed holder never yields" -> the line ends `resumes after <B>` and A waits for B.
+// Mutation: "the line under a pause is `resumes next`" -> it promises the next tick for the whole pause.
+test("a holder resumed on its own answer yields to an answer given after it resumed; under a pause the line says so", async (t) => {
+  const h = mk(t, { specs: { one: { tasks: GATED }, two: { tasks: GATED } } });
+  await h.until(() => [A, B].every((s) => (h.spec(s) || {}).state === "awaiting_you"), "A and B parked on their gates");
+  h.row("pause");
+  await h.step();
+  h.signal(B);
+  await h.step();
+  assert.equal(h.spec(B).state, "running", "the turn was free: B's answer is applied at once");
+  h.signal(A);
+  await h.step(3);
+  assert.deepEqual(h.heldText(A), [`[Engine] answered: ${A}: approve; resumes after the pause`]);
+  assert.equal(queue.holder(h.eng.db, A), null);
+  assert.deepEqual([h.spec(B).state, h.of("turn_yielded").length, h.of("signal", A).length], ["running", 0, 0], "nothing yields while paused");
+  h.row("resume");
+  await h.until(() => h.spec(B).state === "done", "B done");
+  h.startedOnce(B);
+  const order = [h.seq("signal", B), h.seq("answer_held", A), h.seq("turn_yielded", B), h.seq("signal", A), h.seq("spec_done", A), h.seq("turn_returned", B), h.seq("spec_done", B)];
+  assert.deepEqual(order, order.slice().sort((x, y) => x - y), `by seq: ${order}`);
+  assert.equal(rebuild.check(PROJECT).rc, 0);
 });
 
 // Mutation: "yield before the pause check" -> B is queued while paused. "return before the pause check" -> B runs again while paused.
@@ -253,6 +323,62 @@ test("the desk's card never says the answer waits for the yielding holder to be 
   assert.deepEqual(tails, [`resumes when ${B}'s refresh job is done`]);
   await h.until(() => h.spec(B).state === "done", "B done");
   assert.equal(h.cards().filter((c) => c.text.includes(`resumes when ${B} is done`)).length, 0);
+});
+
+// Mutation: "no card edit for a line that names no spec" (answeredCards skips it) -> the card keeps its question text.
+// A's card is up while B works; the answer lands in the tick C starts, before any job of C.
+test("the desk edits the card of an answer that waits for no spec: it resumes next", async (t) => {
+  const h = mk(t, { desk: true, specs: { one: { tasks: GATED }, two: {}, three: {} } });
+  await h.until(() => (h.spec(B) || {}).state === "done", "B done");
+  const card = h.posted()[0];
+  assert.equal(h.posted().length, 1, "A's card");
+  assert.equal(h.spec(C).state, "queued");
+  h.signal(A);
+  await h.step();
+  assert.equal(h.spec(C).state, "running");
+  assert.deepEqual(h.heldText(A), [`[Engine] answered: ${A}: approve; resumes next`]);
+  const at = h.eng.db.prepare("SELECT answered_at FROM waits WHERE spec=?").get(A).answered_at;
+  assert.deepEqual(h.edits(card.id), [{ id: card.id, type: "question", edit: true, buttons: [],
+    text: `${card.text.split("\n")[0]}\nanswered approve at ${new Date(at * 1000).toISOString().slice(11, 16)}Z; resumes next` }]);
+  await h.step();
+  assert.equal(h.spec(C).state, "queued");
+  assert.equal(h.of("signal", A).length, 1);
+});
+
+// The reviewer's case (fix round 1): an approval hold answered under a pause, behind a holder that yields. Mutation: "no
+// card edit for a line that names no spec" -> for the whole pause the tapped card shows no answered line and no Change
+// answer button.
+test("under a pause the tapped hold card says it resumes after the pause and keeps its Change answer button", async (t) => {
+  const h = mk(t, { desk: true, script: { implement1: BUSY }, specs: { one: {}, two: { stale: true } } });
+  await h.until(() => h.jobStates(A)[0] === "implement1:running", "A's job at work");
+  h.hold(A);
+  await h.until(() => h.posted().length === 1 && h.jobStates(B)[0] === "refresh:running", "A parked with its card, B's refresh job running");
+  const card = h.posted()[0];
+  const tag = card.buttons[0].custom_id.split(":").pop();
+  const tail = (c) => c.text.split("\n").at(-1).split("; ").slice(1).join("; ");
+  const change = (c) => [{ label: "Change answer", style: 2, custom_id: `ab:desk:${c.id}:change:${tag}` }];
+  h.row("pause");
+  await h.step();
+  await h.tap(card.buttons[0].custom_id);
+  assert.deepEqual(h.heldText(A), [`[Engine] answered: ${A}: approve; resumes after the pause and ${B}'s refresh job`]);
+  assert.equal(tail(h.edits(card.id).at(-1)), `resumes after the pause and ${B}'s refresh job`);
+  assert.deepEqual(h.edits(card.id).at(-1).buttons, change(card));
+  await h.until(() => h.jobs(B)[0].state === "done", "B's refresh job done");
+  await h.step(3);
+  assert.deepEqual([h.spec(B).state, h.of("turn_yielded").length, h.of("signal", A).length], ["running", 0, 0], "nothing yields while paused");
+  // the button works: a fresh card, and its tap replaces the answer; B runs no job now
+  await h.tap(change(card)[0].custom_id);
+  const fresh = h.posted()[1];
+  assert.ok(fresh, "a fresh card for the same wait");
+  await h.tap(fresh.buttons[0].custom_id);
+  assert.equal(h.heldText(A).at(-1), `[Engine] answered: ${A}: approve; resumes after the pause (replaces approve)`);
+  assert.equal(tail(h.edits(fresh.id).at(-1)), "resumes after the pause");
+  assert.deepEqual(h.edits(fresh.id).at(-1).buttons, change(fresh));
+  h.row("resume");
+  await h.until(() => h.of("signal", A).length === 1, "A resumed after the pause");
+  assert.equal(h.spec(B).state, "queued");
+  await h.step();
+  assert.deepEqual(h.edits(fresh.id).at(-1), { id: fresh.id, type: "question", edit: true, buttons: [], text: `${card.text.split("\n")[0]}\nanswered approve; resumed` });
 });
 
 // ---- leak check ----------------------------------------------------------------------------------------------------

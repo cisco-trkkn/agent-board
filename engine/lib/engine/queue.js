@@ -114,17 +114,43 @@ function integrateOnly(db, spec) {
 const active = (db) => db.prepare("SELECT * FROM specs WHERE state NOT IN ('queued','done','awaiting_you') ORDER BY position, created_at").all();
 // The spec that has the turn, but for the spec id `but`, or null: an integrate-only spec that integrates is skipped.
 const atTurn = (db, but) => active(db).find((s) => s.id !== but && !(s.state === "integrating" && integrateOnly(db, s))) || null;
-// Whether the spec at the turn gives it to an answered park (engine-desk-controls Part 4): an engine-run spec that has
-// only planned or set up. It is `running`, no implement job of its has started, and it was never parked: a spec that
-// resumed on an answer of its own keeps the turn, so answered parks still go oldest answer first.
-const yields = (db, s) => (s.runner || "engine") !== "lead" && s.state === "running"
+const ENDED_AT_PROMPT = ["worker_busy", "job_ended"]; // how a needs-you wait closes without the user
+// Parked specs whose wait is answered and not applied yet, oldest answer first: a user answer stored while another
+// spec held the turn, or a needs-you wait its worker ended. A pending drop outranks the answer, and `dropped` is no
+// answer to apply: it is the wait of an accepted drop that has not ended the spec yet (core.js onDrop).
+function held(db) {
+  const out = [];
+  for (const spec of db.prepare("SELECT * FROM specs WHERE state='awaiting_you' AND COALESCE(runner, 'engine') != 'lead'").all()) {
+    if (inbox.openWaitFor(db, spec.id) || dropPending(db, spec.id)) continue;
+    const wait = db.prepare("SELECT * FROM waits WHERE spec=? ORDER BY asked_at DESC, rowid DESC LIMIT 1").get(spec.id);
+    if (!wait || wait.answered_at === null || wait.answer === "dropped") continue;
+    if (!ENDED_AT_PROMPT.includes(wait.answer)) { // a user answer whose signal is written has its commands pending, not its turn
+      const sig = db.prepare("SELECT json_extract(detail, '$.wait') AS wait FROM events WHERE spec=? AND kind='signal' ORDER BY seq DESC LIMIT 1").get(spec.id);
+      if (sig && sig.wait === wait.id) continue;
+    }
+    out.push({ spec, wait });
+  }
+  return out.sort((x, y) => x.wait.answered_at - y.wait.answered_at);
+}
+// When the spec last left a park on an answer (its newest `signal` or `unparked` event), or 0.
+const resumedAt = (db, spec) => db.prepare("SELECT MAX(ts) AS t FROM events WHERE spec=? AND kind IN ('signal','unparked')").get(spec).t || 0;
+// Whether the spec at the turn gives it to a park answered at `answeredAt` (engine-desk-controls Part 4): an engine-run
+// spec that has only planned or set up. It is `running` and no implement job of its has started. A spec that left a
+// park on an answer of its own keeps the turn against an answer given before that: both were held then and the older
+// one went first, so answered parks still go oldest answer first. An answer given after it resumed goes ahead of it.
+const yields = (db, s, answeredAt) => (s.runner || "engine") !== "lead" && s.state === "running"
   && !db.prepare("SELECT 1 FROM jobs WHERE spec=? AND kind='implement' AND started_at IS NOT NULL LIMIT 1").get(s.id)
-  && !db.prepare("SELECT 1 FROM waits WHERE spec=? LIMIT 1").get(s.id);
+  && answeredAt > resumedAt(db, s.id);
 // The job a yielding spec still runs (a refresh job): the turn passes when it ends, never before.
 const runningJob = (db, spec) => db.prepare("SELECT * FROM jobs WHERE spec=? AND state='running' ORDER BY rowid LIMIT 1").get(spec) || null;
 // The spec a held answer waits for to be done, but for the spec id `but`, or null: the spec at the turn unless it
-// yields. `engine status` and the desk's edited card name this one, so neither names a spec the answer goes ahead of.
-const holder = (db, but) => { const s = atTurn(db, but); return s && !yields(db, s) ? s : null; };
+// yields to the oldest held answer, the one the turn goes to. `engine status` and the desk's edited card name this
+// one, so neither names a spec the answer goes ahead of.
+const holder = (db, but) => {
+  const s = atTurn(db, but);
+  const first = held(db)[0];
+  return s && !(first && yields(db, s, first.wait.answered_at)) ? s : null;
+};
 
 // Why `engine stop` may not end the engine now, or null when it may: a spec at work, integrating or queued. The command
 // and the core's drain ask the same question; parked and finished specs never refuse it.
@@ -166,4 +192,4 @@ async function run(eng, { project }) {
   }
 }
 
-module.exports = { reportHooks, enqueue, done, drop, dropRefusal, dropPending, setIntegration, setIntegrationRefusal, integrateOnly, active, atTurn, yields, runningJob, holder, stopRefusal, openSpecs, unfinished, pendingEnqueue, step, run };
+module.exports = { reportHooks, enqueue, done, drop, dropRefusal, dropPending, setIntegration, setIntegrationRefusal, integrateOnly, active, atTurn, ENDED_AT_PROMPT, held, yields, runningJob, holder, stopRefusal, openSpecs, unfinished, pendingEnqueue, step, run };
