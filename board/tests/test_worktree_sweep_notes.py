@@ -122,6 +122,13 @@ class Removable(NotesBase):
         self.put(wt, ".superpowers-old/x.md")
         self.assertEqual(self.one()["reason"], "ignored files: .superpowers-old/")
 
+    def test_a_note_the_archive_would_not_copy_keeps_the_worktree(self):   # mutation: drop _unarchived_notes -> fails
+        wt = self.noted()
+        self.put(wt, ".superpowers/sdd/notes.txt", "not an .md, so not archived")
+        self.assertEqual(self.one()["reason"], "ignored files: .superpowers/")
+        self.assertTrue(wt.exists())
+        self.assertFalse(self.archive().exists())
+
     def test_untracked_work_beside_notes_stays_dirty(self):   # mutation: skip the status check for noted worktrees -> fails
         wt = self.noted()
         self.put(wt, "work.txt")

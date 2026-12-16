@@ -185,18 +185,42 @@ def _is_link(wt, entry):
     return code in ("??", "!!") and os.path.islink(os.path.join(wt, rel))
 
 
+def _unarchived_notes(wt):
+    """True when `.superpowers/` holds a file archive_notes() would not copy (or can't be read): such a file would
+    be lost with the worktree, so the worktree is kept."""
+    top = os.path.join(wt, NOTES_DIR)
+    if os.path.islink(top) or not os.path.isdir(top):
+        return False
+    try:
+        archived = set(_note_files(wt))
+        for here, _, files in os.walk(top, onerror=_walk_error):
+            for f in files:
+                full = os.path.join(here, f)
+                if not os.path.islink(full) and os.path.relpath(full, top) not in archived:
+                    return True
+    except OSError:
+        return True
+    return False
+
+
 def _ignored_files(wt):
     """(non-cache ignored paths, error) of the worktree at `wt`. An ignored directory is listed collapsed as `dir/`."""
     entries, err = _status(wt, ignored=True)
     if err is not None:
         return [], f"can't list ignored files: {err}"
     out = []
+    unarchived = None   # computed once, and only when a removable path needs it
     for code, p in entries:
         full = os.path.join(wt, p)
         if code != "!!" or os.path.islink(full):   # a link holds no data
             continue
-        if p.endswith(".pyc") or CACHE_NAMES & set(p.split("/")) or _removable(p):
+        if p.endswith(".pyc") or CACHE_NAMES & set(p.split("/")):
             continue
+        if _removable(p):
+            if unarchived is None:
+                unarchived = _unarchived_notes(wt)
+            if not (unarchived and (p == NOTES_DIR or p.startswith(NOTES_DIR + "/"))):
+                continue
         isdir = os.path.isdir(full)
         if isdir and not _holds_non_cache(full):
             continue
