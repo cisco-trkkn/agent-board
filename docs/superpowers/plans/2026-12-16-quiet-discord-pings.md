@@ -12,6 +12,16 @@
 
 **Runs after S4 b.** S4 b (branch `s4-b-one-question-table`, plan `docs/superpowers/plans/2026-12-16-s4-b-one-question-table.md`) is queued ahead of this plan and also edits `board/discord_feed.py` (the op whitelist `_check` and the outbox cap) and the bridge. This plan is written against `main` at c33094f4 and uses none of S4 b's new symbols. Task 1 starts by re-reading `board/discord_feed.py` on the branch the engine gives it: where S4 b moved a block this plan quotes, apply the same change at the same symbol.
 
+**S1 may merge before or after this plan runs.** S1 (branch `s1-engine-owns-panes`, checked at 05599575, not merged when this plan was written) deletes `board/watch.py` and, from `board/notify.py`, the `lead_idle` condition and every night-watch kind (`weekly_pace`, `teammate_gone`, `teammate_silent`, `awake_dropped`, with `PACE_MARGIN`). The engine watchdog's rules 1 and 8 replace lead-idle and standstill. S1 has no weekly pace rule anywhere, the watchdog included. Tasks 1, 2 and 4 start with the same check: `grep -c '"lead_idle"' board/notify.py`. A count of 1 or more means S1 has not merged, so follow **variant A** (main as of c33094f4). A count of 0 means S1 has merged, so follow **variant B**:
+- Task 1 sets the same tiers on S1's smaller `NOTIFY_TIERS`. S1 has already deleted the watch tests that variant A edits.
+- Task 2 applies "never while the engine has the queue" to watchdog rule 1's lead row (`engine/lib/engine/watchdog/rule1.js`) instead of `notify.py`'s `lead_idle`.
+- Task 4 re-adds the `weekly_pace` condition (queue mode, `PACE_MARGIN = 15`) to `board/notify.py` together with the latch. The user asked for the rule explicitly, so it must exist after both specs land, whichever merges first (lead decision, 2026-12-16).
+- Task 5's replay expects the same single 71% ping either way.
+
+The plan author ran variant B's code for Tasks 1, 3, 4 and 5 on a scratch checkout of S1 at 05599575. Every test passed, including S1's own `board/tests/test_notify.py` after Task 4's edit to it.
+
+**If this plan merges first, S1's merge must keep this plan's rules.** That means the weekly pace condition and its latch in `board/notify.py` (S1's deletion of `_watch_conditions` must leave `weekly_pace`, `PACE_MARGIN`, `PACE_STEP` and the latch in place), the ping-only `NOTIFY_TIERS`, the `engine_busy` skip in `ops_for_events`, and `engine_pause.busy`. S1 should also apply Task 2's variant-B change to rule 1 at its own merge. The lead briefs S1's merge on this.
+
 ```json:manifest
 {"spec": "docs/superpowers/specs/2026-12-16-quiet-discord-pings-design.md",
  "base": "c33094f400f9b6648c13d808ea570b99bdc9ead1",
@@ -31,7 +41,10 @@
   {"path": "board/tests/test_watch_stall.py", "mode": "modify"},
   {"path": "board/tests/test_engine_pause.py", "mode": "modify"},
   {"path": "board/tests/test_overview.py", "mode": "modify"},
-  {"path": "board/tests/test_overview_watch.py", "mode": "modify"}
+  {"path": "board/tests/test_overview_watch.py", "mode": "modify"},
+  {"path": "board/tests/test_notify.py", "mode": "create"},
+  {"path": "engine/lib/engine/watchdog/rule1.js", "mode": "create"},
+  {"path": "engine/test/watchdog_rule1.test.js", "mode": "create"}
  ],
  "reads": ["board/watch.py", "board/tc_env.py", "board/engine_lines.py", "engine/lib/engine/cli.js", "engine/lib/engine/core.js", "engine/lib/engine/queue.js", "engine/lib/engine/feed.js"],
  "produces": ["engine_pause.busy", "overview record engine_busy", "notify.PACE_STEP"],
@@ -81,19 +94,19 @@
 **Files:**
 - Modify: `board/discord_feed.py` (the `NOTIFY_TIERS` block, line 728 on main)
 - Create: `board/tests/test_quiet_pings.py`
-- Modify: `board/tests/test_discord_wiring.py:518`, `board/tests/test_notify_watch.py:88-89`, `board/tests/test_watch_limit.py:296`, `board/tests/test_watch_runs.py:356`, `board/tests/test_watch_stall.py:108-111`
+- Modify: `board/tests/test_discord_wiring.py:518`, and in variant A only (S1 deletes these files): `board/tests/test_notify_watch.py:88-89`, `board/tests/test_watch_limit.py:296`, `board/tests/test_watch_runs.py:356`, `board/tests/test_watch_stall.py:108-111`
 
 **Acceptance Criteria:**
 - [ ] For every key of `NOTIFY_TIERS`, `ops_for_events` on one event of that kind yields a `mention_user: true` op only for `needs_you` and `weekly_pace`.
 - [ ] No op of a silent kind has text starting with `❌`.
-- [ ] `set(notify.KINDS) | {"watch"} == set(NOTIFY_TIERS)`.
-- [ ] The five existing tier tests assert the new tiers and pass.
+- [ ] Every kind in `notify.KINDS` has a `NOTIFY_TIERS` entry.
+- [ ] The existing tier tests assert the new tiers and pass (five in variant A; only `test_discord_wiring.py` in variant B).
 
-**Verify:** `python3 -m unittest discover -s board/tests -p 'test_quiet_pings.py' && python3 -m unittest discover -s board/tests -p 'test_notify_watch.py' && python3 -m unittest discover -s board/tests -p 'test_discord_wiring.py' && python3 -m unittest discover -s board/tests -p 'test_watch_*.py' && python3 -m unittest discover -s board/tests -p 'test_discord_feed.py'` → every run ends `OK`
+**Verify:** `python3 -m unittest discover -s board/tests -p 'test_quiet_pings.py' && python3 -m unittest discover -s board/tests -p 'test_discord_*.py' && python3 -m unittest discover -s board/tests -p 'test_*notify*.py' && { [ ! -e board/tests/test_watch.py ] || python3 -m unittest discover -s board/tests -p 'test_watch*.py'; }` → every run ends `OK`
 
 **Steps:**
 
-- [ ] **Step 0: Re-read after S4 b.** Run `git log --oneline -5 -- board/discord_feed.py` and read `board/discord_feed.py` from `# ---- board wiring` to the end. The `NOTIFY_TIERS` block below is quoted from main at c33094f4; if S4 b changed it, replace whatever `NOTIFY_TIERS` is now with the new block and keep any kind S4 b added at its own tier (report it).
+- [ ] **Step 0: Re-read after S4 b and check for S1.** Run `git log --oneline -5 -- board/discord_feed.py` and read `board/discord_feed.py` from `# ---- board wiring` to the end. The `NOTIFY_TIERS` block below is quoted from main at c33094f4. If S4 b changed it, replace whatever `NOTIFY_TIERS` is now with the new block and keep any kind S4 b added at its own tier (report it). Then run `grep -c '"lead_idle"' board/notify.py`: 1 or more is **variant A**, 0 is **variant B** (S1 merged; see the plan header). Report which variant you followed.
 
 - [ ] **Step 1: Write the failing test** `board/tests/test_quiet_pings.py` (Task 5 appends a second class to this file; the extra imports are for it):
 
@@ -124,7 +137,7 @@ def ev(kind, refs=None):
 
 class TierTest(unittest.TestCase):
     def test_every_notify_kind_has_a_tier(self):
-        self.assertEqual(set(notify.KINDS) | {"watch"}, set(df.NOTIFY_TIERS))
+        self.assertLessEqual(set(notify.KINDS), set(df.NOTIFY_TIERS))
 
     def test_only_needs_you_and_weekly_pace_ping(self):
         # mutation: set "test_failed" back to "critical" in NOTIFY_TIERS -> test_failed mentions, this fails
@@ -139,7 +152,7 @@ class TierTest(unittest.TestCase):
                 self.assertFalse(o["text"].startswith("❌"), (kind, o["text"]))
 
     def test_silent_kinds_go_to_the_running_thread(self):
-        for kind in ("test_failed", "watch", "stall", "teammate_gone"):
+        for kind in ("test_failed", "failing", "stuck", "teammate_gone"):
             ops = df.ops_for_events([ev(kind, {"thread_key": "7"})], {"running_thread_key": "7"})
             self.assertEqual([(o["op"], o.get("thread_key"), o["mention_user"]) for o in ops], [("post", "7", False)], kind)
 
@@ -176,7 +189,9 @@ NOTIFY_TIERS = {"needs_you": "decision", "weekly_pace": "critical",
                 "limit_hold": "progress", "lead_idle": "routine", "context": "routine", "usage": "routine"}
 ```
 
-- [ ] **Step 4: Update the five tests that pin the old tiers** (each is an exact one-place replacement):
+**Variant B** (S1 merged): S1's block has no `watch`, `run_overdue`, `stall` or `standstill` (its last line is `"limit_hold": "critical"}`). Replace the whole S1 `NOTIFY_TIERS` block with the new block minus those four entries, so the line `"watch": "progress", "run_overdue": "progress", "stall": "progress", "standstill": "progress",` is left out.
+
+- [ ] **Step 4: Update the tests that pin the old tiers** (each is an exact one-place replacement). In variant B only the `test_discord_wiring.py` edit applies, because S1 deleted the other four files:
 
 `board/tests/test_discord_wiring.py` (in `test_tiers`):
 
@@ -229,44 +244,53 @@ git add board/discord_feed.py board/tests/test_quiet_pings.py board/tests/test_d
 git commit -m "fix(board): only needs-you and weekly pace ping among notifier kinds" -- board/discord_feed.py board/tests/test_quiet_pings.py board/tests/test_discord_wiring.py board/tests/test_notify_watch.py board/tests/test_watch_limit.py board/tests/test_watch_runs.py board/tests/test_watch_stall.py
 ```
 
+In variant B, name only the files that exist (`board/discord_feed.py board/tests/test_quiet_pings.py board/tests/test_discord_wiring.py`) in both commands.
+
 (End the message with the attribution trailer your harness specifies.)
 
 ```json:metadata
-{"files": ["board/discord_feed.py", "board/tests/test_quiet_pings.py", "board/tests/test_discord_wiring.py", "board/tests/test_notify_watch.py", "board/tests/test_watch_limit.py", "board/tests/test_watch_runs.py", "board/tests/test_watch_stall.py"], "verifyCommand": "python3 -m unittest discover -s board/tests -p 'test_quiet_pings.py' && python3 -m unittest discover -s board/tests -p 'test_notify_watch.py' && python3 -m unittest discover -s board/tests -p 'test_discord_wiring.py' && python3 -m unittest discover -s board/tests -p 'test_watch_*.py' && python3 -m unittest discover -s board/tests -p 'test_discord_feed.py'", "acceptanceCriteria": ["only needs_you and weekly_pace yield a mention_user op among NOTIFY_TIERS kinds", "no silent kind's op text starts with the failed icon", "set(notify.KINDS) | {watch} == set(NOTIFY_TIERS)", "the five existing tier tests assert the new tiers and pass"], "modelTier": "mechanical"}
+{"files": ["board/discord_feed.py", "board/tests/test_quiet_pings.py", "board/tests/test_discord_wiring.py", "board/tests/test_notify_watch.py", "board/tests/test_watch_limit.py", "board/tests/test_watch_runs.py", "board/tests/test_watch_stall.py"], "verifyCommand": "python3 -m unittest discover -s board/tests -p 'test_quiet_pings.py' && python3 -m unittest discover -s board/tests -p 'test_discord_*.py' && python3 -m unittest discover -s board/tests -p 'test_*notify*.py' && { [ ! -e board/tests/test_watch.py ] || python3 -m unittest discover -s board/tests -p 'test_watch*.py'; }", "acceptanceCriteria": ["only needs_you and weekly_pace yield a mention_user op among NOTIFY_TIERS kinds", "no silent kind's op text starts with the failed icon", "every notify.KINDS kind has a NOTIFY_TIERS entry", "the existing tier tests (five in variant A, test_discord_wiring in variant B) assert the new tiers and pass"], "modelTier": "mechanical"}
 ```
 
 ---
 
 ### Task 2: lead_idle quiet while the engine has the queue
 
-**Goal:** The overview record carries `engine_busy` (the engine has the project's queue), and the `lead_idle` condition, and with it the watch's lead-idle alert and nudge, does not fire while it is true. The fix is at the cause: the record had no "engine has the queue" signal, only `engine_quiet` (paused or stopped).
+**Goal:** The lead-idle alert does not reach Discord while the engine has the project's queue, whether S1 has merged or not.
+- In both variants, `engine_pause.busy(project)` tells whether the engine has the queue. Task 3 needs it.
+- **Variant A** (S1 not merged): the overview record gains `engine_busy`, and while it is true the `lead_idle` condition does not fire, so neither does the watch's lead-idle alert or nudge. This fixes the cause: until now the record had no "engine has the queue" signal, only `engine_quiet` (paused or stopped).
+- **Variant B** (S1 merged): watchdog rule 1 still nudges an idle lead row that has open tasks (typed into its pane), but it never sends that row's question to the user (`watch_ask`, which pings) while the engine has an unfinished queue. A lead whose own lead-run turn is open is still asked.
 
 **Files:**
 - Modify: `board/engine_pause.py` (add `busy`)
 - Modify: `board/overview.py` (`RECORD_KEYS`, `record()`: add `engine_busy` after `engine_quiet`)
 - Modify: `board/notify.py` (the `lead_idle` condition, line 44 on main)
 - Modify: `board/tests/test_engine_pause.py`, `board/tests/test_overview.py:224-225`, `board/tests/test_overview_watch.py:101,144`
+- Variant B instead of `overview.py`, `notify.py` and the two overview tests: Modify `engine/lib/engine/watchdog/rule1.js`, `engine/test/watchdog_rule1.test.js` (both arrive with S1)
 
 **Acceptance Criteria:**
 - [ ] The root cause is confirmed with evidence before the fix (REQUIRED SUB-SKILL: superpowers-extended-cc:systematic-debugging): the 2026-12-16 16:44:53Z feed lines (`~/.local/state/agent-board/feed/agent-board.jsonl`, read-only), `engine_pause.quiet` source, and the engine state at that time (pause file, engine log `~/.local/state/agent-board/engine/agent-board.log` around 16:44Z). The report states the cause in one sentence, or a different cause with its evidence if the plan's header guess is wrong.
 - [ ] `engine_pause.busy(project) -> bool` is true exactly when the engine has the project's queue, the predicate `tmux-ctl engine status --unfinished` uses (`queue.unfinished` in `engine/lib/engine/queue.js`) with a live engine process: false with no engine dir, no lock file, a dead lock PID, or a live engine whose queue is finished. If the executor finds the engine process exits when its queue finishes, the lock PID check alone is enough; the report cites the code (`engine/lib/engine/core.js`) that shows it.
 - [ ] `busy` costs at most one subprocess per project per 60 s (overviews run every 10 s), and opens no engine sqlite database for writing. Do not open `<project>.sqlite` at all unless read-only with `mode=ro` URI (closing the last connection can remove the live `-wal`/`-shm` files: shared context, Gotchas).
-- [ ] `overview.RECORD_KEYS` ends with `"engine_quiet", "engine_busy"`, and `record()` fills `engine_busy` from `engine_pause.busy(name)`.
-- [ ] `notify.conditions` yields no `lead_idle` for a record with `engine_busy: True`; mutation: drop the new check → `test_busy_engine_silences_lead_idle` fails.
+- [ ] Variant A: `overview.RECORD_KEYS` ends with `"engine_quiet", "engine_busy"`, and `record()` fills `engine_busy` from `engine_pause.busy(name)`.
+- [ ] Variant A: `notify.conditions` yields no `lead_idle` for a record with `engine_busy: True`. Mutation: drop the new check, and `test_busy_engine_silences_lead_idle` fails.
+- [ ] Variant B: a lead row idle with open tasks while an engine-run spec is open (`queue.unfinished(ctx.db)` is non-empty) is typed its nudge once and gets no `watch_waits` row after `r1_ask_s` more. With no open engine queue, the same row is asked as S1's tests expect. A lead with an unclaimed lead-run turn is still asked. Mutation: drop the new check, and `a lead with open tasks is not asked while the engine has the queue` fails. S1's existing `watchdog_rule1.test.js` tests still pass.
 - [ ] Read-only real-state check: on this machine, `python3 -c 'import sys; sys.path.insert(0, "board"); import engine_pause; print(engine_pause.busy("agent-board"))'` prints `True` exactly when `tmux-ctl engine status --unfinished --project agent-board` exits 0; both outputs are in the report.
 
-**Verify:** `python3 -m unittest discover -s board/tests -p 'test_engine_pause.py' && python3 -m unittest discover -s board/tests -p 'test_overview*.py' && python3 -m unittest discover -s board/tests -p 'test_notify*.py' && python3 -m unittest discover -s board/tests -p 'test_watch*.py'` → every run ends `OK`
+**Verify:** `python3 -m unittest discover -s board/tests -p 'test_engine_pause.py' && python3 -m unittest discover -s board/tests -p 'test_overview*.py' && python3 -m unittest discover -s board/tests -p 'test_*notify*.py' && if grep -q '"lead_idle"' board/notify.py; then python3 -m unittest discover -s board/tests -p 'test_watch*.py'; else (cd engine && node --test --test-reporter=tap --test-timeout=540000 test/watchdog_rule1.test.js); fi` → every unittest run ends `OK`; the node run (variant B) ends `# fail 0`
 
 **Steps:**
 
+- [ ] **Step 0: Which variant.** `grep -c '"lead_idle"' board/notify.py`: 1 or more is variant A, 0 is variant B. Report it. Steps 1 and 3's `engine_pause.busy` apply to both. In variant B, Steps 2 and 3's overview and notify parts are replaced by Step 3B.
 - [ ] **Step 1: Root cause.** Follow systematic-debugging. Starting evidence (the plan author's, 2026-12-16): the feed has `lead_idle routine` and `watch critical` at 16:44:53Z while the engine posted `job_done: fix20 done` at 16:44:51Z; `engine_pause.quiet()` reads only `<engine dir>/<project>.pause.json`, and that file says `"paused": false`. Confirm or replace this with the engine log and code.
 - [ ] **Step 2: Tests first** in `board/tests/test_engine_pause.py` (temp `TC_ENGINE_DIR`, as the file's `setUp` already does): `test_busy_false_without_a_lock`, `test_busy_false_for_a_dead_pid` (write a PID that is not running, e.g. from a finished `subprocess.Popen(["true"])` after `wait()`), `test_busy_true_for_a_live_engine_with_an_open_queue`, `test_busy_false_for_a_live_engine_with_a_finished_queue` (or, when the lock PID alone is the answer, the test the report's cited code implies), and `test_busy_engine_silences_lead_idle` next to `test_quiet_engine_silences_lead_idle` (`kinds(rec(engine_busy=True))` has no `lead_idle`, `kinds(rec(engine_busy=False))` has it). Update `RECORD_KEYS` expectations in `test_overview.py` (`[-3:]` becomes `("progress", "engine_quiet", "engine_busy")` or the equivalent slice) and `test_overview_watch.py` (both `[-8:]` tuples gain `"engine_busy"` at the end, slice widened to `[-9:]`).
 - [ ] **Step 3: Implement** `engine_pause.busy(project, now=None) -> bool` (a PID-alive check of `<engine dir>/<project>.lock` mirrors `engineRunning` in `engine/lib/engine/cli.js:92`; add the queue check if Step 1 shows an engine outlives its queue, with a 60 s cache per project); `overview.record()` adds `"engine_busy": engine_pause.busy(name)`; `notify.conditions` adds `and not p.get("engine_busy")` to the `lead_idle` test, with a comment naming the cause.
+- [ ] **Step 3B (variant B only): rule 1's lead row.** Write the test first in `engine/test/watchdog_rule1.test.js`, next to `a lead's unclaimed turn is named before its open tasks…`, using the file's helpers: `a lead with open tasks is not asked while the engine has the queue`. Set up `mk(t, [lead({ since: IDLE, open_tasks: 3 })])` and `spec(w, "docs/engine.md", { runner: "engine" })`. After `tick(w)`, `typed(w, "%1")` is `["[Engine] idle 15 min with work pending: 3 open tasks"]`. After `pass(w, ASK_TICKS + CAPS.tick_s)`, `waitRows(w).length === 0` and `acted(w)` holds no `ask`. Pair it with the same world where the engine spec is `state: "done"`, which still gets its ask. Then implement in `rule1.js`'s `check()`: compute `const engineQueue = require("../queue").unfinished(ctx.db).length > 0;` once per tick. Skip the `stage === 1` ask (stay at stage 1) when `row.role === "lead" && engineQueue && !(turn && turn.id)`. The nudge (stage 0) is unchanged: it goes to the lead's pane, and its feed line is a silent `progress` line that Task 3 keeps out of the home channel. Comment the skip with this spec's name. If `rule1.js` no longer matches this description (S1 changed after 05599575), apply the same rule at its ask, report the difference, and keep the test.
 - [ ] **Step 4:** Run the Verify command, the mutation, and the read-only real-state check; put all three outputs in the report.
 - [ ] **Step 5: Commit** `fix(board): no lead-idle alert while the engine has the queue` with the files above (path-scoped, attribution trailer your harness specifies). The commit body states the root cause.
 
 ```json:metadata
-{"files": ["board/engine_pause.py", "board/overview.py", "board/notify.py", "board/tests/test_engine_pause.py", "board/tests/test_overview.py", "board/tests/test_overview_watch.py"], "verifyCommand": "python3 -m unittest discover -s board/tests -p 'test_engine_pause.py' && python3 -m unittest discover -s board/tests -p 'test_overview*.py' && python3 -m unittest discover -s board/tests -p 'test_notify*.py' && python3 -m unittest discover -s board/tests -p 'test_watch*.py'", "acceptanceCriteria": ["root cause confirmed with the 16:44:53Z feed lines, engine_pause.quiet source and engine state, stated in one sentence", "engine_pause.busy true exactly when the engine has the queue (unfinished predicate) with a live process; false for no dir, no lock, dead pid, finished queue", "busy: at most one subprocess per project per 60 s, no writable sqlite open", "RECORD_KEYS ends engine_quiet, engine_busy and record() fills it", "no lead_idle condition with engine_busy True; mutation drop check -> test_busy_engine_silences_lead_idle fails", "read-only: busy('agent-board') agrees with tmux-ctl engine status --unfinished exit code on this machine"], "modelTier": "standard"}
+{"files": ["board/engine_pause.py", "board/overview.py", "board/notify.py", "board/tests/test_engine_pause.py", "board/tests/test_overview.py", "board/tests/test_overview_watch.py", "engine/lib/engine/watchdog/rule1.js", "engine/test/watchdog_rule1.test.js"], "verifyCommand": "python3 -m unittest discover -s board/tests -p 'test_engine_pause.py' && python3 -m unittest discover -s board/tests -p 'test_overview*.py' && python3 -m unittest discover -s board/tests -p 'test_*notify*.py' && if grep -q '\"lead_idle\"' board/notify.py; then python3 -m unittest discover -s board/tests -p 'test_watch*.py'; else (cd engine && node --test --test-reporter=tap --test-timeout=540000 test/watchdog_rule1.test.js); fi", "acceptanceCriteria": ["variant chosen by grep -c lead_idle board/notify.py and reported", "root cause confirmed with the 16:44:53Z feed lines, engine_pause.quiet source and engine state, stated in one sentence", "engine_pause.busy true exactly when the engine has the queue (unfinished predicate) with a live process; false for no dir, no lock, dead pid, finished queue", "busy: at most one subprocess per project per 60 s, no writable sqlite open", "variant A: RECORD_KEYS ends engine_quiet, engine_busy and record() fills it", "variant A: no lead_idle condition with engine_busy True; mutation drop check -> test_busy_engine_silences_lead_idle fails", "variant B: rule 1 nudges a lead row with open tasks but never asks it while the engine queue is unfinished; the turn case and the no-queue case still ask; mutation drop check -> the new rule1 test fails", "read-only: busy('agent-board') agrees with tmux-ctl engine status --unfinished exit code on this machine"], "modelTier": "standard"}
 ```
 
 ---
@@ -311,21 +335,25 @@ git commit -m "fix(board): only needs-you and weekly pace ping among notifier ki
 
 ### Task 4: Weekly pace pings once per 15 points of usage
 
-**Goal:** `notify.Notifier` latches the weekly pace: after a `weekly_pace` event at usage U, no new one until usage ≥ U + `PACE_STEP` (15), whether or not the condition cleared in between; a new week clears the latch; a project ahead of pace at startup seeds it.
+**Goal:** `notify.Notifier` latches the weekly pace: after a `weekly_pace` event at usage U, no new one until usage ≥ U + `PACE_STEP` (15), whether or not the condition cleared in between; a new week clears the latch; a project ahead of pace at startup seeds it. In variant B (S1 merged, which deleted the condition), this task first adds the `weekly_pace` condition back to `board/notify.py`, so the user's rule exists whichever spec merges first.
 
 **Files:**
 - Modify: `board/notify.py`
 - Create: `board/tests/test_notify_pace.py`
+- Variant B also: Modify `board/tests/test_notify.py` (arrives with S1)
 
 **Acceptance Criteria:**
 - [ ] Usage 72 → 74 → 80 with the margin flapping pings once; 87 pings again (with no flap before it); a new week (usage 5 at elapsed 1, then 40 at elapsed 20) pings again.
 - [ ] Ahead of pace at the first overview: no ping, the latch holds at that usage.
 - [ ] Other kinds keep the edge rule: a condition still held fires once.
 - [ ] Each named mutation fails its test (drop `_pace_due` check, drop the week-rollover delete, drop the startup seed).
+- [ ] Variant B: `notify.KINDS` contains `weekly_pace`, `notify.conditions` yields it for a queue-mode record with `used - elapsed > 15`, and S1's `board/tests/test_notify.py` expects it.
 
-**Verify:** `python3 -m unittest discover -s board/tests -p 'test_notify*.py' && python3 -m unittest discover -s board/tests -p 'test_watch.py'` → both runs end `OK`
+**Verify:** `python3 -m unittest discover -s board/tests -p 'test_*notify*.py' && python3 -m unittest discover -s board/tests -p 'test_quiet_pings.py'` → both runs end `OK`
 
 **Steps:**
+
+- [ ] **Step 0: Which variant.** `grep -c '"lead_idle"' board/notify.py`: 1 or more is variant A (skip Step 3B), 0 is variant B (do Step 3B before Step 3). Also run `grep -rn -i "pace" engine/lib/engine/watchdog/ 2>/dev/null`. At S1 05599575 it prints nothing. If it prints a weekly pace rule, stop and report it to the lead instead of adding a second one.
 
 - [ ] **Step 1: Write the failing test** `board/tests/test_notify_pace.py`:
 
@@ -399,9 +427,34 @@ if __name__ == "__main__":
 - [ ] **Step 2: Run it to see it fail**
 
 Run: `python3 -m unittest discover -s board/tests -p 'test_notify_pace.py'`
-Expected: FAIL in `test_flapping_margin_pings_once_per_15_points` (the 74% step pings) and `test_ahead_of_pace_at_startup_seeds_the_latch`.
+Expected: FAIL in `test_flapping_margin_pings_once_per_15_points` (the 74% step pings) and `test_ahead_of_pace_at_startup_seeds_the_latch`. In variant B, before Step 3B, every pace test that expects a ping fails instead: there is no `weekly_pace` condition yet.
 
-- [ ] **Step 3: Implement in `board/notify.py`** (four edits).
+- [ ] **Step 3B (variant B only): the condition comes back.** In `board/notify.py`, make these three edits.
+
+Replace `KINDS = ("needs_you", "plan_done", "test_failed", "context", "usage", "failing", "stuck", "limit_hold")` with:
+
+```python
+KINDS = ("needs_you", "plan_done", "test_failed", "context", "usage", "failing", "stuck", "limit_hold", "weekly_pace")
+```
+
+After `USAGE_KINDS = ("burn", "total", "day_total")` add:
+
+```python
+PACE_MARGIN = 15  # weekly usage this many points above the elapsed share of the week (queue mode only)
+```
+
+In `conditions`, right after the `test_failed` `add(...)` line (inside the `if r and …` block's level, i.e. at the loop body's indentation), add:
+
+```python
+        pace = p.get("pace")
+        if p.get("queue") and pace and pace["used"] - pace["elapsed"] > PACE_MARGIN:
+            add(name, "weekly_pace", "seven_day", f"{name}: weekly usage ahead of pace",
+                f"weekly usage {pace['used']:g}% with {pace['elapsed']:g}% of the week gone")
+```
+
+In `board/tests/test_notify.py`, take `"weekly_pace", ` out of the `GONE` tuple and end that line with `   # weekly_pace is back (quiet-discord-pings)`. Change `self.assertEqual(got, ["needs_you", "test_failed", "context", "failing", "stuck", "usage"])` to `self.assertEqual(got, ["needs_you", "test_failed", "weekly_pace", "context", "failing", "stuck", "usage"])`.
+
+- [ ] **Step 3: Implement in `board/notify.py`** (four edits). In variant B, `PACE_MARGIN` sits after `USAGE_KINDS` (Step 3B): add `PACE_STEP` right after it. S1's `observe` has the same `events = []` loop quoted below, so the replacement applies unchanged.
 
 After the `PACE_MARGIN` line add:
 
@@ -479,10 +532,12 @@ git add board/notify.py board/tests/test_notify_pace.py
 git commit -m "feat(board): weekly pace pings once per 15 points of usage" -- board/notify.py board/tests/test_notify_pace.py
 ```
 
+In variant B add `board/tests/test_notify.py` to both commands.
+
 (End the message with the attribution trailer your harness specifies.)
 
 ```json:metadata
-{"files": ["board/notify.py", "board/tests/test_notify_pace.py"], "verifyCommand": "python3 -m unittest discover -s board/tests -p 'test_notify*.py' && python3 -m unittest discover -s board/tests -p 'test_watch.py'", "acceptanceCriteria": ["72 -> 74 -> 80 with flapping margin pings once; 87 pings again with no flap; a new week pings again", "ahead of pace at first overview: no ping, latch at that usage", "other kinds still fire once per appearance", "each named mutation fails its test"], "modelTier": "mechanical"}
+{"files": ["board/notify.py", "board/tests/test_notify_pace.py", "board/tests/test_notify.py"], "verifyCommand": "python3 -m unittest discover -s board/tests -p 'test_*notify*.py' && python3 -m unittest discover -s board/tests -p 'test_quiet_pings.py'", "acceptanceCriteria": ["72 -> 74 -> 80 with flapping margin pings once; 87 pings again with no flap; a new week pings again", "ahead of pace at first overview: no ping, latch at that usage", "other kinds still fire once per appearance", "each named mutation fails its test", "variant B: weekly_pace back in KINDS and conditions (queue mode, margin > 15) and S1's test_notify.py expects it"], "modelTier": "mechanical"}
 ```
 
 ---
@@ -609,7 +664,7 @@ class ReplayTest(unittest.TestCase):
         self.assertGreater(len(ops), 1)                                      # job_done, review, test_failed post silently
 ```
 
-- [ ] **Step 3: Run** `python3 -m unittest discover -s board/tests -p 'test_quiet_pings.py'` → `OK`. Then the mutation: in `ops_for_events` replace `and (state or {}).get("engine_busy"):` with `and False:`, see `test_the_morning_of_2026_12_16_is_quiet` FAIL, restore.
+- [ ] **Step 3: Run** `python3 -m unittest discover -s board/tests -p 'test_quiet_pings.py'` → `OK` (the same in variant B: the replay needs Task 4's `weekly_pace` condition, which variant B re-adds). Then the mutation: in `ops_for_events` replace `and (state or {}).get("engine_busy"):` with `and False:`, see `test_the_morning_of_2026_12_16_is_quiet` FAIL, restore.
 
 - [ ] **Step 4: Run the Verify command** (the whole board suite) and read `rc=0` and the `OK` line. A failure outside this plan's files: rerun that file alone once; if it still fails on this branch and passes on `main`, fix it here; otherwise report it with its output. Known on main c33094f4 (plan author's run, 2026-12-16): `test_improve_store.CliTest.test_outcome_status` fails on main too (pre-existing, not this plan's), and `test_metrics_append` `test_append_refuses_stage1_kinds` failed once in the full run under load and passed alone.
 
