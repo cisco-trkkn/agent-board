@@ -368,13 +368,42 @@ function start(opts) {
     const n = db.prepare("SELECT COUNT(*) AS n FROM waits WHERE spec=?").get(spec.id).n;
     const wait = { id: `${spec.id}@${t}#${n + 1}`, spec: spec.id, step, question, options,
       asked_at: t, answered_at: null, answer: null, note: null, kind, recommendation: JSON.stringify(rec) };
+    const grace = graceRows(spec, wait, step, t);
     const command = `tmux-ctl engine signal ${spec.id} ${options}`;
     // the text says the recommendation once: a question with evidence (evidence.question) already ends with it
     const lead = question.includes(`I recommend ${rec.option} (${rec.confidence}): `) ? "" : `I recommend: ${rec.option} (${rec.confidence}): ${rec.why} — `;
-    emit("awaiting_you", { spec: spec.id, rows: [["waits", wait], ["specs", { ...spec, state: "awaiting_you", updated_at: t }]],
+    emit("awaiting_you", { spec: spec.id, rows: [["waits", wait], ["specs", { ...spec, state: "awaiting_you", updated_at: t }], ...grace],
       question, step, prev_state: spec.state, command, kind, recommendation: rec,
       text: `${lead}${question} — answer with: ${command}`, ...rest });
     return true;
+  }
+
+  // The turn a running spec keeps while it waits on the user (engine-hold-grace-wait): the row that says until when.
+  // None for a lead-run spec, for a park that needs no turn (the merge and its revert), for a spec that was not at the
+  // turn, or with the grace set to 0.
+  function graceRows(spec, wait, step, t) {
+    const min = graceMin();
+    if (!(min > 0) || spec.runner === "lead" || spec.state !== "running" || step === "core:revert" || step === "core:integrate"
+      || db.prepare("SELECT 1 FROM steps WHERE spec=? AND kind='pr_watch' LIMIT 1").get(spec.id) || queue.atTurn(db, spec.id)) return [];
+    return [["desk_state", { key: queue.HOLD_KEY + spec.id, value: JSON.stringify({ wait: wait.id, until: t + min * 60 }), updated_at: t }]];
+  }
+  // TC_HOLD_GRACE_MIN outranks engine.json: the tests set it to 0 (engine_helpers.tmpEnv).
+  function graceMin() {
+    const v = process.env.TC_HOLD_GRACE_MIN;
+    return v === undefined || v === "" ? config.hold_grace_min || 0 : Number(v) || 0;
+  }
+  // A grace past its end: the row goes, and startQueued moves on in this same tick. Wall-clock, pause or not. A signal
+  // not drained yet (the engine was down) is applied first, so an answer given in time resumes its spec.
+  function graceTick() {
+    const t = now();
+    for (const r of all("SELECT key, value FROM desk_state WHERE key LIKE 'turn_hold:%' AND value IS NOT NULL")) {
+      const id = r.key.slice(queue.HOLD_KEY.length);
+      const spec = get("specs", id);
+      const g = queue.graceOf(db, spec);
+      if (!g || g.until > t || db.prepare("SELECT 1 FROM inbox WHERE state='new' AND spec=? AND kind='signal' LIMIT 1").get(id)) continue;
+      emit("grace_ended", { spec: id, rows: [["desk_state", { key: r.key, value: null, updated_at: t }]], wait: g.wait,
+        text: `${id} still awaits you: the queue moves on` });
+    }
   }
 
   // ---- jobs ----
@@ -768,7 +797,10 @@ function start(opts) {
   const active = () => queue.active(db);
   const holder = (but) => queue.atTurn(db, but);
   // Whether a parked spec may go on now: no other spec holds the turn and no other answered spec is ahead of it.
-  const turnFreeFor = (specId) => !holder(specId) && !heldSpecs().some((h) => h.spec.id !== specId);
+  // Whether a parked spec may go on now: no other spec holds the turn and no other answered spec is ahead of it. A spec
+  // in its grace has kept the turn, so no answer of another is ahead of it.
+  const turnFreeFor = (specId) => !holder(specId)
+    && (!!queue.graceOf(db, get("specs", specId)) || !heldSpecs().some((h) => h.spec.id !== specId));
   // The spec at the turn when it is about to give it to an answered park: the oldest held answer, the one the turn
   // goes to, is one it yields to (queue.yields). startQueued takes the turn at the next tick, once no job of that spec
   // runs: no job of its starts meanwhile, or it would keep the turn after all.
@@ -2026,6 +2058,7 @@ function start(opts) {
           emit("lock_expired", { spec: l.holder, lock: l.name, holder: l.holder, taken_at: l.taken_at, text: `${l.name} lock expired (held by ${l.holder})` });
         }
         pauseTick();
+        graceTick();
         startQueued();
         policyCheck();
         inbox.moveDueTimers(db, now());
