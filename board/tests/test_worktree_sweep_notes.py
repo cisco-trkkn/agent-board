@@ -50,7 +50,7 @@ class Archive(NotesBase):
         self.assertEqual((self.archive() / "engine" / "logs" / "job.log").read_text(), "log")
         self.assertEqual((self.archive() / "sdd" / "suite.log").read_text(), "a log, archived too")
         self.assertFalse(wt.exists())
-        self.assertEqual([l.split("\t")[2:4] for l in self.log_lines()], [["archived", "w1"]])
+        self.assertEqual([l.split("\t")[2:4] for l in self.log_lines()], [["archived", "w1"], ["removed", "w1"]])
 
     def test_failed_copy_keeps_the_worktree_and_its_lock(self):   # mutation: swallow the OSError, or drop relock() -> fails
         wt = self.noted()
@@ -173,6 +173,17 @@ class LogChangesOnly(NotesBase):
         ws.sweep(str(self.repo), now=NOW)
         (wt / "work.txt").unlink()
         ws.sweep(str(self.repo), now=NOW)
+        wt = add_worktree(self.repo, "w1")
+        self.put(wt, "work.txt")
+        ws.sweep(str(self.repo), now=NOW)
+        self.assertEqual([r[0] for r in self.rows()], ["kept", "removed", "kept"])
+
+    def test_a_direct_remove_then_a_new_worktree_logs_its_first_kept(self):   # mutation: drop remove()'s removed row -> fails
+        wt = add_worktree(self.repo, "w1")
+        self.put(wt, "work.txt")
+        ws.sweep(str(self.repo), now=NOW)
+        (wt / "work.txt").unlink()
+        ws.remove(str(self.repo), str(wt))
         wt = add_worktree(self.repo, "w1")
         self.put(wt, "work.txt")
         ws.sweep(str(self.repo), now=NOW)

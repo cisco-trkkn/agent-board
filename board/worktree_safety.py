@@ -498,6 +498,7 @@ def remove(repo, path, force_branch=False, proc_args_fn=None):
     if branch:
         d = _git(main, "branch", "-D" if force_branch else "-d", branch)
         msg += f"; deleted branch {branch}" if d.returncode == 0 else f"; kept branch {branch} (not merged)"
+    _log(main, "removed", name)   # every removal, however it was asked for: a later worktree of this name is new
     return msg
 
 
@@ -608,6 +609,9 @@ def sweep(repo, only=None, dry_run=False, now=None):
         def note(action, name, reason="", shown=None):
             lines.append(shown or f"{action} {name}")
             if dry_run:
+                return
+            if action == "removed":   # remove() logged it already
+                seen[_clean(name)] = (action, "")
                 return
             key, row = _clean(name), (action, _clean(reason))
             was = seen.get(key)
