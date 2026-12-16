@@ -226,6 +226,21 @@ test("an approval hold parks with a grace, and its approval resumes the spec wit
   assert.equal(h.spec(B).state, "queued");
 });
 
+// A park while the spec is in final_review (its final review job stops at a permission prompt) keeps the turn too.
+test("a park in final_review keeps the turn for the grace", async (t) => {
+  const prompted = [{ status: "busy", at: 1 }, { status: "needs-you", at: 8 }];
+  const h = mk(t, { specs: { one: OPEN, two: OPEN }, script: { final_review: prompted } });
+  await h.until(() => (h.spec(A) || {}).state === "final_review", "A in final_review");
+  await h.until(() => (h.spec(A) || {}).state === "awaiting_you", "A parked in final_review");
+  assert.equal(h.of("awaiting_you", A).at(-1).detail.prev_state, "final_review");
+  assert.ok(queue.graceOf(h.eng.db, h.spec(A)), "the park has a grace");
+  await h.step(2);
+  assert.equal(h.spec(B).state, "queued");
+  await h.pass(30);
+  assert.equal(h.of("grace_ended", A).length, 1);
+  assert.equal(h.spec(B).state, "running");
+});
+
 const cli = require("../lib/engine/cli");
 const actions = require("../lib/desk/actions");
 

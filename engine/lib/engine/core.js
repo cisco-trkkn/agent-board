@@ -383,7 +383,7 @@ function start(opts) {
   // turn, or with the grace set to 0.
   function graceRows(spec, wait, step, t) {
     const min = graceMin();
-    if (!(min > 0) || spec.runner === "lead" || spec.state !== "running" || step === "core:revert" || step === "core:integrate"
+    if (!(min > 0) || spec.runner === "lead" || !["running", "final_review"].includes(spec.state) || step === "core:revert" || step === "core:integrate"
       || db.prepare("SELECT 1 FROM steps WHERE spec=? AND kind='pr_watch' LIMIT 1").get(spec.id) || queue.atTurn(db, spec.id)) return [];
     return [["desk_state", { key: queue.HOLD_KEY + spec.id, value: JSON.stringify({ wait: wait.id, until: t + min * 60 }), updated_at: t }]];
   }
