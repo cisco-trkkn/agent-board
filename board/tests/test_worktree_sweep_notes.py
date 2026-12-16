@@ -3,6 +3,7 @@ records changes only (fixtures in worktree_fixtures.py)."""
 import os
 import sys
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -126,6 +127,50 @@ class Removable(NotesBase):
         self.put(wt, "work.txt")
         self.assertEqual(ws.sweep(str(self.repo), now=NOW), ["kept w1 (uncommitted or untracked files)"])
         self.assertTrue(wt.exists())
+        self.assertFalse(self.archive().exists())
+
+
+class LogChangesOnly(NotesBase):
+    def rows(self):
+        return [tuple(l.split("\t")[2:]) for l in self.log_lines()]
+
+    def test_a_repeated_kept_row_is_logged_once(self):   # mutation: drop the `same` check -> fails
+        wt = add_worktree(self.repo, "w1")
+        self.put(wt, "work.txt")
+        for _ in range(2):
+            self.assertEqual(ws.sweep(str(self.repo), now=NOW), ["kept w1 (uncommitted or untracked files)"])
+        self.assertEqual(self.rows(), [("kept", "w1", "uncommitted or untracked files")])
+
+    def test_a_changed_reason_is_logged_again(self):   # mutation: compare the action only -> fails
+        wt = add_worktree(self.repo, "w1")
+        self.put(wt, "work.txt")
+        ws.sweep(str(self.repo), now=NOW)
+        (wt / "work.txt").unlink()
+        self.lock(wt, "manual hold")
+        ws.sweep(str(self.repo), now=NOW)
+        self.assertEqual([r[2] for r in self.rows()], ["uncommitted or untracked files", "locked: manual hold"])
+
+    def test_a_stale_worktree_is_logged_once_as_it_ages(self):   # mutation: compare the reason for stale -> fails
+        add_worktree(self.repo, "w1", commits=1, age_days=9)
+        ws.sweep(str(self.repo), now=NOW)
+        ws.sweep(str(self.repo), now=NOW + timedelta(days=1))
+        self.assertEqual(self.rows(), [("stale", "w1", "9d")])
+
+    def test_a_new_worktree_of_a_removed_name_logs_its_first_kept(self):   # mutation: remember any earlier kept row -> fails
+        wt = add_worktree(self.repo, "w1")
+        self.put(wt, "work.txt")
+        ws.sweep(str(self.repo), now=NOW)
+        (wt / "work.txt").unlink()
+        ws.sweep(str(self.repo), now=NOW)
+        wt = add_worktree(self.repo, "w1")
+        self.put(wt, "work.txt")
+        ws.sweep(str(self.repo), now=NOW)
+        self.assertEqual([r[0] for r in self.rows()], ["kept", "removed", "kept"])
+
+    def test_dry_run_writes_nothing(self):   # mutation: log before the dry_run return -> fails
+        self.noted()
+        self.assertEqual(ws.sweep(str(self.repo), dry_run=True, now=NOW), ["would-remove w1"])
+        self.assertEqual(self.log_lines(), [])
         self.assertFalse(self.archive().exists())
 
 

@@ -561,30 +561,61 @@ def _take_lock(lockdir):
     return False
 
 
+def _clean(text):
+    """One log field: no tabs, no newlines."""
+    return str(text).replace("\t", " ").replace("\n", " ")
+
+
+def _last_logged(main):
+    """{worktree name: (action, reason)} of each one's latest row for the repo `main`; `archived` rows don't count.
+    The log is the sweep's only memory: no log, or an unreadable one, logs everything again."""
+    last = {}
+    try:
+        with open(state_dir() / "worktree-sweep.log", errors="replace") as f:
+            for line in f:
+                row = line.rstrip("\n").split("\t")
+                if len(row) == 5 and row[1] == main and row[2] != "archived":
+                    last[row[3]] = (row[2], row[4])
+    except OSError:
+        pass
+    return last
+
+
 def _log(main, action, name, reason=""):
     """Append `<ISO time>\t<repo>\t<action>\t<name>\t<reason>` to the sweep log. A failure only warns."""
     try:
         state_dir().mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().astimezone().isoformat(timespec="seconds")
-        clean = lambda t: str(t).replace("\t", " ").replace("\n", " ")
         with open(state_dir() / "worktree-sweep.log", "a") as f:
-            f.write("\t".join([stamp, main, action, clean(name), clean(reason)]) + "\n")
+            f.write("\t".join([stamp, main, action, _clean(name), _clean(reason)]) + "\n")
     except OSError as e:
         print(f"agent-worktrees: can't write the sweep log: {e}", file=sys.stderr)
 
 
 def sweep(repo, only=None, dry_run=False, now=None):
-    """Remove the safe agent worktrees of the repo. Returns report lines (also appended to the sweep log):
-    `removed X` / `would-remove X` / `kept X (reason)` / `stale X (Nd)`. Each removal re-checks that one worktree first."""
+    """Remove the safe agent worktrees of the repo. Returns report lines:
+    `removed X` / `would-remove X` / `kept X (reason)` / `stale X (Nd)`. The log gets changes only: every removal, and a
+    `kept` or `stale` row when it differs from the worktree's last one. A dry run writes no log. Each removal re-checks
+    that one worktree first."""
     main, _ = _worktrees(repo)
     lockdir = sweep_lockdir(main)
     if not _take_lock(lockdir):
         return ["sweep already running"]
     try:
         lines = []
+        seen = _last_logged(main)
 
         def note(action, name, reason="", shown=None):
             lines.append(shown or f"{action} {name}")
+            if dry_run:
+                return
+            key, row = _clean(name), (action, _clean(reason))
+            was = seen.get(key)
+            # a stale row's reason is its age in days, which changes daily: the action alone is the change
+            same = was is not None and was[0] == action and (action == "stale" or was == row)
+            if action in ("kept", "stale") and same:
+                return
+            seen[key] = row
             _log(main, action, name, reason)
 
         for item in classify(main, fetch=True, now=now, only=only)["items"]:
