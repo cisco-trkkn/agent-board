@@ -25,45 +25,10 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "*",
         "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/bash-mirror.sh\" --scoped", "timeout": 5, "async": true },
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/worktree-sweep.sh\" --scoped", "timeout": 5, "async": true }
-        ]
-      },
-      {
-        "matcher": "Read|Edit|Write|Grep|Glob",
-        "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/context-recall-file.sh\" --scoped", "timeout": 5 }
-        ]
-      },
-      {
-        "matcher": "Write|Edit|MultiEdit|Artifact|mcp__claude_ai_Claude_Docs__batch|mcp__claude_ai_Claude_Docs__create|mcp__claude_ai_Claude_Docs__update",
-        "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/artifact-register.sh\" --scoped", "timeout": 5, "async": true }
-        ]
-      },
-      {
-        "matcher": "Write|Edit|MultiEdit",
-        "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/handoff-arm.sh\" --scoped", "timeout": 5 }
-        ]
-      },
-      {
-        "matcher": "SendMessage",
-        "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/shutdown-record.sh\" --scoped", "timeout": 5 }
-        ]
-      },
-      {
-        "matcher": "TaskUpdate",
-        "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/spec-boundary-nudge.sh\" --scoped", "timeout": 5 }
-        ]
-      },
-      {
-        "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/teammate-remind.sh\" --scoped", "timeout": 5 }
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-router.py\" PostToolUse sync", "timeout": 35 },
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-router.py\" PostToolUse async", "timeout": 20, "async": true }
         ]
       }
     ],
@@ -78,9 +43,9 @@
     ],
     "PostToolUseFailure": [
       {
-        "matcher": "Bash",
+        "matcher": "*",
         "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/bash-mirror.sh\" --scoped", "timeout": 5, "async": true }
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-router.py\" PostToolUseFailure async", "timeout": 5, "async": true }
         ]
       }
     ]
