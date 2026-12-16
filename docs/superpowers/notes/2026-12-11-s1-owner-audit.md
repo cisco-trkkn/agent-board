@@ -14,13 +14,14 @@ Fixed-string search of tracked files, one count per matching line:
 | `respawn-pane` | 3 |
 | `kill-pane` | 2 |
 | `kill-window` | 10 |
+| `kill-session` | 3 |
 | `os.kill` | 7 |
 | `process.kill` | 0 |
 | `kill -` | 9 |
 | `Escape` | 6 |
 | `tmux-ctl tell` | 5 |
 | `tmux-ctl keys` | 3 |
-| total | 72 |
+| total | 75 |
 
 ## Hits
 
@@ -68,6 +69,9 @@ Fixed-string search of tracked files, one count per matching line:
 | board/server.py:1133 (`kill-window`) | `stop_agent`: the board's button closes one worker window | user command |
 | claude/orchestrator.md:172 (`kill-window`) | rule text: the lead closes a peer's window when the user asks it to | user command |
 | tools/lib/discord.zsh:327 (`kill-window`) | replaces the bridge's own window in `<project>-bg` | not a Claude pane |
+| board/server.py:995 (`kill-session`) | `close_session`, the board's Close project button: the `_web-*` browser views grouped with the project; the project's own windows stay until the next row | not a Claude pane |
+| board/server.py:996 (`kill-session`) | `close_session`: the project session, and with it the lead's pane | user command |
+| board/server.py:1000 (`kill-session`) | `close_session`: the project's `-bg` session, and with it any worker or job windows there | user command |
 | board/dream.py:189 (`os.kill`) | the process group of a headless child that `dream` started itself; no pane | not a Claude pane |
 | board/dream.py:197 (`os.kill`) | the process group of a headless child that `dream` started itself; no pane | not a Claude pane |
 | board/newproject.py:74 (`os.kill`) | the process group of a timed-out subprocess it started; no pane | not a Claude pane |
@@ -103,11 +107,11 @@ Fixed-string search of tracked files, one count per matching line:
 
 FAIL rows: 0
 
-72 rows: 5 engine-called, 24 user command, 43 not a Claude pane.
+75 rows: 5 engine-called, 26 user command, 44 not a Claude pane.
 
 One path failed and was fixed in this task. `board/discord_dialogs.py` pressed No, with no engine or user call, on a permission prompt in the lead's pane whose teammate window was gone (the "stale deny" of `docs/superpowers/specs/2026-11-19-teammate-requests-messages-dream-design.md`). None of the search patterns appear in that file: the keys went out through `tmux-ctl dialog press`, so its `send-keys` rows alone did not show it. The step is removed. Such a request is now posted like any other and waits for the user. `GoneTeammateTest` in `board/tests/test_discord_dialogs.py` holds this.
 
 Limits of this audit:
 
 - A search on these patterns does not show a caller that reaches a pane through another command. The callers of `tmux-ctl dialog` and `tmux-ctl approve` were read for that reason; this is how the stale deny was found.
-- Two user actions still act on a pane without going through the engine: the board's "Restart orchestrator" button (`board/sessions.py` `respawn`) and its worker close button (`stop_agent`). They run only on a click, so they are not `FAIL`, but the engine does not record them as its own restart or close.
+- Three board actions restart or kill Claude panes without going through the engine: the "Restart orchestrator" button (`board/sessions.py` `respawn`), the worker close button (`stop_agent`) and Close project (`close_session` in `board/server.py`), which ends the lead's session and the project's `-bg` session. They run only on a click, so they are not `FAIL`, but the engine does not record them as its own restart or close.
