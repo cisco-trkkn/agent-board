@@ -98,7 +98,7 @@ class RecordGatingTest(unittest.TestCase):
         r = self.rec(view(task(1, "Plan & run: d.md", "in_progress", queue=True), task(2, "Task 2: x", "in_progress", owner="fake")), calls)
         self.assertTrue(r["queue"])
         self.assertEqual(len(r["owned"]), 1)
-        self.assertEqual(tuple(r)[-8:], ("queue", "owned", "awake", "pace", "runs", "agents", "progress", "engine_quiet"))
+        self.assertEqual(tuple(r)[-9:], ("queue", "owned", "awake", "pace", "runs", "agents", "progress", "engine_quiet", "engine_busy"))
 
 
 class AwakeTest(unittest.TestCase):
@@ -141,7 +141,7 @@ class PlanviewQueueFlagTest(unittest.TestCase):
 
 class RecordKeysTest(unittest.TestCase):
     def test_new_keys_sit_before_agents(self):
-        self.assertEqual(overview.RECORD_KEYS[-8:], ("queue", "owned", "awake", "pace", "runs", "agents", "progress", "engine_quiet"))
+        self.assertEqual(overview.RECORD_KEYS[-9:], ("queue", "owned", "awake", "pace", "runs", "agents", "progress", "engine_quiet", "engine_busy"))
 
 
 if __name__ == "__main__":
