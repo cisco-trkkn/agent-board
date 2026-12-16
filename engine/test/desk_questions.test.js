@@ -19,11 +19,19 @@ function mk() {
   homeChannel("p");
   const db = dbm.open("p");
   const clock = { t: 1000 };
-  const emit = (kind, { rows = [], ...extra } = {}) => dbm.tx(db, () => {
+  // atomic and emit nest as the core's do: atomic holds the write lock, an emit inside it joins that transaction
+  let inTx = false;
+  const race = []; // each runs once, before the next transaction takes the lock: another process's write
+  const atomic = (fn) => {
+    if (inTx) return fn();
+    for (const f of race.splice(0)) f();
+    return dbm.tx(db, () => { inTx = true; try { return fn(); } finally { inTx = false; } });
+  };
+  const emit = (kind, { rows = [], ...extra } = {}) => atomic(() => {
     for (const [table, row] of rows) dbm.put(db, table, row);
     dbm.event(db, { ...extra, kind, rows: rows.map(([table, row]) => ({ table, row })), ts: clock.t });
   });
-  const dctx = { db, now: () => clock.t, emit, atomic: (f) => f(), project: "p", effects: [] };
+  const dctx = { db, now: () => clock.t, emit, atomic, project: "p", effects: [] };
   const ops = () => { const dir = path.join(e.state, "discord", "p", "outbox"); let n = []; try { n = fs.readdirSync(dir); } catch (_) { /* none yet */ }
     return n.filter((x) => x.endsWith(".json")).sort().map((x) => JSON.parse(fs.readFileSync(path.join(dir, x), "utf8"))); };
   const pings = () => ops().filter((o) => o.op === "post");
@@ -36,7 +44,7 @@ function mk() {
   const q = (id) => ({ ...store.get(db, id) });
   const waitRow = (id) => ({ ...db.prepare("SELECT * FROM waits WHERE id=?").get(id) });
   const close = (id, o) => emit("test_seed", { rows: [["waits", { ...waitRow(id), ...o }]] });
-  return { e, db, clock, dctx, ops, pings, pinned, cards, wait, waitRow, close, card, q, emit, done() { db.close(); e.restore(); } };
+  return { e, db, race, clock, dctx, ops, pings, pinned, cards, wait, waitRow, close, card, q, emit, done() { db.close(); e.restore(); } };
 }
 
 // ops() sorts by file name, whose order within one millisecond is random: the newest is the one not seen before
@@ -221,5 +229,94 @@ test("afterDrain runs the question loop", async () => {
     store.create(h.db, PERM, 1000);
     await desk.afterDrain(h.dctx, { skip: async () => true });
     assert.equal(h.cards().filter((c) => c.type === "question").length, 1);
+  } finally { h.done(); }
+});
+
+// The board process, on its own connection: it writes a row between the tick's read and the tick's write.
+function other(h, what, change) {
+  const db2 = dbm.open("p");
+  h.race.push(() => { try { store.save(db2, what, change({ ...store.get(db2, 1) }), h.clock.t); } finally { db2.close(); } });
+}
+const pull = (h) => other(h, "withdrawn", (row) => store.withdrawn(row, "the prompt changed", h.clock.t));
+
+test("a row withdrawn while its card is being posted stays withdrawn and gets no card", () => {
+  const h = mk();
+  try {
+    store.create(h.db, PERM, 1000);
+    pull(h);
+    questions.tick(h.dctx);
+    assert.deepEqual([h.q(1).withdrawn_reason, h.q(1).card, h.cards().length], ["the prompt changed", null, 0]);
+  } finally { h.done(); }
+});
+
+test("a row applied while its card is being closed stays applied", () => {
+  const h = mk();
+  try {
+    store.create(h.db, PERM, 1000);
+    questions.tick(h.dctx);
+    store.save(h.db, "answered", store.answered(h.q(1), "allow", "<@77>", 1005), 1005);
+    other(h, "applied", (row) => store.applied(row, "keys sent", 1006));
+    questions.tick(h.dctx);
+    assert.deepEqual([h.q(1).applied_at, h.q(1).applied, h.q(1).closed_at, store.forBoard(h.db).length], [1006, "keys sent", 1000, 0]);
+  } finally { h.done(); }
+});
+
+test("a row withdrawn while it is being pinged stays withdrawn", () => {
+  const h = mk();
+  try {
+    store.create(h.db, PERM, 1000);
+    questions.tick(h.dctx);
+    h.clock.t = 1030;
+    pull(h);
+    questions.ping(h.dctx);
+    assert.equal(h.q(1).withdrawn_reason, "the prompt changed");
+  } finally { h.done(); }
+});
+
+test("a wait's row withdrawn under the tick stays withdrawn: at the card attach and at the close", () => {
+  for (const stage of ["attach", "close"]) {
+    const h = mk();
+    try {
+      h.wait({ id: "w1", spec: A, question: "q?" });
+      questions.tick(h.dctx);
+      if (stage === "attach") h.card("c1", { id: "w1", spec: A });
+      else h.close("w1", { answered_at: 1001, answer: "approve" });
+      pull(h);
+      questions.linkWaits(h.dctx);
+      // the card id lands on the fresh row, which keeps its withdrawal
+      assert.deepEqual([h.q(1).withdrawn_reason, h.q(1).card, h.q(1).answered_at], ["the prompt changed", stage === "attach" ? "c1" : null, null], stage);
+    } finally { h.done(); }
+  }
+});
+
+test("a wait linked by another tick is not linked twice", () => {
+  const h = mk();
+  try {
+    h.wait({ id: "w1", spec: A, question: "q?" });
+    const db2 = dbm.open("p");
+    h.race.push(() => { try { store.create(db2, { source: "park", subject: "alpha", spec: A, wait: "w1", key: "wait:w1", question: "q?", options: ["approve"] }, 1000); } finally { db2.close(); } });
+    questions.linkWaits(h.dctx);
+    assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM questions").get().n, 1);
+  } finally { h.done(); }
+});
+
+test("a changed answer on a held wait is copied to its row; a drop of it withdraws the row", () => {
+  const h = mk();
+  try {
+    h.wait({ id: "w1", spec: A, step: "core:hold:h1", question: "push?" });
+    questions.tick(h.dctx);
+    h.close("w1", { answered_at: 1001, answer: "approve" });
+    questions.tick(h.dctx);
+    assert.deepEqual([h.q(1).answer, h.q(1).answered_by], ["approve", "the engine"]);
+    h.close("w1", { answered_at: 1005, answer: "deny" });
+    inbox.insert(h.db, { source: "user", source_id: "s2", spec: A, kind: "signal", payload: { answer: "deny", note: "from Discord", wait: "w1" } }, 1005);
+    questions.tick(h.dctx);
+    assert.deepEqual([h.q(1).answer, h.q(1).answered_at, h.q(1).answered_by], ["deny", 1005, "you on Discord"]);
+    const n = h.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind LIKE 'question%'").get().n;
+    questions.tick(h.dctx);
+    assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind LIKE 'question%'").get().n, n);
+    h.close("w1", { answered_at: 1009, answer: "dropped" });
+    questions.tick(h.dctx);
+    assert.deepEqual([h.q(1).withdrawn_at, h.q(1).withdrawn_reason], [1009, "the spec was closed"]);
   } finally { h.done(); }
 });

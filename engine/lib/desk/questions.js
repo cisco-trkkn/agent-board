@@ -26,39 +26,54 @@ function waitAnsweredBy(db, w) {
   return p && p.note === "from Discord" ? "you on Discord" : "the terminal";
 }
 
+// The board process writes these rows from its own connection: every write here re-reads its row inside its transaction,
+// skips it if it no longer qualifies, and writes onto that fresh row, never onto one read before the lock.
 function linkWaits(dctx) {
   const { db, now, emit } = dctx;
   for (const w of db.prepare("SELECT * FROM waits WHERE answered_at IS NULL ORDER BY asked_at, id").all()) {
-    const have = store.byWait(db, w.id);
     const c = cardOf(db, w.id);
-    if (have) {
-      if (!have.card && c) dctx.atomic(() => emit("question", { step: "q_card", rows: [["questions", { ...have, card: c.id }]] }));
-      continue;
-    }
+    const seen = store.byWait(db, w.id);
+    if (seen && (seen.card || !c)) continue;
     const lead = String(w.spec).startsWith("lead:");
     dctx.atomic(() => {
+      const have = store.byWait(db, w.id);
+      if (have) {
+        if (!have.card && c) emit("question", { step: "q_card", rows: [["questions", { ...have, card: c.id }]] });
+        return;
+      }
       const row = store.build(db, { source: isHold(w) ? "hold" : lead ? "lead" : "park", subject: lead ? "on-demand lead" : paths.specSlug(w.spec),
         spec: lead ? null : w.spec, wait: w.id, key: `wait:${w.id}`, question: firstLine(w.question),
         options: isHold(w) ? ["approve", "deny"] : String(w.options || "approve|deny|fail").split("|").filter(Boolean), card: c ? c.id : null }, now());
       emit("question", { step: "q_linked", rows: [["questions", row]] });
     });
   }
-  const closing = db.prepare("SELECT q.id AS qid, w.id AS wid FROM questions q JOIN waits w ON w.id = q.wait WHERE q.answered_at IS NULL "
-    + "AND q.withdrawn_at IS NULL AND w.answered_at IS NOT NULL ORDER BY q.id").all();
-  for (const { qid, wid } of closing) {
-    const q = store.get(db, qid);
-    const w = db.prepare("SELECT * FROM waits WHERE id=?").get(wid);
-    const done = CLOSED_WAIT.includes(w.answer) ? store.withdrawn(q, w.note || "the spec was closed", w.answered_at)
-      : store.answered(q, w.answer, q.answered_by || waitAnsweredBy(db, w), w.answered_at);
-    dctx.atomic(() => emit("question", { step: done.withdrawn_at !== null ? "q_withdrawn" : "q_answered", rows: [["questions", done]] }));
+  // an answered row is looked at again: Change answer replaces a held wait's answer, and a drop closes it
+  const behind = db.prepare("SELECT q.id AS qid, w.id AS wid FROM questions q JOIN waits w ON w.id = q.wait WHERE q.withdrawn_at IS NULL "
+    + "AND w.answered_at IS NOT NULL AND (q.answered_at IS NULL OR q.answered_at <> w.answered_at OR q.answer <> w.answer) ORDER BY q.id").all();
+  for (const { qid, wid } of behind) {
+    dctx.atomic(() => {
+      const q = store.get(db, qid);
+      const w = db.prepare("SELECT * FROM waits WHERE id=?").get(wid);
+      if (!q || q.withdrawn_at !== null || !w || w.answered_at === null) return;
+      if (q.answered_at === w.answered_at && q.answer === w.answer) return;
+      const done = CLOSED_WAIT.includes(w.answer) ? store.withdrawn(q, w.note || "the spec was closed", w.answered_at)
+        : store.answered(q, w.answer, waitAnsweredBy(db, w), w.answered_at);
+      emit("question", { step: done.withdrawn_at !== null ? "q_withdrawn" : "q_answered", rows: [["questions", done]] });
+    });
   }
 }
+
+const NEEDS_CARD = "SELECT * FROM questions WHERE wait IS NULL AND card IS NULL AND answered_at IS NULL AND withdrawn_at IS NULL";
+const NEEDS_CLOSE = "SELECT * FROM questions WHERE wait IS NULL AND card IS NOT NULL AND (answered_at IS NOT NULL OR withdrawn_at IS NOT NULL) "
+  + "AND (closed_at IS NULL OR (withdrawn_at IS NOT NULL AND withdrawn_at > closed_at))";
 
 function fullCards(dctx) {
   const { db, emit } = dctx;
   const index = require("./index"); // here: index.js requires this file
-  for (const q of db.prepare("SELECT * FROM questions WHERE wait IS NULL AND card IS NULL AND answered_at IS NULL AND withdrawn_at IS NULL ORDER BY id").all()) {
+  for (const { id: rowId } of db.prepare(`${NEEDS_CARD} ORDER BY id`).all()) {
     dctx.atomic(() => {
+      const q = db.prepare(`${NEEDS_CARD} AND id=?`).get(rowId);
+      if (!q) return;
       const c = index.post(dctx, "question_card", (id) => text.card(id, q), { spec: q.spec, options: q.options }, { question: store.qid(q) });
       emit("question", { step: "q_card", rows: [["questions", { ...q, card: c.id }]] });
     });
@@ -68,12 +83,12 @@ function fullCards(dctx) {
 function closedCards(dctx) {
   const { db, now, emit } = dctx;
   const index = require("./index");
-  const due = db.prepare("SELECT * FROM questions WHERE wait IS NULL AND card IS NOT NULL AND (answered_at IS NOT NULL OR withdrawn_at IS NOT NULL) "
-    + "AND (closed_at IS NULL OR (withdrawn_at IS NOT NULL AND withdrawn_at > closed_at)) ORDER BY id").all();
-  for (const q of due) {
-    const c = db.prepare("SELECT * FROM desk_cards WHERE id=?").get(q.card);
-    const t = now();
+  for (const { id: rowId } of db.prepare(`${NEEDS_CLOSE} ORDER BY id`).all()) {
     dctx.atomic(() => {
+      const q = db.prepare(`${NEEDS_CLOSE} AND id=?`).get(rowId);
+      if (!q) return;
+      const c = db.prepare("SELECT * FROM desk_cards WHERE id=?").get(q.card);
+      const t = now();
       if (c) emit("desk", { step: "question_closed", question: store.qid(q), card: text.closed(q.card, q), rows: [["desk_cards", { ...c, used_at: c.used_at === null ? t : c.used_at }]] });
       if (q.withdrawn_at !== null && q.answered_at !== null) index.reply(dctx, "question_withdrawn", `${store.qid(q)} ${q.subject}: ${text.closedLine(q)}`, { question: store.qid(q) });
       emit("question", { step: "q_closed", rows: [["questions", { ...q, closed_at: t }]] });
@@ -89,7 +104,7 @@ function ping(dctx) {
   const newest = Math.max(...due.map((q) => q.asked_at));
   if (t - newest < BURST_S && t - due[0].asked_at < BURST_MAX_S) return;
   outbox.write(dctx.project, text.ping(due)); // before the mark: a crash between the two pings twice, never not at all
-  dctx.atomic(() => emit("question", { step: "q_pinged", rows: due.map((q) => ["questions", { ...q, pinged_at: t }]) }));
+  dctx.atomic(() => emit("question", { step: "q_pinged", rows: due.map((q) => ["questions", { ...store.get(db, q.id), pinged_at: t }]) }));
 }
 
 // The buttons a row shows on the pinned card: a hold's or park's are its full card's own (the same tap path, holdTag
