@@ -18,6 +18,7 @@ sys.path.insert(0, str(HERE))
 import discord_feed as df  # noqa: E402
 import discord_merge as dm  # noqa: E402
 import discord_ops as ops  # noqa: E402
+import questions  # noqa: E402
 import tc_env  # noqa: E402
 
 NOW = 1_800_000_000.0
@@ -310,6 +311,97 @@ class OnMerge(Base):
         src = self.posted()
         out = ops._default_merge("proj", src, self.rec(src), self.add, NOW)
         self.assertEqual(out["result"], "merged")
+
+
+class Questions(Base):
+    """A desk-on project: a merge request is a row of the question table (open_q is patched; no engine runs here)."""
+
+    def setUp(self):
+        super().setUp()
+        self.asked = []
+        self.run_fn = lambda argv: self.fail(f"unexpected command {argv}")
+
+        def fake_open(run, project, source, subject, key, question, options, **kw):
+            self.asked.append((run, project, source, subject, key, question, options, kw))
+            return f"q{len(self.asked)}"
+        self.desk = mock.patch.object(tc_env, "desk_on", return_value=True)
+        for p in (self.desk, mock.patch.object(questions, "open_q", fake_open)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.commit_files({"a.txt": "1\n"})
+
+    def row(self, answer):
+        _, _, _, subject, key, _, _, kw = self.asked[-1]
+        return {"id": "q1", "source": "merge", "subject": subject, "key": key, "answer": answer, "ref": kw["ref"]}
+
+    def test_desk_on_request_opens_a_question_and_no_feed_event(self):
+        sha = git(self.repo, "rev-parse", "feat")
+        r = dm.request("proj", str(self.repo), "7", "spec-x", "feat", "main", "12 passed", "Approved", ["f1"], NOW, run=self.run_fn)
+        ((run, project, source, subject, key, question, options, kw),) = self.asked
+        self.assertIs(run, self.run_fn)
+        self.assertEqual((project, source, subject, key), ("proj", "merge", "spec-x", f"merge:7:{sha[:8]}"))
+        self.assertEqual((question, options), ("merge feat into main?", ["merge", "keep"]))
+        self.assertEqual(kw["ref"], {"task": "7", "sha": sha, "branch": "feat"})
+        self.assertEqual(kw["evidence"], self.evfile()["text"])   # ops not configured: stored all the same
+        self.assertEqual((r["question"], r["src_key"], r["ops"]), ("q1", key, False))
+        self.assertEqual(self.feed(), [])
+
+    def test_evidence_text_is_cut_at_1500(self):
+        self.request(findings=["z" * 200] * 20)
+        self.assertEqual(self.asked[0][7]["evidence"], self.evfile()["text"][:1500])
+        self.assertEqual(len(self.asked[0][7]["evidence"]), 1500)
+
+    def test_desk_off_request_is_unchanged(self):
+        with mock.patch.object(tc_env, "desk_on", return_value=False):
+            r = self.request()
+        self.assertEqual(self.asked, [])
+        self.assertNotIn("question", r)
+        self.assertEqual([e["kind"] for e in self.feed()], ["merge_approval"])
+        self.assertFalse((self.ops / "evidence").exists())
+
+    def test_apply_merge_on_same_tip_is_applied(self):
+        self.request()
+        out = dm.apply_answer("proj", self.row("merge"), self.run_fn, self.add, NOW + 5)
+        self.assertEqual(out, ("applied", "merge approved — sent to the lead"))
+        sha = git(self.repo, "rev-parse", "feat")
+        self.assertEqual(self.lines, [("proj", f"[Discord] merge approved for spec-x @ {sha}")])
+
+    def test_apply_merge_on_moved_tip_is_withdrawn_and_reasked(self):
+        self.request()
+        row = self.row("merge")
+        self.commit_files({"b.txt": "2\n"}, "more")
+        out = dm.apply_answer("proj", row, self.run_fn, self.add, NOW + 5)
+        self.assertEqual(out, ("withdrawn", "branch changed since this was posted"))
+        self.assertEqual(self.lines, [])
+        self.assertEqual(len(self.asked), 2)
+        self.assertEqual(self.asked[1][4], f"merge:7:{git(self.repo, 'rev-parse', 'feat')[:8]}")
+        self.assertEqual(self.feed(), [])
+
+    def test_apply_keep_tells_the_lead(self):
+        self.request()
+        out = dm.apply_answer("proj", self.row("keep"), self.run_fn, self.add, NOW + 5)
+        self.assertEqual(out, ("applied", "kept: feat"))
+        self.assertEqual(self.lines, [("proj", "[Discord] keep branch for spec-x")])
+
+    def test_apply_an_unknown_answer_sends_nothing(self):
+        self.request()
+        out = dm.apply_answer("proj", self.row("other"), self.run_fn, self.add, NOW + 5)
+        self.assertEqual(out, ("withdrawn", "not an answer to a merge question: other"))
+        self.assertEqual(self.lines, [])
+
+    def test_main_prints_the_question_id(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = dm.main(["request", "--project", "proj", "--task", "7", "--spec", "spec-x", "--branch", "feat",
+                          "--tests", "ok", "--verdict", "OK", "--repo", str(self.repo)])
+        self.assertEqual((rc, out.getvalue()), (0, "merge-request: asked q1 for spec-x\n"))
+
+    def test_main_reports_a_question_that_could_not_be_opened(self):
+        err = io.StringIO()
+        with mock.patch.object(questions, "open_q", side_effect=RuntimeError("engine: question: boom")), redirect_stderr(err):
+            rc = dm.main(["request", "--project", "proj", "--task", "7", "--spec", "spec-x", "--branch", "feat",
+                          "--tests", "ok", "--verdict", "OK", "--repo", str(self.repo)])
+        self.assertEqual((rc, err.getvalue()), (1, "merge-request: not asked: engine: question: boom\n"))
 
 
 class Cli(Base):
