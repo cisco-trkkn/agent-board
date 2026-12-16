@@ -20,8 +20,9 @@ function confirm(id, summary, hashTag) {
 }
 
 // wait: a waits row. An approval hold (step core:hold:…) gets Approve and Deny, bound to the wait and the call by holdTag
-// (actions.holdTag); typed text and option buttons never answer it. Without a tag it has no buttons.
-function question(id, wait, holdTag) {
+// (actions.holdTag); typed text and option buttons never answer it. Without a tag it has no buttons. `grace` is the line
+// of a spec that holds the queue for this wait (engine-hold-grace-wait), or nothing.
+function question(id, wait, holdTag, grace) {
   const rec = parse(wait.recommendation) || {};
   const options = String(wait.options || "approve|deny|fail").split("|").filter(Boolean);
   const hold = String(wait.step || "").startsWith("core:hold:");
@@ -29,6 +30,7 @@ function question(id, wait, holdTag) {
   const lines = [`${who}: ${wait.question}`];
   // a question that carries its evidence (queue-fixes D13) already ends with the recommendation: it is shown as it is
   if (rec.option && !String(wait.question).includes(`I recommend ${rec.option} (${rec.confidence}): `)) lines.push(`I recommend: ${rec.option} (${rec.confidence}): ${rec.why}`);
+  if (grace) lines.push(grace);
   const buttons = hold ? (holdTag ? [
     { label: "Approve", style: STYLE.success, custom_id: `ab:desk:${id}:hold:approve:${holdTag}` },
     { label: "Deny", style: STYLE.secondary, custom_id: `ab:desk:${id}:hold:deny:${holdTag}` },

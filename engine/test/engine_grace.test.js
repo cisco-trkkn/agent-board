@@ -248,3 +248,16 @@ test("engine status, --waiting and the desk's status say the spec holds the queu
   await h.step();
   assert.doesNotMatch((await statusOf(h)).join("\n"), /holding the queue/);
 });
+
+const paths = require("../lib/engine/paths");
+
+// Mutation: post the card without the grace argument -> no line.
+test("the question card says how long the queue waits", async (t) => {
+  const h = mk(t, { desk: true });
+  await h.parkA();
+  await h.step(2);
+  const cards = fs.readFileSync(paths.feedPath(PROJECT), "utf8").trim().split("\n").map((l) => JSON.parse(l))
+    .filter((l) => l.kind === "card" && l.card.type === "question").map((l) => l.card);
+  assert.equal(cards.length, 1);
+  assert.match(cards[0].text, /\nWaiting on you, holding the queue: moves on in 30 min\.$/);
+});
