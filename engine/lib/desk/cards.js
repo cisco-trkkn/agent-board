@@ -22,8 +22,9 @@ function confirm(id, summary, hashTag) {
 }
 
 // wait: a waits row. An approval hold (step core:hold:…) gets Approve and Deny, bound to the wait and the call by holdTag
-// (actions.holdTag); typed text and option buttons never answer it. Without a tag it has no buttons.
-function question(id, wait, holdTag) {
+// (actions.holdTag); typed text and option buttons never answer it. Without a tag it has no buttons. `grace` is the line
+// of a spec that holds the queue for this wait (engine-hold-grace-wait), or nothing.
+function question(id, wait, holdTag, grace) {
   const rec = parse(wait.recommendation) || {};
   const options = String(wait.options || "approve|deny|fail").split("|").filter(Boolean);
   const hold = String(wait.step || "").startsWith("core:hold:");
@@ -32,9 +33,10 @@ function question(id, wait, holdTag) {
   const nl = q.indexOf("\n");
   // a question that carries its evidence (queue-fixes D13) already ends with the recommendation: that text stays in the detail
   const carried = !!rec.option && q.includes(`I recommend ${rec.option} (${rec.confidence}): `);
+  // the grace line goes first: a card over the length cap moves its last bullets to the detail file
   const r = shape.format({ kind: "needs_you", subject: who, outcome: nl < 0 ? q : q.slice(0, nl),
     ask: rec.option ? `I recommend ${rec.option} (${rec.confidence})` : "Pick an option below",
-    bullets: rec.why && !carried ? [rec.why] : [], detail: nl < 0 ? "" : q.slice(nl + 1) });
+    bullets: [grace, rec.why && !carried ? rec.why : ""], detail: nl < 0 ? "" : q.slice(nl + 1) });
   const buttons = hold ? (holdTag ? [
     { label: "Approve", style: STYLE.success, custom_id: `ab:desk:${id}:hold:approve:${holdTag}` },
     { label: "Deny", style: STYLE.secondary, custom_id: `ab:desk:${id}:hold:deny:${holdTag}` },
@@ -44,12 +46,26 @@ function question(id, wait, holdTag) {
 }
 
 // An answer stored for its turn (engine-keeps-going): the question card's new text, in place (`edit`), with no buttons.
-// The answered line is never clipped; the first line is, to the shape's head length.
-function edited(id, firstLine, answer, answeredAt, holder) {
+// A resolved card's text: the first line under the icon of its outcome, clipped to the shape's head length, then the
+// answered line, never clipped.
+function resolved(firstLine, icon, tail) {
+  const [head] = shape.clip(String(firstLine).replace(/^⏸/, icon), shape.RULES.post.max_head_chars);
+  return `${head}\n${shape.RULES.bullet}${tail}`;
+}
+
+// `when` replaces `resumes when <holder> is done` for an answer that waits for no spec (`resumes next`, `resumes after
+// the pause`).
+function edited(id, firstLine, answer, answeredAt, holder, changeTag, when) {
   const at = new Date(answeredAt * 1000).toISOString().slice(11, 16); // UTC HH:MM
-  const tail = `${shape.RULES.bullet}answered ${answer} at ${at}Z; resumes when ${holder} is done`;
-  const [head] = shape.clip(String(firstLine).replace(/^⏸/, shape.RULES.icons.done), shape.RULES.post.max_head_chars);
-  return { id, type: "question", edit: true, text: `${head}\n${tail}`, buttons: [] };
+  const tail = `answered ${answer} at ${at}Z; ${when || `resumes when ${holder} is done`}`;
+  const buttons = changeTag ? [{ label: "Change answer", style: STYLE.secondary, custom_id: `ab:desk:${id}:change:${changeTag}` }] : [];
+  return { id, type: "question", edit: true, text: resolved(firstLine, shape.RULES.icons.done, tail), buttons };
+}
+
+// The spec resumed on the answer, or ended without it (`how`): every question card of the wait loses its buttons (a press would change nothing).
+function closed(id, firstLine, answer, how) {
+  const icon = how === "resumed" ? shape.RULES.icons.done : shape.RULES.icons.info;
+  return { id, type: "question", edit: true, text: resolved(firstLine, icon, `answered ${answer}; ${how}`), buttons: [] };
 }
 
 // phase: started | queued | waiting | done | failed
@@ -58,4 +74,4 @@ function lead(id, phase, ask, more) {
   return { id, type: "lead", ...shaped(r), buttons: [] };
 }
 
-module.exports = { reply, confirm, question, edited, lead, STYLE };
+module.exports = { reply, confirm, question, edited, closed, lead, STYLE };

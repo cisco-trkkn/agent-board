@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const shape = require('../../../engine/lib/discord/shape');
 
-const TAP_RE = /^ab:desk:(c[0-9]{1,9}):(?:(confirm|cancel):([0-9a-f]{12})|opt:([0-9]{1,2})|hold:(approve|deny):([0-9a-f]{12}))$/;
+const TAP_RE = /^ab:desk:(c[0-9]{1,9}):(?:(confirm|cancel):([0-9a-f]{12})|opt:([0-9]{1,2})|hold:(approve|deny):([0-9a-f]{12})|change:([0-9a-f]{12}))$/;
 // The Start / Not now prompt for a stopped engine is the bridge's own: never a desk row (TAP_RE does not match it).
 const START_RE = /^ab:deskstart:([0-9a-f]{12}):(start|cancel)$/;
 const startPrompt = (nonce) => ({ content: 'engine not running; start it?', allowedMentions: { parse: [] }, components: [{ type: 1, components: [

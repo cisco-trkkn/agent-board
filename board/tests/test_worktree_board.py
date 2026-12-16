@@ -77,6 +77,10 @@ class LastSweep(BoardBase):
         self.assertEqual((ls["removed"], ls["stale"]), (2, 1))
         self.assertEqual(ls["at"], "04:00")
 
+    def test_archived_rows_are_not_a_sweep(self):
+        self.write_log([("2026-10-26T04:00:01+00:00", str(self.repo), "archived", "a", "2 files to x")])
+        self.assertIsNone(server.last_sweep())
+
     def test_dry_run_lines_are_ignored(self):
         self.write_log([("2026-10-26T04:00:01+00:00", str(self.repo), "would-remove", "a", "")])
         self.assertIsNone(server.last_sweep())

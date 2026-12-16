@@ -41,7 +41,7 @@ def conditions(ov, queue_before=frozenset()):
             add(name, "test_failed", r["id"], f"{name}: test run failed", f"exit {r['exit']} · {(r.get('cmd') or '')[:80]}")
         lead = p.get("lead") or {}
         idle = lead.get("idle_s")
-        if lead.get("status") == "ready" and idle is not None and idle >= IDLE_S and total and done < total:
+        if lead.get("status") == "ready" and idle is not None and idle >= IDLE_S and total and done < total and not p.get("engine_quiet"):
             add(name, "lead_idle", "lead", f"{name}: lead idle", f"idle {idle // 60} min with {total - done} open task{'s' if total - done != 1 else ''}")
         if p.get("queue"):
             _watch_conditions(p, add, name in queue_before)

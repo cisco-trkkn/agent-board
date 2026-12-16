@@ -6,7 +6,10 @@ const paths = require("./paths");
 
 const CRITICAL = new Set(["fail_spec", "engine_error"]);
 const DECISION = new Set(["park", "awaiting_you", "stale_wait"]);
-const PROGRESS = new Set(["job_done", "review", "integrated", "spec_done", "spec_dropped", "drop_refused"]);
+const PROGRESS = new Set(["job_done", "review", "integrated", "spec_done", "spec_dropped", "drop_refused",
+  "engine_paused", "engine_resumed", "usage_resumed",
+  "usage_threshold"]);
+const AS_WRITTEN = new Set(["stale_wait", "engine_paused", "engine_resumed", "usage_resumed", "usage_threshold"]);
 
 function tier(event) {
   if (CRITICAL.has(event.kind)) return "critical";
@@ -39,8 +42,8 @@ function line(project, event) {
   }
   const s = summary(detail);
   // Every line keeps its whole text: the board's relay shapes each post and moves overflow to a detail file.
-  // A stale_wait is kept as written (queue-fixes D14).
-  const asWritten = event.kind === "stale_wait";
+  // A stale_wait (queue-fixes D14) and the pause lines are kept as written.
+  const asWritten = AS_WRITTEN.has(event.kind);
   const text = (asWritten ? s : `${event.kind}${s ? ": " + s : ""}`).replace(/\s+/g, " ").trim();
   return {
     ts: event.ts, src: "engine", project, spec: specName(event.spec), kind: event.kind,

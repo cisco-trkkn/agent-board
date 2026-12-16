@@ -331,8 +331,9 @@ def deliver_comments(sessions):
 
 
 def last_sweep(max_bytes=65536):
-    """Counts of the latest sweep run in the engine's log: {"at": "HH:MM", "removed": n, "stale": n}, or None.
-    A run is the trailing lines within 10 minutes of the last one; would-remove (dry-run) lines don't count."""
+    """Counts of the latest sweep change in the engine's log: {"at": "HH:MM", "removed": n, "stale": n}, or None.
+    The log holds changes only: the trailing rows within 10 minutes of the last one; would-remove (old dry runs) and
+    archived and gone rows don't count."""
     try:
         with open(worktree_safety.state_dir() / "worktree-sweep.log", "rb") as f:
             f.seek(0, os.SEEK_END)
@@ -343,7 +344,7 @@ def last_sweep(max_bytes=65536):
     rows = []
     for line in text.splitlines():
         f = line.split("\t")
-        if len(f) == 5 and f[2] != "would-remove":
+        if len(f) == 5 and f[2] not in ("would-remove", "archived", "gone"):
             try:
                 rows.append((datetime.fromisoformat(f[0]), f[2]))
             except ValueError:

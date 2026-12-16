@@ -1,0 +1,60 @@
+# tier: fast
+"""dream_discord.post_run: the nightly post lists the entries added from lead transcripts. Scratch TC_STATE; nothing is posted."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import dream_discord as DD  # noqa: E402
+import tc_env  # noqa: E402
+
+RUN = "20261211-0300"
+
+
+class PostRunTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        p = mock.patch.dict(os.environ, {"TC_STATE": tmp.name + "/state", "TC_CONTEXT_DIR": tmp.name + "/ctx"})
+        p.start()
+        self.addCleanup(p.stop)
+        self.d = tc_env.discord_dir("p")
+        self.d.mkdir(parents=True)
+        (self.d / "bridge.json").write_text(json.dumps({"channel": "C1"}))
+
+    def res(self, **kw):
+        r = {"project": "p", "run": RUN, "outcome": "ok", "dry_run": False, "counts": {"merged": 0, "archived": 0, "stale": 0,
+             "added": 1}, "proposals": [], "contradictions": [], "summary": "fake summary", "from_sessions": []}
+        r.update(kw)
+        return r
+
+    def text(self):
+        [op] = [json.loads(f.read_text()) for f in sorted((self.d / "outbox").glob("*.json"))]
+        return op["text"]
+
+    def test_entries_from_transcripts_are_listed_with_their_ids(self):   # mutation: drop `learned` from text -> fails
+        item = {"entry": "the user (2026-12-11): \"Keep the awake hold on\" even when the queue pauses (files", "id": "abc234"}
+        self.assertTrue(DD.post_run(self.res(from_sessions=[item])))
+        self.assertEqual(self.text(), "🌙 memory: merged 0, archived 0, stale 0, added 1; 0 proposals; 0 contradictions\n"
+                                      "from lead transcripts (reply `drop <id>` to remove one):\n"
+                                      f"+ {item['entry']} · src:abc234\nfake summary")
+
+    def test_no_list_without_transcript_entries(self):
+        self.assertTrue(DD.post_run(self.res()))
+        self.assertEqual(self.text(), "🌙 memory: merged 0, archived 0, stale 0, added 1; 0 proposals; 0 contradictions\n"
+                                      "fake summary")
+
+    def test_a_long_summary_is_cut_before_the_list(self):
+        item = {"entry": "x" * 80, "id": "abc234"}
+        DD.post_run(self.res(from_sessions=[item], summary="s" * 3000))
+        t = self.text()
+        self.assertEqual(len(t), DD.TEXT_MAX)
+        self.assertIn(f"+ {'x' * 80} · src:abc234\n", t)
+
+
+if __name__ == "__main__":
+    unittest.main()

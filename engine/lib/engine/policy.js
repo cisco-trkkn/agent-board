@@ -21,7 +21,7 @@ const SITE_RECS = {
   exhausted: { option: "approve", why: "approve runs the job once more", confidence: "low" },
   unknown_case: { option: "fail", why: "the strategy named a case the engine does not know", confidence: "medium" },
   cost_unknown: { option: "approve", why: "count it as unknown and go on", confidence: "low" },
-  budget_extend: { option: "approve", why: "extend by 50%", confidence: "medium" },
+  budget_extend: { option: "approve", why: "budget too small for a plan this size", confidence: "medium" },
   budget_loop: { option: "fail", why: "the spec is looping", confidence: "medium" },
   refused: { option: "approve", why: "approve sends the case to the architect once more", confidence: "low" },
   // a PR's watch and merge (queue-fixes D12); integrate puts pr_watch_timeout_min in place of `<n>`
@@ -39,6 +39,22 @@ const SITE_RECS = {
   revert_blocked: { option: "approve", why: "approve tries the revert again once the main checkout is clean; fail leaves the red merge on main", confidence: "low" },
 };
 const DEFAULT_BUDGET = { attempts: 60, tokens: 5000000 };
+// The budget park's recommendation (engine-desk-controls Part 2): approve when a task completed within the spec's last
+// BUDGET_WINDOW attempts (its budget_reserve events; all of them when there are fewer), else the spec is looping.
+// events: the spec's events in seq order, each {kind, task}.
+const BUDGET_WINDOW = 10;
+
+// The default caps for a plan of n tasks (engine-desk-controls Part 2): attempts max(60, 5n), tokens in today's ratio.
+function scaledBudget(n) {
+  const attempts = Math.max(DEFAULT_BUDGET.attempts, 5 * (Number(n) || 0));
+  return { attempts, tokens: Math.round((DEFAULT_BUDGET.tokens * attempts) / DEFAULT_BUDGET.attempts) };
+}
+function budgetRecommendation(events) {
+  const reserves = [];
+  events.forEach((e, i) => { if (e.kind === "budget_reserve") reserves.push(i); });
+  const from = reserves.length > BUDGET_WINDOW ? reserves[reserves.length - BUDGET_WINDOW] : 0;
+  return events.slice(from).some((e) => e.kind === "task_complete") ? SITE_RECS.budget_extend : SITE_RECS.budget_loop;
+}
 const PR_WATCH_TIMEOUT_MIN = 60; // how long a PR's checks may stay pending before the engine asks
 const FIX_RESUME_MAX_TOKENS = 100000; // a job resumes an earlier session only while its context is below this
 
@@ -78,7 +94,16 @@ const DEFAULT_RETRY = {
 const ALL_ZSH = "zsh tools/tests/all.zsh";
 const testRerun = (j) => (j.test_rerun !== undefined ? j.test_rerun : (String(j.test || "").trim() === ALL_ZSH ? `${ALL_ZSH} {jobs}` : null));
 
-// The integrations a project may use: engine.json `integrations`, all three without the key. `integrationAllowed` is the
+// engine.json hold_grace_min (engine-hold-grace-wait): how many minutes a spec that parked on the user keeps the turn
+// before the queue moves on. 0 turns the wait off.
+const HOLD_GRACE_MIN = 30;
+function holdGraceOf(v) {
+  if (v === undefined) return HOLD_GRACE_MIN;
+  if (!Number.isInteger(v) || v < 0) throw new Error("engine.json hold_grace_min must be a whole number, 0 or more");
+  return v;
+}
+
+// The integrations a project may use:engine.json `integrations`, all three without the key. `integrationAllowed` is the
 // one question `run`, `enqueue` (the CLI's and the desk's) and the integrate step ask.
 const INTEGRATIONS = ["merge", "mr", "keep"];
 function integrationsOf(list) {
@@ -91,11 +116,20 @@ const integrationAllowed = (config, integration) => config.integrations.includes
 const integrationRefusal = (config, integration) => (integrationAllowed(config, integration) ? null
   : `integration ${integration} is not allowed in this project (engine.json integrations: ${config.integrations.join(", ")})`);
 
+// engine.json usage_thresholds (engine-desk-controls Part 5): the soft-pause percentage per usage limit; no key is none.
+function thresholdsOf(v) {
+  if (v === undefined) return {};
+  const ok = v !== null && typeof v === "object" && !Array.isArray(v)
+    && Object.entries(v).every(([k, n]) => ["weekly", "5h"].includes(k) && Number.isInteger(n) && n >= 1 && n <= 100);
+  if (!ok) throw new Error("engine.json usage_thresholds must map weekly or 5h to a whole number 1..100");
+  return v;
+}
+
 function loadConfig(repo) {
   const file = path.join(repo, "docs/superpowers/engine.json");
   let raw;
   try { raw = fs.readFileSync(file, "utf8"); } catch (e) {
-    if (e.code === "ENOENT") return { test: null, test_rerun: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, holds: [], hold_allow_paths: [], pr_watch_timeout_min: PR_WATCH_TIMEOUT_MIN, fix_resume_max_tokens: FIX_RESUME_MAX_TOKENS, integrations: integrationsOf(undefined), raw: "{}" };
+    if (e.code === "ENOENT") return { test: null, test_rerun: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, budget_keys: [], usage_thresholds: {}, hold_grace_min: HOLD_GRACE_MIN, holds: [], hold_allow_paths: [], pr_watch_timeout_min: PR_WATCH_TIMEOUT_MIN, fix_resume_max_tokens: FIX_RESUME_MAX_TOKENS, integrations: integrationsOf(undefined), raw: "{}" };
     throw e;
   }
   const j = JSON.parse(raw);
@@ -103,7 +137,7 @@ function loadConfig(repo) {
   if (j.hold_allow_paths !== undefined && !Array.isArray(j.hold_allow_paths)) throw new Error("engine.json hold_allow_paths must be a list");
   const resumeMax = j.fix_resume_max_tokens === undefined ? FIX_RESUME_MAX_TOKENS : j.fix_resume_max_tokens;
   if (!Number.isInteger(resumeMax) || resumeMax <= 0) throw new Error("engine.json fix_resume_max_tokens must be a positive integer");
-  return { fix_resume_max_tokens: resumeMax, holds: j.holds || [], hold_allow_paths: j.hold_allow_paths || [], test: j.test || null, test_rerun: testRerun(j), test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) },
+  return { fix_resume_max_tokens: resumeMax, holds: j.holds || [], hold_allow_paths: j.hold_allow_paths || [], test: j.test || null, test_rerun: testRerun(j), test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) }, budget_keys: Object.keys(j.budget || {}), usage_thresholds: thresholdsOf(j.usage_thresholds), hold_grace_min: holdGraceOf(j.hold_grace_min),
     pr_watch_timeout_min: j.pr_watch_timeout_min || PR_WATCH_TIMEOUT_MIN, integrations: integrationsOf(j.integrations), raw };
 }
 
@@ -115,4 +149,4 @@ const policyHash = (config) =>
   crypto.createHash("sha256")
     .update((config && config.raw !== undefined ? config.raw : "{}") + "\n" + JSON.stringify({ ASK_DEFAULTS, SITE_RECS })).digest("hex");
 
-module.exports = { POLICY_VERSION, ASK_KINDS, ASK_DEFAULTS, SITE_RECS, DEFAULT_BUDGET, recommendationFor, waitProblem, DEFAULT_RETRY, loadConfig, integrationAllowed, integrationRefusal, retryFor, policyHash };
+module.exports = { POLICY_VERSION, ASK_KINDS, ASK_DEFAULTS, SITE_RECS, DEFAULT_BUDGET, BUDGET_WINDOW, budgetRecommendation, scaledBudget, recommendationFor, waitProblem, DEFAULT_RETRY, loadConfig, integrationAllowed, integrationRefusal, retryFor, policyHash };

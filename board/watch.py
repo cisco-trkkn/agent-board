@@ -460,7 +460,9 @@ class Watch:
                 if "owed_at" in st and st.get("project") == project and self._stall_nudge(p, k, st, acts):
                     del self.stall[k]
                     changed = True
-            if queue and p.get("progress") is not None:   # no fingerprint: unknown is never read as standing still
+            if p.get("engine_quiet"):
+                self.moved.pop(project, None)   # paused or stopped by the user: the hour restarts when it ends
+            elif queue and p.get("progress") is not None:   # no fingerprint: unknown is never read as standing still
                 self._standstill(p, now, th, acts)
         names = {p["project"] for p in ov.get("projects") or []}
         for k, st in list(self.stall.items()):

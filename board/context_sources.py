@@ -122,8 +122,14 @@ def _session_text(sid, line, home):
         else:
             raise ValueError(f"line {line} is past the end of {p}")
     try:
-        content = json.loads(raw)["message"]["content"]
-    except (ValueError, KeyError, TypeError):
+        row = json.loads(raw)
+        if row.get("type") == "attachment":   # a message typed or sent mid-turn: queued_command rows carry its prompt
+            a = row["attachment"]
+            if a["type"] == "queued_command" and isinstance(a.get("prompt"), str):
+                return a["prompt"]
+            raise ValueError(f"no message on line {line} of {p}")
+        content = row["message"]["content"]
+    except (ValueError, KeyError, TypeError, AttributeError):
         raise ValueError(f"no message on line {line} of {p}")
     return _message_text(content)
 

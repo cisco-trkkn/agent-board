@@ -93,6 +93,26 @@ def add_entry(ref="inputs/ledgers/s1/progress.md:2", fn="core.md"):
         json.dump(r, f)
 
 
+def add_from_session(quote="Keep the awake hold on", heading=False):
+    """The good run plus one new Gotchas entry quoting the user, cited from the first inputs/sessions file: the line
+    holding "awake hold", or its line 1 (the `# session` heading) with heading=True."""
+    import glob
+    consolidate()
+    today = datetime.date.today().isoformat()
+    f = sorted(glob.glob("inputs/sessions/*.md"))[0]
+    lines = open(f).read().split("\n")
+    n = 1 if heading else next(i for i, l in enumerate(lines, 1) if "awake hold" in l)
+    line = f'- the user (2026-12-11): "{quote}" even when the queue pauses (files: none) · {today}'
+    pre, secs = split(open("core.md").read())
+    secs["## Gotchas"].append(line)
+    open("core.md", "w").write(join(pre, secs))
+    r = json.load(open("out/report.json"))
+    r["changed"]["added"] = 1
+    r["sources"] = [{"entry": line[:60], "ref": f"{f}:{n}"}]
+    with open("out/report.json", "w") as fh:
+        json.dump(r, fh)
+
+
 def drop_id():
     t = re.sub(r" · src:[a-z2-7,]+", "", open("core.md").read(), count=1)
     open("core.md", "w").write(t)
@@ -140,6 +160,12 @@ elif mode == "add_unsourced":
     add_entry(ref=None)
 elif mode == "add_bad_line":
     add_entry(ref="inputs/ledgers/s1/progress.md:99")
+elif mode == "add_from_session":
+    add_from_session()
+elif mode == "add_from_session_badquote":
+    add_from_session(quote="Turn the awake hold off")
+elif mode == "add_from_session_heading":
+    add_from_session(heading=True)
 elif mode == "drop_id":
     drop_id()
 elif mode == "badreport":

@@ -43,8 +43,11 @@ def post_run(res):
     k, n = len(res.get("proposals") or []), len(res.get("contradictions") or [])
     if not (any(c.get(x, 0) for x in ("merged", "archived", "stale", "added")) or k or n):
         return False
+    learned = "".join(f"+ {i['entry']} · src:{i['id']}\n" for i in res.get("from_sessions") or [])
+    if learned:   # before the summary, so a cut at TEXT_MAX takes the summary, not the list
+        learned = "from lead transcripts (reply `drop <id>` to remove one):\n" + learned
     text = (f"🌙 memory: merged {c.get('merged', 0)}, archived {c.get('archived', 0)}, stale {c.get('stale', 0)}, "
-            f"added {c.get('added', 0)}; {k} proposals; {n} contradictions\n{res.get('summary') or ''}")
+            f"added {c.get('added', 0)}; {k} proposals; {n} contradictions\n{learned}{res.get('summary') or ''}")
     extra = {}
     diff = Path(res["run_dir"]) / "out" / "diff.txt" if res.get("run_dir") else None
     if diff and diff.is_file():
