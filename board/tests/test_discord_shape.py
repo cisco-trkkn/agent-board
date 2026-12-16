@@ -1,7 +1,9 @@
 """The Python side of the shared contract: every case of config/discord-shape/examples.json (engine/test/discord_shape.test.js runs the same file)."""
 import json
+import os
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -76,6 +78,42 @@ class Examples(unittest.TestCase):
         imports = set(re.findall(r"^(?:import|from) (\w+)", src, flags=re.M))
         self.assertGreater(len(imports), 0)
         self.assertLessEqual(imports, {"hashlib", "json", "os", "pathlib", "re", "time"})
+
+
+class SentLog(unittest.TestCase):
+    ROW = {"ts": "1970-01-01T00:00:00Z", "path": "bridge", "writer": "agent-board", "length": 16, "hash": "e0f036f41c24",
+           "headline": "✅ S2: merged", "passed": True, "refusals": 0, "forced": False}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old = os.environ.get("AB_SENT_LOG")
+        self.log = Path(self.tmp.name) / "d" / "sent.jsonl"
+        os.environ["AB_SENT_LOG"] = str(self.log)
+
+    def tearDown(self):
+        if self.old is None:
+            os.environ.pop("AB_SENT_LOG", None)
+        else:
+            os.environ["AB_SENT_LOG"] = self.old
+        self.tmp.cleanup()
+
+    def send(self, text="✅ S2: merged\n- a"):
+        discord_shape.log_sent("bridge", "agent-board", text, True, now=0)
+
+    def test_log_sent_row(self):
+        self.send()
+        self.assertEqual([json.loads(l) for l in self.log.read_text(encoding="utf-8").splitlines()], [self.ROW])   # the row engine/test/discord_sent_log.test.js pins
+
+    def test_log_sent_rotates(self):
+        self.log.parent.mkdir(parents=True)
+        self.log.write_text("x" * 1000000)
+        self.send()
+        self.assertEqual(self.log.with_name("sent.jsonl.1").stat().st_size, 1000000)
+        self.assertEqual(len(self.log.read_text(encoding="utf-8").splitlines()), 1)
+
+    def test_log_sent_never_raises(self):
+        self.log.mkdir(parents=True)
+        self.send()
 
 
 if __name__ == "__main__":

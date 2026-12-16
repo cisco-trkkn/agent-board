@@ -1131,3 +1131,48 @@ test('card: two failed pin retries log one pin failed line', async () => {
   assert.deepStrictEqual(s.files(), []);
   assert.strictEqual(s.failed().length, 0);
 });
+
+// ---- S4 a: the sent-text log ----
+const sentRows = () => { try { return fs.readFileSync(process.env.AB_SENT_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { return []; } };
+const freshLog = () => fs.rmSync(process.env.AB_SENT_LOG, { force: true });
+const brief = (r) => [r.path, r.writer, r.passed, r.headline];
+
+test('sent log: a post logs one board row, writer the project dir; a failed send logs none', async () => {
+  const s = setup(); freshLog();
+  s.put(post('✅ S2: merged'));
+  s.put(post('lost')); 
+  s.client.failNext('send', { status: 403 });
+  await s.bridge.tick();
+  assert.deepStrictEqual(sentRows().map(brief), [['board', path.basename(s.dir), true, 'lost']]);
+});
+
+test('sent log: passed is the post-caps shape check of what was sent', async () => {
+  const s = setup(); freshLog();
+  s.put(post(`no icon\n${'word '.repeat(100)}`));
+  await s.bridge.tick();
+  assert.deepStrictEqual(sentRows().map((r) => r.passed), [false]);
+});
+
+test('sent log: a desk card logs an engine row', async () => {
+  const s = setup(); freshLog();
+  const feed = path.join(s.dir, 'feed.jsonl');
+  const bridge = createBridge({ dir: s.dir, client: s.client, now: () => s.clock.t, sleep: async () => {}, desk: { feedFile: feed, add: async () => ({ running: true }), start: async () => {} } });
+  await bridge.tick(); // the first pass only notes where the feed ends
+  fs.appendFileSync(feed, `${JSON.stringify({ src: 'desk', kind: 'card', card: { id: 'c1', type: 'reply', text: 'ℹ️ hi', buttons: [] } })}\n`);
+  await bridge.tick();
+  assert.deepStrictEqual(sentRows().map(brief), [['engine', path.basename(s.dir), true, 'ℹ️ hi']]);
+});
+
+test('sent log: the ireply fallback post logs a bridge row; ops writer is _ops', async () => {
+  const s = setup({ ops: true }); freshLog();
+  fs.writeFileSync(path.join(s.dir, 'bridge.json'), JSON.stringify({ command_center: 'CC', approvals: 'AP', user: 'U1' }));
+  s.put({ op: 'ireply', iid: 'nope', content: 'ℹ️ done' });
+  await s.bridge.tick();
+  assert.deepStrictEqual(sentRows().map(brief), [['bridge', '_ops', true, 'ℹ️ done']]); // the iid is unknown: the fallback post
+});
+
+test('sent log: an interaction answer logs a bridge row', async () => {
+  const s = setup(); freshLog();
+  await s.bridge.onInteraction(fakeInteraction({ customId: 'ab:perm:x:allow', user: 'nobody' }));
+  assert.deepStrictEqual(sentRows().map((r) => [r.path, r.headline]), [['bridge', 'Not authorized.']]);
+});

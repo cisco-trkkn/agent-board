@@ -252,3 +252,29 @@ def note(problems):
             + f"\nThe shape: line 1 = a kind icon ({i['needs_you']} needs you, {i['done']} done, {i['failed']} failed, {i['info']} info), "
               "the subject and the outcome; line 2 = what you need from the user in **bold**, or nothing; then at most 6 short bullets; "
               "evidence, logs and long lists go in a .md file attached with files. A reply of at most 2 lines and 200 characters passes as it is.")
+
+
+# ---- the sent-text log (same file and fields as engine/lib/discord/sent_log.js) ----
+def sent_log_path():
+    return Path(os.environ.get("AB_SENT_LOG") or state_base() / "discord" / "sent.jsonl")
+
+
+def log_sent(via, writer, text, passed, refusals=0, forced=False, now=None):
+    """One JSON line per sent message, never the text: {ts, path, writer, length, hash, headline, passed, refusals, forced}.
+    Rotates to sent.jsonl.1 at rules sent_log_max_bytes. Never raises: a failed write loses one line, never a post."""
+    try:
+        f = sent_log_path()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if f.stat().st_size >= RULES["sent_log_max_bytes"]:
+                os.replace(f, f.with_name(f.name + ".1"))
+        except OSError:
+            pass
+        t = "" if text is None else str(text)
+        head = next((l.strip() for l in t.split("\n") if l.strip()), "")
+        row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "path": via, "writer": str(writer), "length": len(t),
+               "hash": text_hash(t), "headline": clip(head, 120)[0], "passed": bool(passed), "refusals": int(refusals), "forced": bool(forced)}
+        with open(f, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception:   # noqa: BLE001
+        pass

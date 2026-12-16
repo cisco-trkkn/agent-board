@@ -467,6 +467,8 @@ Runtime state lives in `TC_STATE`, default `${TMPDIR:-/tmp}/tmux-ctl-$UID/`. It 
 | `~/.local/state/agent-board/discord/<p>/watch-state.json` | bridge (`watchTick`) | bridge. `{"armed", "down", "last"}`: whether the project was in queue mode in the last heartbeat read and whether the down post was made |
 | `~/.local/state/agent-board/discord/<p>/lead-state.json` | board (`board/lead_state.py`, every overview build) | bridge (`lib/liveness.js`). Keys in [Lead liveness on Discord](#lead-liveness-on-discord) |
 | `~/.local/state/agent-board/discord/<p>/last-user-message.json` | bridge (`bridge.js`) | `remote-ask-guard.sh`. `{"ts", "message_id"}` for the newest allowlisted home-channel message |
+| `~/.local/state/agent-board/discord/sent.jsonl` (+ `.1`) | bridge (`engine/lib/discord/sent_log.js`) and `remote-ask-guard.sh` (`board/discord_shape.py` `log_sent`) | nobody yet; kept to measure the message shape. One row per sent message, never its text: `{"ts","path":"engine"\|"board"\|"bridge"\|"reply","writer","length","hash","headline","passed","refusals","forced"}`. Rotated to `.1` at 1,000,000 bytes; `AB_SENT_LOG` overrides the path |
+| `~/.local/state/agent-board/discord/sent-state.json` | `remote-ask-guard.sh` | `remote-ask-guard.sh`. Refusals per reply text hash, `{"<hash>": {"n", "ts"}}`, for the third-send pass; entries older than a day do not count |
 
 Durable user data is in `~/.local/state/agent-board/` (`ideas/`, `handoffs/`, `context/`, `overseer/`, `worktree-sweep.log`, the transient `sweep-*.lock`). Board process state (`token`, `server.pid`, `ttyd.pid`, `*.log`) lives in `~/.local/state/tmux-dash/`.
 

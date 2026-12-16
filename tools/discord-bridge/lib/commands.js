@@ -154,7 +154,7 @@ async function handleCommand(i, ctx) {
     let mid;
     try { mid = String((await i.fetchReply()).id); } catch (e) {
       ctx.say(`/source: reply not readable: ${ctx.snip(e?.message)}`);
-      try { await i.editReply({ content: 'Could not set up the prompt; run /source again.', allowedMentions: ctx.NO_MENTIONS }); } catch { /* nothing more to say */ }
+      try { const no = { content: 'Could not set up the prompt; run /source again.', allowedMentions: ctx.NO_MENTIONS }; await i.editReply(no); ctx.logged('bridge', no); } catch { /* nothing more to say */ }
       return;
     }
     ctx.notePrompt(mid, i.channelId); // the result after the ✅ is an edit op on this reply
@@ -168,7 +168,7 @@ async function handleCommand(i, ctx) {
     let mid;
     try { mid = String((await i.fetchReply()).id); } catch (e) {
       ctx.say(`/sources: reply not readable: ${ctx.snip(e?.message)}`);
-      try { await i.editReply({ content: 'Could not read the reply; run /sources again.', allowedMentions: ctx.NO_MENTIONS }); } catch { /* nothing more to say */ }
+      try { const no = { content: 'Could not read the reply; run /sources again.', allowedMentions: ctx.NO_MENTIONS }; await i.editReply(no); ctx.logged('bridge', no); } catch { /* nothing more to say */ }
       return;
     }
     ctx.notePrompt(mid, i.channelId);
@@ -346,7 +346,7 @@ async function handle(i, ctx) {
   if (!isCmd && !m && !c) return false;
   const what = isCmd ? `/${i.commandName}` : i.customId;
   if (!ctx.allowFrom().has(String(i.user?.id))) {
-    try { await i.reply({ content: 'Not authorized.', flags: 64 }); } catch (e) { ctx.say(`reply failed: ${ctx.snip(e?.message)}`); }
+    try { const no = { content: 'Not authorized.', flags: 64 }; await i.reply(no); ctx.logged('bridge', no); } catch (e) { ctx.say(`reply failed: ${ctx.snip(e?.message)}`); }
     ctx.writeEvent({ type: 'rejected', what, user: String(i.user?.id), ts: ctx.now() });
     ctx.say(`${ctx.snip(what)}: not authorized`);
     return true;

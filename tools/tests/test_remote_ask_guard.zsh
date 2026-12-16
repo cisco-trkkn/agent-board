@@ -250,4 +250,14 @@ unset AGENT_BOARD_LEAD; clr
 PG="$(rpay "$RT" "$GOOD")"   # built once: the timing covers the hook runs only
 t0=$(perl -MTime::HiRes=time -e 'printf "%.3f", time'); for i in 1 2 3 4 5; do print -r -- "$PG" | "$H" --scoped >/dev/null 2>&1; done; t1=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 check "reply: five checks take under 1 s (200 ms each)"               perl -e "exit(($t1 - $t0) < 1.0 ? 0 : 1)"
+# ---- S4 a: the sent-text log of replies (<TC_STATE>/discord/sent.jsonl) ----
+unset AB_SENT_LOG
+SL="$TC_STATE/discord/sent.jsonl"; rm -f "$SL" "$TC_STATE/discord/sent-state.json"
+lastrow() { python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).read().splitlines()[-1]); print(" ".join(str(r[k]) for k in ("path","writer","passed","refusals","forced","headline")))' "$SL"; }
+rrun "$GOOD"
+check "sent log: a passed reply is one row (path reply, session writer, passed, 0 refusals)"  test "$(lastrow)" = "reply sess-9 True 0 False ✅ engine: three specs merged today"
+check "sent log: the row never holds the text"                   test -z "$(grep -F 'S1 a merged' "$SL")"
+rrun "$BAD 5"; rrun "$BAD 5"; rrun "$BAD 5"
+check "sent log: a forced reply is logged with its 2 refusals"     test "$(lastrow)" = "reply sess-9 False 2 True Update"
+check "sent log: refused sends write no row"                        test "$(wc -l < "$SL" | tr -d ' ')" = 2   # mutation: log before the refusal check -> 4 rows
 tt_done

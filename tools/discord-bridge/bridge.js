@@ -11,6 +11,7 @@ const watch = require('./lib/watch');
 const liveness = require('./lib/liveness');
 const deskLib = require('./lib/desk');
 const shape = require('../../engine/lib/discord/shape');
+const sentLog = require('../../engine/lib/discord/sent_log');
 const deskMatch = require('../../engine/lib/desk/match'); // the engine's own command words: the bridge keeps no list
 
 const CARD_MIN_MS = 30000;
@@ -128,7 +129,10 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (msg?.id !== undefined) { st.own_sent.push(String(msg.id)); if (st.own_sent.length > OWN_KEEP) st.own_sent.splice(0, st.own_sent.length - OWN_KEEP); save(); }
     return msg;
   };
-  const sendOwn = async (ch, payload) => noteOwn(await ch.send(payload));
+  // The sent-text log: one row per message, after it went out (logSent never throws). via: board (outbox ops), engine
+  // (desk cards), bridge (interaction answers, ireplies and the bridge's own notices).
+  const logged = (via, p) => sentLog.logSent({ via, writer: ops ? '_ops' : path.basename(dir), text: p.content ?? '', passed: shape.check(p.content, { caps: 'post', files: p.files }).ok, now: now() });
+  const sendOwn = async (ch, payload, via = 'board') => { const msg = noteOwn(await ch.send(payload)); logged(via, payload); return msg; };
 
   async function createCard(text) {
     const ch = await home();
@@ -402,7 +406,8 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
       try { await msg.edit({ content: sp.content, components: Array.isArray(op.rows) ? toRows(op.rows) : [], ...(sp.files.length ? { files: sp.files } : {}) }); } finally { sp.done(); }
       if (typeof op.reply === 'string' && op.reply) {
         const rp = spillOut(op.reply);
-        try { noteOwn(await msg.reply({ content: rp.content, allowedMentions: { parse: [] }, ...(rp.files.length ? { files: rp.files } : {}) })); }
+        const back = { content: rp.content, allowedMentions: { parse: [] }, ...(rp.files.length ? { files: rp.files } : {}) };
+        try { noteOwn(await msg.reply(back)); logged('board', back); }
         catch (e) { say(`edit reply failed: ${snip(e?.message)}`); }
         finally { rp.done(); }
       }
@@ -443,7 +448,9 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     try {
       if (k && now() - k.at <= IREPLY_TTL_MS) {
         try {
-          await k.i.editReply({ content, allowedMentions: { parse: [] }, components: Array.isArray(op.components) ? toRows(op.components) : [], ...fl });
+          const body = { content, allowedMentions: { parse: [] }, components: Array.isArray(op.components) ? toRows(op.components) : [], ...fl };
+          await k.i.editReply(body);
+          logged('bridge', body);
           say(`ireply ${snip(iid)}`);
         } catch (e) { say(`ireply ${snip(iid)} failed: ${snip(e?.message)}`); } // a transient error may have half-landed: never post a duplicate
         return;
@@ -451,7 +458,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
       if (op.private === true) { kept.delete(iid); say(`ireply ${snip(iid)} dropped (private)`); return; }
       kept.delete(iid);
       const ch = await home();
-      await sendOwn(ch, { content, allowedMentions: { parse: [] }, ...fl, ...(Array.isArray(op.components) && op.components.length ? { components: toRows(op.components) } : {}) });
+      await sendOwn(ch, { content, allowedMentions: { parse: [] }, ...fl, ...(Array.isArray(op.components) && op.components.length ? { components: toRows(op.components) } : {}) }, 'bridge');
     } finally { sp.done(); }
     say(`ireply ${snip(iid)} fell back to post`);
   }
@@ -713,7 +720,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
         } else {
           const out = cardOut(card, cfg().user);
           let msg;
-          try { msg = await withRetry(() => sendOwn(ch, out.payload)); } finally { out.done(); }
+          try { msg = await withRetry(() => sendOwn(ch, out.payload, 'engine')); } finally { out.done(); }
           st.desk_msgs[String(msg.id)] = card.id; trim(st.desk_msgs, DIALOGS_KEEP);
         }
         say(`desk card ${card.id} ${card.type}`);
@@ -738,7 +745,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
         const c = cfg();
         const down = text.startsWith('⚠️');
         const content = down && c.user ? `<@${c.user}> ${text}` : text;
-        await withRetry(async () => sendOwn(await home(), { content, allowedMentions: down && c.user ? { users: [String(c.user)] } : { parse: [] } }));
+        await withRetry(async () => sendOwn(await home(), { content, allowedMentions: down && c.user ? { users: [String(c.user)] } : { parse: [] } }, 'bridge'));
         say(`watch ${snip(text)}`);
       }
       fs.writeFileSync(`${file}.tmp`, JSON.stringify(next));
@@ -859,6 +866,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     try {
       if (isEphemeral(i)) await i.update({ ...body, components: components || [] });
       else await i.reply({ ...body, flags: EPHEMERAL });
+      logged('bridge', body);
     } catch (e) { say(`reply failed: ${snip(e?.message)}`); } finally { sp.done(); for (const o of own) { try { fs.unlinkSync(o.attachment); } catch { /* already gone */ } } }
   }
 
@@ -1007,7 +1015,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const nonce = crypto.randomBytes(6).toString('hex');
     const prev = st.desk_start;
     st.desk_start = { nonce, at: now() }; save(); // before the send: a tap can arrive before send() resolves
-    try { await sendOwn(await home(), deskLib.startPrompt(nonce)); } catch (e) {
+    try { await sendOwn(await home(), deskLib.startPrompt(nonce), 'bridge'); } catch (e) {
       say(`desk notice failed: ${snip(e?.message)}`);
       if (st.desk_start?.nonce === nonce) { st.desk_start = prev; save(); } // the prompt still on screen stays live
     }
@@ -1021,7 +1029,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const spills = [];
     const edit = (content) => { const sp = spillOut(content, REPLY_MAX); spills.push(sp); return { content: sp.content, allowedMentions: NO_MENTIONS, components: [], ...(sp.files.length ? { files: sp.files } : {}) }; };
     let acked = false; // an unanswered click has no reply to edit: a failed start then goes to the home channel
-    try { await i.update(edit(choice === 'start' ? 'starting the engine' : 'left stopped; your message is queued for when it starts')); acked = true; } catch (e) { say(`ack failed: ${snip(e?.message)}`); }
+    try { const ack = edit(choice === 'start' ? 'starting the engine' : 'left stopped; your message is queued for when it starts'); await i.update(ack); acked = true; logged('bridge', ack); } catch (e) { say(`ack failed: ${snip(e?.message)}`); }
     say(`desk start prompt: ${choice}`);
     try {
       if (choice === 'start') await startDesk();
@@ -1031,8 +1039,8 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
       say(`desk: engine start failed: ${snip(e?.message)}`);
       const line = edit(`engine start failed: ${String(e?.message).replace(/\s+/g, ' ')}`);
       try {
-        if (acked) await i.editReply(line);
-        else await sendOwn(await home(), { content: line.content, allowedMentions: NO_MENTIONS });
+        if (acked) { await i.editReply(line); logged('bridge', line); }
+        else await sendOwn(await home(), { content: line.content, allowedMentions: NO_MENTIONS }, 'bridge');
       } catch (err) { say(`reply failed: ${snip(err?.message)}`); }
     }
     }
@@ -1044,7 +1052,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     try { r = await desk.add(row); } catch (e) {
       say(`desk: inbox-add failed: ${snip(e?.message)}`);
       failed();
-      try { await sendOwn(await home(), { content: "couldn't take that; try again", allowedMentions: { parse: [] } }); } catch (err) { say(`desk notice failed: ${snip(err?.message)}`); }
+      try { await sendOwn(await home(), { content: "couldn't take that; try again", allowedMentions: { parse: [] } }, 'bridge'); } catch (err) { say(`desk notice failed: ${snip(err?.message)}`); }
       return;
     }
     if (prompt && !r.running) await engineDown();
@@ -1101,7 +1109,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const deskTap = desk && !ops && deskLib.TAP_RE.test(id);
     const startTap = deskLib.START_RE.exec(id); // matched with no desk too: a leftover prompt is never an event
     if (!allowFrom().has(String(i.user?.id)) || ((deskTap || startTap) && !isHome(i))) { // desk cards live in the home channel only
-      try { await i.reply({ content: 'Not authorized.', flags: 64 }); } catch (e) { say(`reply failed: ${snip(e?.message)}`); }
+      try { const no = { content: 'Not authorized.', flags: 64 }; await i.reply(no); logged('bridge', no); } catch (e) { say(`reply failed: ${snip(e?.message)}`); }
       say(`click ${snip(id)}: not authorized`);
       if (ops && id.startsWith('ab:ops:')) writeEvent({ type: 'rejected', what: id, user: String(i.user?.id), ts: now() });
       return;
@@ -1216,7 +1224,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   // `edit` op with key scout-src:<message id> changes that message in place.
   const notePrompt = (mid, channel) => { st.source_prompts[`scout-src:${mid}`] = { id: String(mid), channel: String(channel) }; trim(st.source_prompts, PROMPTS_KEEP); save(); };
 
-  const ctx = { dir, ops, notePrompt, homeChannel: () => (ops ? null : cfg().channel), commandCenter: () => (ops ? cfg().command_center ?? null : null), writeTokenFile, dropTokenFile, opsAllow, views, allowFrom, writeEvent, now, say, snip, answer, fence, keep, NO_MENTIONS };
+  const ctx = { dir, ops, notePrompt, homeChannel: () => (ops ? null : cfg().channel), commandCenter: () => (ops ? cfg().command_center ?? null : null), writeTokenFile, dropTokenFile, opsAllow, views, allowFrom, writeEvent, now, say, snip, answer, fence, keep, logged, NO_MENTIONS };
   return { ctx, tick, watchTick, onInteraction, onReaction, onMessage, onReady, onDisconnect, attach, close, TICK_MS };
 }
 

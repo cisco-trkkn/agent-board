@@ -18,7 +18,8 @@
 # decides first. The reply's text goes through board/discord_shape.py check (caps "reply"); out of shape -> deny with
 # discord_shape.note (each problem and its fix), counted per text hash in <TC_STATE or ~/.local/state/agent-board>/discord/sent-state.json;
 # the third send of the same text passes (forced). Every role is checked (lead and agents, remote or not). DISCORD_SHAPE_CHECK=0
-# turns only this check off; REMOTE_ASK_GUARD=0 turns off both. Any error allows the reply.
+# turns only this check off; REMOTE_ASK_GUARD=0 turns off both. Any error allows the reply. Each allowed reply (passed or forced) is one
+# row of discord/sent.jsonl (discord_shape.log_sent, never the text); a refused send writes none.
 #
 # Transcript branch (lead decision; the active writer of the marker until remote-marker.sh is registered, lead ruling F13): for a lead the
 # guard reads payload.transcript_path and takes the last non-sidechain, non-meta-without-origin "user" row that is not a tool result.
@@ -183,6 +184,7 @@ def reply_check(d):
         h = discord_shape.text_hash(text)
         n = discord_shape.refusals(h)
         if r["ok"] or n >= 2:
+            discord_shape.log_sent("reply", d.get("agent_id") or d.get("session_id") or "?", text, r["ok"], refusals=n, forced=not r["ok"])
             discord_shape.forget_refusals(h)
             sys.exit(0)
         discord_shape.note_refusal(h)
