@@ -225,3 +225,26 @@ test("an approval hold parks with a grace, and its approval resumes the spec wit
   assert.equal(h.spec(A).state, "running");
   assert.equal(h.spec(B).state, "queued");
 });
+
+const cli = require("../lib/engine/cli");
+const actions = require("../lib/desk/actions");
+
+async function statusOf(h, ...args) {
+  const out = [];
+  assert.equal(await cli.main(["status", ...args, "--project", PROJECT], { out: (s) => out.push(s), err: (s) => out.push(s), cwd: h.wt }), 0, out.join("\n"));
+  return out;
+}
+
+test("engine status, --waiting and the desk's status say the spec holds the queue and for how long", async (t) => {
+  const h = mk(t, { t0: Math.floor(Date.now() / 1000) });
+  await h.parkA();
+  const line = /holding the queue: moves on in (29|30|31) min/; // the clock is the ticks, the CLI reads real time
+  const list = await statusOf(h);
+  assert.match(list.find((l) => l.startsWith(A)), line);
+  assert.doesNotMatch(list.find((l) => l.startsWith(B)), line);
+  assert.match((await statusOf(h, "--waiting")).join("\n"), line);
+  assert.match(actions.readText(h.eng.db, "status", {}, h.clock.t, {}), line);
+  h.signal(A);
+  await h.step();
+  assert.doesNotMatch((await statusOf(h)).join("\n"), /holding the queue/);
+});

@@ -274,10 +274,18 @@ function waitsFor(d) {
   return h ? `, waits for ${h.id}` : "";
 }
 
-// The state `engine status` prints: a parked spec with a held answer reads as answered.
+// `holding the queue: moves on in N min` for a parked spec in its grace (engine-hold-grace-wait), else "".
+function graceLine(d, s) {
+  const g = queue.graceOf(d, s);
+  return g ? queue.graceText(g, Date.now() / 1000) : "";
+}
+
+// The state `engine status` prints: a parked spec with a held answer reads as answered, one in its grace says how long.
 function shownState(d, s) {
   const w = heldAnswer(d, s);
-  return w ? `answered (${w.answer})${waitsFor(d)}` : s.state;
+  if (w) return `answered (${w.answer})${waitsFor(d)}`;
+  const g = graceLine(d, s);
+  return g ? `${s.state}, ${g}` : s.state;
 }
 
 function cmdStatus(args, io) {
@@ -314,6 +322,8 @@ function cmdStatus(args, io) {
         io.out(`  question: ${w.question}`);
         io.out(`  options:  ${w.options}`);
         io.out(`  asked at: ${iso(w.asked_at)}`);
+        const g = graceLine(d, d.prepare("SELECT * FROM specs WHERE id=?").get(w.spec));
+        if (g) io.out(`  ${g}`);
         io.out(`  answer:   tmux-ctl engine signal ${w.spec} ${w.options}`);
       }
       return 0;
