@@ -846,7 +846,9 @@ function start(opts) {
       const job = row.job ? get("jobs", row.job) : null;
       if (!keeping(job) || String(row.source_id).split("@")[0] !== detailOf(job).keep) return { drop: "hold already answered or ended" };
       const hold_id = detailOf(job).held;
-      emit("hold_grace_expired", { spec: job.spec, job: job.id, hold: hold_id, text: `no answer in ${HOLD_KEEP_TURN_S / 60} min: handing over` });
+      const g = queue.graceOf(db, get("specs", job.spec)); // the turn's own grace (engine-hold-grace-wait) may run on
+      const after = g && g.until > t ? `the spec keeps its turn for ${Math.ceil((g.until - t) / 60)} more min` : "the queue moves on";
+      emit("hold_grace_expired", { spec: job.spec, job: job.id, hold: hold_id, text: `no answer in ${HOLD_KEEP_TURN_S / 60} min: worker released, ${after}` });
       endHeld(job, "grace_expired");
       return undefined;
     }
@@ -1091,7 +1093,9 @@ function start(opts) {
     const cur = get("jobs", job.id);
     const keep = `keep:${id}`;
     const until = t + HOLD_KEEP_TURN_S;
-    emit("hold_kept_turn", { spec: spec.id, job: job.id, hold: id, until, text: `keeping the turn ${HOLD_KEEP_TURN_S / 60} min for the answer`,
+    const g = queue.graceOf(db, get("specs", spec.id));
+    const wait = Math.round((Math.max(until, g ? g.until : 0) - t) / 60); // the two timers stack: the queue waits for the later
+    emit("hold_kept_turn", { spec: spec.id, job: job.id, hold: id, until, text: `keeping the worker ${HOLD_KEEP_TURN_S / 60} min; the queue waits up to ${wait} min`,
       rows: [["jobs", withDetail(cur, { ...detailOf(cur), keep, held_at: t, deadline: undefined })], ...cancelTimers(job.id),
         ["timers", { id: keep, spec: spec.id, job: job.id, kind: "hold_keep", due_at: until, payload: null, fired_at: null }]] });
     return undefined;

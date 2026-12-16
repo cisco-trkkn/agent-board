@@ -11,9 +11,10 @@ import sys
 import time
 from collections import deque
 
-KINDS = ("needs_you", "plan_done", "test_failed", "context", "usage", "failing", "stuck", "limit_hold")
+KINDS = ("needs_you", "plan_done", "test_failed", "context", "usage", "failing", "stuck", "weekly_pace", "limit_hold")
 RATE_S = 300      # at most one event of a kind per project in this window
 USAGE_KINDS = ("burn", "total", "day_total")
+PACE_MARGIN = 15  # weekly usage this many points above the elapsed share of the week (queue mode only)
 
 
 def conditions(ov):
@@ -34,6 +35,10 @@ def conditions(ov):
         r = p.get("last_run")
         if r and r.get("exit") not in (None, 0):
             add(name, "test_failed", r["id"], f"{name}: test run failed", f"exit {r['exit']} · {(r.get('cmd') or '')[:80]}")
+        pace = p.get("pace") if p.get("queue") else None
+        if pace and pace["used"] - pace["elapsed"] > PACE_MARGIN:
+            add(name, "weekly_pace", "seven_day", f"{name}: weekly usage ahead of pace",
+                f"weekly usage {pace['used']:g}% with {pace['elapsed']:g}% of the week gone")
         for a in p.get("alerts") or []:
             who = a.get("session") or name
             if a.get("kind") == "context":

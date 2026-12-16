@@ -95,6 +95,7 @@ function mk(t, o = {}) {
     Object.assign(h, { eng, db: eng.db, backend });
     return eng;
   };
+  if (o.grace !== undefined) process.env.TC_HOLD_GRACE_MIN = String(o.grace); // tmpEnv set 0; env.restore puts it back
   h.engine();
   Object.assign(h, {
     add({ first } = {}) {
@@ -432,4 +433,24 @@ test("a restart that cannot adopt the held window hands over at once", async (t)
 test("leak check: the real engine directory was not touched", () => {
   const real = path.join(os.homedir(), ".local/state/agent-board/engine");
   assert.equal(fs.existsSync(real) && fs.readdirSync(real).some((f) => f.startsWith(`${PROJECT}.`)), false);
+});
+
+// The two timers (the held worker's 10 min, engine-hold-grace-wait's turn): each line says which one it is, and they
+// stack. Mutations: "the lines drop the grace" -> the texts; "endHeld frees the turn" -> specB starts at 10 min.
+test("with a 30 min grace the lines name both timers, and the queue still waits after the worker is released", async (t) => {
+  const { h } = await held(t, { grace: 30 });
+  assert.equal(h.of("hold_kept_turn")[0].detail.text, "keeping the worker 10 min; the queue waits up to 30 min");
+  await PAST(h);
+  assert.equal(h.of("hold_grace_expired")[0].detail.text, "no answer in 10 min: worker released, the spec keeps its turn for 20 more min");
+  assert.equal(h.job(HELD).state, "escalated");
+  assert.equal(h.specB().state, "queued");
+  h.clock.t += 21 * 60;
+  await h.until(() => h.specB().state === "running");
+});
+
+test("with no grace the lines say the queue waits for the worker's 10 min only", async (t) => {
+  const { h } = await held(t, { grace: 0 });
+  assert.equal(h.of("hold_kept_turn")[0].detail.text, "keeping the worker 10 min; the queue waits up to 10 min");
+  await PAST(h);
+  assert.equal(h.of("hold_grace_expired")[0].detail.text, "no answer in 10 min: worker released, the queue moves on");
 });
