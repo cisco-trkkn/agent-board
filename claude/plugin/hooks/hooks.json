@@ -35,9 +35,7 @@
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/lead-stop-guard.sh\" --scoped", "timeout": 10 },
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/teammate-stop.sh\" --scoped", "timeout": 5 },
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/teammate-remind.sh\" --scoped", "timeout": 5 }
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-router.py\" Stop sync", "timeout": 40 }
         ]
       }
     ],
