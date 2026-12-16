@@ -19,6 +19,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 import overview  # noqa: E402
+import planview  # noqa: E402
 
 FIX = Path(__file__).resolve().parent / "fixtures" / "planview"
 NOW = 1_800_000_000.0
@@ -222,7 +223,7 @@ class AgentsTest(Base):
         return [a for a in self.build(mods=mods)["projects"][0]["alerts"] if a["kind"] in kinds]
 
     def test_record_keys_end_with_agents_and_progress(self):
-        self.assertEqual(overview.RECORD_KEYS[-2:], ("agents", "progress"))
+        self.assertEqual(overview.RECORD_KEYS[-7:], ("queue", "owned", "awake", "pace", "runs", "agents", "progress"))
         self.assertEqual(tuple(self.build()["projects"][0]), overview.RECORD_KEYS)
 
     def test_without_mods_every_agent_has_null_extras_and_no_new_alerts(self):
@@ -425,6 +426,237 @@ class CliTest(unittest.TestCase):
              mock.patch.object(overview, "local_overview", return_value={"projects": [], "events": [], "source": "local"}) as m:
             self.assertEqual(overview.main([]), 0)
             self.assertEqual(m.call_count, 1)
+
+
+# ---------------------------------------------------------------- queue mode, owned teammates, pace, the agents' spinner sample
+
+CLAUDE = "/Users/u/.local/share/claude/versions/2.1.332 --agent-id rev@t --agent-name rev"
+BASH = "/bin/zsh -c source /Users/u/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'npm test' < /dev/null"
+
+
+def ps(*lines):
+    return overview.parse_ps("\n".join(lines) + "\n")
+
+
+TEAMMATE_IDLE = ps(f"  500     1  16:00:00  1:10.00 {CLAUDE}",
+                   "  510   500  16:00:00  0:00.08 node /Users/u/.claude/plugins/cache/discord/discord-mcp-stub.js")
+TEAMMATE_BASH = ps(f"  500     1  16:00:00  1:10.00 {CLAUDE}", f"  600   500     07:00  0:00.01 {BASH}",
+                   "  700   600     07:00  0:05.00 node /usr/local/bin/npm test")
+LEAD_BASH = ps("  400     1  16:00:00  0:01.00 -zsh", "  401   400  16:00:00  1:00.00 claude --model opus",
+               f"  402   401     02:00  0:00.01 {BASH}")
+
+
+def session(spinner=(True, "21.0k"), pid=500):
+    pane = {"id": "%9", "index": 0, "title": "", "command": "2.1.332", "path": "/p", "active": True, "kind": "claude",
+            "status": "working", "preview": [], "spinner": list(spinner), "pid": pid}
+    return {"name": "p", "path": "/p", "windows": [{"index": 2, "name": "✦ rev", "panes": [pane]}]}
+
+
+def view(*tasks, active=True):
+    return {"name": "plan", "active": active, "tasks": list(tasks)}
+
+
+def task(i, subject, status, owner="", queue=False):
+    return {"id": str(i), "subject": subject, "status": status, "owner": owner, "state": "", "queue": queue}
+
+
+QUEUED = (task(1, "Plan & run: d.md", "in_progress", queue=True),)
+
+
+def panes(*rows):
+    """A tmux runner answering list-panes -s with rows (window, pane, dead, index); anything else is an error."""
+    def run(*args, check=False):
+        if args[0] == "list-panes" and "-s" in args:
+            return "".join(f"{w}\t{p}\t{d}\t{i}\n" for w, p, d, i in rows)
+        raise AssertionError(args)
+    return run
+
+
+class QueueModeTest(unittest.TestCase):
+    def test_open_plan_and_run_with_queue_metadata_is_queue_mode(self):
+        for st in ("pending", "blocked", "in_progress"):
+            self.assertTrue(overview.queue_mode(view(task(1, "Plan & run: docs/s.md", st, queue=True))), st)
+
+    def test_without_queue_metadata_completed_or_idle_view_it_is_off(self):
+        # mutation: drop the `t.get("queue")` check -> the first assertion fails
+        self.assertFalse(overview.queue_mode(view(task(1, "Plan & run: docs/s.md", "pending"))))
+        self.assertFalse(overview.queue_mode(view(task(1, "Plan & run: docs/s.md", "completed", queue=True))))
+        self.assertFalse(overview.queue_mode(view(task(1, "Task 1: x", "pending", queue=True))))
+        # mutation: drop the view["active"] check -> this fails (an idle .tasks.json view is not the lead's list)
+        self.assertFalse(overview.queue_mode(view(task(1, "Plan & run: docs/s.md", "pending", queue=True), active=False)))
+
+
+class OwnedTest(unittest.TestCase):
+    V = view(task(1, "Plan & run: docs/s.md", "in_progress", queue=True), task(2, "Task 2: x", "in_progress", owner="fake"),
+             task(3, "Task 3: y", "pending", owner="other"), task(4, "Task 4: z", "in_progress", owner="team-lead"))
+
+    def test_window_present_alive_and_ready_since(self):
+        mods = {"%9": {"state": "ready", "since": NOW - 1900}}
+        got = overview.owned_tasks("p", self.V, panes(("claude", "%1", "0", "0"), ("✦ fake", "%9", "0", "0")), mods, NOW)
+        self.assertEqual(got, [{"owner": "fake", "task": "2", "window": True, "dead": False, "ready_s": 1900}])
+
+    def test_window_gone(self):
+        got = overview.owned_tasks("p", self.V, panes(("claude", "%1", "0", "0")), {}, NOW)
+        self.assertEqual(got, [{"owner": "fake", "task": "2", "window": False, "dead": False, "ready_s": None}])
+
+    def test_dead_pane_and_busy_agent(self):
+        # mutation: read pane_dead from the wrong column -> dead stays False and this fails
+        got = overview.owned_tasks("p", self.V, panes(("✦ fake", "%9", "1", "0")), {"%9": {"state": "busy", "since": NOW - 5000}}, NOW)
+        self.assertEqual(got, [{"owner": "fake", "task": "2", "window": True, "dead": True, "ready_s": None}])
+
+    def test_first_pane_of_the_window_decides(self):
+        got = overview.owned_tasks("p", self.V, panes(("✦ fake", "%8", "0", "1"), ("✦ fake", "%9", "1", "0")), {}, NOW)
+        self.assertTrue(got[0]["dead"])
+
+    def test_failing_tmux_is_unknown_not_gone(self):
+        # mutation: return entries with window False on a tmux error -> this fails
+        def boom(*a, check=False):
+            raise RuntimeError("no server")
+        self.assertEqual(overview.owned_tasks("p", self.V, boom, {}, NOW), [])
+
+    def test_empty_listing_is_unknown_not_gone(self):
+        # ruling: a tmux that answers "" (no server, no panes) is unknown too
+        self.assertEqual(overview.owned_tasks("p", self.V, lambda *a, check=False: "", {}, NOW), [])
+
+
+class RecordGatingTest(unittest.TestCase):
+    """record(): owned runs only in queue mode (ruling); the new keys are present and ordered."""
+    def rec(self, v, calls):
+        def tmux(*a, check=False):
+            calls.append(a)
+            return "✦ fake\t%9\t0\t0\n"
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as td, mock.patch("overview.planview.view", return_value=v):
+            return overview.record({"name": "p", "path": td}, [], NOW, home=Path(td), state_dir=Path(td), tmux=tmux,
+                                   th=overview.usage.DEFAULT_ALERTS, spend=None, activity={}, mods={})
+
+    def test_owned_only_in_queue_mode(self):
+        calls = []
+        r = self.rec(view(task(2, "Task 2: x", "in_progress", owner="fake")), calls)
+        self.assertEqual((r["queue"], r["owned"]), (False, []))
+        self.assertEqual([c for c in calls if c[0] == "list-panes"], [])
+        r = self.rec(view(task(1, "Plan & run: d.md", "in_progress", queue=True), task(2, "Task 2: x", "in_progress", owner="fake")), calls)
+        self.assertTrue(r["queue"])
+        self.assertEqual(len(r["owned"]), 1)
+        self.assertEqual(tuple(r)[-7:], ("queue", "owned", "awake", "pace", "runs", "agents", "progress"))
+
+
+class AwakeTest(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(); self.addCleanup(self.td.cleanup)
+        self.d = Path(self.td.name)
+
+    def test_missing_file_is_not_live(self):
+        self.assertFalse(overview.awake_live(self.d, lambda pid: True))
+
+    def test_live_and_dead_caffeinate(self):
+        (self.d / "awake.json").write_text(json.dumps({"caffeinatePid": 4242, "queue": True}))
+        self.assertTrue(overview.awake_live(self.d, lambda pid: pid == 4242))
+        # mutation: skip the pid_alive call -> this fails
+        self.assertFalse(overview.awake_live(self.d, lambda pid: False))
+
+    def test_real_pid_check(self):
+        (self.d / "awake.json").write_text(json.dumps({"caffeinatePid": os.getpid()}))
+        self.assertTrue(overview.awake_live(self.d))
+
+
+class PaceTest(unittest.TestCase):
+    def test_used_and_elapsed_percent(self):
+        lim = {"seven_day": {"used_percentage": 60, "resets_at": NOW + 3.5 * 86400}}
+        self.assertEqual(overview.weekly_pace(lim, NOW), {"used": 60, "elapsed": 50.0})
+
+    def test_unknown_or_past_window_is_none(self):
+        self.assertIsNone(overview.weekly_pace(None, NOW))
+        self.assertIsNone(overview.weekly_pace({"seven_day": {"used_percentage": 60}}, NOW))
+        self.assertIsNone(overview.weekly_pace({"seven_day": {"used_percentage": 60, "resets_at": NOW - 1}}, NOW))
+
+
+class PlanviewQueueFlagTest(unittest.TestCase):
+    def test_queue_flag_follows_the_metadata_key(self):
+        # mutation: hardcode False in _norm -> the first assertion fails
+        raw = [{"id": "1", "subject": "Plan & run: d.md", "metadata": {"queue": {"batch": "b"}}},
+               {"id": "2", "subject": "Plan & run: e.md", "metadata": {}}, {"id": "3", "subject": "x"}]
+        self.assertEqual([t["queue"] for t in planview._finish([planview._norm(t) for t in raw])], [True, False, False])
+
+
+class AgentSampleTest(unittest.TestCase):
+    def agent(self, procs, **kw):
+        return overview.agents(session(**kw), {}, NOW, lambda: procs)[0]
+
+    def test_live_spinner_with_no_bash_child(self):
+        a = self.agent(TEAMMATE_IDLE)
+        # mutation: count the MCP server as a tool child (any child of claude) -> tool_child True, this fails
+        self.assertEqual((a["spinner"], a["tokens"], a["tool_child"]), (True, "21.0k", False))
+
+    def test_a_bash_tool_shell_is_a_tool_child(self):
+        # mutation: tool_child returns False always -> this fails
+        self.assertIs(self.agent(TEAMMATE_BASH)["tool_child"], True)
+
+    def test_the_lead_layout_zsh_then_claude(self):
+        a = overview.agents(session(pid=400), {}, NOW, lambda: LEAD_BASH)[0]
+        # mutation: look only at the pane root's own children -> the zsh root has no Bash child, False, this fails
+        self.assertIs(a["tool_child"], True)
+
+    def test_unknown_without_a_sample_or_pid(self):
+        self.assertIsNone(self.agent({})["tool_child"])          # ps failed: _once gives {}
+        self.assertIsNone(self.agent(TEAMMATE_IDLE, pid=None)["tool_child"])
+        self.assertIsNone(overview.agents(session(), {}, NOW)[0]["tool_child"])   # no procs getter
+
+    def test_unknown_when_no_claude_is_recognised_under_the_pane_pid(self):
+        shell_only = ps("  400     1  16:00:00  0:01.00 -zsh", f"  402   400     02:00  0:00.01 {BASH}")
+        other_node = ps("  400     1  16:00:00  0:01.00 -zsh", "  401   400  16:00:00  1:00.00 node /usr/local/bin/some-wrapper")
+        for procs in (shell_only, other_node):
+            # mutation: answer False without a recognised claude -> an unknown process tree reads flat, this fails
+            self.assertIsNone(overview.agents(session(pid=400), {}, NOW, lambda: procs)[0]["tool_child"])
+
+    def test_the_lead_layout_without_a_bash_child_is_false(self):
+        idle = ps("  400     1  16:00:00  0:01.00 -zsh", "  401   400  16:00:00  1:00.00 claude --model opus")
+        self.assertIs(overview.agents(session(pid=400), {}, NOW, lambda: idle)[0]["tool_child"], False)
+
+    def test_no_live_spinner_skips_the_sample(self):
+        calls = []
+        a = overview.agents(session(spinner=(False, None)), {}, NOW, lambda: calls.append(1) or TEAMMATE_IDLE)[0]
+        self.assertEqual((a["spinner"], a["tokens"], a["tool_child"], calls), (False, None, None, []))
+
+    def test_the_pane_limit_is_carried(self):
+        s = session()
+        s["windows"][0]["panes"][0]["limit"] = "Nov 28 at 1pm (America/New_York)"
+        # mutation: leave "limit" out of the agent entry -> the watch never holds; this fails
+        self.assertEqual(overview.agents(s, {}, NOW)[0]["limit"], "Nov 28 at 1pm (America/New_York)")
+        self.assertIsNone(overview.agents(session(), {}, NOW)[0]["limit"])
+
+    def test_a_pane_without_a_sample_reads_not_live(self):
+        s = session()
+        del s["windows"][0]["panes"][0]["spinner"]
+        self.assertEqual(overview.agents(s, {}, NOW)[0]["spinner"], False)
+
+
+class ProgressTest(unittest.TestCase):
+    def test_tasks_digest_follows_status_owner_and_new_tasks(self):
+        a = overview.progress(view(*QUEUED, task(2, "x", "pending")), None, None)
+        b = overview.progress(view(*QUEUED, task(2, "x", "blocked")), None, None)
+        c = overview.progress(view(*QUEUED, task(2, "x", "pending", owner="rev")), None, None)
+        d = overview.progress(view(*QUEUED, task(2, "x", "pending"), task(3, "y", "pending")), None, None)
+        self.assertEqual(len({a["tasks"], b["tasks"], c["tasks"], d["tasks"]}), 4)
+        self.assertEqual(a, overview.progress(view(*QUEUED, task(2, "x", "pending")), None, None))
+
+    def test_heads_digest_and_a_failing_git(self):
+        h1 = overview.progress(view(), "/p", lambda root: "abc refs/heads/main\n")["heads"]
+        h2 = overview.progress(view(), "/p", lambda root: "abd refs/heads/main\n")["heads"]
+        self.assertNotEqual(h1, h2)
+        self.assertIsNone(overview.progress(view(), "/p", lambda root: (_ for _ in ()).throw(OSError("no git")))["heads"])
+        self.assertIsNone(overview.progress(view(), "/p", None)["heads"])
+
+    def test_record_has_progress_only_in_queue_mode(self):
+        def rec(v):
+            with tempfile.TemporaryDirectory() as td, mock.patch("overview.planview.view", return_value=v):
+                return overview.record({"name": "p", "path": td}, [], NOW, home=Path(td), state_dir=Path(td),
+                                       tmux=lambda *a, check=False: "", th=overview.usage.DEFAULT_ALERTS, spend=None,
+                                       activity={}, mods={}, heads=lambda root: "abc refs/heads/main\n")
+        self.assertIsNone(rec(view(task(2, "x", "pending")))["progress"])
+        p = rec(view(*QUEUED))["progress"]
+        # mutation: record() calls progress(view, root, None) (heads not passed on) -> heads None, this fails
+        self.assertIsNotNone(p["heads"])
 
 
 if __name__ == "__main__":
