@@ -1,0 +1,26 @@
+# hook-routes.tsv: the hooks hook-router.py runs (spec docs/superpowers/specs/2026-12-15-s4-c-fewer-hooks-design.md).
+# One row per hook: event, kind, matcher, timeout, script. kind is sync or async; hooks.json registers the router once
+# per event and kind. matcher is * (every tool, and every event without a tool) or a regex that must match the whole
+# tool_name. timeout is that script's own limit in seconds. script is a file in this directory, run as
+# `<script> --scoped`. Rows run in file order within an event and kind. To remove a hook, delete its row.
+# event             kind   matcher                                    timeout  script
+SessionStart        sync   *                                          5        context-inject.sh
+SessionStart        sync   *                                          5        discord-env-scrub.sh
+UserPromptSubmit    sync   *                                          5        context-recall.sh
+PreToolUse          sync   *                                          10       engine-hold.sh
+PreToolUse          sync   Bash                                       10       kill-guard.sh
+PreToolUse          sync   Agent                                      10       agent-name-guard.sh
+PreToolUse          sync   AskUserQuestion                            10       plan-handoff-guard.sh
+PreToolUse          sync   AskUserQuestion                            10       remote-ask-guard.sh
+PostToolUse         sync   Read|Edit|Write|Grep|Glob                  5        context-recall-file.sh
+PostToolUse         sync   Write|Edit|MultiEdit                       5        handoff-arm.sh
+PostToolUse         sync   SendMessage                                5        shutdown-record.sh
+PostToolUse         sync   TaskUpdate                                 5        spec-boundary-nudge.sh
+PostToolUse         sync   *                                          5        teammate-remind.sh
+PostToolUse         async  Bash                                       5        bash-mirror.sh
+PostToolUse         async  Bash                                       5        worktree-sweep.sh
+PostToolUse         async  Write|Edit|MultiEdit|Artifact|mcp__claude_ai_Claude_Docs__batch|mcp__claude_ai_Claude_Docs__create|mcp__claude_ai_Claude_Docs__update  5  artifact-register.sh
+PostToolUseFailure  async  Bash                                       5        bash-mirror.sh
+Stop                sync   *                                          10       lead-stop-guard.sh
+Stop                sync   *                                          5        teammate-stop.sh
+Stop                sync   *                                          5        teammate-remind.sh
