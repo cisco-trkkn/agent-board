@@ -622,7 +622,8 @@ def sweep(repo, only=None, dry_run=False, now=None):
             seen[key] = row
             _log(main, action, name, reason)
 
-        for item in classify(main, fetch=True, now=now, only=only)["items"]:
+        items = classify(main, fetch=True, now=now, only=only)["items"]
+        for item in items:
             name, state = item["name"], item["state"]
             if state == "safe":
                 if dry_run:
@@ -643,6 +644,12 @@ def sweep(repo, only=None, dry_run=False, now=None):
                 note("stale", name, f"{item['age_days']}d", f"stale {name} ({item['age_days']}d)")
             else:
                 note("kept", name, item["reason"], f"kept {name} ({item['reason']})")
+        if only is None and not dry_run:   # a remembered worktree that is gone: a later one of its name is new
+            present = {_clean(i["name"]) for i in items}
+            for key, (action, _) in list(seen.items()):
+                if key not in present and action in ("kept", "stale"):
+                    seen[key] = ("gone", "")
+                    _log(main, "gone", key)
         return lines
     finally:
         shutil.rmtree(lockdir, ignore_errors=True)

@@ -189,6 +189,19 @@ class LogChangesOnly(NotesBase):
         ws.sweep(str(self.repo), now=NOW)
         self.assertEqual([r[0] for r in self.rows()], ["kept", "removed", "kept"])
 
+    def test_a_plain_git_removal_then_a_new_worktree_logs_its_first_kept(self):   # mutation: drop the gone rows -> fails
+        wt = add_worktree(self.repo, "w1")
+        self.put(wt, "work.txt")
+        ws.sweep(str(self.repo), now=NOW)
+        (wt / "work.txt").unlink()
+        git("worktree", "remove", str(wt), cwd=self.repo)
+        git("branch", "-D", "w1", cwd=self.repo)
+        ws.sweep(str(self.repo), now=NOW)
+        wt = add_worktree(self.repo, "w1")
+        self.put(wt, "work.txt")
+        ws.sweep(str(self.repo), now=NOW)
+        self.assertEqual([r[0] for r in self.rows()], ["kept", "gone", "kept"])
+
     def test_dry_run_writes_nothing(self):   # mutation: log before the dry_run return -> fails
         self.noted()
         self.assertEqual(ws.sweep(str(self.repo), dry_run=True, now=NOW), ["would-remove w1"])
