@@ -242,6 +242,26 @@ class StandstillTest(Base):
                 self.assertEqual(self.texts("standstill"), ["nothing has moved for 60 min (2 open tasks; lead working)"])
                 self.assertEqual(self.alerts[0]["ts"], T0 + 95 * MIN)
 
+    def test_a_quiet_engine_posts_nothing_and_the_hour_restarts_after_it(self):
+        def quiet(m, on):
+            self.clock.t = T0 + m * MIN
+            r = project([lead(), rev(spinner=False)])
+            r["engine_quiet"] = on
+            self.w.observe({"projects": [r]}, [])
+
+        for m in range(0, 31, 5):
+            quiet(m, False)
+        for m in range(35, 481, 5):
+            quiet(m, True)   # paused or stopped by the user for hours
+        # mutation: drop the engine_quiet check before _standstill -> a post every hour, this fails
+        self.assertEqual(self.texts("standstill"), [])
+        for m in range(485, 541, 5):
+            quiet(m, False)
+        # mutation: keep self.moved through the quiet stretch -> a post at 485, this fails
+        self.assertEqual(self.texts("standstill"), [])
+        quiet(545, False)
+        self.assertEqual(self.texts("standstill"), ["nothing has moved for 60 min (2 open tasks; lead working)"])
+
     def test_not_outside_queue_mode(self):
         for m in range(0, 121, 5):
             self.still(m, queue=False)
