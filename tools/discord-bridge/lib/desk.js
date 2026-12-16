@@ -53,6 +53,20 @@ function render(card, user) {
   return { content, allowedMentions: { parse: [] }, ...(rows.length ? { components: rows } : {}) };
 }
 
+// The pinned "Needs you" text (S4 b): each ` {{c<n>}}` the engine wrote becomes a jump link to that card's newest message
+// (st.desk_msgs maps message id -> card id), or nothing while the card has none. unresolved: a token had no message yet.
+function needsYouText(text, msgs, guild, channel) {
+  const byCard = {};
+  for (const [mid, cid] of Object.entries(msgs || {})) byCard[cid] = mid; // insertion order: the newest message wins
+  let unresolved = false;
+  const content = String(text ?? '').replace(/ ?\{\{(c[0-9]{1,9})\}\}/g, (_, cid) => {
+    const mid = byCard[cid];
+    if (!mid || !guild || !channel) { unresolved = true; return ''; }
+    return ` <https://discord.com/channels/${guild}/${channel}/${mid}>`;
+  });
+  return { content: content.slice(0, 2000), unresolved };
+}
+
 // The real engine side: tmux-ctl engine inbox-add (payload on stdin) and tmux-ctl engine start --session <project>, both with
 // --project (outside tmux tmux-ctl has no project key of its own). What the engine says is read from stdout only.
 function real({ dir, tmuxCtl, spawn = cp.spawn, spawnSync = cp.spawnSync }) {
@@ -89,4 +103,4 @@ function real({ dir, tmuxCtl, spawn = cp.spawn, spawnSync = cp.spawnSync }) {
   };
 }
 
-module.exports = { TAP_RE, QTAP_RE, START_RE, startPrompt, feedFile, readCards, render, real };
+module.exports = { TAP_RE, QTAP_RE, START_RE, startPrompt, feedFile, readCards, render, needsYouText, real };

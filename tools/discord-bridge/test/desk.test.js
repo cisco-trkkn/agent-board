@@ -999,3 +999,18 @@ test('an edit that keeps failing retryably leaves the offset and sends nothing; 
   assert.strictEqual(s.client.callsOf('edit').length, 3); // nothing more
   assert.strictEqual(s.sends().length, 1);
 });
+
+// ---- the pinned "Needs you" text (S4 b): {{c<n>}} becomes a jump link to that card's newest message.
+test('needsYouText links a known card to its newest message', () => {
+  const r = deskLib.needsYouText('1. a {{c5}}\n2. b {{c6}}', { 11: 'c5', 12: 'c6', 13: 'c5' }, 'G1', 'C1');
+  assert.deepStrictEqual(r, { content: '1. a <https://discord.com/channels/G1/C1/13>\n2. b <https://discord.com/channels/G1/C1/12>', unresolved: false });
+});
+
+test('needsYouText drops the token of an unknown card and says so', () => {
+  assert.deepStrictEqual(deskLib.needsYouText('a {{c5}} b {{c6}}', { 12: 'c6' }, 'G1', 'C1'), { content: 'a b <https://discord.com/channels/G1/C1/12>', unresolved: true });
+});
+
+test('needsYouText without a guild or a channel links nothing', () => {
+  assert.deepStrictEqual(deskLib.needsYouText('a {{c5}}', { 11: 'c5' }, undefined, 'C1'), { content: 'a', unresolved: true });
+  assert.deepStrictEqual(deskLib.needsYouText('a {{c5}}', { 11: 'c5' }, 'G1', undefined), { content: 'a', unresolved: true });
+});

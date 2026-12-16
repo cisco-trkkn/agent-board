@@ -381,6 +381,29 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     }
   }
 
+  // The pinned "Needs you" card (S4 b): one message in the home channel, sent and pinned once, then edited in place; a
+  // deleted one is sent again. An op whose links could not all be resolved is kept in st.needs_you and drawn again after
+  // the desk cards of a tick are posted.
+  async function drawNeedsYou(op) {
+    const ch = await home();
+    const { content, unresolved } = deskLib.needsYouText(op.text, st.desk_msgs, st.guild_id, cfg().channel);
+    const payload = { content, allowedMentions: { parse: [] }, components: toRows(Array.isArray(op.rows) ? op.rows : []) };
+    let msg = null;
+    if (st.needs_you_msg) {
+      try { msg = await ch.messages.fetch(st.needs_you_msg); await msg.edit(payload); } catch (e) {
+        if (e?.code !== UNKNOWN_MESSAGE) throw e;
+        msg = null;
+      }
+    }
+    if (!msg) {
+      msg = await sendOwn(ch, payload);
+      st.needs_you_msg = String(msg.id); save();
+      try { await msg.pin(); } catch (e) { pinFailed(e); }
+    }
+    st.needs_you = unresolved ? { text: op.text, rows: op.rows || [] } : null;
+    save();
+  }
+
   // Presence: the bot's custom status. The last text is re-applied on every (re)connect.
   const PRESENCE_MAX = 128;
   let presenceText = typeof st.presence === 'string' && st.presence ? st.presence : null;
@@ -556,7 +579,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     await sendOwn(await home(), { content: cut(String(op.text), REPLY_MAX), allowedMentions: { parse: [] } });
   }
 
-  const handlers = { liveness_reply: opLivenessReply, liveness: opLiveness, create_channel: opCreateChannel, channel_overwrite: opChannelOverwrite, ireply: opIreply, presence: opPresence, approval: opApproval, dialog: opDialog, prompt: opPrompt, edit: opEdit, post: opPost, card: opCard, thread: opThread, archive: opArchive };
+  const handlers = { needs_you: drawNeedsYou, liveness_reply: opLivenessReply, liveness: opLiveness, create_channel: opCreateChannel, channel_overwrite: opChannelOverwrite, ireply: opIreply, presence: opPresence, approval: opApproval, dialog: opDialog, prompt: opPrompt, edit: opEdit, post: opPost, card: opCard, thread: opThread, archive: opArchive };
 
   // Run fn until it succeeds; 5xx/network backs off 1s,2s,4s… capped at 60s. Throws on 4xx.
   async function withRetry(fn) {
@@ -599,7 +622,9 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
           say(`failed ${name}: ${snip(reasonOf(e))}`);
         }
       }
-      if (desk && !closed) await deskCards();
+      if (desk && !closed && (await deskCards()) > 0 && st.needs_you) { // a new card may resolve a pinned link
+        try { await withRetry(() => drawNeedsYou(st.needs_you)); } catch (e) { say(`needs you redraw failed: ${snip(e?.message)}`); }
+      }
       liveTick();
     } finally { busy = false; }
   }
@@ -634,39 +659,42 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const file = desk.feedFile;
     if (st.card_offset === undefined) {
       let size = 0;
-      try { size = fs.statSync(file).size; } catch (e) { if (e.code !== 'ENOENT') return; /* else: no feed yet */ }
-      st.card_offset = size; save(); return;
+      try { size = fs.statSync(file).size; } catch (e) { if (e.code !== 'ENOENT') return 0; /* else: no feed yet */ }
+      st.card_offset = size; save(); return 0;
     }
     const { cards, size } = deskLib.readCards(file, st.card_offset);
-    if (size === null) return; // not read: the offset stays, a later tick reads on from it
-    if (size < st.card_offset) { st.card_offset = 0; save(); return; } // the file was replaced: start over from its top
-    if (!cards.length) return;
+    if (size === null) return 0; // not read: the offset stays, a later tick reads on from it
+    if (size < st.card_offset) { st.card_offset = 0; save(); return 0; } // the file was replaced: start over from its top
+    if (!cards.length) return 0;
     let ch = null; let why = '';
     try { ch = await home(); } catch (e) { why = `: ${snip(e?.message)}`; }
     if (!ch) {
       if (!noHomeSaid) { noHomeSaid = true; say(`desk cards wait: no home channel yet${why}`); }
-      return;
+      return 0;
     }
     noHomeSaid = false;
+    let posted = 0; // cards posted or edited in this pass
     for (const { card, end } of cards) {
-      if (closed) return;
+      if (closed) return posted;
       try {
         if (card.react && card.react_to) {
           const msg = await ch.messages.fetch(String(card.react_to));
           await msg.react(String(card.react));
         } else if (card.edit === true && await editShown(ch, card)) {
-          // the message that showed this card now shows the new text: nothing posted, no ping
+          posted += 1; // the message that showed this card now shows the new text: nothing posted, no ping
         } else {
           const msg = await withRetry(() => sendOwn(ch, deskLib.render(card, cfg().user)));
           st.desk_msgs[String(msg.id)] = card.id; trim(st.desk_msgs, DIALOGS_KEEP);
+          posted += 1;
         }
         say(`desk card ${card.id} ${card.type}`);
       } catch (e) {
-        if (isRetryable(e)) { say(`desk card ${card.id} later: ${snip(e?.message)}`); return; }
+        if (isRetryable(e)) { say(`desk card ${card.id} later: ${snip(e?.message)}`); return posted; }
         say(`desk card ${card.id} dropped: ${snip(reasonOf(e))}`);
       }
       st.card_offset = end; save();
     }
+    return posted;
   }
 
   // Night watch (spec 2026-11-23-night-watch-design.md §5): project mode only, called every watch.CHECK_MS by main().

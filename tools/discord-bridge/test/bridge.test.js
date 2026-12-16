@@ -1061,3 +1061,67 @@ test('card: two failed pin retries log one pin failed line', async () => {
   assert.deepStrictEqual(s.files(), []);
   assert.strictEqual(s.failed().length, 0);
 });
+
+// ---- the pinned "Needs you" card (S4 b)
+const needsYou = (text, extra = {}) => ({ op: 'needs_you', text, rows: [[{ label: '1', style: 2, custom_id: 'ab:desk:q1:opt:0' }]], ...extra });
+
+test('a needs_you op makes and pins one message, then edits it', async () => {
+  const s = setup();
+  s.put(needsYou('Needs you: one'));
+  await s.bridge.tick();
+  const sends = s.client.callsOf('send');
+  assert.strictEqual(sends.length, 1);
+  assert.deepStrictEqual(sends[0].payload, { content: 'Needs you: one', allowedMentions: { parse: [] },
+    components: [{ type: 1, components: [{ type: 2, style: 2, label: '1', custom_id: 'ab:desk:q1:opt:0' }] }] });
+  const id = s.st().needs_you_msg;
+  assert.deepStrictEqual(s.client.callsOf('pin').map((c) => c.target), [id]);
+  s.put(needsYou('Needs you: two', { rows: [] }));
+  await s.bridge.tick();
+  assert.strictEqual(s.client.callsOf('send').length, 1);
+  assert.deepStrictEqual(s.client.callsOf('edit').map((c) => [c.target, c.payload.content, c.payload.components]), [[id, 'Needs you: two', []]]);
+  assert.deepStrictEqual([s.st().needs_you_msg, s.files(), s.failed()], [id, [], []]);
+});
+
+test('a deleted pinned message is made again', async () => {
+  const s = setup();
+  s.put(needsYou('one'));
+  await s.bridge.tick();
+  const first = s.st().needs_you_msg;
+  s.client.failNext('fetchMessage', { status: 404, code: 10008 });
+  s.put(needsYou('two'));
+  await s.bridge.tick();
+  const second = s.st().needs_you_msg;
+  assert.notStrictEqual(second, first);
+  assert.strictEqual(s.client.callsOf('send').length, 2);
+  assert.deepStrictEqual(s.client.callsOf('pin').map((c) => c.target), [first, second]);
+  assert.deepStrictEqual(s.failed(), []);
+});
+
+test('needs_you: a pin failure logs one pin failed line and the message stays', async () => {
+  const s = setup();
+  s.client.failNext('pin', { status: 403, code: 50013 });
+  s.put(needsYou('one'));
+  await s.bridge.tick();
+  assert.strictEqual(s.logs.filter((l) => l.includes('pin failed')).length, 1);
+  assert.ok(s.st().needs_you_msg);
+  assert.deepStrictEqual([s.files(), s.failed()], [[], []]);
+});
+
+test('an unresolved link is drawn again after the card posts', async () => {
+  const s = setup();
+  const feedFile = path.join(s.dir, 'feed.jsonl');
+  const bridge = createBridge({ dir: s.dir, client: s.client, log: () => {}, now: () => s.clock.t, sleep: async () => {},
+    desk: { feedFile, add: async () => ({ running: true }), start: async () => {} } });
+  await bridge.tick(); // first run: starts at the end of the (not yet written) feed
+  const card = { id: 'c5', type: 'question', text: 'q?', buttons: [] };
+  fs.writeFileSync(feedFile, `${JSON.stringify({ src: 'desk', kind: 'card', card })}\n`);
+  s.put(needsYou('open {{c5}}'));
+  await bridge.tick();
+  const id = s.st().needs_you_msg;
+  const mid = Object.keys(s.st().desk_msgs).find((k) => s.st().desk_msgs[k] === 'c5');
+  assert.strictEqual(s.client.messages.get(id).content, `open <https://discord.com/channels/G1/C1/${mid}>`);
+  assert.strictEqual(s.client.callsOf('edit').length, 1);
+  assert.strictEqual(s.st().needs_you, null);
+  await bridge.tick();
+  assert.strictEqual(s.client.callsOf('edit').length, 1); // resolved: not drawn again
+});

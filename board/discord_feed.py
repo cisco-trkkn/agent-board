@@ -62,6 +62,7 @@ def _check(op):
               "edit": ({"op", "key", "text"}, {"rows", "reply"}),
               "dialog": ({"op", "key", "text", "rows", "mention_user"}, set()),
               "presence": ({"op", "text"}, set()),
+              "needs_you": ({"op", "text"}, {"rows"}),
               "ireply": ({"op", "iid", "content"}, {"components", "private"}),
               "approval": ({"op", "key", "kind", "text", "mention_user"}, {"link", "project"}),
               # /new-project (board/newproject.py): the ops bridge creates #<name> and grants the new bot its overwrite
@@ -147,7 +148,7 @@ def _enforce_cap(box):
             op = {}
         infos.append((f, op))
     for victim in ([f for f, o in infos if o.get("op") == "card"]
-                   + [f for f, o in infos if o.get("op") not in ("card", "thread", "archive", "prompt", "edit", "approval", "dialog", "ireply") and not (o.get("op") == "post" and o.get("mention_user") is True)]):
+                   + [f for f, o in infos if o.get("op") not in ("card", "thread", "archive", "prompt", "edit", "approval", "dialog", "ireply", "needs_you") and not (o.get("op") == "post" and o.get("mention_user") is True)]):
         if over <= 0:
             break
         try:
