@@ -87,8 +87,7 @@ check "the retired sdd-call-guard is gone: no script, no hooks.json or plugin.js
 check "agent-name-guard.sh is executable" test -x "$P/scripts/agent-name-guard.sh"
 check "context-inject: SessionStart, timeout 5"                     registered SessionStart sync '*' 5 context-inject.sh
 check "discord-env-scrub: SessionStart, timeout 5"                  registered SessionStart sync '*' 5 discord-env-scrub.sh
-check "context-recall: UserPromptSubmit, timeout 5"                 registered UserPromptSubmit sync '*' 5 context-recall.sh
-check "context-recall.sh is executable" test -x "$P/scripts/context-recall.sh"
+check "context-recall is gone: no script, no hook-routes row" zsh -c '! test -e "$1/scripts/context-recall.sh" && ! grep -q "context-recall\.sh" "$1/scripts/hook-routes.tsv"' _ "$P"
 check "context-recall-file: PostToolUse Read|Edit|Write|Grep|Glob, timeout 5, sync" registered PostToolUse sync 'Read|Edit|Write|Grep|Glob' 5 context-recall-file.sh
 check "context-recall-file.sh is executable" test -x "$P/scripts/context-recall-file.sh"
 check "handoff-arm: PostToolUse Write|Edit|MultiEdit, timeout 5, sync" registered PostToolUse sync 'Write|Edit|MultiEdit' 5 handoff-arm.sh

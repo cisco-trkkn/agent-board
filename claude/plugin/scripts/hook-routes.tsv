@@ -6,7 +6,6 @@
 # event             kind   matcher                                    timeout  script
 SessionStart        sync   *                                          5        context-inject.sh
 SessionStart        sync   *                                          5        discord-env-scrub.sh
-UserPromptSubmit    sync   *                                          5        context-recall.sh
 UserPromptSubmit    sync   *                                          10       context-size-guard.sh
 PreToolUse          sync   *                                          10       engine-hold.sh
 PreToolUse          sync   Bash                                       10       kill-guard.sh
