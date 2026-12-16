@@ -99,5 +99,26 @@ test("withdraw refuses a hold row; reads on a project with no database print not
   } finally { e.restore(); }
 });
 
-// homeChannel is used by Task 3's tests appended to this file.
-void homeChannel;
+test("ask without --lead writes a lead row of the question table when the desk is on", async () => {
+  const e = tmpEnv();
+  try {
+    homeChannel("p");
+    const r = await run(["ask", "ship S4 b now?", "--option", "yes", "--option", "later", "--recommend", "yes", "--why", "tests are green", "--project", "p"]);
+    assert.deepEqual(r, { rc: 0, out: ["asked q1: the answer comes to this window as [Desk] answer: q1: <option>"], err: "" });
+    assert.deepEqual([row(1).source, row(1).subject, row(1).options, row(1).evidence, row(1).key],
+      ["lead", "lead", "yes|later", "I recommend yes: tests are green", null]);
+    const again = await run(["ask", "and S4 c?", "--option", "yes", "--option", "no", "--project", "p"]);
+    assert.deepEqual([again.rc, again.out[0].slice(0, 9)], [0, "asked q2:"]); // many open at once
+    assert.equal(row(2).evidence, null);
+  } finally { e.restore(); }
+});
+
+// mutation: drop the deskOn check in residentAsk -> exit 0 and p.sqlite exists
+test("ask without --lead refuses when the desk is off, and writes no database", async () => {
+  const e = tmpEnv();
+  try {
+    const r = await run(["ask", "q", "--option", "a", "--option", "b", "--project", "p"]);
+    assert.deepEqual(r, { rc: 1, out: [], err: "engine: ask: the desk is off for p (no home channel, or TC_DESK=0): ask in the terminal\n" });
+    assert.equal(fs.existsSync(dbFile(e)), false);
+  } finally { e.restore(); }
+});
