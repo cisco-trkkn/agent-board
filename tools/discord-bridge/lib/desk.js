@@ -6,9 +6,9 @@
 const cp = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const shape = require('../../../engine/lib/discord/shape');
 
 const TAP_RE = /^ab:desk:(c[0-9]{1,9}):(?:(confirm|cancel):([0-9a-f]{12})|opt:([0-9]{1,2})|hold:(approve|deny):([0-9a-f]{12})|change:([0-9a-f]{12}))$/;
-const TEXT_MAX = 1900;
 // The Start / Not now prompt for a stopped engine is the bridge's own: never a desk row (TAP_RE does not match it).
 const START_RE = /^ab:deskstart:([0-9a-f]{12}):(start|cancel)$/;
 const startPrompt = (nonce) => ({ content: 'engine not running; start it?', allowedMentions: { parse: [] }, components: [{ type: 1, components: [
@@ -47,9 +47,11 @@ function render(card, user) {
   for (let i = 0; i < buttons.length; i += 5) {
     rows.push({ type: 1, components: buttons.slice(i, i + 5).map((b) => ({ type: 2, style: Number(b.style) || 2, label: String(b.label).slice(0, 80), custom_id: String(b.custom_id) })) });
   }
-  const content = text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX - 1)}…` : text;
   const ping = card.type === 'question' && user ? String(user) : null;
-  return { content: ping ? `<@${ping}> ${content}` : content, allowedMentions: ping ? { users: [ping] } : { parse: [] }, ...(rows.length ? { components: rows } : {}) };
+  const lead = ping ? `<@${ping}> ` : '';
+  // a card is shaped by the engine; spill only guards the last hop (the bridge attaches the whole text)
+  const content = lead + shape.spill(text, 2000 - lead.length).body;
+  return { content, allowedMentions: ping ? { users: [ping] } : { parse: [] }, ...(rows.length ? { components: rows } : {}) };
 }
 
 // The real engine side: tmux-ctl engine inbox-add (payload on stdin) and tmux-ctl engine start --session <project>, both with

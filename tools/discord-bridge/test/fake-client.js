@@ -1,4 +1,6 @@
 'use strict';
+// Every bridge test requires this file first-hand: the sent-text log of a test never lands in the real state dir.
+process.env.AB_SENT_LOG = require('node:path').join(require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'dbb-sent-')), 'sent.jsonl');
 // Fake discord.js client for tests: records every call in calls[], injects failures.
 const { EventEmitter } = require('node:events');
 

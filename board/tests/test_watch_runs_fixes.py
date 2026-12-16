@@ -428,7 +428,8 @@ class ShownRunCmdTest(unittest.TestCase):
     def posts(self):
         refs = discord_feed._failed_run_log("p", T0 + 60)
         ev = {"kind": "spec_outcome", "tier": "critical", "text": "failed: tests", "refs": {"thread_key": "t1", **refs}}
-        return [op["text"] for op in discord_feed.ops_for_events([ev], {}) if op.get("text", "").startswith("failed run log")]
+        # the post is shaped by discord_feed._fit_text, so its text opens with the info icon
+        return [op["text"] for op in discord_feed.ops_for_events([ev], {}) if op.get("text", "").startswith("ℹ️ failed run log")]
 
     def test_the_discord_post_of_a_failed_run_is_redacted(self):
         self.record()

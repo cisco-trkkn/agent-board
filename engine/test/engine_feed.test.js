@@ -25,3 +25,10 @@ test("drop_refused is a progress line in the feed", () => {
     assert.equal(l.text, `drop_refused: ${text}`);
   } finally { e.restore(); }
 });
+
+test("a long event text is kept whole (the board's relay moves overflow to a detail file)", () => {
+  const l = feed.line("p", { ts: 1, kind: "job_done", spec: "s.md", job: "j1", detail: { text: "x".repeat(1000) } });
+  assert.equal(l.text, `job_done: ${"x".repeat(1000)}`);
+  const c = feed.line("p", { ts: 1, kind: "desk", detail: { card: { id: "c1", type: "reply", text: "y ".repeat(400), buttons: [] } } });
+  assert.equal(c.text, "y ".repeat(400).trim());
+});

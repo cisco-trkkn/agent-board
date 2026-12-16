@@ -339,7 +339,7 @@ test("the desk edits the card of an answer that waits for no spec: it resumes ne
   assert.deepEqual(h.heldText(A), [`[Engine] answered: ${A}: approve; resumes next`]);
   const at = h.eng.db.prepare("SELECT answered_at FROM waits WHERE spec=?").get(A).answered_at;
   assert.deepEqual(h.edits(card.id), [{ id: card.id, type: "question", edit: true, buttons: [],
-    text: `${card.text.split("\n")[0]}\nanswered approve at ${new Date(at * 1000).toISOString().slice(11, 16)}Z; resumes next` }]);
+    text: `${card.text.split("\n")[0].replace(/^⏸/, "✅")}\n• answered approve at ${new Date(at * 1000).toISOString().slice(11, 16)}Z; resumes next` }]);
   await h.step();
   assert.equal(h.spec(C).state, "queued");
   assert.equal(h.of("signal", A).length, 1);
@@ -378,7 +378,7 @@ test("under a pause the tapped hold card says it resumes after the pause and kee
   await h.until(() => h.of("signal", A).length === 1, "A resumed after the pause");
   assert.equal(h.spec(B).state, "queued");
   await h.step();
-  assert.deepEqual(h.edits(fresh.id).at(-1), { id: fresh.id, type: "question", edit: true, buttons: [], text: `${card.text.split("\n")[0]}\nanswered approve; resumed` });
+  assert.deepEqual(h.edits(fresh.id).at(-1), { id: fresh.id, type: "question", edit: true, buttons: [], text: `${card.text.split("\n")[0].replace(/^⏸/, "✅")}\n• answered approve; resumed` });
 });
 
 // ---- leak check ----------------------------------------------------------------------------------------------------

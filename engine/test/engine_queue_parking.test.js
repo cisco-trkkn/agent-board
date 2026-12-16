@@ -158,7 +158,7 @@ test("a desk skip of a held spec whose final review ended runs none of its pendi
   const lastCard = () => readLines(path.join(h.env.state, "feed", "demo.jsonl")).filter((l) => l.kind === "card").map((l) => l.card).at(-1);
   inbox.insert(h.eng.db, { source: "user", source_id: "m1", kind: "message", payload: { text: "skip one", message_id: "1", author_id: "1", reply_card: null } }, h.clock.t);
   await h.step();
-  assert.equal(lastCard().text, "Confirm: skip one: it ends failed — skipped by the user; its branch is kept");
+  assert.equal(lastCard().text, "⏸ Confirm: skip one: it ends failed — skipped by the user; its branch is kept\n**Confirm or Cancel below**");
   inbox.insert(h.eng.db, { source: "button", source_id: "b1", kind: "tap", payload: { custom_id: lastCard().buttons[0].custom_id, message_id: "m", author_id: "1" } }, h.clock.t);
   const from = h.events().at(-1).seq;
   await h.step(2);

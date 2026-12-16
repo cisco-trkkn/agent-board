@@ -75,6 +75,18 @@ class Base(unittest.TestCase):
         return json.loads((self.d / "controls-state.json").read_text())
 
 
+class RefuseTest(Base):
+    def test_a_long_line_goes_to_a_detail_file_never_cut(self):
+        line = "z" * 2500
+        dc.refuse("p", line)
+        (op,) = self.ops()
+        self.assertLessEqual(len(op["text"]), 900)
+        self.assertTrue(op["delete_files"])
+        (fp,) = op["files"]
+        self.assertEqual(Path(fp).parent, self.d / "tmp")
+        self.assertIn(line, Path(fp).read_text())
+
+
 class NoLeadTest(Base):
     """add_line refuses (dc.NoLead) when the desk is on and no lead runs: the event is audited and dropped, and the
     events after it are still consumed."""
@@ -514,7 +526,7 @@ class ProjectBotLeadGauthTest(Base):
         self.slash(command="lead", action="restart")
         dc.step("p", self.rec(), 100.0, Runner(), self.add, lead_run=self.lead_run, spawn=lambda f: f())
         self.assertEqual(self.runs, [[str(dc.BIN / "tmux-ctl"), "lead-restart", "p", "--resume"]])
-        self.assertEqual([o["content"] for o in self.ops() if o["op"] == "ireply"], ["restarted p: pane %5"])
+        self.assertEqual([o["content"] for o in self.ops() if o["op"] == "ireply"], ["ℹ️ restarted p: pane %5"])
         self.assertEqual((self.audit()[-1]["target"], self.audit()[-1]["result"]), ("p:lead:restart", "restarted"))
 
     def test_lead_falls_back_to_run_like_the_ops_consumer(self):

@@ -24,7 +24,7 @@ const PROJECT = "desk-change-test";
 const PLAN = "docs/superpowers/plans/2026-01-01-demo.md";
 const A = "docs/superpowers/specs/2026-01-01-demo-design.md";
 const L = "docs/superpowers/specs/2026-01-03-lead-design.md";
-const RESUMED = "already resumed; nothing to change";
+const RESUMED = "ℹ️ already resumed; nothing to change";
 const WRITE = { tool: "Write", input: { file_path: "/elsewhere/x.txt", content: "x" }, rule: "write_outside", path: "/elsewhere/x.txt" };
 const PUSH = { tool: "Bash", input: { command: "git push origin x" }, rule: "git_push" };
 const TASKS = [{ subject: "T1", description: `Do T1.\n\n\`\`\`json:metadata\n${JSON.stringify({ verifyCommand: "true", modelTier: "standard", files: ["a.js"] })}\n\`\`\`` }];
@@ -102,7 +102,7 @@ test("a held hold answer's card keeps one Change answer button", async (t) => {
   await h.step(2);
   const at = h.q("SELECT answered_at FROM waits WHERE spec=?", A)[0].answered_at;
   assert.deepEqual(h.edits(h.card.id).at(-1), { id: h.card.id, type: "question", edit: true,
-    text: `${h.card.text.split("\n")[0]}\nanswered approve at ${new Date(at * 1000).toISOString().slice(11, 16)}Z; resumes when ${L} is done`,
+    text: `${h.card.text.split("\n")[0].replace(/^⏸/, "✅")}\n• answered approve at ${new Date(at * 1000).toISOString().slice(11, 16)}Z; resumes when ${L} is done`,
     buttons: [{ label: "Change answer", style: 2, custom_id: h.change }] });
 });
 
@@ -129,7 +129,7 @@ test("a tap on the used first card is still stale", async (t) => {
   await h.tap(h.card.buttons[0].custom_id);
   const signals = h.signals();
   await h.tap(h.card.buttons[1].custom_id);
-  assert.equal(h.last().text, "state changed; ask again");
+  assert.equal(h.last().text, "ℹ️ state changed; ask again");
   assert.equal(h.signals(), signals);
 });
 
@@ -144,7 +144,7 @@ test("a second Change answer press uses the earlier fresh card", async (t) => {
   assert.equal(h.used(h.posted()[2].id), null);
   const signals = h.signals();
   await h.tap(first.buttons[0].custom_id);
-  assert.equal(h.last().text, "state changed; ask again");
+  assert.equal(h.last().text, "ℹ️ state changed; ask again");
   assert.equal(h.signals(), signals);
 });
 
@@ -173,7 +173,7 @@ test("a press after the spec resumed changes nothing", async (t) => {
   await h.step(3);
   for (const c of [h.card, fresh]) {
     assert.deepEqual(h.edits(c.id).at(-1), { id: c.id, type: "question", edit: true,
-      text: `${c.text.split("\n")[0]}\nanswered approve; resumed`, buttons: [] });
+      text: `${c.text.split("\n")[0].replace(/^⏸/, "✅")}\n• answered approve; resumed`, buttons: [] });
     assert.notEqual(h.used(c.id), null);
   }
   const count = h.cards().length;
@@ -202,7 +202,7 @@ test("a Confirm card left pending from before a Change answer cannot replace the
   assert.deepEqual(h.edits(confirm.id).at(-1).buttons, []);
   const signals = h.signals();
   await h.tap(confirm.buttons[0].custom_id);
-  assert.equal(h.last().text, "expired; ask again");
+  assert.equal(h.last().text, "ℹ️ expired; ask again");
   assert.equal(h.signals(), signals);
   assert.equal(h.answer(), "deny");
   assert.equal(rebuild.check(PROJECT).rc, 0);
@@ -221,13 +221,13 @@ test("after a skip of a spec with a held answer its cards lose their buttons", a
   await h.step(3);
   for (const c of [h.card, fresh]) {
     assert.deepEqual(h.edits(c.id).at(-1), { id: c.id, type: "question", edit: true,
-      text: `${c.text.split("\n")[0]}\nanswered approve; the spec ended`, buttons: [] });
+      text: `${c.text.split("\n")[0].replace(/^⏸/, "ℹ️")}\n• answered approve; the spec ended`, buttons: [] });
     assert.notEqual(h.used(c.id), null);
   }
   const signals = h.signals();
   for (const press of [h.change, fresh.buttons[1].custom_id]) {
     await h.tap(press);
-    assert.equal(h.last().text, "spec ended; nothing to change");
+    assert.equal(h.last().text, "ℹ️ spec ended; nothing to change");
   }
   assert.equal(h.posted().length, 2);
   assert.equal(h.signals(), signals);

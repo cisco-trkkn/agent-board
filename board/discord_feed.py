@@ -16,6 +16,8 @@ import threading
 import time
 from pathlib import Path
 
+import discord_shape
+
 CAP = 200
 CARD_MAX = 1900
 PRESENCE_MAX = 128
@@ -334,7 +336,7 @@ def audit_append(dir, user, action, target, result):
 # ---- derivation: lead tasks, plan file, ledger, reports -> feed events -> outbox ops ----
 SEEN_CAP = 2000
 REVIEW_RE = re.compile(r"^(Final (re-)?review|Final fix wave|Task [0-9]+: (complete|re-review|fix round)|Batch [0-9-]+: review)")
-TEXT_MAX = 300
+DONE_KINDS = {"spec_outcome", "spec_done", "integrated", "plan_done", "task_done", "job_done", "merged"}
 
 
 def _glob_root(root, rel):
@@ -343,12 +345,8 @@ def _glob_root(root, rel):
     return [Path(p) for p in [os.path.join(root, rel)] + sorted(glob.glob(os.path.join(glob.escape(root), ".claude", "worktrees", "*", rel)))]
 
 
-def _cut(text):
-    return text if len(text) <= TEXT_MAX else text[:TEXT_MAX]
-
-
 def _ev(project, spec, kind, tier, text, now, **refs):
-    return {"ts": now, "project": project, "spec": spec, "kind": kind, "tier": tier, "text": _cut(text),
+    return {"ts": now, "project": project, "spec": spec, "kind": kind, "tier": tier, "text": text,
             "refs": {k: v for k, v in refs.items() if v}}
 
 
@@ -556,9 +554,48 @@ def merge_key(refs):
     return f"merge:{refs['task']}:{sha}" if sha else f"merge:{refs['task']}"
 
 
-def ops_for_events(events, state):
+def _shape_kind(kind, tier, text):
+    if tier == "critical" or (kind == "spec_outcome" and str(text).startswith("failed")):
+        return "failed"
+    if tier == "decision":
+        return "needs_you"
+    if tier == "progress" and (kind in DONE_KINDS or str(kind).endswith("_done")):
+        return "done"
+    return "info"
+
+
+def _shaped_post(ev, kind, tier, detail_dir):
+    """(text, thread_parts, detail file paths) of one post; the raw text when the formatter fails."""
+    raw = str(ev.get("text", ""))
+    try:
+        outcome, _, rest = raw.partition("\n")
+        r = discord_shape.format({"kind": _shape_kind(kind, tier, raw), "subject": ev.get("spec") or ev.get("project") or "",
+                                  "outcome": outcome, "detail": rest.strip()})
+        paths = []
+        if r["files"] and detail_dir is not None:
+            dd = Path(detail_dir)
+            dd.mkdir(parents=True, exist_ok=True)
+            for f in r["files"]:
+                fp = dd / f"{int(time.time() * 1000)}-{secrets.token_hex(4)}-{f['name']}"
+                fp.write_text(f["text"], encoding="utf-8")
+                paths.append(str(fp))
+        return r["body"], r["thread_parts"], paths
+    except Exception as e:   # noqa: BLE001 -- a formatting error never drops the post
+        print(f"discord_feed: formatting failed, posting raw text: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        return raw, [], []
+
+
+def _fit_text(text, kind="info"):
+    try:
+        return discord_shape.fit(text, kind)["body"]
+    except Exception:   # noqa: BLE001
+        return text
+
+
+def ops_for_events(events, state, detail_dir=None):
     """Outbox ops by tier: progress -> post in the spec thread (home for a report or when no spec runs); critical and
-    decision -> home post with mention_user and a link to the running spec's thread; routine -> nothing (card only)."""
+    decision -> home post with mention_user and a link to the running spec's thread; routine -> nothing (card only).
+    Every post text is shaped by discord_shape.format; a detail goes to a file under `detail_dir` (deleted after the send)."""
     running = (state or {}).get("running_thread_key") or ""
     ops = []
     for ev in events:
@@ -570,24 +607,40 @@ def ops_for_events(events, state):
             continue
         if kind == "spec_started" and refs.get("thread_key"):
             ops.append({"op": "thread", "key": refs["thread_key"], "title": ev.get("spec") or refs["thread_key"]})
+        ev["text"]   # a malformed event (no text) raises here and is skipped by tick, as before
+        text, parts, paths = _shaped_post(ev, kind, tier, detail_dir)
+        extra = []
         if tier in ("critical", "decision"):
-            op = {"op": "post", "text": ev["text"], "tier": tier, "mention_user": True}
+            op = {"op": "post", "text": text, "tier": tier, "mention_user": True}
             if tier == "decision":
                 op["key"] = merge_key(refs) if kind == "merge_approval" and refs.get("task") else \
                     "dec:" + hashlib.sha1(f"{ev.get('ts')}|{ev.get('text')}".encode()).hexdigest()[:12]
             if thread:
                 op["link_thread_key"] = thread
+                if paths or parts:
+                    extra = [{"op": "post", "text": t, "tier": "progress", "mention_user": False, "thread_key": thread} for t in parts]
         else:
-            op = {"op": "post", "text": ev["text"], "tier": "progress", "mention_user": False}
+            op = {"op": "post", "text": text, "tier": "progress", "mention_user": False}
             if thread and kind != "report_written":
                 op["thread_key"] = thread
             if kind == "report_written" and refs.get("path"):
                 op["files"] = [refs["path"]]
+        if paths:
+            if op.get("files"):   # a report outside tmp/ is never deleted: the detail rides in its own post
+                follow = {"op": "post", "text": discord_shape.RULES["detail_line"], "tier": "progress", "mention_user": False,
+                          "files": paths, "delete_files": True}
+                if op.get("thread_key"):
+                    follow["thread_key"] = op["thread_key"]
+                extra.insert(0, follow)
+            else:
+                op["files"] = paths
+                op["delete_files"] = True
         ops.append(op)
+        ops.extend(extra)
         if kind == "spec_outcome" and refs.get("thread_key"):
             if str(ev.get("text", "")).startswith("failed"):
                 if refs.get("log_file"):
-                    ops.append({"op": "post", "text": f"failed run log: {refs.get('log_cmd', '')} (exit {refs.get('log_exit')}) · {refs.get('log_where', '')} · {refs.get('log_at', '')}",
+                    ops.append({"op": "post", "text": _fit_text(f"failed run log: {refs.get('log_cmd', '')} (exit {refs.get('log_exit')}) · {refs.get('log_where', '')} · {refs.get('log_at', '')}"),
                                 "tier": "progress", "mention_user": False, "thread_key": refs["thread_key"], "files": [refs["log_file"]]})
                 elif refs.get("no_run_log"):
                     ops.append({"op": "post", "text": "failed — no failing test run recorded", "tier": "progress",
@@ -633,7 +686,7 @@ def tick(project, record, root, now, lead_tasks=None, list_id="", live=None, lim
         ops = []
         for ev in flow:   # one malformed foreign event is logged and skipped; the offset still moves past it
             try:
-                ops.extend(ops_for_events([ev], st))
+                ops.extend(ops_for_events([ev], st, d / "tmp"))
             except Exception as e:   # noqa: BLE001
                 print(f"discord_feed: skipped bad feed event ({project}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         text = render_card(record, lead_tasks or [], now, st.get("spec_floor", {}).get(st.get("running_thread_key")))

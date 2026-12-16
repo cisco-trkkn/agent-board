@@ -24,7 +24,7 @@ const SPEC = "docs/superpowers/specs/2026-01-01-demo-design.md";
 const PLAN = "docs/superpowers/plans/2026-01-01-demo.md";
 const HELD = "demo:implement1:1";
 const RESUMED = "demo:implement1:2";
-const STALE = "state changed; ask again";
+const STALE = "ℹ️ state changed; ask again";
 const BUSY = [{ status: "busy", at: 1 }];
 const tagOf = (waitId, callHash) => crypto.createHash("sha256").update(`${waitId}\n${callHash}`).digest("hex");
 
@@ -100,7 +100,7 @@ test("Approve on a write hold answers at once", async (t) => {
   const { h, card } = await parked(t);
   h.tap(card.buttons[0].custom_id);
   await h.step();
-  assert.equal(h.last().text, "answered demo: approve");
+  assert.equal(h.last().text, "ℹ️ answered demo: approve");
   const sigs = h.signals();
   assert.equal(sigs.length, 1);
   assert.deepEqual(JSON.parse(sigs[0].payload), { answer: "approve", note: "from Discord", wait: h.q("SELECT id FROM waits ORDER BY rowid LIMIT 1")[0].id });
@@ -113,7 +113,7 @@ test("Deny answers at once with no pass", async (t) => {
   const { h, card } = await parked(t, BASH);
   h.tap(card.buttons[1].custom_id);
   await h.step();
-  assert.equal(h.last().text, "answered demo: deny");
+  assert.equal(h.last().text, "ℹ️ answered demo: deny");
   assert.deepEqual(JSON.parse(h.signals()[0].payload), { answer: "deny", note: "from Discord", wait: h.q("SELECT id FROM waits ORDER BY rowid LIMIT 1")[0].id });
   await h.step(3);
   assert.equal(h.q("SELECT COUNT(*) AS n FROM holds")[0].n, 0);
@@ -187,7 +187,7 @@ test("an opt: tap on a hold card answers nothing and leaves the card usable", as
   const { h, card } = await parked(t);
   h.tap(`ab:desk:${card.id}:opt:0`);
   await h.step();
-  assert.equal(h.last().text, schema.NEVER_REPLY);
+  assert.equal(h.last().text, `ℹ️ ${schema.NEVER_REPLY}`);
   assert.equal(h.signals().length, 0);
   assert.equal(h.db.prepare("SELECT used_at FROM desk_cards WHERE id=?").get(card.id).used_at, null);
 });
@@ -215,7 +215,7 @@ test("Approve on git push asks for a confirm and only the confirm answers", asyn
   await h.step();
   const c = h.last();
   assert.equal(c.type, "confirm");
-  assert.equal(c.text, "Confirm: approve demo: Bash: git push origin x");
+  assert.equal(c.text, "⏸ Confirm: approve demo: Bash: git push origin x\n**Confirm or Cancel below**");
   assert.equal(h.signals().length, 0);
   assert.equal(used(h, card.id), null);
   h.tap(confirmTap(c));
@@ -261,7 +261,7 @@ test("Cancel leaves the hold card usable and sends no signal", async (t) => {
   await h.step();
   h.tap(h.last().buttons[1].custom_id);
   await h.step();
-  assert.equal(h.last().text, "cancelled");
+  assert.equal(h.last().text, "ℹ️ cancelled");
   assert.equal(h.signals().length, 0);
   assert.equal(used(h, card.id), null);
   h.tap(card.buttons[0].custom_id);
@@ -273,7 +273,7 @@ test("Deny on git push answers at once", async (t) => {
   const { h, card } = await parked(t, gitCall("git_push", "git push origin x"));
   h.tap(card.buttons[1].custom_id);
   await h.step();
-  assert.equal(h.last().text, "answered demo: deny");
+  assert.equal(h.last().text, "ℹ️ answered demo: deny");
   assert.equal(h.signals().length, 1);
 });
 
@@ -298,7 +298,7 @@ test("a confirm after 600 s is expired", async (t) => {
   h.clock.t += 700;
   h.tap(confirmTap(c));
   await h.step();
-  assert.equal(h.last().text, "expired; ask again");
+  assert.equal(h.last().text, "ℹ️ expired; ask again");
   assert.equal(h.signals().length, 0);
 });
 

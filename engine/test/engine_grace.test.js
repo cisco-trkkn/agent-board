@@ -274,5 +274,5 @@ test("the question card says how long the queue waits", async (t) => {
   const cards = fs.readFileSync(paths.feedPath(PROJECT), "utf8").trim().split("\n").map((l) => JSON.parse(l))
     .filter((l) => l.kind === "card" && l.card.type === "question").map((l) => l.card);
   assert.equal(cards.length, 1);
-  assert.match(cards[0].text, /\nWaiting on you, holding the queue: moves on in 30 min\.$/);
+  assert.match(cards[0].text, /\n• Waiting on you, holding the queue: moves on in 30 min\.(\n|$)/);
 });
