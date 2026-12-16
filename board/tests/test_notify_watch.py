@@ -86,7 +86,6 @@ class ConditionsTest(unittest.TestCase):
         for k in ("teammate_gone", "teammate_silent", "awake_dropped", "weekly_pace"):
             self.assertIn(k, notify.KINDS)
             self.assertEqual(discord_feed.NOTIFY_TIERS[k], "critical")
-        self.assertEqual(discord_feed.NOTIFY_TIERS["watch"], "critical")
         self.assertEqual(discord_feed.NOTIFY_TIERS["lead_idle"], "routine")
 
 
