@@ -3,6 +3,7 @@
 classify() reads state and changes nothing. It fails closed: a check that cannot run makes that
 worktree `kept` with the reason.
 """
+import filecmp
 import hashlib
 import json
 import os
@@ -28,6 +29,7 @@ DARWIN_USER_TEMP_DIR = 65537   # _CS_DARWIN_USER_TEMP_DIR in <unistd.h>
 # workspaces in .superpowers/, .agent-ci/, venvs) is work state, so the worktree is kept.
 CACHE_NAMES = {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", "node_modules", ".DS_Store"}
 STATES = ("safe", "stale", "in_use", "dirty", "kept")
+NOTES_DIR = ".superpowers"   # a worktree's own notes (SDD ledgers, engine briefs, reports, logs)
 
 
 class NotARepo(Exception):
@@ -384,6 +386,50 @@ def classify(repo, fetch=True, now=None, only=None, skip_fetch=False):
     return {"repo": main, "base": base, "current": current, "items": items}
 
 
+# ---- notes archive ----
+
+def _walk_error(e):
+    raise e
+
+
+def _note_files(wt):
+    """The files to archive, relative to `wt`/.superpowers: every *.md in it and every file under its engine/. Links are
+    skipped (they hold no data). Raises OSError when a directory can't be read, so nothing is silently left behind."""
+    top = os.path.join(wt, NOTES_DIR)
+    if os.path.islink(top) or not os.path.isdir(top):
+        return []
+    engine = os.path.join(top, "engine") + os.sep
+    out = []
+    for here, _, files in os.walk(top, onerror=_walk_error):
+        for f in sorted(files):
+            full = os.path.join(here, f)
+            if not os.path.islink(full) and (f.endswith(".md") or full.startswith(engine)):
+                out.append(os.path.relpath(full, top))
+    return out
+
+
+def archive_notes(main, wt, name):
+    """Copy the notes of the worktree at `wt` to <state dir>/archive/<project>/<name>/. Never overwrites: where a
+    different file already sits (an earlier worktree of this name), the copy goes beside it as `<stem>~2<suffix>`; an
+    identical one is left alone. Returns (files newly written, destination). Raises OSError on any failure."""
+    dest = state_dir() / "archive" / Path(os.path.realpath(main)).name / name
+    copied = 0
+    for rel in _note_files(wt):
+        src = Path(wt) / NOTES_DIR / rel
+        target, n = dest / rel, 1
+        while target.exists() and not filecmp.cmp(src, target, shallow=False):
+            n += 1
+            target = (dest / rel).with_name(f"{Path(rel).stem}~{n}{Path(rel).suffix}")
+        if target.exists():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part = target.with_name(target.name + ".part")   # a half-written copy never takes the real name
+        shutil.copy2(src, part)
+        os.replace(part, target)
+        copied += 1
+    return copied, dest
+
+
 # ---- remove ----
 
 def remove(repo, path, force_branch=False, proc_args_fn=None):
@@ -416,6 +462,15 @@ def remove(repo, path, force_branch=False, proc_args_fn=None):
     def relock():
         if reason:
             _git(main, "worktree", "lock", "--reason", reason, wpath)
+
+    try:   # before anything is removed: a failed copy keeps the worktree
+        copied, dest = archive_notes(main, wpath, name)
+    except OSError as e:
+        relock()
+        raise RuntimeError(f"archive failed, worktree kept: {e}")
+    if copied:
+        _log(main, "archived", name, f"{copied} files to {dest}")
+        note += f"archived {copied} notes to {dest}; "
 
     for _, rel in links:   # disposable links would make git refuse; unlink the link itself, never its target
         p = os.path.join(wpath, rel)
