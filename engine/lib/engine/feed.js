@@ -7,8 +7,9 @@ const paths = require("./paths");
 const CRITICAL = new Set(["fail_spec", "engine_error"]);
 const DECISION = new Set(["park", "awaiting_you", "stale_wait"]);
 const PROGRESS = new Set(["job_done", "review", "integrated", "spec_done", "spec_dropped", "drop_refused",
-  "engine_paused", "engine_resumed", "usage_resumed"]);
-const AS_WRITTEN = new Set(["stale_wait", "engine_paused", "engine_resumed", "usage_resumed"]);
+  "engine_paused", "engine_resumed", "usage_resumed",
+  "usage_threshold"]);
+const AS_WRITTEN = new Set(["stale_wait", "engine_paused", "engine_resumed", "usage_resumed", "usage_threshold"]);
 
 function tier(event) {
   if (CRITICAL.has(event.kind)) return "critical";

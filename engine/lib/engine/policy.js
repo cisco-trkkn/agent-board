@@ -107,11 +107,20 @@ const integrationAllowed = (config, integration) => config.integrations.includes
 const integrationRefusal = (config, integration) => (integrationAllowed(config, integration) ? null
   : `integration ${integration} is not allowed in this project (engine.json integrations: ${config.integrations.join(", ")})`);
 
+// engine.json usage_thresholds (engine-desk-controls Part 5): the soft-pause percentage per usage limit; no key is none.
+function thresholdsOf(v) {
+  if (v === undefined) return {};
+  const ok = v !== null && typeof v === "object" && !Array.isArray(v)
+    && Object.entries(v).every(([k, n]) => ["weekly", "5h"].includes(k) && Number.isInteger(n) && n >= 1 && n <= 100);
+  if (!ok) throw new Error("engine.json usage_thresholds must map weekly or 5h to a whole number 1..100");
+  return v;
+}
+
 function loadConfig(repo) {
   const file = path.join(repo, "docs/superpowers/engine.json");
   let raw;
   try { raw = fs.readFileSync(file, "utf8"); } catch (e) {
-    if (e.code === "ENOENT") return { test: null, test_rerun: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, budget_keys: [], holds: [], hold_allow_paths: [], pr_watch_timeout_min: PR_WATCH_TIMEOUT_MIN, fix_resume_max_tokens: FIX_RESUME_MAX_TOKENS, integrations: integrationsOf(undefined), raw: "{}" };
+    if (e.code === "ENOENT") return { test: null, test_rerun: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, budget_keys: [], usage_thresholds: {}, holds: [], hold_allow_paths: [], pr_watch_timeout_min: PR_WATCH_TIMEOUT_MIN, fix_resume_max_tokens: FIX_RESUME_MAX_TOKENS, integrations: integrationsOf(undefined), raw: "{}" };
     throw e;
   }
   const j = JSON.parse(raw);
@@ -119,7 +128,7 @@ function loadConfig(repo) {
   if (j.hold_allow_paths !== undefined && !Array.isArray(j.hold_allow_paths)) throw new Error("engine.json hold_allow_paths must be a list");
   const resumeMax = j.fix_resume_max_tokens === undefined ? FIX_RESUME_MAX_TOKENS : j.fix_resume_max_tokens;
   if (!Number.isInteger(resumeMax) || resumeMax <= 0) throw new Error("engine.json fix_resume_max_tokens must be a positive integer");
-  return { fix_resume_max_tokens: resumeMax, holds: j.holds || [], hold_allow_paths: j.hold_allow_paths || [], test: j.test || null, test_rerun: testRerun(j), test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) }, budget_keys: Object.keys(j.budget || {}),
+  return { fix_resume_max_tokens: resumeMax, holds: j.holds || [], hold_allow_paths: j.hold_allow_paths || [], test: j.test || null, test_rerun: testRerun(j), test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) }, budget_keys: Object.keys(j.budget || {}), usage_thresholds: thresholdsOf(j.usage_thresholds),
     pr_watch_timeout_min: j.pr_watch_timeout_min || PR_WATCH_TIMEOUT_MIN, integrations: integrationsOf(j.integrations), raw };
 }
 

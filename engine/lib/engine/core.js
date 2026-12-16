@@ -574,13 +574,40 @@ function start(opts) {
   // row not yet drained counts too: startQueued runs before the drain, so one written while the engine was down holds.
   const pausedNow = () => pause.active(db, now()).some((p) => p.kind !== "usage_limit")
     || !!db.prepare("SELECT 1 FROM inbox WHERE state='new' AND source='user' AND kind='pause' LIMIT 1").get();
-  // A timed pause ends on its own.
+  // A timed pause ends on its own; a usage threshold starts or ends one.
   function pauseTick() {
     const t = now();
     const r = db.prepare("SELECT value FROM desk_state WHERE key='pause_until'").get();
-    if (!r || !r.value || Number(r.value) > t) return;
-    emit("engine_resumed", { rows: [["desk_state", { key: "pause_until", value: null, updated_at: t }]], reason: "timer",
-      text: pause.resumedText("timer", pause.active(db, t), t) });
+    if (r && r.value && Number(r.value) <= t) {
+      emit("engine_resumed", { rows: [["desk_state", { key: "pause_until", value: null, updated_at: t }]], reason: "timer",
+        text: pause.resumedText("timer", pause.active(db, t), t) });
+    }
+    thresholdTick();
+  }
+  let unknownUsageLogged = false; // usage_unknown is logged once per engine start
+  // The soft pause at a usage threshold (engine-desk-controls Part 5): it only holds new jobs and specs (pausedNow), a
+  // running job finishes. A limit whose threshold was turned off resumes as "by you", else as "limit reset".
+  function thresholdTick() {
+    const t = now();
+    const c = pause.check(db, t, config, pause.tap(t));
+    if (c.unknown && !unknownUsageLogged) {
+      emit("usage_unknown", { text: "usage unknown: no status-line tap with rate_limits from the last 15 min; thresholds not checked" });
+      unknownUsageLogged = true;
+    }
+    const running = !!db.prepare("SELECT 1 FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='running' AND s.state!='awaiting_you' LIMIT 1").get();
+    for (const s of c.start) {
+      const [table, row] = pause.startRow(s, t);
+      // a tap still carrying the reset the pause already has: it holds, and was said
+      const have = db.prepare("SELECT value FROM desk_state WHERE key=?").get(row.key);
+      if (have && have.value && (parse(have.value) || {}).resets_at === s.resets_at) continue;
+      emit("usage_threshold", { rows: [[table, row]], limit: s.limit, used: s.used, at: s.at, resets_at: s.resets_at, text: pause.thresholdLine(s, t, running) });
+    }
+    const set = pause.thresholds(db, config);
+    for (const lim of c.clear) {
+      const reason = set[lim] === null ? "by you" : "limit reset";
+      const left = pause.active(db, t).filter((p) => !c.clear.includes(p.limit));
+      emit("engine_resumed", { rows: pause.clearRows(lim, t), reason, limit: lim, text: pause.resumedText(reason, left, t) });
+    }
   }
   let pauseWritten = null; // the pause file's content this engine wrote last
   let stoppedByUser = false;
@@ -966,6 +993,12 @@ function start(opts) {
       if (row.kind === "stop") return onStop(row);
       if (row.kind === "pause") { pause.pauseNow(emit, db, now(), Number((parse(row.payload) || {}).until) || null); return undefined; }
       if (row.kind === "resume") { pause.resumeNow(emit, db, now()); return undefined; }
+      if (row.kind === "threshold") {
+        const { at, window } = parse(row.payload) || {};
+        if (!(at === "off" || (Number.isInteger(at) && at >= 1 && at <= 100)) || !Object.hasOwn(pause.LIMITS, window)) return { drop: "bad threshold row" };
+        pause.setThreshold(emit, now(), window, at);
+        return undefined;
+      }
       return { drop: `unknown user row kind ${row.kind}` };
     }
     return { drop: `no handler for source ${row.source}` };
@@ -1589,6 +1622,7 @@ function start(opts) {
   async function dispatch() {
     // concurrency 1 for the spec that holds the turn; a parked spec's worker still at its prompt does not block the next spec (A3)
     if (db.prepare("SELECT 1 FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='running' AND s.state!='awaiting_you' LIMIT 1").get()) return;
+    thresholdTick(); // again: this tick's rows may have set a threshold
     if (pausedNow()) return; // any pause: a running job finishes, no new one starts
     const job = all(`SELECT j.* FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='pending' AND s.state NOT IN ('queued','done','awaiting_you') AND ${NOT_LEAD.replace("runner", "s.runner")} ORDER BY j.rowid`)
       .find((j) => !skipPending(j.spec));
