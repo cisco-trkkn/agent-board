@@ -308,6 +308,7 @@ async function afterDrain(dctx, hooks) {
   answeredCards(dctx);
   resumedCards(dctx);
   questionCards(dctx); // last: a wait opened above gets its card in the same tick
+  require("./questions").tick(dctx); // S4 b: the question table, its cards, the pinned list and the ping
 }
 
 const paused = (db) => actions.paused(db);

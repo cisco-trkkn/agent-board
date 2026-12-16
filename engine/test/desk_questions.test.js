@@ -1,0 +1,225 @@
+"use strict";
+process.env.TC_DESK = "1";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { tmpEnv, homeChannel } = require("./engine_helpers");
+const dbm = require("../lib/engine/db");
+const inbox = require("../lib/engine/inbox");
+const store = require("../lib/questions/store");
+const questions = require("../lib/desk/questions");
+const actions = require("../lib/desk/actions");
+const desk = require("../lib/desk");
+
+const A = "docs/superpowers/specs/2026-01-01-alpha-design.md";
+const PERM = { source: "permission", subject: "demo · w1", key: "p12-abc", question: "Do you want to proceed?", options: ["allow", "deny"] };
+function mk() {
+  const e = tmpEnv();
+  homeChannel("p");
+  const db = dbm.open("p");
+  const clock = { t: 1000 };
+  const emit = (kind, { rows = [], ...extra } = {}) => dbm.tx(db, () => {
+    for (const [table, row] of rows) dbm.put(db, table, row);
+    dbm.event(db, { ...extra, kind, rows: rows.map(([table, row]) => ({ table, row })), ts: clock.t });
+  });
+  const dctx = { db, now: () => clock.t, emit, atomic: (f) => f(), project: "p", effects: [] };
+  const ops = () => { const dir = path.join(e.state, "discord", "p", "outbox"); let n = []; try { n = fs.readdirSync(dir); } catch (_) { /* none yet */ }
+    return n.filter((x) => x.endsWith(".json")).sort().map((x) => JSON.parse(fs.readFileSync(path.join(dir, x), "utf8"))); };
+  const pings = () => ops().filter((o) => o.op === "post");
+  const pinned = () => ops().filter((o) => o.op === "needs_you");
+  const cards = () => db.prepare("SELECT detail FROM events WHERE kind='desk' ORDER BY seq").all().map((x) => JSON.parse(x.detail).card).filter(Boolean);
+  const wait = (w) => emit("test_seed", { rows: [["waits", { step: "core:park:1", kind: "needs_you", options: "approve|deny|fail",
+    recommendation: JSON.stringify({ option: "approve", why: "w", confidence: "low" }), asked_at: clock.t, answered_at: null, answer: null, note: null, ...w }]] });
+  const card = (id, w, o = {}) => emit("test_seed", { rows: [["desk_cards", { id, type: "question", src_row: null, action: null, args: null, hash: null,
+    options: w.options || "approve|deny|fail", spec: w.spec, wait: w.id, state_key: null, text: "q", created_at: clock.t, expires_at: null, used_at: null, ...o }]] });
+  const q = (id) => ({ ...store.get(db, id) });
+  const waitRow = (id) => ({ ...db.prepare("SELECT * FROM waits WHERE id=?").get(id) });
+  const close = (id, o) => emit("test_seed", { rows: [["waits", { ...waitRow(id), ...o }]] });
+  return { e, db, clock, dctx, ops, pings, pinned, cards, wait, waitRow, close, card, q, emit, done() { db.close(); e.restore(); } };
+}
+
+// ops() sorts by file name, whose order within one millisecond is random: the newest is the one not seen before
+const fresh = (h, seen) => { const all = h.pinned().map((o) => JSON.stringify(o)); for (const s of seen) all.splice(all.indexOf(s), 1); seen.push(...all); return all.map((s) => JSON.parse(s)); };
+
+test("a board row gets one full card with its q buttons, once", () => {
+  const h = mk();
+  try {
+    store.create(h.db, PERM, 1000);
+    questions.tick(h.dctx);
+    questions.tick(h.dctx);
+    const cs = h.cards();
+    assert.equal(cs.length, 1);
+    assert.equal(cs[0].type, "question");
+    assert.deepEqual(cs[0].buttons.map((b) => b.custom_id), ["ab:desk:q1:opt:0", "ab:desk:q1:opt:1"]);
+    assert.equal(h.q(1).card, cs[0].id);
+  } finally { h.done(); }
+});
+
+test("an open wait gets one linked row, and its answer closes it with who answered", () => {
+  const h = mk();
+  try {
+    h.wait({ id: "w1", spec: A, question: "merge alpha?\nevidence…" });
+    h.card("c1", { id: "w1", spec: A });
+    questions.tick(h.dctx);
+    const r = store.byWait(h.db, "w1");
+    assert.deepEqual([r.source, r.subject, r.spec, r.question, r.options, r.card, r.key],
+      ["park", "alpha", A, "merge alpha?", "approve|deny|fail", "c1", "wait:w1"]);
+    questions.tick(h.dctx);
+    assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM questions").get().n, 1);
+    h.close("w1", { answered_at: 1010, answer: "approve" });
+    inbox.insert(h.db, { source: "user", source_id: "s1", spec: A, kind: "signal", payload: { answer: "approve", note: "from Discord", wait: "w1" } }, 1010);
+    questions.tick(h.dctx);
+    assert.deepEqual([h.q(r.id).answer, h.q(r.id).answered_at, h.q(r.id).answered_by], ["approve", 1010, "you on Discord"]);
+    h.wait({ id: "w2", spec: A, question: "again?" });
+    questions.tick(h.dctx);
+    h.close("w2", { answered_at: 1011, answer: "dropped", note: "dropped by the user" });
+    questions.tick(h.dctx);
+    const d = store.byWait(h.db, "w2");
+    assert.deepEqual([d.withdrawn_reason, d.withdrawn_at, d.answer], ["dropped by the user", 1011, null]);
+  } finally { h.done(); }
+});
+
+test("who answered: the terminal, the engine, a lead's wait; every closing word without an answer withdraws", () => {
+  const h = mk();
+  try {
+    for (const id of ["w1", "w2"]) h.wait({ id, spec: A, question: "q?" });
+    h.wait({ id: "w3", spec: "lead:L1", step: "desk:lead", question: "q?" });
+    for (const id of ["w4", "w5", "w6"]) h.wait({ id, spec: A, question: "q?" });
+    questions.tick(h.dctx);
+    inbox.insert(h.db, { source: "user", source_id: "s1", spec: A, kind: "signal", payload: { answer: "deny", wait: "w1" } }, 1001);
+    h.close("w1", { answered_at: 1001, answer: "deny" });
+    h.close("w2", { answered_at: 1001, answer: "approve" });
+    h.close("w3", { answered_at: 1001, answer: "approve" });
+    h.close("w4", { answered_at: 1001, answer: "closed", note: "the spec ended" });
+    h.close("w5", { answered_at: 1001, answer: "job_ended" });
+    h.close("w6", { answered_at: 1001, answer: "worker_busy" });
+    questions.tick(h.dctx);
+    const by = (id) => store.byWait(h.db, id);
+    assert.deepEqual(["w1", "w2", "w3"].map((id) => by(id).answered_by), ["the terminal", "the engine", "you on Discord"]);
+    assert.deepEqual(["w4", "w5", "w6"].map((id) => by(id).withdrawn_reason), ["the spec ended", "the spec was closed", "the spec was closed"]);
+  } finally { h.done(); }
+});
+
+test("a hold wait links as hold with approve|deny; an on-demand lead's wait as lead; a later card is attached", () => {
+  const h = mk();
+  try {
+    h.wait({ id: "w1", spec: A, step: "core:hold:h1", question: "push?" });
+    h.wait({ id: "w2", spec: "lead:L1", step: "desk:lead", question: "which?", options: "yes|no",
+      recommendation: JSON.stringify({ option: "yes", why: "w", confidence: "low" }) });
+    questions.tick(h.dctx);
+    const a = store.byWait(h.db, "w1");
+    const b = store.byWait(h.db, "w2");
+    assert.deepEqual([a.source, a.options, a.card], ["hold", "approve|deny", null]);
+    assert.deepEqual([b.source, b.subject, b.spec, b.options], ["lead", "on-demand lead", null, "yes|no"]);
+    h.card("c1", { id: "w1", spec: A });
+    questions.tick(h.dctx);
+    assert.equal(h.q(a.id).card, "c1");
+    assert.equal(h.cards().length, 0); // a wait's full card is questionCards' job
+  } finally { h.done(); }
+});
+
+test("an answered row's card is edited with its closing line; a withdrawal after the answer also posts a reply", () => {
+  const h = mk();
+  try {
+    store.create(h.db, PERM, 1000);
+    questions.tick(h.dctx);
+    const id = h.q(1).card;
+    store.save(h.db, "answered", store.answered(h.q(1), "allow", "<@77>", 1005), 1005);
+    questions.tick(h.dctx);
+    assert.deepEqual(h.cards().at(-1), { id, type: "question", edit: true,
+      text: "demo · w1: Do you want to proceed?\nanswered allow at 00:16Z by <@77>", buttons: [] });
+    const n = h.cards().length;
+    questions.tick(h.dctx);
+    assert.equal(h.cards().length, n);
+    store.save(h.db, "withdrawn", store.withdrawn(h.q(1), "the prompt changed", 1020), 1020);
+    h.clock.t = 1021;
+    questions.tick(h.dctx);
+    const added = h.cards().slice(n);
+    assert.equal(added.length, 2);
+    assert.ok(added.some((c) => c.type === "reply" && c.text === "q1 demo · w1: withdrawn: the prompt changed"));
+    assert.ok(added.some((c) => c.edit && c.id === id && c.text.endsWith("withdrawn: the prompt changed")));
+    questions.tick(h.dctx);
+    assert.equal(h.cards().length, n + 2);
+  } finally { h.done(); }
+});
+
+const ask = (h, key, t) => store.create(h.db, { ...PERM, key }, t);
+const at = (h, t) => { h.clock.t = t; questions.tick(h.dctx); };
+
+test("a burst pings once; a later row gets its own ping", () => {
+  const h = mk();
+  try {
+    ask(h, "k1", 1000); ask(h, "k2", 1005); ask(h, "k3", 1010);
+    at(h, 1015);
+    assert.deepEqual(h.pings(), []);
+    at(h, 1030);
+    assert.deepEqual(h.pings(), [{ op: "post", text: "3 new questions (see Needs you, pinned)", tier: "decision", mention_user: true }]);
+    at(h, 1031);
+    assert.equal(h.pings().length, 1);
+    ask(h, "k4", 1031);
+    at(h, 1040);
+    assert.equal(h.pings().length, 1);
+    at(h, 1052);
+    assert.equal(h.pings().length, 2);
+    assert.ok(h.pings().some((p) => p.text.startsWith("new question: demo · w1: ")));
+  } finally { h.done(); }
+});
+
+test("a steady trickle is pinged by 120 s", () => {
+  const h = mk();
+  try {
+    for (let t = 1000; t <= 1120; t += 10) { ask(h, `k${t}`, t); at(h, t); }
+    assert.ok(h.pings().length >= 1);
+  } finally { h.done(); }
+});
+
+test("the Needs you op follows the open set and is written only on change", () => {
+  const h = mk();
+  try {
+    const seen = [];
+    questions.tick(h.dctx);
+    assert.deepEqual(fresh(h, seen), [{ op: "needs_you", text: "Nothing needs you", rows: [] }]);
+    questions.tick(h.dctx);
+    assert.deepEqual(fresh(h, seen), []);
+    store.create(h.db, PERM, 1000);
+    questions.tick(h.dctx);
+    const [op, ...more] = fresh(h, seen);
+    assert.deepEqual(more, []);
+    assert.ok(op.text.startsWith("Needs you (1)"));
+    assert.deepEqual(op.rows, [[{ label: "1. allow", style: 2, custom_id: "ab:desk:q1:opt:0" },
+      { label: "1. deny", style: 2, custom_id: "ab:desk:q1:opt:1" }]]);
+    store.save(h.db, "answered", store.answered(h.q(1), "allow", "<@77>", 1001), 1001);
+    questions.tick(h.dctx);
+    assert.deepEqual(fresh(h, seen).map((o) => o.text), ["Nothing needs you"]);
+  } finally { h.done(); }
+});
+
+test("a hold row's pinned buttons are its card's own, and a used card gives none", () => {
+  const h = mk();
+  try {
+    h.wait({ id: "w3", spec: A, step: "core:hold:h1", question: "push?" });
+    h.emit("awaiting_you", { spec: A, step: "core:hold:h1", stored: { call_hash: "abc", rule: "git_push" } });
+    const w = h.waitRow("w3");
+    h.card("c3", { id: "w3", spec: A }, { options: "approve|deny", hash: actions.holdHash(h.db, w) });
+    const tag = actions.holdTag(h.db, w);
+    const seen = [];
+    questions.tick(h.dctx);
+    assert.deepEqual(fresh(h, seen)[0].rows.flat().map((b) => b.custom_id), [`ab:desk:c3:hold:approve:${tag}`, `ab:desk:c3:hold:deny:${tag}`]);
+    const c = h.db.prepare("SELECT * FROM desk_cards WHERE id='c3'").get();
+    h.emit("test_seed", { rows: [["desk_cards", { ...c, used_at: 1001 }]] });
+    questions.tick(h.dctx);
+    const [op] = fresh(h, seen);
+    assert.deepEqual(op.rows, []);
+    assert.ok(op.text.startsWith("Needs you (1)"));
+  } finally { h.done(); }
+});
+
+test("afterDrain runs the question loop", async () => {
+  const h = mk();
+  try {
+    store.create(h.db, PERM, 1000);
+    await desk.afterDrain(h.dctx, { skip: async () => true });
+    assert.equal(h.cards().filter((c) => c.type === "question").length, 1);
+  } finally { h.done(); }
+});
