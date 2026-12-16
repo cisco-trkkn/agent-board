@@ -19,7 +19,6 @@ tt_setup() {   # tt_setup [windows...]  (default: claude shell tests)
   export TC_ENGINE_DIR="$TT_DIR/engine"   # `tmux-ctl agent` records its pane in the engine's db: never the one under ~/.local/state
   export CLAUDE_CONFIG_DIR="$TT_DIR/claude-config"   # claude-orchestrator heals the discord plugin's .mcp.json under the config dir: never the real one
   export DEV_NO_ENGINE=1   # scratch sessions start no engine; test_dev_engine.zsh turns it on
-  export TC_OVERSEER=0   # the dev layout would start a real overseer Claude on the scratch server; test_overseer.zsh turns it on with a seam command
   export TC_TASKS_WINDOW=0   # the dev layout would open the tasks window (a python watch loop) in every scratch session; test_tasks_window.zsh turns it on
   export TC_DESK=0   # today's path (a lead with the Discord plugin, no desk cards): test_desk_e2e.zsh and test_claude_orchestrator_dc.zsh turn it on
   export TC_LINEAGE="$TC_STATE/lineage"   # handoff lineage lives outside the state dir in production; tests keep it in the temp dir

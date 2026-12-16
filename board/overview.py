@@ -7,9 +7,9 @@ Every input is a parameter: `sessions` is server.build_state()["sessions"], `liv
 Record fields are fixed (the notifier and the page read them): see RECORD_KEYS. Never raises per project: a failing
 piece leaves its field empty (plan with total 0, last_run None, lead missing).
 
-CLI: overview.py [--project NAME] [--json]  prints the live board's /api/overview (token from
+CLI: overview.py --json  prints the live board's /api/overview (token from
 ${TMUX_DASH_STATE:-~/.local/state/tmux-dash}/token, port TMUX_DASH_PORT); without a board, a local build without
-usage data ("source": "local"). `tmux-ctl overview` calls this.
+usage data ("source": "local"). metrics_analyze.overview_projects calls this.
 """
 import argparse
 import hashlib
@@ -527,29 +527,6 @@ def build(sessions, live, now, *, home, state_dir, tmux, th=None, spend=None, ac
 
 # ---------------------------------------------------------------- CLI
 
-def line(r):
-    """One compact line per project for `tmux-ctl overview`."""
-    plan = r["plan"]
-    parts = [r["project"].ljust(18)]
-    parts.append(f"plan {plan['name'] or '-'} {plan['done']}/{plan['total']}" + ("" if plan["active"] else " (idle)"))
-    if plan["in_progress"]:
-        parts.append("▶ " + ", ".join(f"{t['subject'][:30]}→{t['owner'] or '?'}" for t in plan["in_progress"]))
-    if r["needs_you"]:
-        parts.append("NEEDS YOU: " + ", ".join(n["window"] for n in r["needs_you"]))
-    lead = r["lead"]
-    idle = f" {lead['idle_s'] // 60}m" if lead.get("idle_s") is not None and lead["status"] == "ready" else ""
-    parts.append(f"lead {lead['status']}{idle}")
-    run = r["last_run"]
-    if run:
-        ex = "running" if run["exit"] is None else f"exit {run['exit']}"
-        parts.append(f"run {ex} {run['age_s'] // 60}m ago")
-    if r["spend_today"] is not None:
-        parts.append(f"${r['spend_today']:.2f} today")
-    if r["alerts"]:
-        parts.append("alerts " + ", ".join(a["label"] for a in r["alerts"]))
-    return " · ".join(parts)
-
-
 def board_overview(timeout=5):
     """The running board's /api/overview, or None when there is no board (no token file, connection refused)."""
     state = Path(os.environ.get("TMUX_DASH_STATE") or Path.home() / ".local" / "state" / "tmux-dash")
@@ -579,22 +556,9 @@ def local_overview():
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="overview")
-    ap.add_argument("--project")
-    ap.add_argument("--json", action="store_true")
-    a = ap.parse_args(argv)
-    ov = board_overview() or local_overview()
-    if a.project:
-        ov = {**ov, "projects": [p for p in ov["projects"] if p["project"] == a.project]}
-        if not ov["projects"]:
-            print(f"overview: no open project named {a.project}", file=sys.stderr)
-            return 1
-    if a.json:
-        print(json.dumps(ov, ensure_ascii=False))
-    elif not ov["projects"]:
-        print(f"overview: {ov['error']}" if ov.get("error") else "no open projects")
-    else:
-        for p in ov["projects"]:
-            print(line(p))
+    ap.add_argument("--json", action="store_true", required=True)
+    ap.parse_args(argv)
+    print(json.dumps(board_overview() or local_overview(), ensure_ascii=False))
     return 0
 
 

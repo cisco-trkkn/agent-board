@@ -4,6 +4,8 @@ Fixtures: the planview fixtures (captured, scrubbed: board/tests/fixtures/planvi
 artifacts manifest; the run record and the live-usage entry below are synthetic but shape-exact (keys copied from a real
 runs-agent-board.jsonl line read through the live board's /api/runs on 2026-10-28, and from usage._live_entry()).
 """
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -340,28 +342,6 @@ class AgentsTest(Base):
         self.assertEqual([a["kind"] for a in r["alerts"]], ["context", "failing"])
 
 
-class LineTest(unittest.TestCase):
-    def rec(self, **kw):
-        r = {"project": "proj", "path": "/proj", "attached": True, "plan": {"name": "demo", "active": True, "done": 1, "total": 3,
-             "in_progress": [{"id": "2", "subject": "Task 2: x", "owner": "parse", "state": "working"}]},
-             "needs_you": [], "last_run": {"id": "r", "cmd": "pytest", "exit": 1, "ts": 1, "age_s": 125, "summary": ""},
-             "lead": {"status": "ready", "last_active": 1, "idle_s": 1260}, "artifacts": [], "epoch": 0,
-             "alerts": [{"kind": "context", "label": "ctx 85%", "detail": "", "session": "parse", "context_pct": 85}], "spend_today": 3.5}
-        r.update(kw)
-        return r
-
-    def test_line_has_every_field(self):
-        l = overview.line(self.rec(needs_you=[{"window": "✦ parse", "pane": "%9", "kind": "claude"}]))
-        for s in ("proj", "plan demo 1/3", "▶ Task 2: x→parse", "NEEDS YOU: ✦ parse", "lead ready 21m", "run exit 1 2m ago", "$3.50 today", "alerts ctx 85%"):
-            self.assertIn(s, l)
-        self.assertEqual(l.count("\n"), 0)
-
-    def test_line_idle_plan_and_running_run(self):
-        l = overview.line(self.rec(plan={"name": "", "active": False, "done": 0, "total": 0, "in_progress": []},
-                                   last_run={"id": "r", "cmd": "x", "exit": None, "ts": 1, "age_s": 10, "summary": ""}, spend_today=None, alerts=[]))
-        self.assertIn("plan - 0/0 (idle)", l); self.assertIn("run running 0m ago", l); self.assertNotIn("today", l); self.assertNotIn("alerts", l)
-
-
 class FakeBoard(BaseHTTPRequestHandler):
     payload = {"generated": NOW, "projects": [], "events": []}
 
@@ -374,7 +354,7 @@ class FakeBoard(BaseHTTPRequestHandler):
 
 
 class CliTest(unittest.TestCase):
-    """overview.py reads the board; tmux-ctl overview is its caller. Token dir: TMUX_DASH_STATE (same layout as ~/.local/state/tmux-dash: a `token` file)."""
+    """overview.py reads the board; metrics_analyze is its caller. Token dir: TMUX_DASH_STATE (same layout as ~/.local/state/tmux-dash: a `token` file)."""
     def setUp(self):
         self.td = tempfile.TemporaryDirectory(); self.addCleanup(self.td.cleanup)
         self.state = Path(self.td.name); (self.state / "token").write_text("tok\n")
@@ -392,30 +372,17 @@ class CliTest(unittest.TestCase):
     def run_cli(self, *args):
         return subprocess.run([sys.executable, "-I", str(HERE / "overview.py"), *args], capture_output=True, text=True, env=self.env, timeout=30)
 
-    def test_lines_one_per_project(self):
-        r = self.run_cli()
+    def test_json_prints_the_board_payload(self):
+        r = self.run_cli("--json")
         self.assertEqual(r.returncode, 0, r.stderr)
-        lines = r.stdout.splitlines()
-        self.assertEqual(len(lines), 2); self.assertTrue(lines[0].startswith("a ")); self.assertIn("plan p 0/2", lines[0]); self.assertIn("plan - 0/0 (idle)", lines[1])
-
-    def test_json_and_project_filter(self):
-        r = self.run_cli("--project", "b", "--json")
-        self.assertEqual([p["project"] for p in json.loads(r.stdout)["projects"]], ["b"])
-        self.assertEqual(self.run_cli("--project", "zz").returncode, 1)
-
-    def test_board_error_payload_is_printed_not_no_open_projects(self):
-        # tmux down: the board answers 200 with projects [] and an error; the CLI must say why
-        FakeBoard.payload = {"generated": NOW, "events": [], "projects": [], "error": "no server running on /tmp/tmux-1/default"}
-        r = self.run_cli()
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("no server running on /tmp/tmux-1/default", r.stdout)
-        self.assertNotIn("no open projects", r.stdout)
+        self.assertEqual([p["project"] for p in json.loads(r.stdout)["projects"]], ["a", "b"])
 
     def test_unknown_token_dir_falls_back_to_local(self):
         # main() runs in this process: point it (not just self.env) at a token dir with no token, never the user's live board
         with mock.patch.dict(os.environ, {"TMUX_DASH_STATE": str(self.state / "none")}), \
              mock.patch.object(overview, "local_overview", return_value={"projects": [], "events": [], "source": "local"}) as m:
-            self.assertEqual(overview.main([]), 0)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(overview.main(["--json"]), 0)
             self.assertEqual(m.call_count, 1)
 
 

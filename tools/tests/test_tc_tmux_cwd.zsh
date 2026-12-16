@@ -15,7 +15,7 @@ rmdir "$tmp/start"
 "$TB" -L "$sock" new-window -d -t "=s:" -n w -c "$tmp/target"
 sleep 1
 check "new pane after the caller's directory is gone starts in its -c directory" test "$("$TB" -L "$sock" list-panes -t "=s:w" -F '#{pane_current_path}')" = "$tmp/target"
-# the new-session exit status still reaches the caller: dev and tmux-overseer use it as the atomic gate
+# the new-session exit status still reaches the caller: dev uses it as the atomic gate
 ( cd "$tmp/target" && HOME="$tmp/home" TC_TMUX="$TB" TMUX_DASH_TMUX_ARGS="-L $sock -f /dev/null" zsh -c 'unset TMUX; source "$1/bin/_tc_bins.zsh"; tc_tmux new-session -d -s s -c "$2"' _ "$R" "$tmp/target" ) 2>/dev/null; rc=$?
 check "a second new-session of the same name still fails (gate kept)" test "$rc" -ne 0
 tt_done

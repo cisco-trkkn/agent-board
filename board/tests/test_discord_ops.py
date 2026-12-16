@@ -979,7 +979,7 @@ class Events(Base):
         self.assertEqual(len(self.outbox(self.pd)), n_pd)
         self.assertEqual(self.outbox(), [])
 
-    def test_ideas_goes_to_the_project_lead(self):   # mutation: add_line("overseer", ...) -> the session is not "p"
+    def test_ideas_goes_to_the_project_lead(self):   # mutation: add_line("other", ...) -> the session is not "p"
         import discord_ideas as di
         ideas_dir = Path(self.tmp.name) / "ideas"
         ideas_dir.mkdir()

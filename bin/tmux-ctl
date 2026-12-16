@@ -56,8 +56,6 @@
 #                                          blocks its stops until `relay` runs); --clear removes the mark (handoff skill only)
 #   tmux-ctl relay <doc> [--old-session ID] alias of `engine pane swap` on the lead's own pane: after this turn
 #                                          a fresh orchestrator starts from <doc> (handoff skill only)
-#   tmux-ctl overview [project] [--json]   the overseer digest: one line per open project (plan, in-progress
-#                                          tasks, needs-you, lead, last run, spend, alerts), or the JSON
 #   tmux-ctl panes --json                  the engine's pane snapshot: one row per Claude pane of the project (state, role, tokens, procs)
 #   tmux-ctl discord token|pair|deny|policy|allow|remove|forget|status [--project <name>]  the project's Discord bot (token read from stdin, never printed)
 #   tmux-ctl discord ... --ops  the same on the ops bot (state dir _ops); ops-channels <command center id> <approvals id>  its two channels
@@ -906,16 +904,6 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
   panes)
     exec python3 -I "${0:A:h:h}/board/panes.py" --project "$FEEDKEY" "$@" ;;
 
-  overview)
-    proj=""; jflag=()
-    for a in "$@"; do
-      if [[ "$a" == --json ]]; then jflag=(--json)
-      elif [[ -z "$proj" && "$a" != -* ]]; then proj="$a"
-      else die "usage: tmux-ctl overview [project] [--json]"; fi
-    done
-    popt=(); [[ -n "$proj" ]] && popt=(--project "$proj")
-    exec python3 -I "${0:A:h:h}/board/overview.py" "${popt[@]}" "${jflag[@]}" ;;
-
   registry)
     command -v node >/dev/null || die "registry: node >= 22.13 is required"
     exec node "${0:A:h:h}/engine/bin/registry.js" "$@" ;;
@@ -993,7 +981,7 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     exec python3 -I "${0:A:h:h}/board/metrics.py" "$@" ;;
 
   ""|-h|--help|help)
-    sed -n '2,86p' "$0" | sed 's/^# \{0,1\}//' ;;
+    sed -n '2,84p' "$0" | sed 's/^# \{0,1\}//' ;;
 
   *) die "unknown command '$cmd' (tmux-ctl help)" ;;
 esac
