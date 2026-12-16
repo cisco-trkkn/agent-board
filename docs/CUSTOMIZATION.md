@@ -27,7 +27,7 @@ A project-specific settings file is not an override: it is passed per lead, see 
 | `DEV_CLIENT` | unset | `dev` | Switch this tmux client instead of the current one (`Ctrl-a D` uses it). |
 | `TC_TMUX` | `~/.local/bin/tmux` if executable, else `tmux` on `PATH` | every script, hook and the board, through `bin/_tc_bins.zsh` | tmux binary to use. |
 | `AGENT_BOARD_TMUX_SOCKET` | `agent-board` | `bin/_tc_bins.zsh` | Name of agent-board's own tmux server (`tmux -L <name>`), the one `dev` and `tmux-dash` use. An unmigrated install (agent-board's hook lines still in `~/.tmux.conf` and no such server running) keeps `dev` and `tmux-dash` on the user's own server (the one the command was typed in when `$TMUX` is set, else tmux's default server) until `install.sh --migrate`. The test harness points it at its private socket. |
-| `TC_STATE` | `${TMPDIR:-/tmp}/tmux-ctl-$UID` | `tmux-ctl`, hooks, board, `relay.py`, `tmux-session-closed` | Runtime state directory. Must be the same for every process of one tmux server; set it in your shell profile if you change it. |
+| `TC_STATE` | `${TMPDIR:-/tmp}/tmux-ctl-$UID` | `tmux-ctl`, hooks, board, engine, `tmux-session-closed` | Runtime state directory. Must be the same for every process of one tmux server; set it in your shell profile if you change it. |
 | `TC_SESSION` | caller's session | `tmux-ctl` | Target a different session (the board sets it for actions). |
 | `TC_LAYOUT` | `tmux-dev-layout` next to `dev` | `dev` | Replace the layout step with your own script (called as `<script> <session> <root>`). |
 | `TC_IDEAS_DIR` | `~/.local/state/agent-board/ideas` | `ideas.py` (board, `tmux-ctl idea`) | Where idea files live. |
@@ -44,12 +44,10 @@ A project-specific settings file is not an override: it is passed per lead, see 
 | `FZF_BIN` | `fzf` on `PATH`, else `~/.local/bin/fzf` | `tmux-jump`, `tmux-agent-cleanup` | fzf binary. |
 | `USAGE_ROOT` | `~/.claude/projects` | `board/usage.py` | Where the Usage tab reads Claude Code transcripts (read-only). |
 | `SUPERPOWERS_PLUGIN_ROOT` | auto-discovered | `superpowers-hook.sh` | Pin which superpowers-extended-cc install the optional hooks run. |
-| `TC_NOTIFY` | unset (on) | `board/notify.py` (the board server) | `0` turns the overseer notifications off: no macOS banners, no events list, no badge. |
-| `TC_OVERSEER` | unset (on) | `bin/tmux-overseer`, `server.py` | `0` never starts the `overseer` session (the test harness sets it). |
-| `TC_OVERSEER_CMD` | `<clone>/bin/claude-overseer` | `bin/tmux-overseer` | Test seam: the command typed into the overseer's window instead of `claude-overseer`. The session itself starts in `${XDG_STATE_HOME:-~/.local/state}/agent-board/overseer`. |
+| `TC_NOTIFY` | unset (on) | `board/notify.py` (the board server) | `0` turns the macOS banners off. The events list, the badge and the Discord feed still run. |
 | `TC_TERMINAL_SESSION` | `main` | `board/server.py` | The tmux session new terminals attach to (e.g. `(cd ~ && tmux -L agent-board -f … new-session -A -s main)` in `~/.zshrc`, see INSTALL's Things to know). The board hides it from the Projects tab unless Claude runs in it: its card appears while Claude runs and goes when Claude exits. Set it empty to always show it. |
 | `TC_TASKS_WINDOW` | unset (on) | `bin/tmux-dev-layout` | `0` does not open the `tasks` window (the test harness sets it). An existing window stays until you close it. |
-| `TMUX_DASH_STATE` | `~/.local/state/tmux-dash` | `board/overview.py` (`tmux-ctl overview`) | Where the running board's `token` file is read from, to query `api/overview`. |
+| `TMUX_DASH_STATE` | `~/.local/state/tmux-dash` | `board/overview.py` (`overview.py --json`, which `tmux-ctl metrics` analysis uses) | Where the running board's `token` file is read from, to query `api/overview`. |
 
 `TMUX_DASH_TOKEN` is set by `tmux-dash` itself; don't set it by hand. Rotate it with `agent-board dash rotate`.
 
@@ -167,7 +165,7 @@ Alert thresholds: create `~/.config/agent-board/usage-alerts.json` (or the older
 { "context_pct": 85, "burn_per_hour": 30, "session_total": 50, "day_total": 100, "mismatch_models": ["opus"] }
 ```
 
-`day_total` has no default (absent = off): it alerts, and notifies through the overseer, when a project's spend today passes that many USD. Only the board reads this file. A malformed file or value falls back to the defaults and shows a warning in the Usage tab. Changes apply on the next poll; no restart is needed.
+`day_total` has no default (absent = off): it alerts, and raises a board notification, when a project's spend today passes that many USD. Only the board reads this file. A malformed file or value falls back to the defaults and shows a warning in the Usage tab. Changes apply on the next poll; no restart is needed.
 
 Prices: `board/prices.json` holds $/Mtok and context size per model. Add an entry for a new model, or calls on it show as *unpriced*. Cross-check totals after editing with `python3 tools/usage-sum.py --repo <path>`.
 
@@ -226,7 +224,6 @@ Values that are literals in the code today. Change them in place, and add or adj
 | Usage indexer scan interval | 5 s | `Indexer.start()` in `board/usage.py` |
 | Recent projects kept | 10 | `RECENT_MAX` in `board/dirs.py` |
 | Folder listing cap | 500 | `CAP` in `board/dirs.py` |
-| Relay wait | 2 s poll, 120 s cap | `wait_turn_end()` in `board/relay.py` |
 | Feed log size | trim at 2 MB to the last 1 MB; 12 output lines per entry | `claude/hooks/bash-mirror.sh` |
 | Project names | `[A-Za-z0-9_-][A-Za-z0-9._-]*` | `NAME_RE` in `board/server.py`, `board/ideas.py` |
 
