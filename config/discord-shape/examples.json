@@ -344,14 +344,14 @@
    "name": "a long needs-you text gets the default ask",
    "text": "merge of S2 waiting\n{{14*evidence line\n}}",
    "kind": "needs_you",
-   "body": "⏸ merge of S2 waiting\n**Your answer is needed**\ndetails attached ↓ (detail.md)",
+   "body": "⏸ merge of S2 waiting\n**Your answer is needed**\n• evidence line\n• evidence line\n• evidence line\n• evidence line\n• evidence line\n• evidence line\ndetails attached ↓ (detail.md)",
    "thread_parts": [
-    "evidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line"
+    "• evidence line\n• evidence line\n• evidence line\n• evidence line\n• evidence line\n• evidence line\n• evidence line\n• evidence line"
    ],
    "files": [
     {
      "name": "detail.md",
-     "text": "evidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\nevidence line\n"
+     "text": "• evidence line\n• evidence line\n• evidence line\n• evidence line\n• evidence line\n• evidence line\n• evidence line\n• evidence line\n"
     }
    ]
   },
@@ -364,17 +364,17 @@
    "files": []
   },
   {
-   "name": "a long text: headline and the rest in the detail",
+   "name": "a long text: headline, six bullets, the overflow in the detail",
    "text": "S3 failed: tests red\n{{14*FAIL test_x expected 1 got 2\n}}",
    "kind": "failed",
-   "body": "❌ S3 failed: tests red\ndetails attached ↓ (detail.md)",
+   "body": "❌ S3 failed: tests red\n• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2\ndetails attached ↓ (detail.md)",
    "thread_parts": [
-    "FAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2"
+    "• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2"
    ],
    "files": [
     {
      "name": "detail.md",
-     "text": "FAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\nFAIL test_x expected 1 got 2\n"
+     "text": "• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2\n• FAIL test_x expected 1 got 2\n"
     }
    ]
   },
@@ -392,6 +392,75 @@
      "text": "```\n- [x] Task 1\n- [ ] Task 2\n```\n"
     }
    ]
+  },
+  {
+   "name": "four plain lines become bullets",
+   "text": "3 specs\ns1 running (job 4)\ns2 queued\ns3 queued",
+   "kind": "info",
+   "body": "ℹ️ 3 specs\n• s1 running (job 4)\n• s2 queued\n• s3 queued",
+   "thread_parts": [],
+   "files": []
+  },
+  {
+   "name": "dash markers are not doubled",
+   "text": "S2 events:\n- a started\n- a failed\n* a retried\n• a passed\n- done\n- merged\n- pushed",
+   "kind": "info",
+   "body": "ℹ️ S2 events:\n• a started\n• a failed\n• a retried\n• a passed\n• done\n• merged\ndetails attached ↓ (detail.md)",
+   "thread_parts": [
+    "• pushed"
+   ],
+   "files": [
+    {
+     "name": "detail.md",
+     "text": "• pushed\n"
+    }
+   ]
+  },
+  {
+   "name": "a list with no headline is counted",
+   "text": "1. s1\n2. s2\n3. s3\n4. s4\n5. s5\n6. s6\n7. s7\n8. s8\n9. s9",
+   "kind": "info",
+   "body": "ℹ️ 9 lines\n• 1. s1\n• 2. s2\n• 3. s3\n• 4. s4\n• 5. s5\n• 6. s6\ndetails attached ↓ (detail.md)",
+   "thread_parts": [
+    "• 7. s7\n• 8. s8\n• 9. s9"
+   ],
+   "files": [
+    {
+     "name": "detail.md",
+     "text": "• 7. s7\n• 8. s8\n• 9. s9\n"
+    }
+   ]
+  },
+  {
+   "name": "a bold line 2 stays the ask",
+   "text": "S2: merge waiting\n**Merge it?**\ntests green\n2 files\nreview passed",
+   "kind": "needs_you",
+   "body": "⏸ S2: merge waiting\n**Merge it?**\n• tests green\n• 2 files\n• review passed",
+   "thread_parts": [],
+   "files": []
+  },
+  {
+   "name": "lines before a code block are bullets, the block is detail",
+   "text": "S3: tests red\n2 failed\non main\n```\nFAIL a\nFAIL b\n```",
+   "kind": "failed",
+   "body": "❌ S3: tests red\n• 2 failed\n• on main\ndetails attached ↓ (detail.md)",
+   "thread_parts": [
+    "```\nFAIL a\nFAIL b\n```"
+   ],
+   "files": [
+    {
+     "name": "detail.md",
+     "text": "```\nFAIL a\nFAIL b\n```\n"
+    }
+   ]
+  },
+  {
+   "name": "bold project names are bullets, not the ask",
+   "text": "usage: 5h 10%\n**a** · queue: running\n**b** · queue: paused\nupdated 10:00",
+   "kind": "info",
+   "body": "ℹ️ usage: 5h 10%\n• **a** · queue: running\n• **b** · queue: paused\n• updated 10:00",
+   "thread_parts": [],
+   "files": []
   }
  ],
  "split": [

@@ -666,7 +666,7 @@ class Tick(Base):
         self.assertEqual((ap["kind"], ap["text"], ap["link"]), ("question", "⏸ a: the lead is waiting on you", "https://discord.com/channels/999/123"))
         self.tick([rec("a")], now=NOW + 20)
         (ed,) = [o for o in self.outbox() if o["op"] == "edit"]
-        self.assertEqual((ed["key"], ed["text"]), (ap["key"], "⏸ a: answered"))
+        self.assertEqual((ed["key"], ed["text"]), (ap["key"], "✅ a: answered"))
         self.assertEqual(self.state()["questions"], {})
         self.assertEqual(self.state()["approvals"], {})
 
@@ -845,9 +845,9 @@ class Events(Base):
         (m,) = self.merges
         self.assertEqual((m[0], m[1], m[2]["kind"], m[2]["spec"]), ("a", "merge:7", "merge", "s1"))
         (ed,) = self.outbox()
-        self.assertEqual(ed, {"op": "edit", "key": k, "text": "⏸ a: merge approved — sent to the lead"})
+        self.assertEqual(ed, {"op": "edit", "key": k, "text": "✅ a: merge approved — sent to the lead"})
         (ped,) = self.outbox(self.pd)
-        self.assertEqual(ped, {"op": "edit", "key": "merge:7", "text": "⏸ merge approved — sent to the lead"})
+        self.assertEqual(ped, {"op": "edit", "key": "merge:7", "text": "✅ merge approved — sent to the lead"})
         self.assertEqual(self.audit()[-1]["result"], "merged abc")
         self.assertEqual(self.state()["approvals"], {})
         self.event("2.json", ok(f"ab:ops:merge:{k}"))   # second tap: record is gone
@@ -868,14 +868,22 @@ class Events(Base):
         self.assertEqual(self.outbox(), [])
         self.assertEqual(list((self.ops / "events").glob("*.json")), [])
 
+    def test_stale_merge_edit_is_info_not_needs_you(self):
+        k = self.seed_merge()
+        self.on_merge = lambda *a: {"result": "stale", "text": "branch changed since this was posted"}
+        self.event("1.json", ok(f"ab:ops:merge:{k}"))
+        self.consume()
+        self.assertEqual(self.outbox()[-1]["text"], "ℹ️ a: branch changed since this was posted")
+        self.assertEqual(self.outbox(self.pd)[-1]["text"], "ℹ️ branch changed since this was posted")
+
     def test_keep_edits_both_copies(self):
         # mutation: edit only the ops copy -> the project outbox stays empty and the test fails
         k = self.seed_merge("merge:8", "s2")
         self.event("1.json", ok(f"ab:ops:keep:{k}"))
         self.consume()
         self.assertEqual(self.lines, [("a", "[Discord] keep branch for s2")])
-        self.assertEqual(self.outbox()[-1], {"op": "edit", "key": k, "text": "⏸ a: kept"})
-        self.assertEqual(self.outbox(self.pd)[-1], {"op": "edit", "key": "merge:8", "text": "⏸ kept"})
+        self.assertEqual(self.outbox()[-1], {"op": "edit", "key": k, "text": "✅ a: kept"})
+        self.assertEqual(self.outbox(self.pd)[-1], {"op": "edit", "key": "merge:8", "text": "✅ kept"})
         self.assertEqual(self.state()["approvals"], {})
 
     def test_keep_names_the_branch_when_the_record_has_it(self):
@@ -885,8 +893,8 @@ class Events(Base):
         (self.ops / "ops-state.json").write_text(json.dumps(st))
         self.event("1.json", ok(f"ab:ops:keep:{k}"))
         self.consume()
-        self.assertEqual(self.outbox()[-1]["text"], "⏸ a: kept: feat/z")
-        self.assertEqual(self.outbox(self.pd)[-1]["text"], "⏸ kept: feat/z")
+        self.assertEqual(self.outbox()[-1]["text"], "✅ a: kept: feat/z")
+        self.assertEqual(self.outbox(self.pd)[-1]["text"], "✅ kept: feat/z")
 
     def test_event_exception_audited_as_error(self):
         # mutation: drop the audit line in consume's except -> no `error:` audit and the test fails

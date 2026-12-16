@@ -329,7 +329,7 @@ def _approve(d, st, project, src_key, kind, text, link="", title="", spec="", no
     return key
 
 
-def _edit_ops(d, key, text, kind="needs_you"):
+def _edit_ops(d, key, text, kind="done"):   # an edit resolves an approval: never the needs-you icon
     discord_feed.outbox_write(d, {"op": "edit", "key": key, "text": _shaped(text, kind)[0]})
 
 
@@ -801,10 +801,10 @@ def _default_merge(project, src_key, rec, add_line, now):
     return discord_merge.on_merge(project, src_key, rec, add_line, now)
 
 
-def _edit_both(project, ops_key, src_key, text):
+def _edit_both(project, ops_key, src_key, text, kind="done"):
     """Edit the ops copy (`<project>: <text>`) and the project channel's copy (key = the source key)."""
-    _edit_ops(tc_env.ops_dir(), ops_key, f"{project}: {text}")
-    discord_feed.outbox_write(tc_env.discord_dir(project), {"op": "edit", "key": src_key, "text": _shaped(text, "needs_you")[0]})
+    _edit_ops(tc_env.ops_dir(), ops_key, f"{project}: {text}", kind)
+    discord_feed.outbox_write(tc_env.discord_dir(project), {"op": "edit", "key": src_key, "text": _shaped(text, kind)[0]})
 
 
 def _passed(add_line, project, line):
@@ -869,7 +869,7 @@ def _click(d, user, cid, st, add_line, now, on_merge):
         else:
             add_line(rec["project"], f"[Discord] keep branch for {rec.get('spec') or rec.get('title')}")
             result, text = "queued", f"kept: {rec['branch']}" if rec.get("branch") else "kept"
-        _edit_both(rec["project"], k, rec["src_key"], text)
+        _edit_both(rec["project"], k, rec["src_key"], text, "info" if result == "stale" else "done")
         st["approvals"].pop(k, None)   # only after the action went through: a failure leaves the record and the button live
         return result
     return "ignored"

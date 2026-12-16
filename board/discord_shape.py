@@ -177,10 +177,25 @@ def fit(text, kind):
     shaped = t if _has_icon(t) else f"{icon} {t}"
     if check(shaped, caps="post")["ok"]:
         return {"body": shaped, "thread_parts": [], "files": []}
-    head, _, rest = t.partition("\n")
+    head, *rest = t.split("\n")
     known = next((i for i in ICONS if head.startswith(i)), None)
     k = next(x for x, v in RULES["icons"].items() if v == known) if known else kind
-    return format({"kind": k, "outcome": head[len(known):] if known else head, "detail": rest.strip()})
+    outcome = head[len(known):].strip() if known else head
+    # the following lines become bullets (format moves only the overflow); from a code block on they are detail
+    fence = next((n for n, l in enumerate(rest) if FENCE_RE.match(l)), len(rest))
+    lines = [l.strip() for l in rest[:fence] if l.strip()]
+    ask = ""
+    bold = re.match(r"^\*\*([^*]+)\*\*$", lines[0]) if lines else None
+    if bold:
+        ask = bold.group(1)
+        lines.pop(0)
+    listed = bool(BULLET_RE.match(outcome))   # no headline: line 1 is the first item of the list
+    if listed:
+        lines.insert(0, outcome)
+    bullets = [re.sub(r"^[•*-]\s+", "", l) for l in lines]   # numbers stay: a reply may name them
+    if listed:
+        outcome = f"{len(bullets)} lines"
+    return format({"kind": k, "outcome": outcome, "ask": ask, "bullets": bullets, "detail": "\n".join(rest[fence:])})
 
 
 def spill(text, limit=None):

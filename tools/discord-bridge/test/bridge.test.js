@@ -1153,6 +1153,17 @@ test('sent log: passed is the post-caps shape check of what was sent', async () 
   assert.deepStrictEqual(sentRows().map((r) => r.passed), [false]);
 });
 
+test('sent log: the mention prefix and thread link are not part of the shape check', async () => {
+  const s = setup(); freshLog();
+  s.put({ op: 'thread', key: 't1', title: 'S2' });
+  s.put(post('⏸ S2: merge waiting\n**Merge it?**\n• tests green', { mention_user: true, link_thread_key: 't1' }));
+  s.put(post('✅ S2: merged\nnothing needed', { link_thread_key: 't1' }));
+  await s.bridge.tick();
+  const rows = sentRows();
+  assert.deepStrictEqual(rows.map((r) => r.passed), [true, true]);
+  assert.ok(rows[0].headline.startsWith('<@'), rows[0].headline); // the log still records what was sent
+});
+
 test('sent log: a desk card logs an engine row', async () => {
   const s = setup(); freshLog();
   const feed = path.join(s.dir, 'feed.jsonl');

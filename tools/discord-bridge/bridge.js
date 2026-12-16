@@ -131,7 +131,9 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   };
   // The sent-text log: one row per message, after it went out (logSent never throws). via: board (outbox ops), engine
   // (desk cards), bridge (interaction answers, ireplies and the bridge's own notices).
-  const logged = (via, p) => sentLog.logSent({ via, writer: ops ? '_ops' : path.basename(dir), text: p.content ?? '', passed: shape.check(p.content, { caps: 'post', files: p.files }).ok, now: now() });
+  // The mention prefix and the thread link are added by the bridge: the shape check reads the text without them.
+  const unwrapped = (t) => String(t ?? '').replace(/^<@[^>]+> /, '').replace(/\nhttps:\/\/discord\.com\/channels\/[^/\s]+\/[^/\s]+(?=\n| \(thread |$)/, '');
+  const logged = (via, p) => sentLog.logSent({ via, writer: ops ? '_ops' : path.basename(dir), text: p.content ?? '', passed: shape.check(unwrapped(p.content), { caps: 'post', files: p.files }).ok, now: now() });
   const sendOwn = async (ch, payload, via = 'board') => { const msg = noteOwn(await ch.send(payload)); logged(via, payload); return msg; };
 
   async function createCard(text) {

@@ -30,8 +30,10 @@ const withLeads = (value) => (name, fn) => test(name, async (t) => {
   try { await fn(t); } finally { if (old === undefined) delete process.env.TC_DESK_LEADS; else process.env.TC_DESK_LEADS = old; }
 });
 const leadsOn = withLeads("1");
-// A multi-line reply is shaped: line 1 (icon, outcome) in the card, the rest in its detail file. This puts them back together.
-const whole = (c) => { const [head, ...rest] = c.text.split("\n"); return [head.replace(/^ℹ️ /, ""), ...(c.files ? c.files[0].text.replace(/\n$/, "").split("\n") : rest)].join("\n"); };
+// A multi-line reply is shaped: line 1 (icon, outcome) in the card, the following lines as bullets, the overflow in its detail
+// file. This puts them back together.
+const whole = (c) => { const [head, ...rest] = c.text.split("\n"); return [head.replace(/^ℹ️ /, ""), ...[...rest.filter((l) => l !== "details attached ↓ (detail.md)"),
+  ...(c.files ? c.files[0].text.replace(/\n$/, "").split("\n") : [])].map((l) => l.replace(/^• /, ""))].join("\n"); };
 const leadsOff = withLeads(undefined);
 const count = (h, table) => h.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
 const steps = (h) => h.db.prepare("SELECT detail FROM events WHERE kind='desk' ORDER BY seq").all().map((e) => JSON.parse(e.detail).step);
@@ -84,7 +86,7 @@ test("status is answered at once from the database", async () => {
     await h.eng.tick();
     const c = h.last();
     assert.equal(c.type, "reply");
-    assert.match(whole(c), /^paused · 2 specs\nnext: alpha\nalpha  queued  -\nbeta  done  merged abc\n?$/);
+    assert.match(whole(c), /^paused · 2 specs\nnext: alpha\nalpha queued -\nbeta done merged abc\n?$/);
     const ev = h.db.prepare("SELECT detail FROM events WHERE kind='desk' ORDER BY seq").all().map((e) => JSON.parse(e.detail).step);
     assert.deepEqual(ev, ["message", "action"]);
   } finally { h.done(); }
@@ -708,9 +710,9 @@ test("status keeps running, next and the lead line in the card whatever has pile
     await h.eng.tick();
     const rows = whole(h.last()).split("\n");
     assert.deepEqual(rows.slice(0, 6), ["paused · 42 specs", "running: alpha:implement1:1 (alpha·implement1)", "next: beta",
-      "on-demand lead: running: write the policies spec", "alpha  running  -", "beta  queued  -"]);
+      "on-demand lead: running: write the policies spec", "alpha running -", "beta queued -"]);
     const clipped = `${long.slice(0, 119)}…`;
-    assert.deepEqual(rows.slice(6), [...[39, 38, 37, 36, 35].map((i) => `d${i}  done  ${clipped}`), "… and 35 more done"]);
+    assert.deepEqual(rows.slice(6), [...[39, 38, 37, 36, 35].map((i) => `d${i} done ${clipped}`), "… and 35 more done"]);
     assert.equal(clipped.length, 120);
   } finally { h.done(); }
 });
@@ -723,7 +725,7 @@ test("status shows a 120-character outcome whole and counts nothing for five don
     h.spec(A, { state: "done", outcome: exact });
     h.say("status");
     await h.eng.tick();
-    assert.equal(whole(h.last()), `paused · 1 spec\nnext: -\nalpha  done  ${exact}`);
+    assert.equal(whole(h.last()), `paused · 1 spec\nnext: -\nalpha done ${exact}`);
   } finally { h.done(); }
 });
 

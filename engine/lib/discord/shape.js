@@ -3,7 +3,8 @@
 // config/discord-shape/rules.json; board/discord_shape.py implements the same functions, and both pass every case of
 // config/discord-shape/examples.json. Lengths count code points (Python len), never UTF-16 units. Pure, no I/O.
 // format(fields) -> {body, thread_parts, files: [{name, text}]}: an automatic post from kind/subject/outcome/ask/bullets/command/detail.
-// fit(text, kind) -> the same: free text an automatic producer already has, in shape (overflow to the detail file, never cut).
+// fit(text, kind) -> the same: free text an automatic producer already has, in shape (following lines as bullets; overflow to
+// the detail file, never cut).
 // check(text, {caps, files}) -> {ok, problems: [{code, message}]}: the structural reply check (caps "reply" or "post").
 // split(text, n) -> parts of at most n code points, at line boundaries, code fences closed and reopened across parts.
 // spill(text, limit) -> {body, overflow}: the last hop; a text over the limit keeps its first part and the whole text overflows.
@@ -150,12 +151,22 @@ function fit(text, kind) {
   const icon = RULES.icons[kind] || RULES.icons.info;
   const shaped = hasIcon(t) ? t : `${icon} ${t}`;
   if (check(shaped, { caps: "post" }).ok) return { body: shaped, thread_parts: [], files: [] };
-  const nl = t.indexOf("\n");
-  const head = nl < 0 ? t : t.slice(0, nl);
-  const rest = nl < 0 ? "" : t.slice(nl + 1).trim();
-  const known = ICONS.find((i) => head.startsWith(i));
+  const all = t.split("\n");
+  const known = ICONS.find((i) => all[0].startsWith(i));
   const k = known ? Object.keys(RULES.icons).find((x) => RULES.icons[x] === known) : kind;
-  return format({ kind: k, outcome: known ? head.slice(known.length) : head, detail: rest });
+  let outcome = known ? all[0].slice(known.length).trim() : all[0];
+  // the following lines become bullets (format moves only the overflow); from a code block on they are detail
+  const rest = all.slice(1);
+  const fence = rest.findIndex((l) => FENCE_RE.test(l));
+  const lines = (fence < 0 ? rest : rest.slice(0, fence)).map((l) => l.trim()).filter(Boolean);
+  let ask = "";
+  const bold = /^\*\*([^*]+)\*\*$/.exec(lines[0] || "");
+  if (bold) { ask = bold[1]; lines.shift(); }
+  const listed = BULLET_RE.test(outcome); // no headline: line 1 is the first item of the list
+  if (listed) lines.unshift(outcome);
+  const bullets = lines.map((l) => l.replace(/^[•*-]\s+/, "")); // numbers stay: a reply may name them
+  if (listed) outcome = `${bullets.length} lines`;
+  return format({ kind: k, outcome, ask, bullets, detail: fence < 0 ? "" : rest.slice(fence).join("\n") });
 }
 
 function spill(text, limit = RULES.hard_max) {
