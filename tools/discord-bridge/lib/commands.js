@@ -228,7 +228,8 @@ async function handleCommand(i, ctx) {
   if (name === 'ideas') {
     if (!project) { await ctx.answer(i, 'name a project: /ideas <project>'); return; }
     // the request is typed into the lead's pane, so without a live lead nothing is sent
-    if (stale(readState(path.join(ctx.dir, '..', project, 'lead-state.json')), ctx.now())) { await ctx.answer(i, `no lead running for ${project}`); return; }
+    const lead = readState(path.join(ctx.dir, '..', project, 'lead-state.json'));
+    if (stale(lead, ctx.now()) || lead.state === 'down') { await ctx.answer(i, `no lead running for ${project}`); return; }
     await ctx.answer(i, `asked the ${project} lead, about 1 min`);
     event({ type: 'slash', command: 'ideas', project, bridge: own });
     return;

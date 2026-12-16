@@ -278,10 +278,10 @@ test('/status with an unknown project answers Unknown project and still writes e
 
 const ACK = (p) => `asked the ${p} lead, about 1 min`;
 // <root>/<project>/lead-state.json, the file the liveness rule reads; `ageMs` before the bridge's clock
-function leadState(s, project, ageMs = 0) {
+function leadState(s, project, ageMs = 0, state = 'ready') {
   const d = path.join(s.dir, '..', project);
   fs.mkdirSync(d, { recursive: true });
-  fs.writeFileSync(path.join(d, 'lead-state.json'), JSON.stringify({ state: 'ready', at: new Date(1700000000000 - ageMs).toISOString() }));
+  fs.writeFileSync(path.join(d, 'lead-state.json'), JSON.stringify({ state, at: new Date(1700000000000 - ageMs).toISOString() }));
 }
 
 test('/ideas with no project on the ops bot: name a project, no event', async () => {
@@ -307,6 +307,15 @@ test('ideas: no live lead answers and writes no event', async () => {
     const i = await s.run(fakeCommand({ name: 'ideas', options: { project } }));
     assert.deepStrictEqual([i.replies[0].content, i.replies[0].flags], [`no lead running for ${project}`, 64]);
   }
+  assert.deepStrictEqual(s.events(), []);
+});
+
+test('ideas: a fresh lead-state saying down is no live lead', async () => {
+  // mutation: check only stale() -> the ack is "asked the … lead" and an event is written
+  const s = setup();
+  leadState(s, 'alpha', 0, 'down'); // the engine writes a fresh `at` with state down when there is no lead
+  const i = await s.run(fakeCommand({ name: 'ideas', options: { project: 'alpha' } }));
+  assert.deepStrictEqual([i.replies[0].content, i.replies[0].flags], ['no lead running for alpha', 64]);
   assert.deepStrictEqual(s.events(), []);
 });
 
