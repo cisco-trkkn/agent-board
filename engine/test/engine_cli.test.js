@@ -87,7 +87,7 @@ test("no subcommand and a bad subcommand print the usage line and exit 2", (t) =
   for (const args of [[], ["bogus"]]) {
     const r = p.run(args);
     assert.equal(r.code, 2);
-    assert.equal(r.err, "engine: usage: engine <run|status|events|resume|signal|rebuild|enqueue|start|done|drop|set-integration|schedule|wake|merge-branch|repo|inbox-add|ask|say|note|pause|unpause|stop> ...\n");
+    assert.equal(r.err, "engine: usage: engine <run|status|events|resume|signal|rebuild|enqueue|start|done|drop|set-integration|schedule|wake|merge-branch|repo|inbox-add|ask|question|say|note|pause|unpause|stop> ...\n");
   }
 });
 

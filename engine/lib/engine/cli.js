@@ -28,7 +28,7 @@ const desk = lazy("../desk");
 const deskLead = lazy("../desk/lead");
 
 const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "set-integration", "schedule", "wake", "merge-branch",
-  "repo", "inbox-add", "ask", "say", "note", "pause", "unpause", "stop"];
+  "repo", "inbox-add", "ask", "question", "say", "note", "pause", "unpause", "stop"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
 const ANSWERS = ["approve", "deny", "fail"];
 const OK_OUTCOME = /^(merged|mr|kept)/;
@@ -1037,6 +1037,7 @@ async function main(argv, io0) {
       case "merge-branch": return cmdMergeBranch(rest, io);
       case "inbox-add": return cmdInboxAdd(rest, io);
       case "ask": return cmdAsk(rest, io);
+      case "question": return await require("../questions/cli").main(rest, io, { resolveProject, now: () => Date.now() / 1000 });
       case "say": return cmdSay(rest, io);
       case "note": return cmdNote(rest, io);
       case "repo": return cmdRepo(rest, io);
