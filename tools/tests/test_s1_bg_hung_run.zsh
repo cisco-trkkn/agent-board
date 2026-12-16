@@ -1,4 +1,5 @@
 #!/bin/zsh
+# serial: its return-time bound (cap + 2 snapshots + 20 s) fails under the load of the parallel phase
 # Real run (spec S1): a hung `tmux-ctl run` in a bg lane, on a scratch tmux server with a real engine. The engine's
 # watchdog (rule 4) kills it after its cap, the caller's `run` returns 143, and the lane's owner is told in its own
 # pane. A hung command typed into the bg `shell` window, with no run record, is left alone though it is past its cap.
