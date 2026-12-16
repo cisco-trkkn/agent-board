@@ -47,6 +47,8 @@ function written(db, what, row, now) {
 
 // One changed row and its event (kind question_<what>), in one transaction. -> the row as stored
 const save = (db, what, row, now) => tx(db, () => written(db, what, row, now));
+// The same write, for a caller already inside a transaction that read the row (a read-check-write must hold the lock).
+const saveIn = (db, what, row, now) => written(db, what, row, now);
 
 // A writer's new row, unless its key names a live row. -> {row, existing}
 function create(db, f, now) {
@@ -57,4 +59,4 @@ function create(db, f, now) {
   });
 }
 
-module.exports = { SOURCES, BOARD, OPTION_RE, qid, parseQid, get, byWait, live, openRows, forBoard, build, answered, withdrawn, applied, save, create };
+module.exports = { SOURCES, BOARD, OPTION_RE, qid, parseQid, get, byWait, live, openRows, forBoard, build, answered, withdrawn, applied, save, saveIn, create };

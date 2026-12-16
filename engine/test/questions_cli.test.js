@@ -122,3 +122,31 @@ test("ask without --lead refuses when the desk is off, and writes no database", 
     assert.equal(fs.existsSync(dbFile(e)), false);
   } finally { e.restore(); }
 });
+
+// Regression: withdraw and applied read the row, check it and write it under one write lock. A write from another
+// connection (the desk's card, pinged_at or a tap answer) cannot land between the read and the write and be overwritten.
+test("applied cannot lose a write from another connection; the CLI holds the write lock across its read and write", async () => {
+  const e = tmpEnv();
+  try {
+    await run(OPEN);
+    const d = dbm.open("p");
+    try { store.save(d, "answered", store.answered(store.get(d, 1), "allow", "<@77>", 200), 200); } finally { d.close(); }
+    const realSaveIn = store.saveIn;
+    let competing = null;
+    store.saveIn = (db, what, r, now) => {
+      const other = dbm.open("p");
+      try {
+        other.exec("PRAGMA busy_timeout=0");
+        try { other.exec("UPDATE questions SET card='c1' WHERE id=1"); competing = "wrote"; } catch (err) { competing = String(err.message); }
+      } finally { other.close(); }
+      return realSaveIn(db, what, r, now);
+    };
+    try {
+      assert.deepEqual(await run(["question", "applied", "q1", "--result", "pressed Yes", "--project", "p"]), { rc: 0, out: ["applied q1"], err: "" });
+    } finally { store.saveIn = realSaveIn; }
+    assert.match(competing, /locked|busy/i, "the other connection must wait on the CLI's write lock");
+    assert.equal(row(1).answer, "allow");
+    assert.notEqual(row(1).applied_at, null);
+    assert.equal(row(1).applied, "pressed Yes");
+  } finally { e.restore(); }
+});

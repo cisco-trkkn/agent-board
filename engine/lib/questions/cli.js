@@ -61,12 +61,17 @@ function withdraw(p, project, io, usage, now) {
   if (!fs.existsSync(paths.dbPath(project))) { io.out("nothing to withdraw"); return 0; }
   const d = dbm.open(project);
   try {
-    const r = id !== null ? store.get(d, id) : store.live(d, f.key);
-    if (!r || r.withdrawn_at !== null || r.applied_at !== null) { io.out("nothing to withdraw"); return 0; }
-    if (r.source === "hold" || r.source === "park") { io.err(`engine: question: ${store.qid(r)} is the engine's own (${r.source})\n`); return 1; }
-    store.save(d, "withdrawn", store.withdrawn(r, f.reason, now), now);
-    io.out(`withdrawn ${store.qid(r)}`);
-    return 0;
+    // read, check and write under one write lock: a card, pinged_at or answer written by another connection is not lost
+    const res = dbm.tx(d, () => {
+      const r = id !== null ? store.get(d, id) : store.live(d, f.key);
+      if (!r || r.withdrawn_at !== null || r.applied_at !== null) return { rc: 0, out: "nothing to withdraw" };
+      if (r.source === "hold" || r.source === "park") return { rc: 1, err: `engine: question: ${store.qid(r)} is the engine's own (${r.source})\n` };
+      store.saveIn(d, "withdrawn", store.withdrawn(r, f.reason, now), now);
+      return { rc: 0, out: `withdrawn ${store.qid(r)}` };
+    });
+    if (res.err) io.err(res.err);
+    if (res.out) io.out(res.out);
+    return res.rc;
   } finally { d.close(); }
 }
 
@@ -76,13 +81,18 @@ function applied(p, project, io, usage, now) {
   if (!fs.existsSync(paths.dbPath(project))) { io.err(`engine: question: no question ${p.pos[0]}\n`); return 1; }
   const d = dbm.open(project);
   try {
-    const r = store.get(d, id);
-    if (!r) { io.err(`engine: question: no question ${p.pos[0]}\n`); return 1; }
-    if (r.applied_at !== null) { io.out(`already applied ${store.qid(r)}`); return 0; }
-    if (r.answered_at === null || r.withdrawn_at !== null) { io.err(`engine: question: ${store.qid(r)} is not answered\n`); return 1; }
-    store.save(d, "applied", store.applied(r, p.flags.result, now), now);
-    io.out(`applied ${store.qid(r)}`);
-    return 0;
+    // read, check and write under one write lock (see withdraw)
+    const res = dbm.tx(d, () => {
+      const r = store.get(d, id);
+      if (!r) return { rc: 1, err: `engine: question: no question ${p.pos[0]}\n` };
+      if (r.applied_at !== null) return { rc: 0, out: `already applied ${store.qid(r)}` };
+      if (r.answered_at === null || r.withdrawn_at !== null) return { rc: 1, err: `engine: question: ${store.qid(r)} is not answered\n` };
+      store.saveIn(d, "applied", store.applied(r, p.flags.result, now), now);
+      return { rc: 0, out: `applied ${store.qid(r)}` };
+    });
+    if (res.err) io.err(res.err);
+    if (res.out) io.out(res.out);
+    return res.rc;
   } finally { d.close(); }
 }
 
