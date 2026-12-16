@@ -59,6 +59,12 @@ def rows(table, event, kind):
                 log(event, "-", "malformed row %d: %s" % (n, line))
                 continue
             if ev == event and kd == kind:
+                try:
+                    if matcher != "*":
+                        re.compile(matcher)
+                except re.error as e:
+                    log(event, script, "bad matcher %r on row %d: %s" % (matcher, n, e))
+                    continue
                 out.append((script, matcher, timeout))
     return out
 

@@ -157,6 +157,14 @@ check "plain stdout on SessionStart becomes context" "$(j 'd["hookSpecificOutput
 check "plain stdout on Stop: no output" "$out" ""
 check "plain stdout on Stop: logged" "$(grep -c 'plain output dropped' "$T/router.log")" 1
 
+# bad matcher regex: logged and that row skipped; the other rows of the same event still run and a deny still wins
+# mutation: drop the re.compile check in rows() -> re.error escapes and the deny is lost -> "bad matcher: deny kept" fails
+route "PreToolUse sync Bash( 5 mark.sh" "PreToolUse sync * 5 deny.sh" "PreToolUse sync * 5 ctx1.sh"
+rm -f "$T/marked"; : > "$T/router.log"; go PreToolUse sync Bash
+check "bad matcher: deny kept" "$(j 'd["hookSpecificOutput"]["permissionDecision"]')" deny
+check "bad matcher: row skipped" "$([ -e "$T/marked" ] && echo ran || echo skipped)" skipped
+check "bad matcher: logged" "$(grep -c 'bad matcher' "$T/router.log")" 1
+
 # no matching row, garbage stdin, no arguments: exit 0, nothing printed
 route "Stop sync * 5 block1.sh"
 go SessionStart sync ""
