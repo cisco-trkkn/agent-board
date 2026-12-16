@@ -49,6 +49,11 @@ rule then brings it back when the user answers.
 - The status line and the desk card say the spec is waiting on the user and show the minutes left before it moves
   on. (Lead's call.)
 
+- **Also in this change (user, 2026-12-16, on desk-controls' review7 finding):** "Time pause replaces the manual
+  one". A timed pause (`pause 2h`, `pause until 07:00`) clears an indefinite manual pause, so the engine resumes at
+  that time. desk-controls' fix7 shipped the other reading (the timed line says the manual pause still holds,
+  `engine/lib/engine/pause.js` `pauseNow`); this change replaces it and updates that line and its test.
+
 ## Left to the builder
 
 - Where the timer lives in `engine/lib/engine/core.js` (park path, `startQueued` ordering), and how it survives an
