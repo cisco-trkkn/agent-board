@@ -22,8 +22,10 @@ PostToolUse         sync   SendMessage|Agent                          10       c
 PostToolUse         async  Bash                                       5        bash-mirror.sh
 PostToolUse         async  Bash                                       5        worktree-sweep.sh
 PostToolUse         async  Write|Edit|MultiEdit|Artifact|mcp__claude_ai_Claude_Docs__batch|mcp__claude_ai_Claude_Docs__create|mcp__claude_ai_Claude_Docs__update  5  artifact-register.sh
+PostToolUse         async  Agent                                      5        spawn-record.sh
 PostToolUseFailure  async  Bash                                       5        bash-mirror.sh
 Stop                sync   *                                          10       lead-stop-guard.sh
 Stop                sync   *                                          5        teammate-stop.sh
 Stop                sync   *                                          5        teammate-remind.sh
+Stop                sync   *                                          10       revise-claude-md-nudge.py
 Stop                sync   *                                          10       context-size-guard.sh

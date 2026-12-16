@@ -106,9 +106,12 @@ check "teammate-remind: Stop, timeout 5"                            registered S
 check "context-size-guard: UserPromptSubmit, timeout 10"              registered UserPromptSubmit sync '*' 10 context-size-guard.sh
 check "context-size-guard: PostToolUse SendMessage|Agent, timeout 10" registered PostToolUse sync 'SendMessage|Agent' 10 context-size-guard.sh
 check "context-size-guard: Stop, timeout 10"                          registered Stop sync '*' 10 context-size-guard.sh
+check "spawn-record: PostToolUse Agent, timeout 5, async"           registered PostToolUse async Agent 5 spawn-record.sh
+check "revise-claude-md-nudge: Stop, timeout 10"                    registered Stop sync '*' 10 revise-claude-md-nudge.py
+check "revise-claude-md-nudge.py is executable and claude/hooks links to it" zsh -c '[[ -x $1/claude/plugin/scripts/revise-claude-md-nudge.py && -L $1/claude/hooks/revise-claude-md-nudge.py && $(readlink $1/claude/hooks/revise-claude-md-nudge.py) == ../plugin/scripts/revise-claude-md-nudge.py ]]' _ "$R"
 check "shutdown-record.sh and lead-stop-guard.sh are executable" test -x "$P/scripts/shutdown-record.sh" -a -x "$P/scripts/lead-stop-guard.sh"
 check "settings.json no longer registers hooks (no double run)" python3 -c 'import json,sys; assert "hooks" not in json.load(open(sys.argv[1]))' "$R/claude/session-settings.json"
-check "legacy hook paths are symlinks into the plugin" zsh -c 'cd "$1/claude/hooks" && for n in kill-guard bash-mirror artifact-register worktree-sweep context-size-guard; do [[ -L $n.sh && $(readlink $n.sh) == ../plugin/scripts/$n.sh && -x $n.sh ]] || exit 1; done' _ "$R"
+check "legacy hook paths are symlinks into the plugin" zsh -c 'cd "$1/claude/hooks" && for n in kill-guard bash-mirror artifact-register worktree-sweep context-size-guard spawn-record; do [[ -L $n.sh && $(readlink $n.sh) == ../plugin/scripts/$n.sh && -x $n.sh ]] || exit 1; done' _ "$R"
 check "spec-boundary-nudge.sh is executable and claude/hooks links to it" zsh -c '[[ -x $1/claude/plugin/scripts/spec-boundary-nudge.sh && -L $1/claude/hooks/spec-boundary-nudge.sh && $(readlink $1/claude/hooks/spec-boundary-nudge.sh) == ../plugin/scripts/spec-boundary-nudge.sh ]]' _ "$R"
 check "superpowers-hook.sh stays in claude/hooks (regular file)" test -f "$R/claude/hooks/superpowers-hook.sh" -a ! -L "$R/claude/hooks/superpowers-hook.sh"
 check "plugin ships skills and agents" zsh -c 'cd "$1" && for f in skills/tmux-orchestrator/SKILL.md skills/handoff/SKILL.md skills/handoff/agents/openai.yaml agents/effort-low.md agents/effort-medium.md agents/effort-high.md; do [[ -s $f ]] || exit 1; done' _ "$P"
