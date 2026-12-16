@@ -1,0 +1,366 @@
+"use strict";
+// Today's path (TC_DESK=0): these tests pin the engine's own feed tiers; the desk's own tests are desk_*.test.js.
+process.env.TC_DESK = "0";
+// An approval hold keeps the spec's turn for HOLD_KEEP_TURN_S before it hands over (S1 spec, "Added 2026-12-10").
+// The harness is engine_holds_core.test.js's, with a second spec B and a backend that can adopt.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const cp = require("node:child_process");
+const { tmpEnv } = require("./engine_helpers");
+const core = require("../lib/engine/core");
+const fake = require("../lib/engine/backend/fake");
+const inbox = require("../lib/engine/inbox");
+const paths = require("../lib/engine/paths");
+const rebuild = require("../lib/engine/rebuild");
+const steps = require("../lib/engine/steps");
+
+const PROJECT = "holdturnt";
+const SPEC = "docs/superpowers/specs/2026-01-01-demo-design.md";
+const PLAN = "docs/superpowers/plans/2026-01-01-demo.md";
+const SPEC_B = "docs/superpowers/specs/2026-01-02-other-design.md";
+const PLAN_B = "docs/superpowers/plans/2026-01-02-other.md";
+const HOLD_BIN = path.join(__dirname, "..", "bin", "hold.js");
+const HELD = "demo:implement1:1";
+const HELD_B = "other:implement1:1";
+const RESUMED = "demo:implement1:2";
+const APPROVE_TEXT = (id) => `approval ${id} granted: retry the held call exactly as before`;
+const report = (o) => "notes\n\n```json:status\n" + JSON.stringify(o) + "\n```\n";
+const BLOCKED = (id) => report({ status: "blocked", commits: [], concerns: [`awaiting approval ${id}`] });
+const BUSY = [{ status: "busy", at: 1 }];
+
+const task = (subject) => ({
+  subject,
+  description: `Do ${subject}.\n\n\`\`\`json:metadata\n${JSON.stringify({ verifyCommand: "true", modelTier: "standard", files: ["a.js"] })}\n\`\`\``,
+});
+
+// A session is resumed only while its transcript shows a small context (engine_fix_session.test.js): a canned one,
+// where Claude Code would keep it.
+function smallSession(root, session) {
+  const dir = path.join(root, "-scratch-slug");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${session}.jsonl`),
+    JSON.stringify({ type: "assistant", isSidechain: false, requestId: "r1", message: { usage: { input_tokens: 1000 } } }) + "\n");
+}
+
+// The fake backend plus the test's seams: raw events pushed by the test, and adopt (o.adopt === false: the window is gone).
+function wrap(inner, clock, o) {
+  const extra = [];
+  return {
+    calls: inner.calls,
+    async start(job) {
+      const h = await inner.start(job);
+      smallSession(o.transcripts, h.session_id);
+      return h;
+    },
+    close: (h) => inner.close(h),
+    usage: (h, opts) => inner.usage(h, opts),
+    resume: (h, text, job) => inner.resume(h, text, job),
+    adopt: async () => o.adopt !== false,
+    push: (ev) => extra.push(ev),
+    poll: () => inner.poll().concat(extra.splice(0)),
+  };
+}
+
+// The clock starts at the real time: the hook child process reads the real clock, and a pass must not look expired to it.
+function mk(t, o = {}) {
+  const env = tmpEnv();
+  const wt = fs.mkdtempSync(path.join(os.tmpdir(), "eturn-"));
+  fs.mkdirSync(path.join(wt, "docs/superpowers/plans"), { recursive: true });
+  fs.mkdirSync(path.join(wt, "docs/superpowers/specs"), { recursive: true });
+  fs.mkdirSync(path.join(wt, "build"), { recursive: true });
+  fs.writeFileSync(path.join(wt, `${PLAN}.tasks.json`), JSON.stringify({ tasks: o.tasks || [task("T1")] }));
+  fs.writeFileSync(path.join(wt, SPEC), "# Demo\n\n## Decisions\n\n- D1: keep it small.\n");
+  fs.writeFileSync(path.join(wt, `${PLAN_B}.tasks.json`), JSON.stringify({ tasks: [task("T1")] }));
+  fs.writeFileSync(path.join(wt, SPEC_B), "# Other\n\n## Decisions\n\n- D1: keep it small.\n");
+  const ctl = path.join(env.root, "tmux-ctl");
+  fs.writeFileSync(ctl, `#!/bin/sh\necho "$@" >> "${env.root}/ctl.log"\necho fresh\nexit 0\n`, { mode: 0o755 });
+  const clock = { t: Math.floor(Date.now() / 1000) };
+  const script = { implement1: BUSY };
+  const h = { env, wt, clock, tells: [], backends: [] };
+  // One engine process on this test's database.
+  h.engine = () => {
+    const backend = wrap(fake.createBackend({ script, now: () => clock.t }), clock, { ...o, transcripts: path.join(env.root, "transcripts") });
+    h.backends.push(backend);
+    const eng = core.start({
+      project: PROJECT, repo: wt, backend, tmuxCtl: ctl,
+      now: () => clock.t,
+      integrate: async () => ({ outcome: "merged" }), revert: async () => {},
+      finalize: async () => {},
+      tell: (handle, text) => h.tells.push({ window: handle.window, text }), notify: () => {},
+      transcriptRoot: path.join(env.root, "transcripts"), sleep: async () => { clock.t += 5; },
+    });
+    Object.assign(h, { eng, db: eng.db, backend });
+    return eng;
+  };
+  h.engine();
+  Object.assign(h, {
+    add({ first } = {}) {
+      const base = { worktree: wt, branch: "spec-demo", integration: "keep", push: 0, batch: "b1" };
+      const rows = [{ ...base, id: SPEC, plan: PLAN, ...(o.budgetA === undefined ? {} : { budget_attempts: o.budgetA }) },
+        { ...base, id: SPEC_B, plan: PLAN_B, ...(o.spentB ? { budget_attempts: 1, spent_attempts: 1 } : {}) }];
+      if (first === "B") rows.reverse();
+      rows.forEach((row, position) => h.eng.addSpec({ ...row, position }));
+    },
+    async step(n = 1) { for (let i = 0; i < n; i++) { clock.t += 5; await h.eng.tick(); } },
+    async until(pred, max = 200) {
+      for (let i = 0; i < max; i++) { if (pred()) return; clock.t += 5; await h.eng.tick(); }
+      assert.fail(`not reached after ${max} ticks; events: ${h.events().map((e) => e.kind).join(" ")}`);
+    },
+    q: (sql, ...a) => h.db.prepare(sql).all(...a),
+    events: () => h.q("SELECT * FROM events ORDER BY seq").map((e) => ({ ...e, detail: JSON.parse(e.detail) })),
+    of: (kind) => h.events().filter((e) => e.kind === kind),
+    spec: () => h.q("SELECT * FROM specs WHERE id=?", SPEC)[0],
+    specB: () => h.q("SELECT * FROM specs WHERE id=?", SPEC_B)[0],
+    due: () => h.q("SELECT due_at FROM timers WHERE kind='hold_keep' AND fired_at IS NULL")[0].due_at,
+    job: (id) => h.q("SELECT * FROM jobs WHERE id=?", id)[0],
+    detail: (id) => JSON.parse(h.job(id).detail),
+    signal: (answer, note) => assert.equal(inbox.signal(h.db, SPEC, answer, note, clock.t).rc, 0),
+    calls: (method) => h.backends.flatMap((b) => b.calls).filter((c) => c.method === method),
+    running: (id) => !!h.job(id) && h.job(id).state === "running",
+    check: () => { const r = rebuild.check(PROJECT); assert.deepEqual(r.diffs, []); assert.equal(r.rc, 0); },
+  });
+  t.after(() => { h.eng.stop(); env.restore(); fs.rmSync(wt, { recursive: true, force: true }); });
+  return h;
+}
+
+const hookEnv = (h, jobId) => ({ PATH: process.env.PATH, HOME: h.env.root, ENGINE_JOB: jobId, ENGINE_PROJECT: PROJECT,
+  ENGINE_DIR: h.env.engineDir, ENGINE_WORKTREE: h.wt });
+const hookInput = (h, jobId, call) => {
+  const job = h.job(jobId);
+  const sid = call.session_id === undefined ? job && job.session_id : call.session_id;
+  return { tool_name: call.tool, tool_input: call.input, cwd: h.wt, ...(sid ? { session_id: sid } : {}) };
+};
+function decisionOf(r) {
+  assert.equal(r.status, 0, r.stderr);
+  if (!r.stdout.trim()) return { decision: "none" };
+  const o = JSON.parse(r.stdout).hookSpecificOutput;
+  return { decision: o.permissionDecision, reason: o.permissionDecisionReason, id: (/approval ([0-9a-f-]{36})/.exec(o.permissionDecisionReason) || [])[1] };
+}
+// The worker's tool call reaching the PreToolUse hook: engine/bin/hold.js with the job's environment.
+const hook = (h, jobId, call) => decisionOf(cp.spawnSync(process.execPath, [HOLD_BIN],
+  { input: JSON.stringify(hookInput(h, jobId, call)), encoding: "utf8", env: hookEnv(h, jobId) }));
+const bash = (command) => ({ tool: "Bash", input: { command, description: "as the model wrote it" } });
+const PUSH = bash("git push origin main");
+
+// A running implement job whose worker made `call`: the hook denied it and the core drained the row.
+async function held(t, o = {}, call = PUSH) {
+  const h = mk(t, o);
+  h.add();
+  await h.until(() => h.running(HELD));
+  const r = hook(h, HELD, call);
+  assert.equal(r.decision, "deny");
+  await h.step();
+  return { h, id: r.id, call };
+}
+// The held worker does as the deny reason says: it writes its report (blocked) and stops.
+async function stopWorker(h, jobId, id) {
+  const j = h.job(jobId);
+  fs.mkdirSync(path.dirname(j.report), { recursive: true });
+  fs.writeFileSync(j.report, BLOCKED(id));
+  h.backend.push({ handle: { job: j.id, window: j.window, pane: j.pane }, type: "status", state: "ready", updatedAt: h.clock.t,
+    tool: null, lastToolAt: null, turnStartedAt: h.clock.t });
+  await h.step();
+}
+const PAST = async (h) => { h.clock.t = h.due(); await h.step(3); };
+
+test("a hold keeps the turn: no other spec starts and the held window stays open", async (t) => {
+  const { h } = await held(t);
+  assert.equal(h.of("awaiting_you").length, 1); // the card and the lead line go out at hold time
+  assert.equal(h.due(), h.of("held")[0].ts + core.HOLD_KEEP_TURN_S);
+  assert.equal(h.of("hold_kept_turn")[0].detail.until, h.due());
+  h.clock.t = h.due() - 10;
+  await h.step();
+  assert.equal(h.specB().state, "queued");
+  assert.equal(h.calls("start").length, 1);
+  assert.equal(h.calls("close").length, 0);
+  assert.equal(h.job(HELD).state, "running");
+});
+// mutation: holder() without the kept spec → B is `running`
+
+test("inside the grace a ready worker, or a blocked report it wrote anyway, ends nothing", async (t) => {
+  const { h, id } = await held(t);
+  await stopWorker(h, HELD, id);
+  await h.step(2);
+  assert.equal(h.job(HELD).state, "running");
+  assert.equal(h.of("held_job_ended").length, 0);
+  assert.equal(h.of("report_nudge").length, 0);
+  assert.deepEqual(h.tells, []);
+});
+// mutations: no `keeping` guard in onWorker → escalated; none in endHeldWithReport → escalated
+
+test("approve inside the grace: the same worker is told and goes on", async (t) => {
+  const { h, id } = await held(t);
+  await stopWorker(h, HELD, id);
+  h.signal("approve");
+  await h.step(2);
+  assert.deepEqual(h.tells, [{ window: h.job(HELD).window, text: APPROVE_TEXT(id) }]);
+  assert.equal(h.calls("start").length, 1);
+  assert.equal(h.calls("resume").length, 0);
+  assert.equal(h.calls("close").length, 0);
+  assert.equal(h.of("held_job_ended").length, 0);
+  assert.equal(h.of("hold_resumed_in_place").length, 1);
+  assert.equal(h.spec().state, "running");
+  assert.equal(h.job(HELD).state, "running");
+  assert.equal(h.detail(HELD).held, undefined);
+  assert.equal(fs.existsSync(h.job(HELD).report), false);
+  assert.equal(h.q("SELECT COUNT(*) AS n FROM timers WHERE kind='hold_keep' AND fired_at IS NULL")[0].n, 0);
+  assert.equal(h.q("SELECT COUNT(*) AS n FROM timers WHERE kind='deadline' AND fired_at IS NULL")[0].n, 1);
+  assert.equal(hook(h, HELD, PUSH).decision, "allow");
+  assert.equal(h.specB().state, "queued");
+});
+// mutation: keep the stale report → the next `ready` finishes the job as blocked and `existsSync` is true
+
+test("deny inside the grace: the note is typed to the same worker", async (t) => {
+  const { h } = await held(t);
+  h.signal("deny", "not on main");
+  await h.step(2);
+  assert.deepEqual(h.tells.map((x) => x.text), ["denied: not on main. Continue without it, or report blocked."]);
+  assert.equal(h.q("SELECT COUNT(*) AS n FROM jobs WHERE spec=?", SPEC)[0].n, 1);
+  assert.equal(h.q("SELECT COUNT(*) AS n FROM holds")[0].n, 0);
+});
+
+test("fail inside the grace fails the spec, closes its window and the next spec starts", async (t) => {
+  const { h } = await held(t);
+  const pane = h.job(HELD).pane;
+  h.signal("fail", "stop here");
+  await h.until(() => h.specB().state === "running");
+  assert.equal(h.spec().outcome, "failed — stop here");
+  assert.ok(h.calls("close").some((c) => c.handle.pane === pane));
+});
+
+test("no answer by the grace: the held job ends, its window closes, the next spec starts; a later approve resumes as before", async (t) => {
+  const { h, id } = await held(t);
+  const pane = h.job(HELD).pane;
+  await PAST(h);
+  assert.equal(h.of("hold_grace_expired").length, 1);
+  assert.equal(h.of("held_job_ended")[0].detail.how, "grace_expired");
+  assert.equal(h.job(HELD).state, "escalated");
+  assert.ok(h.calls("close").some((c) => c.handle.pane === pane));
+  assert.equal(h.specB().state, "running");
+  h.signal("approve");
+  await h.step();
+  assert.equal(h.of("answer_held").length, 1);
+  assert.deepEqual(h.tells, []);
+  assert.equal(h.detail(HELD).held, id);
+});
+// mutation: no `hold_keep` branch in onTimer → B stays `queued`
+
+test("the held window going away inside the grace hands over at once", async (t) => {
+  const { h } = await held(t);
+  const j = h.job(HELD);
+  h.backend.push({ handle: { job: j.id, window: j.window, pane: j.pane }, type: "gone" });
+  await h.step(3);
+  assert.equal(h.job(HELD).state, "escalated");
+  assert.equal(h.specB().state, "running");
+});
+
+test("a park that is not a hold hands over at once", async (t) => {
+  const h = mk(t, { budgetA: 0 }); // h.add() passes budget_attempts: 0 for A: its first dispatch parks it on the budget
+  h.add();
+  await h.until(() => h.specB().state === "running", 5);
+  assert.equal(h.spec().state, "awaiting_you");
+  assert.equal(h.of("hold_kept_turn").length, 0);
+});
+
+test("the answer drained before the expiry wins; the expiry row is dropped", async (t) => {
+  const { h } = await held(t);
+  h.signal("approve"); // its inbox row is older than the timer row the next tick writes
+  h.clock.t = h.due();
+  await h.step(2);
+  assert.equal(h.of("hold_resumed_in_place").length, 1);
+  assert.equal(h.of("hold_grace_expired").length, 0);
+  assert.equal(h.tells.length, 1);
+});
+
+test("the expiry drained before the answer wins; the answer resumes one new job", async (t) => {
+  const { h } = await held(t);
+  h.clock.t = h.due();
+  inbox.moveDueTimers(h.db, h.clock.t);
+  h.signal("approve");
+  await h.until(() => h.running(RESUMED));
+  assert.equal(h.of("hold_grace_expired").length, 1);
+  assert.equal(h.of("hold_resumed_in_place").length, 0);
+  assert.equal(h.q("SELECT COUNT(*) AS n FROM jobs WHERE spec=?", SPEC)[0].n, 2);
+  assert.equal(h.detail(RESUMED).keep, undefined);
+});
+// mutation: `keep`/`held_at` not cleared in the hold_resume job's detail → the new job reads as keeping and keep is defined
+
+test("another spec's stored answer does not get ahead of the kept spec's", async (t) => {
+  // B first (h.add() takes {first: "B"}): B is held, its grace passes, A starts, B is approved (stored: A has the turn)
+  const h = mk(t);
+  h.add({ first: "B" });
+  await h.until(() => h.running(HELD_B));
+  assert.equal(hook(h, HELD_B, PUSH).decision, "deny");
+  await h.step();
+  await PAST(h);
+  await h.until(() => h.running(HELD));
+  assert.equal(inbox.signal(h.db, SPEC_B, "approve", undefined, h.clock.t).rc, 0);
+  await h.step();
+  assert.equal(hook(h, HELD, PUSH).decision, "deny");
+  await h.step();
+  h.signal("approve");
+  await h.step(2);
+  assert.equal(h.of("hold_resumed_in_place")[0].spec, SPEC);
+  assert.equal(h.specB().state, "awaiting_you");
+});
+// mutation: turnFreeFor without the kept-spec clause → A's approve is `answer_held`
+
+test("an integrate-only spec's pending job waits out the grace", async (t) => {
+  const h = mk(t, { spentB: true }); // B parks on its budget before it starts a job
+  h.add({ first: "B" });
+  await h.until(() => h.running(HELD));
+  assert.equal(h.specB().state, "awaiting_you");
+  assert.equal(hook(h, HELD, PUSH).decision, "deny");
+  await h.step();
+  // an open PR makes B integrate-only: its answer applies at once, and creates a pending job
+  steps.begin(h.db, { key: `pr_watch:${SPEC_B}`, spec: SPEC_B, kind: "pr_watch", facts: {} }, { now: () => h.clock.t });
+  assert.equal(inbox.signal(h.db, SPEC_B, "approve", undefined, h.clock.t).rc, 0);
+  await h.step(3);
+  assert.equal(h.q("SELECT state FROM jobs WHERE spec=?", SPEC_B)[0].state, "pending");
+  assert.equal(h.calls("start").length, 1);
+});
+// mutation: dispatch() without the kept-spec return → B's job is `running`
+
+for (const when of ["before", "after"]) {
+  test(`engine restart ${when} the answer: the same timer, and the answer typed exactly once`, async (t) => {
+    const { h } = await held(t);
+    const due = h.due();
+    if (when === "after") h.signal("approve");
+    h.eng.stop();
+    h.engine();
+    await h.eng.resume();
+    assert.equal(h.due(), due); // read before any tick
+    if (when === "before") {
+      await h.step(2);
+      assert.equal(h.specB().state, "queued");
+      assert.equal(h.job(HELD).state, "running");
+      h.signal("approve");
+    }
+    await h.step(3);
+    assert.equal(h.tells.length, 1);
+    assert.equal(h.of("hold_resumed_in_place").length, 1);
+  });
+}
+// mutation: resume() arms a deadline for the adopted held job (deadlineRows cancels its timers) → h.due() throws
+
+test("a restart that cannot adopt the held window hands over at once", async (t) => {
+  const o = {};
+  const { h } = await held(t, o);
+  h.eng.stop();
+  o.adopt = false;
+  h.engine();
+  await h.eng.resume();
+  await h.step(3);
+  assert.equal(h.job(HELD).state, "escalated");
+  assert.equal(h.specB().state, "running");
+});
+
+// ---- leak check ----------------------------------------------------------------------------------------------------
+
+test("leak check: the real engine directory was not touched", () => {
+  const real = path.join(os.homedir(), ".local/state/agent-board/engine");
+  assert.equal(fs.existsSync(real) && fs.readdirSync(real).some((f) => f.startsWith(`${PROJECT}.`)), false);
+});

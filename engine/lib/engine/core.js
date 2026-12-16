@@ -23,6 +23,8 @@
 // - An approval hold (spec 13) is an `approval` inbox row written by the worker's PreToolUse hook (hold.js). Its drain
 //   marks the job held and parks the spec; the answer is a `signal` like any other, and its commands (the pass row, the
 //   resume job) are pumped like any other, so a crash between them applies only the missing one.
+// - A hold park keeps the spec's turn for HOLD_KEEP_TURN_S: the held job stays `running` with `keep` and `held_at` in its
+//   detail and one `hold_keep` timer row. An answer in that time is typed into the same window; else the job ends.
 const fs = require("node:fs");
 const path = require("node:path");
 const cp = require("node:child_process");
@@ -59,6 +61,7 @@ const NUDGE_GRACE_S = 300; // still no progress this long after the nudge: the a
 const TOOL_LIMIT_S = { Bash: 900 }; // a tool's own limit plus 5 minutes
 const TOOL_LIMIT_DEFAULT_S = 900;
 const NEEDS_YOU_PARK_S = 600;
+const HOLD_KEEP_TURN_S = 600;
 const REPORT_GRACE_S = 300; // told the report path and still idle without one
 const USAGE_FALLBACK_S = 3600;
 const CHECK_TIMEOUT_MS = 30 * 60 * 1000;
@@ -598,6 +601,13 @@ function start(opts) {
   }
   const usagePaused = () => !!db.prepare("SELECT 1 FROM timers WHERE kind='usage_reset' AND fired_at IS NULL LIMIT 1").get();
 
+  // A held job whose hold still keeps the spec's turn (the grace), and the spec it keeps it for, or null.
+  const keeping = (job) => !!job && job.state === "running" && !!detailOf(job).keep;
+  const keptSpec = () => {
+    const j = all("SELECT j.* FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='running' AND s.state!='done'").find(keeping);
+    return j ? get("specs", j.spec) : null;
+  };
+
   // Every end of a held job (A5: a valid report, ready, its window gone, any timeout): it is `escalated`, with no
   // retry, no architect case and no input for the strategy. The answer to its hold starts the job that goes on.
   function endHeld(job, how) {
@@ -611,9 +621,10 @@ function start(opts) {
     status.delete(job.id);
   }
   // A held worker is told to write its report and stop: its window is closed once the report is there, ready or not.
+  // Inside the grace neither ends it.
   function endHeldWithReport() {
     for (const j of all("SELECT * FROM jobs WHERE state='running' ORDER BY rowid")) {
-      if (detailOf(j).held && validReport(j)) endHeld(j, "report");
+      if (detailOf(j).held && !keeping(j) && validReport(j)) endHeld(j, "report");
     }
   }
 
@@ -673,6 +684,7 @@ function start(opts) {
       failAttempt(job, "trust_dialog");
       return undefined;
     }
+    if (keeping(job)) return undefined; // it waits at its prompt for the answer: no status of it ends or times it
     let cur = job;
     if (p.state === "needs-you") {
       if (cur.needs_you_since === null) {
@@ -731,6 +743,14 @@ function start(opts) {
       evaluate(job, t);
       return undefined;
     }
+    if (row.kind === "hold_keep") {
+      const job = row.job ? get("jobs", row.job) : null;
+      if (!keeping(job) || String(row.source_id).split("@")[0] !== detailOf(job).keep) return { drop: "hold already answered or ended" };
+      const hold_id = detailOf(job).held;
+      emit("hold_grace_expired", { spec: job.spec, job: job.id, hold: hold_id, text: `no answer in ${HOLD_KEEP_TURN_S / 60} min: handing over` });
+      endHeld(job, "grace_expired");
+      return undefined;
+    }
     return { drop: `no handler for timer kind ${row.kind}` };
   }
 
@@ -757,9 +777,16 @@ function start(opts) {
   // Who is at work and who holds the turn: queue.js, so that `engine status` names the same spec.
   const integrateOnly = (spec) => queue.integrateOnly(db, spec);
   const active = () => queue.active(db);
-  const holder = (but) => queue.holder(db, but);
+  // a hold inside its grace holds the turn too, though its spec is parked
+  const holder = (but) => {
+    const s = queue.holder(db, but);
+    if (s) return s;
+    const kept = keptSpec();
+    return kept && kept.id !== but ? kept : null;
+  };
   // Whether a parked spec may go on now: no other spec holds the turn and no other answered spec is ahead of it.
-  const turnFreeFor = (specId) => !holder(specId) && !heldSpecs().some((h) => h.spec.id !== specId);
+  // The spec whose turn a hold keeps goes on whatever answer waits behind it.
+  const turnFreeFor = (specId) => (keptSpec() || {}).id === specId || (!holder(specId) && !heldSpecs().some((h) => h.spec.id !== specId));
   // A needs-you wait its worker ended while the spec is still parked: the job's end is decided when the spec is unparked.
   function waitsForUnpark(spec) {
     if (spec.state !== "awaiting_you" || inbox.openWaitFor(db, spec.id)) return false;
@@ -925,8 +952,17 @@ function start(opts) {
     }
     emit("held", { spec: spec.id, job: job.id, rows: [["jobs", withDetail({ ...job, session_id: p.session_id || job.session_id }, { ...d, held: id })]],
       hold: id, tool: p.tool, rule: p.rule, path: filePath(p), call_hash: p.call_hash, text: question });
-    park(spec, question, `core:hold:${id}`, { kind: "stop_class", options: "approve|deny|fail", job: job.id, hold: id,
+    const parked = park(spec, question, `core:hold:${id}`, { kind: "stop_class", options: "approve|deny|fail", job: job.id, hold: id,
       stored: { job: job.id, tool: p.tool, input: p.input === undefined ? null : p.input, call_hash: p.call_hash, rule: nn(p.rule), path: filePath(p) } });
+    if (!parked) return undefined;
+    // the park is out (card, lead line); the turn stays with this spec for the grace. No deadline while it waits.
+    const t = now();
+    const cur = get("jobs", job.id);
+    const keep = `keep:${id}`;
+    const until = t + HOLD_KEEP_TURN_S;
+    emit("hold_kept_turn", { spec: spec.id, job: job.id, hold: id, until, text: `keeping the turn ${HOLD_KEEP_TURN_S / 60} min for the answer`,
+      rows: [["jobs", withDetail(cur, { ...detailOf(cur), keep, held_at: t, deadline: undefined })], ...cancelTimers(job.id),
+        ["timers", { id: keep, spec: spec.id, job: job.id, kind: "hold_keep", due_at: until, payload: null, fired_at: null }]] });
     return undefined;
   }
 
@@ -1239,12 +1275,24 @@ function start(opts) {
       if (!old) {
         emit("hold_resume_skipped", { ...base, hold: c.hold, text: `no held job for approval ${c.hold}` });
       } else {
+        const inPlace = keeping(old) && detailOf(old).held === c.hold;
         const note = c.note === null || c.note === undefined || String(c.note).trim() === "" ? "no reason given" : c.note;
         const text = c.answer === "approve" ? `approval ${c.hold} granted: retry the held call exactly as before`
           : `denied: ${note}. Continue without it, or report blocked.`;
+        if (inPlace) { // inside the grace: the held worker is still at its prompt and goes on there
+          // a report it wrote on being held would finish the job at its next `ready`
+          if (old.report) fs.rmSync(old.report, { force: true });
+          const d = detailOf(old);
+          const nd = { ...d, held: undefined, keep: undefined, held_at: undefined, resumed_at: t, nudged_at: undefined, told_at: undefined };
+          // held time is not job time; the new deadline cancels the hold_keep timer
+          const r = deadlineRows({ ...old, needs_you_total: (old.needs_you_total || 0) + (t - d.held_at) }, nd, t + HEARTBEAT_S);
+          emit("hold_resumed_in_place", { ...base, job: old.id, rows: r.rows, hold: c.hold, hold_answer: c.answer, text: `${c.answer}: ${old.id} goes on` });
+          tell(handleOf(old), text);
+          return undefined;
+        }
         const job = newJob(spec, { kind: old.kind, task: old.task === null ? undefined : old.task, tier: old.tier, model: old.model },
           { ...detailOf(old), try: 1, deadline: undefined, dl: undefined, nudged_at: undefined, told_at: undefined, reserved: undefined, parked: undefined,
-            resumed_at: undefined, held: undefined, resume_of: old.id, hold: c.hold, hold_answer: c.answer, resume_text: text });
+            resumed_at: undefined, held: undefined, keep: undefined, held_at: undefined, resume_of: old.id, hold: c.hold, hold_answer: c.answer, resume_text: text });
         emit("job_created", { ...base, job: job.id, rows: [["jobs", job]], task: old.task === null ? undefined : old.task, tier: job.tier,
           resume_of: old.id, hold: c.hold, hold_answer: c.answer });
       }
@@ -1569,6 +1617,7 @@ function start(opts) {
   async function dispatch() {
     // concurrency 1 for the spec that holds the turn; a parked spec's worker still at its prompt does not block the next spec (A3)
     if (db.prepare("SELECT 1 FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='running' AND s.state!='awaiting_you' LIMIT 1").get()) return;
+    if (keptSpec()) return; // a hold keeps the turn: an integrate-only spec's pending job waits too
     if (deskOn && desk.paused(db)) return; // desk `pause`: a running job finishes, no new one starts
     const job = all(`SELECT j.* FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='pending' AND s.state NOT IN ('queued','done','awaiting_you') AND ${NOT_LEAD.replace("runner", "s.runner")} ORDER BY j.rowid`)
       .find((j) => !skipPending(j.spec));
@@ -2061,6 +2110,10 @@ function start(opts) {
           if (typeof backend.adopt === "function") {
             try { ok = !!(await backend.adopt({ ...job, worktree: wtOf(spec) }, handleOf(job))); } catch (_) { ok = false; }
           }
+          if (keeping(job)) { // the grace goes on: no deadline, so its hold_keep timer stays. A gone window hands over now.
+            if (ok) { watched++; emit("adopted", { spec: job.spec, job: job.id }); } else endHeld(job, "gone");
+            continue;
+          }
           if (ok) { // its heartbeat and no-progress clocks restart now: a status that went stale while the engine was down is not a hang
             watched++;
             const t = now();
@@ -2095,4 +2148,4 @@ function start(opts) {
   return E;
 }
 
-module.exports = { start, takeLock, contextTokens, fixStats, tapReset, ciFixBrief, TICK_S, HEARTBEAT_S, NO_PROGRESS_S, NUDGE_GRACE_S, TOOL_LIMIT_S, NEEDS_YOU_PARK_S };
+module.exports = { start, takeLock, contextTokens, fixStats, tapReset, ciFixBrief, TICK_S, HEARTBEAT_S, NO_PROGRESS_S, NUDGE_GRACE_S, TOOL_LIMIT_S, NEEDS_YOU_PARK_S, HOLD_KEEP_TURN_S };
