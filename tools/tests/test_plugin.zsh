@@ -24,13 +24,19 @@ registered() { python3 - "$P/hooks/hooks.json" "$P/scripts/hook-routes.tsv" "$@"
 import json, sys
 hj, tsv, ev, kind, matcher, timeout, script = sys.argv[1:]
 entries = json.load(open(hj))["hooks"].get(ev, [])
+# every direct registration of the script in this event counts, whatever its matcher, timeout or kind
 direct = [(e.get("matcher") or "*", h) for e in entries for h in e["hooks"]
           if h["command"] == '"${CLAUDE_PLUGIN_ROOT}/scripts/%s" --scoped' % script]
-direct = [x for x in direct if x[0] == matcher and x[1].get("timeout") == int(timeout) and bool(x[1].get("async")) == (kind == "async")]
 router = [h for e in entries for h in e["hooks"] if h["command"] == '"${CLAUDE_PLUGIN_ROOT}/scripts/hook-router.py" %s %s' % (ev, kind)]
 rows = [l.split() for l in open(tsv) if l.strip() and not l.lstrip().startswith("#")]
-routed = len(router) == 1 and [ev, kind, matcher, timeout, script] in rows
-assert len(direct) + int(routed) == 1, (direct, router, routed)
+via_router = [r for r in rows if r[0] == ev and r[4] == script] if router else []
+registrations = len(direct) + len(via_router)
+assert registrations == 1, ("registrations", direct, via_router)
+if direct:
+    m, h = direct[0]
+    assert m == matcher and h.get("timeout") == int(timeout) and bool(h.get("async")) == (kind == "async"), direct[0]
+else:
+    assert len(router) == 1 and via_router[0] == [ev, kind, matcher, timeout, script], (router, via_router)
 PY
 }
 check "hooks.json commands are the router or a --scoped script under CLAUDE_PLUGIN_ROOT/scripts" python3 - "$P/hooks/hooks.json" <<'PY'
