@@ -581,7 +581,8 @@ const ordered = (p) => p.read((d) => d.prepare(`SELECT kind, spec FROM events WH
 const outcomes = (p) => p.read((d) => d.prepare("SELECT id, state, outcome FROM specs ORDER BY position").all().map((s) => `${s.id} ${s.state} ${s.outcome}`));
 
 // The parking run: the first spec parks on its user gate; the answer is written once the second spec has started
-// (whether or not an engine is alive at that moment), so it is held; the first resumes before the third.
+// (whether or not an engine is alive at that moment), so it is held; the first resumes before the third. Where the
+// kill came before the second spec's first implement job started, the second gives the turn to the first (the test below).
 // `kill`: an event kind; the engine is killed by pid the first time that kind is in the database, then started again.
 async function parkingRun(p, kill) {
   for (const n of ["one", "two", "three"]) assert.equal((await p.runA(["enqueue", spec(n), "--runner", "engine", "--integration", "keep", "--batch", "b1"])).code, 0);
@@ -624,6 +625,19 @@ test("kill at each distinct event kind of the three-spec parking run, then engin
   const refOutcomes = outcomes(ref);
   assert.deepEqual(refOrder, [`spec_started ${S1}`, `spec_started ${S2}`, `spec_done ${S2}`, `signal ${S1}`, `spec_done ${S1}`, `spec_started ${S3}`, `spec_done ${S3}`, "queue_finished -"]);
   assert.equal(ref.events("answer_held").length, 1, "the answer was held in the reference run");
+  assert.equal(ref.events("turn_yielded").length, 0, "the second spec had started its implement job: it kept the turn");
+  // Answered parks first (engine-desk-controls Part 4): a kill between the second spec's start and the start of its
+  // first implement job leaves the answer, written with the engine down, to find a holder that has only set up. That
+  // holder gives the turn (one turn_yielded, before any job of its started), and the first spec ends ahead of it.
+  // Nothing else may differ: the turn events are the reference's with the second spec's end moved after the first's.
+  const yieldedOrder = [`spec_started ${S1}`, `spec_started ${S2}`, `signal ${S1}`, `spec_done ${S1}`, `spec_done ${S2}`, `spec_started ${S3}`, `spec_done ${S3}`, "queue_finished -"];
+  const orderFor = (p) => {
+    const gave = p.events("turn_yielded");
+    if (!gave.length) return refOrder;
+    const first = p.events("dispatched").find((e) => e.spec === S2);
+    assert.deepEqual([gave.length, gave[0].spec, gave[0].seq < first.seq], [1, S2, true], "one yield, by the second spec, before any job of its started");
+    return yieldedOrder;
+  };
   // R18, on the finished reference: nothing is waiting
   assert.equal(ref.run(["signal", S1, "approve"]).code, 2);
   const killPoints = [...new Set(ref.kinds())];
@@ -640,7 +654,7 @@ test("kill at each distinct event kind of the three-spec parking run, then engin
       const code = await parkingRun(p, kind);
       assert.equal(code, 0, `engine start after the kill: ${p.last.out()}`);
       assert.deepEqual(outcomes(p), refOutcomes, "same final outcomes");
-      assert.deepEqual(ordered(p), refOrder, "same order of turn events");
+      assert.deepEqual(ordered(p), orderFor(p), "same order of turn events");
       const c = await p.runA(["rebuild", "--check"]);
       assert.equal(c.code, 0, `rebuild --check: ${c.out}${c.err}`);
       ok = true;

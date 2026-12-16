@@ -7,6 +7,7 @@ const crypto = require("node:crypto");
 const paths = require("../engine/paths");
 const inbox = require("../engine/inbox");
 const queue = require("../engine/queue");
+const pause = require("../engine/pause");
 const { loadConfig, integrationRefusal } = require("../engine/policy");
 const { NEVER_REPLY } = require("./schema");
 
@@ -19,7 +20,7 @@ const parse = (s) => { if (s && typeof s === "object") return s; try { return JS
 // The lead line for a lead at work on a spec the user closed (a skip here, `engine drop` in core.js). what: what happened
 const stopLine = (what) => `${what} Stop its work, keep its branch, do not merge or push.`;
 
-const paused = (db) => { const r = db.prepare("SELECT value FROM desk_state WHERE key='paused'").get(); return !!r && r.value === "1"; };
+const paused = (db) => pause.active(db, Date.now() / 1000).length > 0;
 const activeAsk = (db) => db.prepare("SELECT * FROM lead_asks WHERE state IN ('starting','running','wrapping') ORDER BY created_at LIMIT 1").get() || null;
 // Whether a stop line reaches the lead it is for: the board types it into window claude, so not while an on-demand
 // lead for another spec holds that window. A resident lead (no lead_asks row) gets it.
@@ -41,9 +42,9 @@ const tooLate = (id) => `${slug(id)} has merged already; it finishes on its own`
 const clip = (s) => (s.length > OUTCOME_MAX ? `${s.slice(0, OUTCOME_MAX - 1)}…` : s);
 
 // What is going on comes first: the card is cut at its end (cards.js), and the list of specs only grows.
-function statusText(db) {
+function statusText(db, now = Date.now() / 1000, config = {}) {
   const specs = db.prepare("SELECT * FROM specs ORDER BY position, created_at").all();
-  const out = [`${paused(db) ? "paused · " : ""}${specs.length} spec${specs.length === 1 ? "" : "s"}`];
+  const out = [...pause.describe(db, now, config), `${specs.length} spec${specs.length === 1 ? "" : "s"}`];
   const job = db.prepare("SELECT * FROM jobs WHERE state='running' ORDER BY rowid LIMIT 1").get();
   if (job) out.push(`running: ${job.id}${job.window ? ` (${job.window})` : ""}`);
   const next = db.prepare("SELECT id FROM specs WHERE state='queued' ORDER BY position, created_at LIMIT 1").get();
@@ -74,8 +75,8 @@ function whyText(db, spec, now) {
   return `${slug(spec)} waits ${min(now - w.asked_at)} min: ${w.question}\noptions: ${w.options}`;
 }
 
-function readText(db, action, args, now) {
-  if (action === "status") return statusText(db);
+function readText(db, action, args, now, config) {
+  if (action === "status") return statusText(db, now, config);
   if (action === "queue") return queueText(db);
   if (action === "events") return eventsText(db, args.spec);
   if (action === "why") return whyText(db, args.spec, now);
@@ -84,7 +85,10 @@ function readText(db, action, args, now) {
 
 // What a Confirm card is checked against at the tap: a spec that moved or a wait already answered changes it.
 function stateKey(db, action, args) {
-  if (action === "pause" || action === "resume") return paused(db) ? "1" : "0";
+  if (action === "pause" || action === "resume" || action === "threshold") {
+    return db.prepare("SELECT key, value FROM desk_state WHERE key IN ('paused','pause_until') OR key LIKE 'usage_pause:%' OR key LIKE 'threshold:%' ORDER BY key").all()
+      .map((r) => `${r.key}=${r.value}`).join(",");
+  }
   if (action === "lead" || action === "idea") return "";
   if (action === "enqueue") return db.prepare("SELECT 1 FROM specs WHERE id=?").get(args.spec) ? "have" : "new";
   const s = db.prepare("SELECT state, position FROM specs WHERE id=?").get(args.spec);
@@ -96,10 +100,11 @@ function stateKey(db, action, args) {
 function summary(action, args, db) {
   switch (action) {
     case "answer": {
-      const w = args.hold && db ? inbox.openWaitFor(db, args.spec) : null;
+      const w = args.hold && db ? inbox.answerableWait(db, args.spec) : null;
       return w ? `${args.option} ${slug(args.spec)}: ${w.question}` : `answer ${slug(args.spec)}: ${args.option}`;
     }
-    case "pause": return "pause: no new job starts; a running job finishes";
+    case "pause": return `pause${args.until ? ` until ${args.until}` : args.for ? ` for ${args.for}` : ""}: no new job starts; a running job finishes`;
+    case "threshold": return `pause at ${args.at === "off" ? "off" : `${args.at}%`} (${args.window} usage): the running job finishes first`;
     case "resume": return "resume dispatch";
     case "skip": return `skip ${slug(args.spec)}: it ends ${SKIPPED}; its branch is kept`;
     case "reorder": return `move ${slug(args.spec)} to position ${args.position}`;
@@ -142,7 +147,7 @@ function run(dctx, action, args, src) {
   const { db, now, emit } = dctx;
   const t = now();
   if (action === "answer") {
-    const w = inbox.openWaitFor(db, args.spec);
+    const w = inbox.answerableWait(db, args.spec);
     if (!w) return { text: "state changed; ask again" };
     // an approval hold is answered only by a hold button whose tag is this wait's own (desk index onTap), never by text
     if (String(w.step || "").startsWith("core:hold:") && !(args.hold && args.hold === holdTag(db, w))) return { text: NEVER_REPLY };
@@ -150,10 +155,14 @@ function run(dctx, action, args, src) {
     const r = inbox.signal(db, args.spec, args.option, "from Discord", t);
     return { ok: r.rc === 0, text: r.rc === 0 ? `answered ${slug(args.spec)}: ${args.option}` : r.msg };
   }
-  if (action === "pause" || action === "resume") {
-    emit("desk", { step: "action", action, rows: [["desk_state", { key: "paused", value: action === "pause" ? "1" : "0", updated_at: t }]] });
-    return { text: action === "pause" ? "paused: no new job starts; a running job finishes" : "resumed" };
+  if (action === "pause") {
+    const when = args.until || args.for;
+    const until = when ? pause.parseWhen(when, t) : null;
+    if (when && until === null) return { text: "not a time" };
+    return { text: pause.pauseNow(emit, db, t, until) };
   }
+  if (action === "resume") return { text: pause.resumeNow(emit, db, t) };
+  if (action === "threshold") return { text: pause.setThreshold(emit, t, args.window, args.at) };
   if (action === "skip") {
     const s = db.prepare("SELECT * FROM specs WHERE id=?").get(args.spec);
     if (!s || s.state === "done") return { text: `${slug(args.spec)} is already done` };

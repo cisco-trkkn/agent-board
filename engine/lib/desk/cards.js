@@ -38,10 +38,20 @@ function question(id, wait, holdTag) {
 }
 
 // An answer stored for its turn (engine-keeps-going): the question card's new text, in place (`edit`), with no buttons.
-// A first line too long for one message is cut, never the answered line.
-function edited(id, firstLine, answer, answeredAt, holder) {
+// A first line too long for one message is cut, never the answered line. `when` replaces `resumes when <holder> is
+// done` for an answer that waits for no spec (`resumes next`, `resumes after the pause`).
+function edited(id, firstLine, answer, answeredAt, holder, changeTag, when) {
   const at = new Date(answeredAt * 1000).toISOString().slice(11, 16); // UTC HH:MM
-  const tail = `answered ${answer} at ${at}Z; resumes when ${holder} is done`;
+  const tail = `answered ${answer} at ${at}Z; ${when || `resumes when ${holder} is done`}`;
+  const room = TEXT_MAX - tail.length - 1;
+  const head = firstLine.length > room ? `${firstLine.slice(0, room - 1)}…` : firstLine;
+  const buttons = changeTag ? [{ label: "Change answer", style: STYLE.secondary, custom_id: `ab:desk:${id}:change:${changeTag}` }] : [];
+  return { id, type: "question", edit: true, text: `${head}\n${tail}`, buttons };
+}
+
+// The spec resumed on the answer, or ended without it (`how`): every question card of the wait loses its buttons (a press would change nothing).
+function closed(id, firstLine, answer, how) {
+  const tail = `answered ${answer}; ${how}`;
   const room = TEXT_MAX - tail.length - 1;
   const head = firstLine.length > room ? `${firstLine.slice(0, room - 1)}…` : firstLine;
   return { id, type: "question", edit: true, text: `${head}\n${tail}`, buttons: [] };
@@ -52,4 +62,4 @@ function lead(id, phase, ask, more) {
   return { id, type: "lead", text: cut(`on-demand lead ${phase}: ${ask}${more ? ` (${more})` : ""}`), buttons: [] };
 }
 
-module.exports = { reply, confirm, question, edited, lead, TEXT_MAX, STYLE };
+module.exports = { reply, confirm, question, edited, closed, lead, TEXT_MAX, STYLE };

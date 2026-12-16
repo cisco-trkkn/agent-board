@@ -221,8 +221,8 @@ class AgentsTest(Base):
     def alerts(self, mods, kinds=("failing", "stuck")):
         return [a for a in self.build(mods=mods)["projects"][0]["alerts"] if a["kind"] in kinds]
 
-    def test_record_keys_end_with_agents_and_progress(self):
-        self.assertEqual(overview.RECORD_KEYS[-2:], ("agents", "progress"))
+    def test_record_keys_end_with_agents_progress_and_engine_quiet(self):
+        self.assertEqual(overview.RECORD_KEYS[-3:], ("agents", "progress", "engine_quiet"))
         self.assertEqual(tuple(self.build()["projects"][0]), overview.RECORD_KEYS)
 
     def test_without_mods_every_agent_has_null_extras_and_no_new_alerts(self):

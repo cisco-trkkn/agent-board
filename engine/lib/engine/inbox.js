@@ -95,12 +95,13 @@ const openWaitFor = (db, spec) =>
 
 // The wait an answer to `spec` is for: its open one, else its newest one when that holds an answer not applied yet
 // (an `answer_held` event names it and no `signal` event does), which a later answer replaces. A wait a drop closed
-// (`dropped`) takes no answer.
+// (`dropped`) takes no answer, and a spec that ended (a skip) applies none.
 function answerableWait(db, spec) {
   const open = openWaitFor(db, spec);
   if (open) return open;
   const w = db.prepare("SELECT * FROM waits WHERE spec=? ORDER BY asked_at DESC, rowid DESC LIMIT 1").get(spec);
   if (!w || w.answer === "dropped") return null;
+  if (db.prepare("SELECT 1 FROM specs WHERE id=? AND state='done'").get(spec)) return null;
   const named = (kind) => !!db.prepare("SELECT 1 FROM events WHERE spec=? AND kind=? AND json_extract(detail, '$.wait')=? LIMIT 1").get(spec, kind, w.id);
   return named("answer_held") && !named("signal") ? w : null;
 }

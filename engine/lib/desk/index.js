@@ -14,7 +14,16 @@ const { ACTIONS, never, NEVER_REPLY } = require("./schema");
 const actions = require("./actions");
 
 const parse = (s) => { if (s && typeof s === "object") return s; try { return JSON.parse(s); } catch (_) { return null; } };
-const TAP = /^ab:desk:(c[0-9]{1,9}):(?:(confirm|cancel):([0-9a-f]{12})|opt:([0-9]{1,2})|hold:(approve|deny):([0-9a-f]{12}))$/;
+const RESUMED = "already resumed; nothing to change";
+const ENDED = "spec ended; nothing to change";
+const waitEvent = (db, kind, waitId) => !!db.prepare("SELECT 1 FROM events WHERE kind=? AND json_extract(detail, '$.wait')=? LIMIT 1").get(kind, waitId);
+// the wait's answer was held and then applied (a signal event names it): only then could a Change answer button exist
+const resumed = (db, waitId) => waitEvent(db, "answer_held", waitId) && waitEvent(db, "signal", waitId);
+const ended = (db, spec) => !!db.prepare("SELECT 1 FROM specs WHERE id=? AND state='done'").get(spec);
+// the reply to a press on a question card that can no longer answer anything
+const stale = (db, card) => (card && resumed(db, card.wait) ? RESUMED
+  : card && ended(db, card.spec) && waitEvent(db, "answer_held", card.wait) ? ENDED : "state changed; ask again");
+const TAP = /^ab:desk:(c[0-9]{1,9}):(?:(confirm|cancel):([0-9a-f]{12})|opt:([0-9]{1,2})|hold:(approve|deny):([0-9a-f]{12})|change:([0-9a-f]{12}))$/;
 
 // Rules whose Approve tap only asks for a Confirm tap: the call cannot be taken back (engine-keeps-going Task 10)
 const CONFIRM_FIRST = ["git_push", "pr_merge", "git_reset_hard", "git_branch_force_delete", "git_clean"];
@@ -38,7 +47,7 @@ const reply = (dctx, step, text, extra = {}, react = {}) => post(dctx, step, (id
 function respond(dctx, a, srcRow, modelReply) {
   const def = ACTIONS[a.action];
   if (def.kind === "read") {
-    const text = a.action === "say" ? modelReply : actions.readText(dctx.db, a.action, a.args, dctx.now());
+    const text = a.action === "say" ? modelReply : actions.readText(dctx.db, a.action, a.args, dctx.now(), dctx.config);
     return reply(dctx, "action", text, { row: srcRow, action: a.action, args: a.args });
   }
   const hash = pass.hashOf(a.action, a.args);
@@ -97,11 +106,28 @@ function onTap(dctx, row, p) {
   const card = cardRow(db, m[1]);
   const t = now();
   const use = (c) => ["desk_cards", { ...c, used_at: t }];
+  if (m[7] !== undefined) { // Change answer: a fresh hold card for the same wait while its answer is held
+    const w = card && card.type === "question" ? inbox.answerableWait(db, card.spec) : null;
+    const tag = w && w.id === card.wait && w.answered_at !== null ? actions.holdTag(db, w) : null;
+    if (!tag || tag !== m[7]) { reply(dctx, "answer", stale(db, card), { row: row.id }); return undefined; }
+    for (const c of db.prepare("SELECT * FROM desk_cards WHERE type='question' AND wait=? AND used_at IS NULL").all(w.id)) {
+      emit("desk", { step: "change_closed", spec: c.spec, wait: w.id, card: { id: c.id, type: "question", edit: true, text: c.text, buttons: [] }, rows: [use(c)] });
+    }
+    // a Confirm card asked before this press must not replace the answer given after it
+    for (const c of db.prepare("SELECT * FROM desk_cards WHERE type='confirm' AND action='answer' AND used_at IS NULL").all()) {
+      const a = parse(c.args) || {};
+      if (a.spec !== w.spec || a.hold !== tag) continue;
+      emit("desk", { step: "change_closed", spec: w.spec, wait: w.id, card: { id: c.id, type: "confirm", edit: true, text: c.text, buttons: [] }, rows: [use(c)] });
+    }
+    post(dctx, "question", (id) => cards.question(id, w, tag), { spec: w.spec, wait: w.id, options: "approve|deny", hash: actions.holdHash(db, w) },
+      { spec: w.spec, wait: w.id, change: true });
+    return undefined;
+  }
   if (m[5] !== undefined) { // a hold card's Approve or Deny: only for the open wait and call the card was made for
-    const w = card && card.type === "question" && card.used_at === null ? inbox.openWaitFor(db, card.spec) : null;
+    const w = card && card.type === "question" && card.used_at === null ? inbox.answerableWait(db, card.spec) : null;
     const full = w && w.id === card.wait ? actions.holdHash(db, w) : null;
     if (!full || full.slice(0, 12) !== m[6] || String(card.hash || "").slice(0, 12) !== m[6]) {
-      reply(dctx, "answer", "state changed; ask again", { row: row.id });
+      reply(dctx, "answer", stale(db, card), { row: row.id });
       return undefined;
     }
     const args = { spec: card.spec, option: m[5], hold: m[6] };
@@ -143,7 +169,7 @@ function onTap(dctx, row, p) {
     return undefined;
   }
   if (card.action === "answer" && args.hold) { // the Confirm of a destructive git hold: it answers the hold and uses its card too
-    const w = inbox.openWaitFor(db, args.spec);
+    const w = inbox.answerableWait(db, args.spec);
     const hc = w ? db.prepare("SELECT * FROM desk_cards WHERE type='question' AND wait=? AND used_at IS NULL").get(w.id) : null;
     const res = hc && String(hc.hash || "").startsWith(args.hold) ? actions.run(dctx, "answer", args, p) : { text: "state changed; ask again" };
     if (res.ok) emit("desk", { step: "confirm", row: row.id, rows: [use(card), use(hc)], action: card.action, args });
@@ -187,6 +213,12 @@ function holderOfTurn(db, spec, text) {
   return named ? named[1] : null;
 }
 
+// What a held answer waits for when no spec holds the turn against it and its lead line names none (core.js onSignal):
+// the spec at the turn yields to it, so it waits for the next tick, or for the pause (and the job that spec still
+// runs). The card says it in the line's own words. null for any other line.
+const NO_SPEC = /; (resumes next|resumes after the pause(?: and .+'s \S+ job)?)(?: \(replaces [^)]*\))?$/;
+const waitsForNoSpec = (db, spec, text) => (queue.holder(db, spec) ? null : (NO_SPEC.exec(String(text || "")) || [])[1] || null);
+
 // A database with no cursor yet starts it at its newest event, before the engine's first drain (as lead.begin does for
 // the lead file): the cards of answers held before then are history, and an answer drained at that start still counts.
 function beginAnswered({ db, now, emit }) {
@@ -194,6 +226,12 @@ function beginAnswered({ db, now, emit }) {
   const max = db.prepare("SELECT MAX(seq) AS s FROM events").get().s;
   if (!max) return;
   emit("desk_cursor", { rows: [["desk_state", { key: "answered_seq", value: String(max), updated_at: now() }]] });
+}
+function beginResumed({ db, now, emit }) {
+  if (db.prepare("SELECT 1 FROM desk_state WHERE key='resumed_seq'").get()) return;
+  const max = db.prepare("SELECT MAX(seq) AS s FROM events").get().s;
+  if (!max) return;
+  emit("desk_cursor", { rows: [["desk_state", { key: "resumed_seq", value: String(max), updated_at: now() }]] });
 }
 
 // Every answer held since the cursor (desk_state `answered_seq`: the last `answer_held` event handled) edits its wait's
@@ -204,19 +242,46 @@ function answeredCards(dctx) {
   const cursor = db.prepare("SELECT value FROM desk_state WHERE key='answered_seq'").get();
   for (const e of db.prepare("SELECT seq, detail FROM events WHERE kind='answer_held' AND seq > ? ORDER BY seq").all(cursor ? Number(cursor.value) : 0)) {
     const d = JSON.parse(e.detail);
-    const c = db.prepare("SELECT * FROM desk_cards WHERE type='question' AND wait=?").get(d.wait);
+    const c = db.prepare("SELECT * FROM desk_cards WHERE type='question' AND wait=? ORDER BY rowid DESC LIMIT 1").get(d.wait);
     if (!c) continue; // an answered wait gets no card later: nothing to come back for
     const open = inbox.answerableWait(db, c.spec);
     if (!open || open.id !== d.wait) continue;
-    const holder = holderOfTurn(db, c.spec, d.text);
-    if (!holder) continue;
+    const when = waitsForNoSpec(db, c.spec, d.text);
+    const holder = when ? null : holderOfTurn(db, c.spec, d.text);
+    if (!when && !holder) continue;
     // the wait row as this event wrote it: a later answer has its own event, and its own time
     const w = d.rows.find((r) => r.table === "waits").row;
     const t = now();
-    const card = cards.edited(c.id, c.text.split("\n")[0], d.answer, w.answered_at, holder);
+    const card = cards.edited(c.id, c.text.split("\n")[0], d.answer, w.answered_at, holder, actions.holdTag(db, open), when);
     dctx.atomic(() => emit("desk", { step: "answered", spec: c.spec, wait: d.wait, card, rows: [
       ["desk_cards", { ...c, used_at: c.used_at === null ? t : c.used_at }],
       ["desk_state", { key: "answered_seq", value: String(e.seq), updated_at: t }]] }));
+  }
+}
+
+// Every spec resumed on a held answer, or ended without applying it (skip, drop), since the cursor (desk_state
+// `resumed_seq`: the last such event handled): all question cards of its hold wait lose their buttons. The cursor is
+// seeded like `answered_seq`.
+function resumedCards(dctx) {
+  const { db, now, emit } = dctx;
+  const cursor = db.prepare("SELECT value FROM desk_state WHERE key='resumed_seq'").get();
+  const events = db.prepare("SELECT seq, kind, spec, detail FROM events WHERE kind IN ('signal','fail_spec','spec_done','spec_dropped') AND seq > ? ORDER BY seq");
+  for (const e of events.all(cursor ? Number(cursor.value) : 0)) {
+    const d = JSON.parse(e.detail);
+    const t = now();
+    const cursorRow = ["desk_state", { key: "resumed_seq", value: String(e.seq), updated_at: t }];
+    const applied = e.kind === "signal";
+    // the wait this event closes: the signal's own, or the ended spec's newest one (none applied)
+    const waitId = applied ? (String(d.step).startsWith("core:hold:") ? d.wait : null)
+      : (db.prepare("SELECT id FROM waits WHERE spec=? AND step LIKE 'core:hold:%' ORDER BY asked_at DESC, rowid DESC LIMIT 1").get(e.spec) || {}).id;
+    const held = waitId && (applied || !waitEvent(db, "signal", waitId))
+      ? db.prepare("SELECT detail FROM events WHERE kind='answer_held' AND json_extract(detail, '$.wait')=? ORDER BY seq DESC LIMIT 1").get(waitId) : null;
+    const cs = held ? db.prepare("SELECT * FROM desk_cards WHERE type='question' AND wait=? ORDER BY rowid").all(waitId) : [];
+    if (!cs.length) { dctx.atomic(() => emit("desk_cursor", { rows: [cursorRow] })); continue; }
+    const answer = applied ? d.answer : JSON.parse(held.detail).answer;
+    dctx.atomic(() => cs.forEach((c, i) => emit("desk", { step: applied ? "resumed" : "ended", spec: c.spec, wait: waitId,
+      card: cards.closed(c.id, c.text.split("\n")[0], answer, applied ? "resumed" : "the spec ended"),
+      rows: [["desk_cards", { ...c, used_at: c.used_at === null ? t : c.used_at }], ...(i === cs.length - 1 ? [cursorRow] : [])] })));
   }
 }
 
@@ -241,6 +306,7 @@ async function afterDrain(dctx, hooks) {
   if (dctx.readPending) await dctx.readPending(dctx, respond); // read.js (the model's reading), wired by context() with leads on
   if (dctx.leadStep) await dctx.leadStep(dctx); // lifecycle.js (the on-demand lead's window), wired by context() with leads on
   answeredCards(dctx);
+  resumedCards(dctx);
   questionCards(dctx); // last: a wait opened above gets its card in the same tick
 }
 
@@ -268,7 +334,7 @@ function leadForSpec(dctx, spec) { return require("./lead").request(dctx, `[Engi
 // plus the seams a test passes (model, lead). With on-demand leads on, read.js adds readPending, lifecycle.js leadStep.
 function context(o) {
   const dctx = { ...o };
-  if (dctx.db) beginAnswered(dctx);
+  if (dctx.db) { beginAnswered(dctx); beginResumed(dctx); }
   if (paths.deskLeads()) {
     require("./read").wire(dctx);
     require("./lifecycle").wire(dctx);

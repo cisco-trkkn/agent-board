@@ -82,7 +82,7 @@ test("status is answered at once from the database", async () => {
     await h.eng.tick();
     const c = h.last();
     assert.equal(c.type, "reply");
-    assert.match(c.text, /^paused · 2 specs\nnext: alpha\nalpha  queued  -\nbeta  done  merged abc$/);
+    assert.match(c.text, /^paused: by you\n2 specs\nnext: alpha\nalpha  queued  -\nbeta  done  merged abc$/);
     const ev = h.db.prepare("SELECT detail FROM events WHERE kind='desk' ORDER BY seq").all().map((e) => JSON.parse(e.detail).step);
     assert.deepEqual(ev, ["message", "action"]);
   } finally { h.done(); }
@@ -705,10 +705,10 @@ test("status keeps running, next and the lead line in the card whatever has pile
     h.say("status");
     await h.eng.tick();
     const rows = h.last().text.split("\n");
-    assert.deepEqual(rows.slice(0, 6), ["paused · 42 specs", "running: alpha:implement1:1 (alpha·implement1)", "next: beta",
+    assert.deepEqual(rows.slice(0, 7), ["paused: by you", "42 specs", "running: alpha:implement1:1 (alpha·implement1)", "next: beta",
       "on-demand lead: running: write the policies spec", "alpha  running  -", "beta  queued  -"]);
     const clipped = `${long.slice(0, 119)}…`;
-    assert.deepEqual(rows.slice(6), [...[39, 38, 37, 36, 35].map((i) => `d${i}  done  ${clipped}`), "… and 35 more done"]);
+    assert.deepEqual(rows.slice(7), [...[39, 38, 37, 36, 35].map((i) => `d${i}  done  ${clipped}`), "… and 35 more done"]);
     assert.equal(clipped.length, 120);
   } finally { h.done(); }
 });
@@ -721,7 +721,7 @@ test("status shows a 120-character outcome whole and counts nothing for five don
     h.spec(A, { state: "done", outcome: exact });
     h.say("status");
     await h.eng.tick();
-    assert.equal(h.last().text, `paused · 1 spec\nnext: -\nalpha  done  ${exact}`);
+    assert.equal(h.last().text, `paused: by you\n1 spec\nnext: -\nalpha  done  ${exact}`);
   } finally { h.done(); }
 });
 
@@ -905,7 +905,7 @@ leadsOff("with leads off a command word still acts and a card option word still 
   try {
     h.say("status");
     await h.eng.tick();
-    assert.match(h.last().text, /^paused · 0 specs/);
+    assert.match(h.last().text, /^paused: by you\n0 specs/);
     h.spec(A, { runner: "engine", state: "awaiting_you" });
     inbox.openWait(h.db, { spec: A, step: "core:step:k1", question: "rerun the lint step?", kind: "cannot_tell", recommendation: REC }, h.clock.t);
     await h.eng.tick();

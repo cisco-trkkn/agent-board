@@ -80,7 +80,30 @@ test("addSpec stores the caps from the flags, else from config.budget, with the 
   const d = b.add({ budget_attempts: 3, budget_tokens: 30 });
   assert.deepEqual([d.budget_attempts, d.budget_tokens], [3, 30]);
   const c = mk(t);
-  assert.deepEqual([c.add().budget_attempts, c.spec().budget_tokens], [60, 5000000]);
+  assert.deepEqual([c.add().budget_attempts, c.spec().budget_tokens], [null, null]);
+});
+
+// mutation: drop the scaled caps from the spec_started row -> the 70/5833333 assertion fails (the row stays null)
+test("no budget anywhere: the caps are set from the plan size when the spec starts", async (t) => {
+  const big = mk(t, { tasks: tasks(14) });
+  big.add();
+  await big.until(() => big.of("spec_started").length === 1);
+  assert.deepEqual([big.spec().budget_attempts, big.spec().budget_tokens], [70, 5833333]);
+  const small = mk(t);
+  small.add();
+  await small.until(() => small.of("spec_started").length === 1);
+  assert.deepEqual([small.spec().budget_attempts, small.spec().budget_tokens], [60, 5000000]);
+});
+
+test("engine.json budget and the spec flags still override the scaled caps", async (t) => {
+  const file = mk(t, { tasks: tasks(14), config: { budget: { attempts: 7 } } });
+  file.add();
+  await file.until(() => file.of("spec_started").length === 1);
+  assert.deepEqual([file.spec().budget_attempts, file.spec().budget_tokens], [7, 5833333]);
+  const flags = mk(t, { tasks: tasks(14) });
+  flags.add({ budget_attempts: 3, budget_tokens: 30 });
+  await flags.until(() => flags.of("spec_started").length === 1);
+  assert.deepEqual([flags.spec().budget_attempts, flags.spec().budget_tokens], [3, 30]);
 });
 
 test("every dispatch writes budget_reserve before it, spent_attempts equals the dispatches, tokens add up", async (t) => {
@@ -130,14 +153,14 @@ test("attempts cap reached before a dispatch: parked with options approve|fail, 
   assert.ok(!/deny/.test(ev.detail.command));
 });
 
-test("cap park recommends fail / the spec is looping when the last three tasks were not clean", async (t) => {
+test("cap park recommends approve once a task completed in the last 10 attempts", async (t) => {
   const h = mk(t, { tasks: tasks(2), script: { ...scriptFor(2, 100) }, config: { budget: { tokens: 300 } } });
   h.add();
   await h.parked();
-  assert.deepEqual(JSON.parse(h.wait().recommendation), { option: "fail", why: "the spec is looping", confidence: "medium" });
+  assert.deepEqual(JSON.parse(h.wait().recommendation), { option: "approve", why: "budget too small for a plan this size", confidence: "medium" });
 });
 
-test("a fix round on one of the last three completed tasks makes the cap recommendation fail", async (t) => {
+test("a fix round on a completed task does not make the cap recommendation fail", async (t) => {
   const h = mk(t, { tasks: tasks(4), script: scriptFor(4, 100), config: { budget: { tokens: 700, attempts: 99 } } });
   h.add();
   await h.until(() => h.of("task_complete").length >= 3);
@@ -146,16 +169,16 @@ test("a fix round on one of the last three completed tasks makes the cap recomme
   await h.parked();
   assert.equal(h.wait().step, "core:budget:cap");
   assert.equal(h.wait().question, "budget reached: attempts 7/99, tokens 700/700");
-  assert.equal(JSON.parse(h.wait().recommendation).option, "fail");
+  assert.equal(JSON.parse(h.wait().recommendation).option, "approve");
 });
 
-test("token cap crossed by scripted counts: parks before the next dispatch, approve / extend by 50% after three clean tasks", async (t) => {
+test("token cap crossed by scripted counts: parks before the next dispatch, approve / budget too small after completed tasks", async (t) => {
   const h = mk(t, { tasks: tasks(4), script: scriptFor(4, 100), config: { budget: { tokens: 600, attempts: 99 } } });
   h.add();
   await h.parked();
   assert.equal(h.of("task_complete").length, 3);
   assert.equal(h.wait().question, "budget reached: attempts 6/99, tokens 600/600");
-  assert.deepEqual(JSON.parse(h.wait().recommendation), { option: "approve", why: "extend by 50%", confidence: "medium" });
+  assert.deepEqual(JSON.parse(h.wait().recommendation), { option: "approve", why: "budget too small for a plan this size", confidence: "medium" });
   const dispatchedBefore = h.of("dispatched").length;
   h.signal("approve");
   await h.until(() => h.of("budget_extended").length === 1);

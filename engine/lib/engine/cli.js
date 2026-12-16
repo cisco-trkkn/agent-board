@@ -11,6 +11,7 @@ const feed = require("./feed");
 const { compile } = require("./compile");
 const { findPlan, mainRoot } = require("../registry/git");
 const { loadConfig, integrationRefusal } = require("./policy");
+const pause = require("./pause");
 
 // node:sqlite prints an experimental warning on load: these load only when a subcommand needs the database, so a
 // usage error stays one clean line.
@@ -27,7 +28,7 @@ const desk = lazy("../desk");
 const deskLead = lazy("../desk/lead");
 
 const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "set-integration", "schedule", "wake", "merge-branch",
-  "repo", "inbox-add", "ask", "say", "note", "stop"];
+  "repo", "inbox-add", "ask", "say", "note", "pause", "unpause", "stop"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
 const ANSWERS = ["approve", "deny", "fail"];
 const OK_OUTCOME = /^(merged|mr|kept)/;
@@ -37,7 +38,8 @@ const QUIET = /^(deadline|timer_fired|inbox_.*|job_session|step_intent|step_done
 const TICK_MS_FAKE = 100;
 
 const VALUE_FLAGS = new Set(["--integration", "--batch", "--project", "--backend", "--note", "--script", "--budget-attempts", "--budget-tokens",
-  "--runner", "--gate", "--worktree", "--outcome", "--rule", "--skip-if-weekly-usage", "--key", "--proposal", "--branch"]);
+  "--runner", "--gate", "--worktree", "--outcome", "--rule", "--skip-if-weekly-usage", "--key", "--proposal", "--branch",
+  "--until", "--for", "--at", "--window"]);
 const BOOL_FLAGS = new Set(["--push", "--waiting", "--check", "--apply", "--preflight", "--here", "--unfinished", "--dry-run", "--lead"]);
 
 function parseArgs(argv) {
@@ -317,6 +319,11 @@ function cmdStatus(args, io) {
       return 0;
     }
     if (p.pos.length === 0) {
+      const f = pause.readFile(project);
+      if (f && f.stopped_by_user && !engineRunning(project)) io.out("stopped: by the user");
+      let cfg = {};
+      try { cfg = loadConfig(mainRoot(git(io.cwd, ["rev-parse", "--show-toplevel"]) || io.cwd)); } catch (_) { cfg = {}; }
+      for (const l of pause.describe(d, Date.now() / 1000, cfg)) io.out(l);
       const specs = d.prepare("SELECT * FROM specs ORDER BY position, created_at").all();
       if (!specs.length) { io.out("no specs"); return 0; }
       for (const s of specs) io.out(`${s.id}  ${shownState(d, s)}  ${s.outcome || "-"}  ${s.integration}${s.push ? "+push" : ""}${lockWait(d, s)}${dropRefused(d, s)}`);
@@ -683,7 +690,58 @@ function cmdStop(args, io) {
   return 0;
 }
 
-const SCHEDULE_USAGE = "usage: engine schedule add <name> --rule \"<rule>\" [--skip-if-weekly-usage <0-100|none>] -- <command...> | list | rm <name> | run-now <name> | migrate [--dry-run]";
+// `engine pause` / `engine unpause` (engine-desk-controls Parts 3, 5): one inbox row the engine applies, now when it runs,
+// else at its next start. Plain pause holds until unpause; --until HH:MM (local, next occurrence) or --for <n>h|<n>m end
+// it; --at <1-100>|off [--window weekly|5h] sets a usage threshold instead.
+const PAUSE_USAGE = "usage: engine pause [--until HH:MM | --for <n>h|<n>m | --at <1-100>|off [--window weekly|5h]] [--project P]";
+const NOT_RUNNING_PAUSE = "no engine is running: it applies at the next tmux-ctl engine start";
+function pauseRow(project, kind, payload, io) {
+  if (!dbExists(project)) { io.err(`engine: ${kind === "resume" ? "unpause" : "pause"}: no engine database for ${project}\n`); return 1; }
+  const d = db.open(project);
+  try { inbox.insert(d, { source: "user", source_id: `${kind}:${crypto.randomUUID()}`, kind, payload }, Date.now() / 1000); } finally { d.close(); }
+  if (!engineRunning(project)) io.out(NOT_RUNNING_PAUSE);
+  return 0;
+}
+function cmdPause(args, io) {
+  const p = parseArgs(args);
+  const usage = (why) => { io.err(`engine: pause: ${why || PAUSE_USAGE}\n`); return 2; };
+  if (p.error || p.pos.length) return usage(p.error);
+  const f = p.flags;
+  const timed = [f.until, f.for].filter((v) => v !== undefined);
+  if (timed.length > 1 || (timed.length && f.at !== undefined) || (f.window !== undefined && f.at === undefined)) return usage();
+  const t = Date.now() / 1000;
+  let kind = "pause";
+  let payload = {};
+  if (f.at !== undefined) {
+    const at = f.at === "off" ? "off" : /^(100|[1-9][0-9]?)$/.test(f.at) ? Number(f.at) : null;
+    const window = f.window === undefined ? "weekly" : f.window;
+    if (at === null || !["weekly", "5h"].includes(window)) return usage();
+    kind = "threshold";
+    payload = { at, window };
+  } else if (timed.length) {
+    const okShape = f.until !== undefined ? /^[0-9]{1,2}:[0-9]{2}$/.test(f.until) : /^[0-9]{1,4}[hm]$/.test(f.for);
+    const until = okShape ? pause.parseWhen(timed[0], t) : null;
+    if (until === null) return usage(`not a time: ${timed[0]}`);
+    payload = { until };
+  }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  const rc = pauseRow(project, kind, payload, io);
+  if (rc === 0) io.out(kind === "threshold" ? `threshold sent: ${payload.window} ${payload.at === "off" ? "off" : `${payload.at}%`}`
+    : `pause sent${payload.until ? `: until ${pause.fmt(payload.until, t)}` : ""}`);
+  return rc;
+}
+function cmdUnpause(args, io) {
+  const p = parseArgs(args);
+  if (p.error || p.pos.length) { io.err(`engine: unpause: ${p.error || "usage: engine unpause [--project P]"}\n`); return 2; }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  const rc = pauseRow(project, "resume", {}, io);
+  if (rc === 0) io.out("unpause sent");
+  return rc;
+}
+
+const SCHEDULE_USAGE ="usage: engine schedule add <name> --rule \"<rule>\" [--skip-if-weekly-usage <0-100|none>] -- <command...> | list | rm <name> | run-now <name> | migrate [--dry-run]";
 const lt = (n) => String(n).padStart(2, "0");
 // Local time as YYYY-MM-DD HH:MM.
 function localTime(ts) {
@@ -982,6 +1040,8 @@ async function main(argv, io0) {
       case "say": return cmdSay(rest, io);
       case "note": return cmdNote(rest, io);
       case "repo": return cmdRepo(rest, io);
+      case "pause": return cmdPause(rest, io);
+      case "unpause": return cmdUnpause(rest, io);
       case "stop": return cmdStop(rest, io);
       default: return cmdRebuild(rest, io);
     }
