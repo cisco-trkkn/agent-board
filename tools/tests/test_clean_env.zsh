@@ -6,6 +6,7 @@ R="${0:A:h:h:h}"
 # a suite run from a Claude session carries real values of these (a token among them): drop them before anything records an environment
 unset -m 'CLAUDE_CODE_*'; unset CLAUDECODE CLAUDE_PID CLAUDE_EFFORT AI_AGENT AGENT_BOARD_LEAD
 unset TMUX_DASH_TOKEN      # a board-opened shell has the real one; (d) expects only the token tmux-dash itself sets
+unset TC_PROJECT TC_SESSION   # an engine job exports them; (c) records them and (e) sets its own
 tt_setup claude
 LEAKS=(CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=x CLAUDE_CODE_MESSAGING_TOKEN=x CLAUDE_PID=1 CLAUDE_EFFORT=high AI_AGENT=x AGENT_BOARD_LEAD=stale)
 LEAK_NAMES='CLAUDECODE|CLAUDE_CODE_[A-Za-z0-9_]*|CLAUDE_PID|CLAUDE_EFFORT|AI_AGENT|AGENT_BOARD_LEAD'
