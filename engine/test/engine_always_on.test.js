@@ -3,7 +3,6 @@
 // per queue_finished, and ends only on a stop row (0) or a halt (1). In-process: core + queue.run on the fake backend with an injected clock, a temp
 // TC_ENGINE_DIR and a stub tmux-ctl. Nothing here opens ~/.local/state/agent-board, tmux or Discord.
 process.env.TC_DESK = "0"; // lead lines are published as with no desk; a test that needs the desk passes desk: true
-delete process.env.TC_DESK_LEADS;
 delete process.env.TC_DESK_LINGER_S;
 for (const k of ["TMUX", "TMUX_PANE", "TMUX_DASH_TMUX_ARGS"]) delete process.env[k];
 const test = require("node:test");
@@ -70,7 +69,7 @@ function mk(t, o = {}) {
       integrate: async (s) => ({ outcome: `kept ${s.branch}` }), revert: async () => {}, finalize: async (s, outcome) => { h.finals.push([s.id, outcome]); },
       tell: () => {}, notify: () => {}, transcriptRoot: path.join(env.root, "transcripts"),
       sleep: async () => { if (h.quit) throw QUIT; clock.t += h.dt; await yieldLoop(); },
-      desk: o.desk, deskModel: { call: () => ({ error: "no model in this test" }) }, deskLead: { occupied: () => ({ busy: true }) },
+      desk: o.desk,
     });
     const finish = eng.finish;
     eng.finish = async (...a) => { const r = await finish(...a); h.fin.push(r); return r; }; // every answer the loop got

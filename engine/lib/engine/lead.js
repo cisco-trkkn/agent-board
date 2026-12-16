@@ -2,9 +2,6 @@
 // The lead lines (spec section 6): everything the lead must hear is one JSON line in <engineDir>/<project>.lead.jsonl,
 // derived from the events. The board (board/engine_lines.py) is the only reader and types them into the lead's window;
 // the engine never types there itself. The queue loop calls publish after every tick; `engine run` does not.
-// With the engine desk on (TC_DESK not 0) and on-demand leads on (TC_DESK_LEADS=1) a `lead_turn` is no line: the desk
-// starts an on-demand lead for that spec, whose brief carries the turn (desk spec §4), and the board would type the line
-// into whatever lead sits in window claude. With on-demand leads off the turn is the resident lead's line.
 const fs = require("node:fs");
 const path = require("node:path");
 const paths = require("./paths");
@@ -20,7 +17,7 @@ const TEXT = {
   engine_error: (e, d) => `[Engine] stopped: ${d.error}`,
   engine_stopped: (e, d) => `[Engine] stopped: ${d.text}`,
   queue_finished: (e, d) => `[Engine] queue finished: ${typeof d.report === "string" && d.report ? d.report : "(no report)"}`, // R15
-  desk: (e, d) => d.lead_line, // the desk's lines to the on-demand lead ([Desk] answer: …, [Desk] reply: …)
+  desk: (e, d) => d.lead_line, // the desk's lines to the on-demand lead ([Desk] answer: …)
 };
 const KINDS = Object.keys(TEXT);
 
@@ -48,8 +45,7 @@ function tail(file) {
 
 // The floor, in <project>.lead.start: nothing at or below it is published. The first `engine start` that finds no lead
 // file sets it to the database's highest seq, so a database with history (earlier `engine run`s) does not replay its old
-// lines, and it is kept so that a start that died before publishing loses nothing. A turn skipped for the desk moves it
-// past itself, so a later TC_DESK=0 publish does not replay it.
+// lines, and it is kept so that a start that died before publishing loses nothing.
 const floorPath = (project) => path.join(paths.engineDir(), `${project}.lead.start`);
 const maxSeq = (db) => db.prepare("SELECT MAX(seq) AS s FROM events").get().s || 0;
 function floorOf(project, max) {
@@ -92,16 +88,11 @@ function publish(project, db) {
   cursor = Math.max(cursor, floorOf(project, max) || 0);
   const marks = KINDS.map(() => "?").join(",");
   // a desk event is a lead line only when it carries one
-  const found = db.prepare(`SELECT * FROM events WHERE seq>? AND kind IN (${marks}) AND (kind!='desk' OR json_extract(detail, '$.lead_line') IS NOT NULL) ORDER BY seq`).all(cursor, ...KINDS);
-  const desk = paths.deskOn(project);
-  const skipped = desk && paths.deskLeads() ? found.filter((e) => e.kind === "lead_turn") : [];
-  const rows = found.filter((e) => !skipped.includes(e));
+  const rows = db.prepare(`SELECT * FROM events WHERE seq>? AND kind IN (${marks}) AND (kind!='desk' OR json_extract(detail, '$.lead_line') IS NOT NULL) ORDER BY seq`).all(cursor, ...KINDS);
   if (rows.length) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.appendFileSync(file, (torn ? "\n" : "") + rows.map((e) => JSON.stringify(line(e)) + "\n").join(""));
   }
-  // after the append: a crash between the two evaluates the skipped turn again, and loses no line
-  if (skipped.length) setFloor(project, skipped[skipped.length - 1].seq);
   return rows.length;
 }
 

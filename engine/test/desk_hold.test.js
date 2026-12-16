@@ -5,7 +5,6 @@
 // Mutations run against these tests (each made the named test fail; see the task report):
 //   skip the tag comparison in onTap     fails "a tap on an old hold card after the call changed approves nothing"
 //   skip the used_at check in onTap      fails "two taps on one card answer once"
-process.env.TC_DESK_LEADS = "";
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");

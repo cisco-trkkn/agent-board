@@ -3,7 +3,6 @@
 // wait's question card: its first line, the answered line, no buttons. The bridge applies `edit: true` (Task 16).
 // In-process core + queue.step with the desk on, an injected clock, the fake backend, a scratch git repo and a scratch
 // TC_ENGINE_DIR/TC_STATE. Nothing here opens ~/.local/state/agent-board, a tmux server or Discord.
-process.env.TC_DESK_LEADS = "";
 delete process.env.TC_DESK;
 for (const k of ["TMUX", "TMUX_PANE", "TMUX_DASH_TMUX_ARGS", "AGENT_BOARD_LEAD", "TC_SESSION", "TC_PROJECT"]) delete process.env[k];
 const test = require("node:test");

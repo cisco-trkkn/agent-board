@@ -144,7 +144,7 @@ test("ask --lead is refused while the lead's question is open, and taken once it
     const r = await run(askArgv("delete branch B?"));
     assert.deepEqual([r.rc, r.out, r.err], [1, [], OPEN]);
     assert.equal(rows().length, 1);
-    withDesk((dctx, d) => deskLead.answer(dctx, inbox.openWaitFor(d, "lead:L1"), "yes", null));
+    withDesk((dctx, d) => deskLead.answer(dctx, inbox.openWaitFor(d, "lead:L1"), "yes"));
     const after = await run(askArgv("delete branch B?"));
     assert.deepEqual([after.rc, after.out.at(-1)], [0, ASKED]);
     assert.equal(rows().length, 2);
@@ -244,8 +244,6 @@ test("start --preflight is 0 with and without a new desk row", async () => {
 test("start --preflight is 0 with queued desk work, with TC_DESK=0 too", async () => {
   const e = tmpEnv();
   homeChannel("p");
-  const leads = process.env.TC_DESK_LEADS;
-  process.env.TC_DESK_LEADS = "1"; // a queued lead ask is work only with on-demand leads on
   try {
     seedAsk("L1", "queued");
     assert.equal((await run(["start", "--preflight", "--project", "p"])).rc, 0);
@@ -254,7 +252,6 @@ test("start --preflight is 0 with queued desk work, with TC_DESK=0 too", async (
     assert.equal((await run(["start", "--preflight", "--project", "p"])).rc, 0);
   } finally {
     process.env.TC_DESK = "1";
-    if (leads === undefined) delete process.env.TC_DESK_LEADS; else process.env.TC_DESK_LEADS = leads;
     e.restore();
   }
 });

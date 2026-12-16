@@ -315,7 +315,7 @@ function start(opts) {
   // Several emits outside the drain in one transaction (the desk's readings and lead steps); inside the drain, its own.
   const atomic = (fn) => (inTx ? fn() : tx(db, () => { inTx = true; try { return fn(); } finally { inTx = false; } }));
   const dctx = deskOn ? desk.context({ db, now, emit, atomic, get, all, project, repo, tmuxCtl, env, effects, session: opts.session,
-    tmuxArgs: opts.tmuxArgs, routing: engineRouting, model: opts.deskModel, lead: opts.deskLead }) : null;
+    tmuxArgs: opts.tmuxArgs }) : null;
 
   // The watchdog (S1 goal 2): on when opts.watchdog is given (`engine start`, `run` and `resume` give it for a backend
   // with panes; a caller of core.start that passes none runs none, and reads no snapshot). An object replaces its
@@ -1774,10 +1774,7 @@ function start(opts) {
         return;
       }
     }
-    atomic(() => { // one transaction: a turn without its ask would hold the queue with nobody to take it
-      emit("lead_turn", { spec: spec.id, rows: [["specs", { ...spec, state: "running", updated_at: now() }]], text: spec.id });
-      if (deskOn && paths.deskLeads()) desk.leadForSpec(dctx, get("specs", spec.id)); // the desk starts an on-demand lead for it (desk spec §4)
-    });
+    emit("lead_turn", { spec: spec.id, rows: [["specs", { ...spec, state: "running", updated_at: now() }]], text: spec.id });
   }
 
   // The turn: at most one spec is past `queued` and not parked or done. When none is, an answered parked spec gets it

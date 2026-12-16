@@ -85,7 +85,7 @@ function readText(db, action, args, now) {
 // What a Confirm card is checked against at the tap: a spec that moved or a wait already answered changes it.
 function stateKey(db, action, args) {
   if (action === "pause" || action === "resume") return paused(db) ? "1" : "0";
-  if (action === "lead" || action === "idea") return "";
+  if (action === "idea") return "";
   if (action === "enqueue") return db.prepare("SELECT 1 FROM specs WHERE id=?").get(args.spec) ? "have" : "new";
   const s = db.prepare("SELECT state, position FROM specs WHERE id=?").get(args.spec);
   const w = inbox.openWaitFor(db, args.spec);
@@ -105,7 +105,6 @@ function summary(action, args, db) {
     case "reorder": return `move ${slug(args.spec)} to position ${args.position}`;
     case "enqueue": return `add ${args.spec} to the queue`;
     case "idea": return `file the idea: ${args.text}`;
-    case "lead": return `start an on-demand lead: ${args.ask}`;
     default: return action;
   }
 }
@@ -136,7 +135,7 @@ function holdRule(db, w) {
 }
 const holdTag = (db, w) => { const h = holdHash(db, w); return h && h.slice(0, 12); };
 
-// Applies a confirmed (or tapped) action. dctx: {db, now, emit, repo, tmuxCtl, env, effects, lead}; src: the source inbox
+// Applies a confirmed (or tapped) action. dctx: {db, now, emit, repo, tmuxCtl, env, effects}; src: the source inbox
 // row's payload ({message_id}) or null. -> {text, react?, react_to?}
 function run(dctx, action, args, src) {
   const { db, now, emit } = dctx;
@@ -146,7 +145,7 @@ function run(dctx, action, args, src) {
     if (!w) return { text: "state changed; ask again" };
     // an approval hold is answered only by a hold button whose tag is this wait's own (desk index onTap), never by text
     if (String(w.step || "").startsWith("core:hold:") && !(args.hold && args.hold === holdTag(db, w))) return { text: NEVER_REPLY };
-    if (String(args.spec).startsWith("lead:")) return { text: require("./lead").answer(dctx, w, args.option, null) };
+    if (String(args.spec).startsWith("lead:")) return { text: require("./lead").answer(dctx, w, args.option) };
     const r = inbox.signal(db, args.spec, args.option, "from Discord", t);
     return { ok: r.rc === 0, text: r.rc === 0 ? `answered ${slug(args.spec)}: ${args.option}` : r.msg };
   }
@@ -195,7 +194,7 @@ function run(dctx, action, args, src) {
     const integration = p.integration || "keep";
     const refusal = integrationRefusal(loadConfig(dctx.repo), integration); // a lead-run spec has no later check
     if (refusal) return { text: refusal };
-    // runner lead: the on-demand lead picks the worktree; the engine never runs a spec from the main checkout
+    // runner lead: the lead picks the worktree; the engine never runs a spec from the main checkout
     queue.enqueue(db, args.spec, { runner: "lead", integration, push: p.push || integration === "mr" ? 1 : 0, batch, gate: null,
       worktree: null, branch: null, plan: null, reason: "enqueued from Discord: the on-demand lead runs it" }, t);
     return { text: `queued ${slug(args.spec)} for the on-demand lead (batch ${batch})` };
@@ -206,7 +205,6 @@ function run(dctx, action, args, src) {
     dctx.effects.push(async () => { cp.spawnSync(dctx.tmuxCtl, ["idea", args.text], { env: dctx.env, encoding: "utf8", timeout: 30000 }); });
     return { text: "idea filed", react: "💡", react_to: src && src.message_id ? String(src.message_id) : null };
   }
-  if (action === "lead") return { text: require("./lead").request(dctx, args.ask, null, "typed") };
   throw new Error(`not a change action: ${action}`);
 }
 

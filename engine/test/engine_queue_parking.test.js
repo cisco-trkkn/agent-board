@@ -67,7 +67,7 @@ function mkq(t, o = {}) {
     integrate: o.integrate || (async (s) => ({ outcome: `kept ${s.branch}` })), revert: async () => {}, finalize: async (s, outcome) => { finals.push([s.id, outcome]); },
     tell: () => {}, notify: () => {}, transcriptRoot: path.join(env.root, "transcripts"), sleep: async () => { clock.t += 5; },
     // a test that turns the desk on never reaches the real model or tmux
-    desk: o.desk, deskModel: { call: () => ({ error: "no model in this test" }) }, deskLead: { occupied: () => ({ busy: true }) },
+    desk: o.desk,
   });
   let eng = start();
   const h = {

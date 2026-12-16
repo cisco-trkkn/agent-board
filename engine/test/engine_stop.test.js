@@ -3,7 +3,6 @@
 // queue.run + cli.main on the fake backend with an injected clock, a temp TC_ENGINE_DIR and a stub tmux-ctl. Nothing here
 // opens ~/.local/state/agent-board, tmux or Discord.
 process.env.TC_DESK = "0";
-delete process.env.TC_DESK_LEADS;
 for (const k of ["TMUX", "TMUX_PANE", "TMUX_DASH_TMUX_ARGS"]) delete process.env[k];
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -58,7 +57,7 @@ function mk(t, o) {
     integrate: async (s) => ({ outcome: `kept ${s.branch}` }), revert: async () => {}, finalize: async () => {},
     tell: () => {}, notify: () => {}, transcriptRoot: path.join(env.root, "transcripts"),
     sleep: async () => { if (h.quit) throw new Error("the test is over"); clock.t += 5; await yieldLoop(); },
-    deskModel: { call: () => ({ error: "no model in this test" }) }, deskLead: { occupied: () => ({ busy: true }) },
+   
   });
   h.eng = start();
   Object.assign(h, {
