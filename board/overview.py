@@ -24,10 +24,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I does not add the script dir
 import activity as activity_mod  # noqa: E402
-import artifacts, planview, tc_env, usage  # noqa: E402
+import artifacts, engine_pause, planview, tc_env, usage  # noqa: E402
 
 RECORD_KEYS = ("project", "path", "attached", "plan", "needs_you", "last_run", "lead", "artifacts", "epoch", "alerts", "spend_today",
-               "queue", "owned", "awake", "pace", "runs", "agents", "progress")
+               "queue", "owned", "awake", "pace", "runs", "agents", "progress", "engine_quiet")
 PLAN_RUN = "Plan & run:"
 WEEK_S = 7 * 86400
 NOT_TEAMMATES = ("team-lead",)   # an owner the lead gives itself has no ✦ window
@@ -510,7 +510,7 @@ def record(s, live, now, *, home, state_dir, tmux, th, spend, activity, mods=Non
             "queue": queue, "owned": owned_tasks(name, view, tmux, mods, now) if queue else [],
             "awake": awake_live(state_dir, pid_alive), "pace": weekly_pace(limits, now),
             "runs": pane_runs(name, tmux, ps(), state_dir) if (queue and ps) else [], "agents": agents(s, mods, now, ps),
-            "progress": progress(view, root, heads) if queue else None}
+            "progress": progress(view, root, heads) if queue else None, "engine_quiet": engine_pause.quiet(name)}
 
 
 def build(sessions, live, now, *, home, state_dir, tmux, th=None, spend=None, activity=None, mods=None, limits=None, pid_alive=_pid_alive,
