@@ -33,6 +33,10 @@ def run(*args, cwd):
 class LockCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
+        # remove() logs each removal under AW_STATE_DIR; without this it writes to the real state dir
+        env = mock.patch.dict(os.environ, {"AW_STATE_DIR": str(self.tmp / "state")})
+        env.start()
+        self.addCleanup(env.stop)
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         run("git", "init", "-b", "main", cwd=self.repo)
@@ -103,6 +107,12 @@ class LockCase(unittest.TestCase):
         self.lock(NO_START.format(n="w1", pid=self.sleeper()))
         self.remove()
         self.assertFalse(self.listed())
+
+    def test_removal_is_logged_to_the_temp_state_dir(self):
+        self.remove()
+        log = self.tmp / "state" / "worktree-sweep.log"
+        self.assertTrue(log.exists(), "the removal was logged outside the temp state dir")
+        self.assertIn("removed", log.read_text())
 
     def test_non_claude_reason_is_refused(self):
         self.lock("manual hold")
