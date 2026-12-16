@@ -156,6 +156,21 @@ test("after the reset: with no tap the engine resumes after 900 s", async (t) =>
   assert.deepEqual(h.said("engine_resumed"), [RESUMED]);
 });
 
+// board/engine_pause.quiet reads a past `until` as run out and lets the lead-idle nag fire during the pause
+test("a threshold pause held past its reset writes no past until in the pause file", async (t) => {
+  const h = await pausedAt5000(t);
+  assert.equal(pause.readFile("demo").until, 5000);
+  const held = () => { const f = pause.readFile("demo"); assert.deepEqual([f.paused, f.until], [true, null]); };
+  h.clock.t = 5001; // no tap since the reset
+  await h.ticks(1);
+  held();
+  h.clock.t = 6000;
+  h.tap({ weekly: [70, 5000] }); // a tap still over, still naming the old reset
+  await h.ticks(1);
+  held();
+  assert.equal(h.of("dispatched").length, 0);
+});
+
 test("after the reset: a tap still over holds until the next reset", async (t) => {
   const h = await pausedAt5000(t);
   h.clock.t = 5001;

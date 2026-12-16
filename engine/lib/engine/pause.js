@@ -180,11 +180,12 @@ const thresholdLine = (s, t, running) => (running
   : `[Engine] paused: ${LABEL[s.limit]} usage ${s.used}% (threshold ${s.at}%) until ${fmt(s.resets_at, t)}`);
 
 // The board's view, <engineDir>/<project>.pause.json (board/engine_pause.py reads it, runs no command):
-// {paused, reason, until, stopped_by_user, updated_at}. until: the latest end of the active pauses, null when one has none.
+// {paused, reason, until, stopped_by_user, updated_at}. until: the latest end of the active pauses, null when one has none
+// or one is held past its end (a threshold pause waiting after its reset): the board reads a past until as run out.
 const filePath = (project) => path.join(paths.engineDir(), `${project}.pause.json`);
 function fileText(db, t, stopped) {
   const a = active(db, t);
-  const until = !a.length || a.some((p) => !p.until) ? null : Math.max(...a.map((p) => p.until));
+  const until = !a.length || a.some((p) => !(p.until > t)) ? null : Math.max(...a.map((p) => p.until));
   return JSON.stringify({ paused: a.length > 0, reason: a.length ? a[0].reason : null, until, stopped_by_user: !!stopped });
 }
 function writeFile(project, text, t) {
