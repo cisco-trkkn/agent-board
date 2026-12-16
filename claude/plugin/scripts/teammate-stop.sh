@@ -25,6 +25,18 @@ try:
     text = d.get("last_assistant_message")
     text = text[:2000] if isinstance(text, str) else ""
     first = next((l.strip() for l in text.splitlines() if l.strip()), "")[:200]
+    # waiting: a background Bash run has no task-notification yet, or the last tool result has the tmux-ctl run timeout text
+    waiting = False
+    tp = d.get("transcript_path")
+    if isinstance(tp, str) and os.path.isfile(tp):
+        pending, last_result = set(), ""
+        with open(tp, errors="replace") as f:
+            for line in f:
+                pending.update(re.findall(r"Command running in background with ID: ([A-Za-z0-9_-]+)", line))
+                pending.difference_update(re.findall(r"<task-id>([A-Za-z0-9_-]+)</task-id>", line))
+                if "tool_result" in line:
+                    last_result = line
+        waiting = bool(pending) or "still running after" in last_result
     state = os.environ.get("TC_STATE") or os.path.join((os.environ.get("TMPDIR") or "/tmp").rstrip("/"), "tmux-ctl-%d" % os.getuid())
     ddir = os.path.join(state, "teammates", lead)
     os.makedirs(ddir, exist_ok=True)
@@ -32,7 +44,7 @@ try:
     fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=ddir)
     try:
         with os.fdopen(fd, "w") as f:
-            json.dump({"ts": ts, "name": name, "first_line": first, "text": text}, f)
+            json.dump({"ts": ts, "name": name, "first_line": first, "text": text, "waiting": waiting}, f)
         os.replace(tmp, os.path.join(ddir, name + ".json"))
     except BaseException:
         try: os.unlink(tmp)
