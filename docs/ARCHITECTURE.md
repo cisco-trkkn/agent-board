@@ -366,7 +366,7 @@ not the session's checkout); 4 an engine for the project already runs (its windo
   open for <spec>`. `status --unfinished`: 0 an unfinished queue (ids on stdout), 1 none.
   Any bad subcommand or option: 2 with a usage line.
 - **Project test command.** `docs/superpowers/engine.json` (`test`, `test_ok` exit codes, `test_rerun`,
-  `pr_watch_timeout_min`, `retry` overrides); this repo's `test` is `zsh tools/tests/all.zsh` with `[0, 4]` (all.zsh
+  `pr_watch_timeout_min`, `hold_grace_min`, `retry` overrides); this repo's `test` is `zsh tools/tests/all.zsh` with `[0, 4]` (all.zsh
   exits 4 when every job passed but over its time budget). A red run reruns the jobs named by its final
   `FAIL <n>/<total>: …` line once, alone, with `test_rerun` (`{jobs}` becomes `--job <name>` per job; `null` disables
   it); a green rerun counts as passed and is recorded as a `flake`. Without the key it is
@@ -391,7 +391,12 @@ not the session's checkout); 4 an engine for the project already runs (its windo
   parked spec resumes first (oldest answer first), then the next queued spec starts. A lead-run spec reaches its turn
   as a `lead_turn` event (its gate runs first; a failing gate fails the spec with `failed — gate <id>: <line>`); the
   spec stays `running` and the engine waits for the lead's `engine done`. A queued engine spec whose plan no longer
-  compiles is handed to the lead. A spec the engine parks (`awaiting_you`) does not stop the queue. A spec still parked
+  compiles is handed to the lead. A spec the engine parks (`awaiting_you`) while it held the turn keeps it for a
+  grace of `hold_grace_min` minutes (engine.json, default 30, 0 turns it off): no other spec starts and no other held
+  answer is applied, an answer resumes it at once, and `engine status`, the desk's status and the question card say how
+  long is left. The deadline is stored (`desk_state` `turn_hold:<spec>`), runs on the wall clock (a pause does not stop
+  it) and ends as a `grace_ended` event; then the queue moves on. A park at the merge or its revert, and a lead-run spec,
+  get no grace. A spec still parked
   when nothing else is runnable is completed as `failed — awaiting you: <question>`, but its state, wait, worktree and
   windows stay: `engine signal` later resumes it, and its outcome is recorded again. `engine resume` on a parked
   `engine run` spec marks it `failed — awaiting you` at once and writes a metrics record for it; a later signal plus

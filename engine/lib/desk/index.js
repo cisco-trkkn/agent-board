@@ -197,7 +197,9 @@ function questionCards(dctx) {
   const open = db.prepare("SELECT w.* FROM waits w WHERE w.answered_at IS NULL AND NOT EXISTS (SELECT 1 FROM desk_cards c WHERE c.type='question' AND c.wait=w.id) ORDER BY w.asked_at").all();
   for (const w of open) {
     const hash = actions.holdHash(db, w); // an approval hold: Approve and Deny bound to this wait and call
-    dctx.atomic(() => post(dctx, "question", (id) => cards.question(id, w, hash && hash.slice(0, 12)),
+    const g = queue.graceOf(db, db.prepare("SELECT * FROM specs WHERE id=?").get(w.spec));
+    const grace = g && g.wait === w.id ? `Waiting on you, ${queue.graceText(g, dctx.now())}.` : null;
+    dctx.atomic(() => post(dctx, "question", (id) => cards.question(id, w, hash && hash.slice(0, 12), grace),
       { spec: w.spec, wait: w.id, options: hash ? "approve|deny" : w.options || "approve|deny|fail", ...(hash ? { hash } : {}) },
       { spec: w.spec.startsWith("lead:") ? null : w.spec, wait: w.id }));
   }

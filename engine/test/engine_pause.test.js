@@ -48,9 +48,9 @@ test("manual and timed pauses are stored apart; resume clears both and says so o
   const h = mk(t);
   assert.deepEqual(pause.active(h.db, NOON), []);
   assert.equal(pause.pauseNow(h.emit, h.db, NOON, null), "[Engine] paused: by you");
-  assert.equal(pause.pauseNow(h.emit, h.db, NOON, NOON + 3600), "[Engine] paused: by you until 13:00; the pause without an end still holds (resume ends both)");
-  assert.deepEqual(pause.active(h.db, NOON).map((p) => [p.kind, p.until]), [["manual", null], ["timed", NOON + 3600]]);
-  assert.deepEqual(pause.active(h.db, NOON + 3600).map((p) => p.kind), ["manual"], "a timed pause past its end is not active");
+  assert.equal(pause.pauseNow(h.emit, h.db, NOON, NOON + 3600), "[Engine] paused: by you until 13:00; it replaces the pause without an end");
+  assert.deepEqual(pause.active(h.db, NOON).map((p) => [p.kind, p.until]), [["timed", NOON + 3600]]);
+  assert.deepEqual(pause.active(h.db, NOON + 3600), [], "nothing holds past its end: the engine resumes then");
   assert.equal(pause.resumeNow(h.emit, h.db, NOON), "[Engine] resumed: by you");
   assert.deepEqual(pause.active(h.db, NOON), []);
   assert.deepEqual(h.log.map((e) => e.kind), ["engine_paused", "engine_paused", "engine_resumed"]);

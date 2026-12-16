@@ -51,7 +51,8 @@ function statusText(db, now = Date.now() / 1000, config = {}) {
   out.push(`next: ${next ? slug(next.id) : "-"}`);
   const ask = activeAsk(db);
   if (ask) out.push(`on-demand lead: ${ask.state}: ${ask.ask.slice(0, 80)}`);
-  const line = (s) => `${slug(s.id)}  ${s.state}  ${clip(String(s.outcome || "-"))}`;
+  const held = (s) => { const g = queue.graceOf(db, s); return g ? `, ${queue.graceText(g, now)}` : ""; };
+  const line = (s) => `${slug(s.id)}  ${s.state}${held(s)}  ${clip(String(s.outcome || "-"))}`;
   const ended = specs.filter((s) => s.state === "done").sort((a, b) => b.updated_at - a.updated_at || b.position - a.position);
   out.push(...specs.filter((s) => s.state !== "done").map(line), ...ended.slice(0, DONE_SHOWN).map(line));
   if (ended.length > DONE_SHOWN) out.push(`… and ${ended.length - DONE_SHOWN} more done`);
