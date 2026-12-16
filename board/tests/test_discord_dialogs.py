@@ -1253,7 +1253,7 @@ class QuestionTest(ConsumerBase):
         dd.scan([sess()], 110.0, r)
         key = key_of("%12", PERM["lines"])
         self.open_q.assert_called_once_with(r, "proj", "permission", "proj · win", key, "Do you want to proceed?", ["allow", "deny"],
-                                            evidence="\n".join(PERM["lines"])[:1500])
+                                            evidence="```\n" + "\n".join(PERM["lines"]) + "\n```")
         self.assertEqual(self.ops(), [])
         self.assertEqual(self.state()[key]["qid"], "q7")
 
@@ -1261,14 +1261,26 @@ class QuestionTest(ConsumerBase):
         show = dict(PERM, question="", lines=["x" * 2000])
         dd.scan([sess()], 100.0, Runner({"%12": show}))
         self.assertEqual(self.open_q.call_args.args[5], "win asks for permission")
-        self.assertEqual(self.open_q.call_args.kwargs["evidence"], "x" * 1470 + "…")
+        self.assertEqual(self.open_q.call_args.kwargs["evidence"], "```\n" + "x" * 1400 + "…\n```")
 
     def test_long_evidence_shows_where_it_was_cut(self):
         lines = [f"{i:02d} " + "y" * 96 for i in range(30)]   # 99 characters a line: 14 fit in 1470
         dd.scan([sess()], 100.0, Runner({"%12": dict(PERM, lines=lines)}))
         evidence = self.open_q.call_args.kwargs["evidence"]
-        self.assertEqual(evidence, "\n".join(lines[:14] + ["… (16 more lines)"]))
+        self.assertEqual(evidence, "\n".join(["```"] + lines[:14] + ["… (16 more lines)", "```"]))
         self.assertLessEqual(len(evidence), 1500)
+
+    def test_evidence_is_a_code_block_that_a_command_cannot_close(self):
+        lines = ["   test -f a || rm *_old_*", "   echo ```"]
+        dd.scan([sess()], 100.0, Runner({"%12": dict(PERM, lines=lines)}))
+        self.assertEqual(self.open_q.call_args.kwargs["evidence"], "```\n   test -f a || rm *_old_*\n   echo `\u200b`\u200b`\n```")
+
+    def test_the_longest_card_keeps_the_closing_fence(self):
+        show = dict(PERM, question="q" * 2000, lines=["z" * 99] * 40)
+        dd.scan([sess()], 100.0, Runner({"%12": show}))
+        question, evidence = self.open_q.call_args.args[5], self.open_q.call_args.kwargs["evidence"]
+        # engine/lib/questions: the store clips the subject at 120, the card cuts `<subject>: <question>\n<evidence>` at 1900
+        self.assertLessEqual(120 + len(": ") + len(question) + len("\n") + len(evidence), 1900)
 
     def test_other_kinds_and_desk_off_post_the_dialog_op(self):
         no_yes = dict(PERM, options=[{"n": 1, "label": "Allow", "permanent": False}, {"n": 2, "label": "No", "permanent": False}])
