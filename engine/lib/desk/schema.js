@@ -12,6 +12,7 @@ const ACTIONS = {
   answer: { kind: "change", args: ["spec", "option"] },
   pause: { kind: "change", args: [] },
   resume: { kind: "change", args: [] },
+  threshold: { kind: "change", args: ["at", "window"] },
   skip: { kind: "change", args: ["spec"] },
   reorder: { kind: "change", args: ["spec", "position"] },
   enqueue: { kind: "change", args: ["spec"] },
@@ -63,6 +64,12 @@ function validate(obj, ctx = {}) {
     } else if (k === "position") {
       if (!Number.isInteger(v) || v < 1 || v > 9999) return { error: "position must be an integer from 1" };
       out.position = v;
+    } else if (k === "at") {
+      if (v !== "off" && !(Number.isInteger(v) && v >= 1 && v <= 100)) return { error: "at must be 1..100 or off" };
+      out.at = v;
+    } else if (k === "window") {
+      if (v !== "weekly" && v !== "5h") return { error: "window must be weekly or 5h" };
+      out.window = v;
     } else if (k === "specs") {
       if (!Array.isArray(v) || v.length > 20 || !v.every((s) => ids.includes(s))) return { error: "specs must list known spec ids" };
       out.specs = v;

@@ -21,7 +21,7 @@ const SCRUB = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SSE_PORT", "
 
 const ARGS_DOC = {
   status: "{}", queue: "{}", events: '{"spec": "<id>"}', why: '{"spec": "<id>"}', say: '{"specs": ["<ids your reply used>"]}',
-  answer: '{"spec": "<id>", "option": "<one of its options>"}', pause: "{}", resume: "{}", skip: '{"spec": "<id>"}',
+  answer: '{"spec": "<id>", "option": "<one of its options>"}', pause: "{}", resume: "{}", threshold: '{"at": <1-100 or "off">, "window": "weekly"|"5h"}', skip: '{"spec": "<id>"}',
   reorder: '{"spec": "<id>", "position": <1-based integer>}', enqueue: '{"spec": "docs/superpowers/specs/<file>.md"}',
   idea: '{"text": "<the idea>"}', lead: '{"ask": "<the request, in the user\'s words>"}',
 };

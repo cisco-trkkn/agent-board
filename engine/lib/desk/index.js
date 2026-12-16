@@ -47,7 +47,7 @@ const reply = (dctx, step, text, extra = {}, react = {}) => post(dctx, step, (id
 function respond(dctx, a, srcRow, modelReply) {
   const def = ACTIONS[a.action];
   if (def.kind === "read") {
-    const text = a.action === "say" ? modelReply : actions.readText(dctx.db, a.action, a.args, dctx.now());
+    const text = a.action === "say" ? modelReply : actions.readText(dctx.db, a.action, a.args, dctx.now(), dctx.config);
     return reply(dctx, "action", text, { row: srcRow, action: a.action, args: a.args });
   }
   const hash = pass.hashOf(a.action, a.args);
