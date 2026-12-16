@@ -40,15 +40,15 @@ class NotesBase(StateBase):
 
 
 class Archive(NotesBase):
-    def test_remove_archives_markdown_and_engine_files(self):   # mutation: drop the archive_notes call -> fails
+    def test_remove_archives_every_note_file(self):   # mutation: drop the archive_notes call -> fails
         wt = self.noted()
         self.put(wt, ".superpowers/engine/logs/job.log", "log")
-        self.put(wt, ".superpowers/sdd/suite.log", "not a note")
+        self.put(wt, ".superpowers/sdd/suite.log", "a log, archived too")
         msg = ws.remove(str(self.repo), str(wt))
-        self.assertIn("archived 2 notes to ", msg)
+        self.assertIn("archived 3 notes to ", msg)
         self.assertEqual((self.archive() / "sdd" / "ledger.md").read_text(), "ledger")
         self.assertEqual((self.archive() / "engine" / "logs" / "job.log").read_text(), "log")
-        self.assertFalse((self.archive() / "sdd" / "suite.log").exists())
+        self.assertEqual((self.archive() / "sdd" / "suite.log").read_text(), "a log, archived too")
         self.assertFalse(wt.exists())
         self.assertEqual([l.split("\t")[2:4] for l in self.log_lines()], [["archived", "w1"]])
 
@@ -103,11 +103,13 @@ class Removable(NotesBase):
         self.plugin_repo()
         wt = add_worktree(self.repo, "w1")
         self.put(wt, ".superpowers/sdd/ledger.md", "ledger")
+        self.put(wt, ".superpowers/sdd/.gitignore", "*\n")
         for rel in GENERATED:
             self.put(wt, rel, "{}")
         self.assertEqual(ws.sweep(str(self.repo), now=NOW), ["removed w1"])
         self.assertFalse(wt.exists())
         self.assertEqual((self.archive() / "sdd" / "ledger.md").read_text(), "ledger")
+        self.assertEqual((self.archive() / "sdd" / ".gitignore").read_text(), "*\n")
 
     def test_another_ignored_file_still_keeps_it(self):   # mutation: `_removable` returns True -> fails
         wt = self.noted()
@@ -122,12 +124,14 @@ class Removable(NotesBase):
         self.put(wt, ".superpowers-old/x.md")
         self.assertEqual(self.one()["reason"], "ignored files: .superpowers-old/")
 
-    def test_a_note_the_archive_would_not_copy_keeps_the_worktree(self):   # mutation: drop _unarchived_notes -> fails
+    def test_every_note_file_is_archived_including_generated_ones(self):   # mutation: filter _note_files to *.md -> fails
         wt = self.noted()
-        self.put(wt, ".superpowers/sdd/notes.txt", "not an .md, so not archived")
-        self.assertEqual(self.one()["reason"], "ignored files: .superpowers/")
-        self.assertTrue(wt.exists())
-        self.assertFalse(self.archive().exists())
+        self.put(wt, ".superpowers/sdd/.gitignore", "*\n")
+        self.put(wt, ".superpowers/sdd/notes.txt", "plain text")
+        ws.remove(str(self.repo), str(wt))
+        self.assertEqual((self.archive() / "sdd" / ".gitignore").read_text(), "*\n")
+        self.assertEqual((self.archive() / "sdd" / "notes.txt").read_text(), "plain text")
+        self.assertFalse(wt.exists())
 
     def test_untracked_work_beside_notes_stays_dirty(self):   # mutation: skip the status check for noted worktrees -> fails
         wt = self.noted()
