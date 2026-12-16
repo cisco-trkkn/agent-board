@@ -160,7 +160,7 @@ check "  ... and writes no marker"                                         test 
 unset TC_DESK; clr; run "$OLD"
 check "desk on (TC_DESK unset), resident lead, 2b: no marker written"      test ! -e "$M"
 export TC_DESK=1
-setmark; touch -t "$(date -v-13H +%Y%m%d%H%M 2>/dev/null || date -d '-13 hours' +%Y%m%d%H%M)" "$M"; run '{}'
+setmark; touch -t "$(date -v-13H +%Y%m%d%H%M)" "$M"; run '{}'
 check "desk on, resident lead, own marker 13 h old: denies"                denies "$LEAD"
 check "  ... and the marker is not touched"                                eval '[[ -f "$M" ]] && ! fresh "$M"'
 setmark; run "{\"transcript_path\":\"$tmp/t_new.jsonl\"}"
@@ -185,13 +185,13 @@ check "  ... and no marker is written"                                     no_ma
 export TC_DESK=0; run "$OLD"
 check "TC_DESK=0, 2b: reply tool text"                                     denies "$LEAD"
 check "  ... and no marker is written"                                     no_markers
-setmark; touch -t "$(date -v-13H +%Y%m%d%H%M 2>/dev/null || date -d '-13 hours' +%Y%m%d%H%M)" "$M"; run '{}'
+setmark; touch -t "$(date -v-13H +%Y%m%d%H%M)" "$M"; run '{}'
 check "TC_DESK=0, own marker 13 h old: denies, marker not touched"         eval 'denies "$LEAD" && ! fresh "$M"'
 clr
 unset AGENT_BOARD_LEAD
-setmark; touch -t "$(date -v-1H +%Y%m%d%H%M 2>/dev/null || date -d '-1 hour' +%Y%m%d%H%M)" "$M"; run '{}'
+setmark; touch -t "$(date -v-1H +%Y%m%d%H%M)" "$M"; run '{}'
 check "peer, marker 1 h old: peer text"                   denies "$PEER"
-touch -t "$(date -v-13H +%Y%m%d%H%M 2>/dev/null || date -d '-13 hours' +%Y%m%d%H%M)" "$M"; run '{}'
+touch -t "$(date -v-13H +%Y%m%d%H%M)" "$M"; run '{}'
 check "peer, marker 13 h old: allowed"                    silent   # mutation: drop the age test -> fails
 clr; run '{}'
 check "peer, no marker: allowed"                          silent

@@ -4,8 +4,6 @@
 # among them, so no lead is started here; test_pane_start_launchers.zsh runs that call for real), the layout child and
 # `route` replaced by /usr/bin/true. The user's own tmux server, ~/.local/state and claude are never touched.
 source "${0:A:h}/lib.zsh"
-# reboot auto-restore reads kern.boottime (sysctl) and runs from a LaunchAgent: macOS only, board/restore.py has no Linux boot time
-[[ "$OSTYPE" == darwin* ]] || { print -r -- "skip - restore e2e: macOS only (kern.boottime, launchd)"; print "ALL PASS"; exit 0 }
 tt_setup claude
 R="$TT_REPO"
 export TMUX_DASH_TMUX_ARGS="-L $TT_SOCK_NAME"
@@ -75,7 +73,7 @@ check "second tick: one dash start in total" test "$(grep -cx 'dash start' "$CTL
 # --- the same restore under the LaunchAgent's environment: nothing but HOME, the plist PATH and the seams, /usr/bin/python3
 # (3.9 on this Mac). Real /sbin/route, no TC_RESTORE_ROUTE: it proves sysctl and route resolve there. Skipped where there is no
 # default route to find (a runner without network would sit in the 300 s wait).
-if [[ "$OSTYPE" == darwin* ]] && /sbin/route -n get default >/dev/null 2>&1; then
+if /sbin/route -n get default >/dev/null 2>&1; then
   S kill-session -t "=projA"; S kill-session -t "=projB"
   rm -f "$CTL_LOG"
   : > "$TT_DIR/unfinished-projA"   # projA has an unfinished engine queue: the restore starts its engine (spec section 11)

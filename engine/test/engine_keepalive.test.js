@@ -34,9 +34,8 @@ function setup(t) {
   const lines = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
   return { env, repo, home, run, file, loaded, lines, e };
 }
-const mac = process.platform === "darwin";
 
-test("plist content", { skip: !mac && "macOS only" }, (t) => {
+test("plist content", (t) => {
   const s = setup(t);
   const r = s.run(["keepalive", "install"]);
   assert.equal(r.code, 0, r.err);
@@ -54,7 +53,7 @@ test("plist content", { skip: !mac && "macOS only" }, (t) => {
   } finally { process.env.HOME = saved; }
 });
 
-test("install bootstraps, and --session overrides the project name", { skip: !mac && "macOS only" }, (t) => {
+test("install bootstraps, and --session overrides the project name", (t) => {
   const s = setup(t);
   assert.equal(s.run(["keepalive", "install", "--session", "other"]).code, 0);
   const uid = process.getuid();
@@ -65,14 +64,14 @@ test("install bootstraps, and --session overrides the project name", { skip: !ma
   assert.match(r.out, /backed up the old plist to .*\.bak-\d{8}/);
 });
 
-test("status loaded and not loaded", { skip: !mac && "macOS only" }, (t) => {
+test("status loaded and not loaded", (t) => {
   const s = setup(t);
   assert.equal(s.run(["keepalive", "status"]).out.trim(), "not loaded");
   fs.writeFileSync(s.loaded, "");
   assert.equal(s.run(["keepalive", "status"]).out.trim(), "loaded");
 });
 
-test("uninstall removes", { skip: !mac && "macOS only" }, (t) => {
+test("uninstall removes", (t) => {
   const s = setup(t);
   s.run(["keepalive", "install"]);
   const r = s.run(["keepalive", "uninstall"]);

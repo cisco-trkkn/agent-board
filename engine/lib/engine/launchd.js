@@ -1,7 +1,7 @@
 "use strict";
 // The wake heartbeat LaunchAgent (`engine wake install|status|uninstall`) and `engine schedule migrate` (spec 14).
 // Seams, as board/scout_schedule.py: HOME (plists under $HOME/Library/LaunchAgents), AS_LAUNCHCTL (split on spaces),
-// AS_PLUTIL (default plutil), AS_BIN_DIR (fallback tmux-ctl directory). Off macOS every command prints `macOS only`, exit 2.
+// AS_PLUTIL (default plutil), AS_BIN_DIR (fallback tmux-ctl directory).
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -19,7 +19,6 @@ const MIGRATE = [
   ["com.user.agent-board-scout-weekly-retry", "scout-weekly-retry"],
 ];
 const DIGEST_LINE = "ops digest: no launchd job (runs in the bridge's tick): nothing to migrate";
-const MAC_ONLY = "macOS only";
 
 const home = () => process.env.HOME || os.homedir();
 const plistPath = (label) => path.join(home(), "Library", "LaunchAgents", `${label}.plist`);
@@ -95,13 +94,9 @@ function keepAlivePlist(project, session, repo) {
   };
 }
 
-const macOnly = (io) => { io.err(`${MAC_ONLY}\n`); return 2; };
-const isMac = () => process.platform === "darwin";
-
 function install(io) { return installPlist(io, WAKE_LABEL, wakePlist); }
 
 function installPlist(io, label, build) {
-  if (!isMac()) return macOnly(io);
   const file = plistPath(label);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   if (fs.existsSync(file)) {
@@ -137,7 +132,6 @@ function beatSinceInstall() {
 
 const pad = (n) => String(n).padStart(2, "0");
 function status(io) {
-  if (!isMac()) return macOnly(io);
   io.out(labelLoaded(WAKE_LABEL) ? "loaded" : "not loaded");
   const paths = require("./paths");
   const dbm = require("./db");
@@ -165,7 +159,6 @@ function status(io) {
 function uninstall(io) { return uninstallPlist(io, WAKE_LABEL); }
 
 function uninstallPlist(io, label) {
-  if (!isMac()) return macOnly(io);
   const file = plistPath(label);
   if (!fs.existsSync(file)) { io.out("not installed"); return 0; }
   launchctl(["bootout", `gui/${uid()}/${label}`]);
@@ -177,7 +170,6 @@ function uninstallPlist(io, label) {
 // opts: {project, session, repo}
 const keepAliveInstall = (io, o) => installPlist(io, keepAliveLabel(o.project), () => keepAlivePlist(o.project, o.session || o.project, o.repo));
 function keepAliveStatus(io, o) {
-  if (!isMac()) return macOnly(io);
   io.out(labelLoaded(keepAliveLabel(o.project)) ? "loaded" : "not loaded");
   return 0;
 }
@@ -218,7 +210,6 @@ function rerunPlistRemove(db, row) {
 }
 
 async function migrate({ dryRun, project, io }) {
-  if (!isMac()) return macOnly(io);
   const pre = dryRun ? "would " : "";
   const say = (s) => io.out(pre + s);
   let db = null;

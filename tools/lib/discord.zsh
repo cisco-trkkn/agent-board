@@ -185,12 +185,8 @@ _dc_forget() {
   print -r -- "discord: token removed for $project"
 }
 
-# _dc_penv <pid>: the process's command line and environment as one space-separated line. macOS: `ps -Eww`; Linux has no -E
-# (procps `ps` takes BSD `e`), so read /proc/<pid>/environ with NULs turned into spaces.
-_dc_penv() {
-  if [[ -r /proc/$1/environ ]]; then tr '\0' ' ' < /proc/$1/environ 2>/dev/null
-  else ps -Eww -o command= -p $1 2>/dev/null; fi
-}
+# _dc_penv <pid>: the process's command line and environment as one space-separated line.
+_dc_penv() { ps -Eww -o command= -p $1 2>/dev/null }
 # dc_holder <state dir>: "<claude pid> <pane id|->" when a live lead holds the discord channel for that state dir, else nothing.
 # A holder is a process that is the discord server (args hold /discord/ and `bun run … start`, `bun … server.ts` or `node … server.ts`, or
 # discord-mcp-launch; never the stub) with DISCORD_STATE_DIR=<dir> exactly in its `ps -E` environment, and that has a

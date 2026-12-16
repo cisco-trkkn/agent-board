@@ -211,7 +211,7 @@ class RealSnapshot(unittest.TestCase):
         self.assertEqual(len([c for c, _ in calls if "start" in c]), len(repos))
 
 
-@unittest.skipUnless(sys.platform == "darwin" and shutil.which("tmux") and shutil.which("git"), "needs tmux and git")
+@unittest.skipUnless(shutil.which("tmux") and shutil.which("git"), "needs tmux and git")
 class Scratch(unittest.TestCase):
     """The real bin/tmux-ctl on a scratch tmux server with a stub node on PATH."""
 
