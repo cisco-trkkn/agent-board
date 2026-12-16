@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS lead_asks(id TEXT PRIMARY KEY, ask TEXT, spec TEXT, r
 CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY, source TEXT, kind TEXT, target TEXT, patch TEXT, evidence TEXT, class TEXT, state TEXT, outcome TEXT, created_at REAL, updated_at REAL, trial_started_at REAL, trial_len INTEGER DEFAULT 5, commit_sha TEXT, dedupe_key TEXT UNIQUE, title TEXT, shrinks_reads INTEGER DEFAULT 0, reason TEXT);
 CREATE TABLE IF NOT EXISTS locks(name TEXT PRIMARY KEY, holder TEXT, taken_at REAL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT, updated_at REAL);
+CREATE TABLE IF NOT EXISTS questions(id INTEGER PRIMARY KEY, source TEXT, subject TEXT, spec TEXT, wait TEXT, key TEXT, question TEXT,
+  options TEXT, evidence TEXT, ref TEXT, card TEXT, asked_at REAL, answered_at REAL, answer TEXT, answered_by TEXT, applied_at REAL,
+  applied TEXT, withdrawn_at REAL, withdrawn_reason TEXT, pinged_at REAL, closed_at REAL);
 `;
 // `locks` (locks.js) is runtime state: no event carries its rows, so `engine rebuild` does not replay it.
 
