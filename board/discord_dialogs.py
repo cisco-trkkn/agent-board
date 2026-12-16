@@ -171,10 +171,14 @@ def _ask(run, d, key, project, window, show):
     if not (run and show.get("kind") == "permission" and d == tc_env.discord_dir(project) and tc_env.desk_on(project)
             and _option_n(show, "yes") is not None and _option_n(show, "no") is not None):
         return None
+    limit = BODY_MAX - 30   # room for the cut mark: the store adds its own only past BODY_MAX
+    evidence = _body(show["lines"], limit)
+    if len(show["lines"]) == 1 and len(show["lines"][0]) > limit:   # _body marks only whole dropped lines
+        evidence += "…"
     try:
         return questions.open_q(run, project, "permission", f"{project} · {window}", key,
                                 show.get("question") or f"{window} asks for permission", ["allow", "deny"],
-                                evidence="\n".join(show["lines"])[:BODY_MAX])
+                                evidence=evidence)
     except Exception as e:  # noqa: BLE001 -- the dialog op still asks the user
         _warn(f"question open failed ({project} {window} {key})", e)
         return None

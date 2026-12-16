@@ -1261,7 +1261,14 @@ class QuestionTest(ConsumerBase):
         show = dict(PERM, question="", lines=["x" * 2000])
         dd.scan([sess()], 100.0, Runner({"%12": show}))
         self.assertEqual(self.open_q.call_args.args[5], "win asks for permission")
-        self.assertEqual(self.open_q.call_args.kwargs["evidence"], "x" * 1500)
+        self.assertEqual(self.open_q.call_args.kwargs["evidence"], "x" * 1470 + "…")
+
+    def test_long_evidence_shows_where_it_was_cut(self):
+        lines = [f"{i:02d} " + "y" * 96 for i in range(30)]   # 99 characters a line: 14 fit in 1470
+        dd.scan([sess()], 100.0, Runner({"%12": dict(PERM, lines=lines)}))
+        evidence = self.open_q.call_args.kwargs["evidence"]
+        self.assertEqual(evidence, "\n".join(lines[:14] + ["… (16 more lines)"]))
+        self.assertLessEqual(len(evidence), 1500)
 
     def test_other_kinds_and_desk_off_post_the_dialog_op(self):
         no_yes = dict(PERM, options=[{"n": 1, "label": "Allow", "permanent": False}, {"n": 2, "label": "No", "permanent": False}])
