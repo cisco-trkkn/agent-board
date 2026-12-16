@@ -47,8 +47,8 @@ test("fmt: local HH:MM, with the date when a day or more away", () => {
 test("manual and timed pauses are stored apart; resume clears both and says so once", (t) => {
   const h = mk(t);
   assert.deepEqual(pause.active(h.db, NOON), []);
-  assert.equal(pause.pauseNow(h.emit, NOON, null), "[Engine] paused: by you");
-  assert.equal(pause.pauseNow(h.emit, NOON, NOON + 3600), "[Engine] paused: by you until 13:00");
+  assert.equal(pause.pauseNow(h.emit, h.db, NOON, null), "[Engine] paused: by you");
+  assert.equal(pause.pauseNow(h.emit, h.db, NOON, NOON + 3600), "[Engine] paused: by you until 13:00; the pause without an end still holds (resume ends both)");
   assert.deepEqual(pause.active(h.db, NOON).map((p) => [p.kind, p.until]), [["manual", null], ["timed", NOON + 3600]]);
   assert.deepEqual(pause.active(h.db, NOON + 3600).map((p) => p.kind), ["manual"], "a timed pause past its end is not active");
   assert.equal(pause.resumeNow(h.emit, h.db, NOON), "[Engine] resumed: by you");
@@ -61,7 +61,7 @@ test("manual and timed pauses are stored apart; resume clears both and says so o
 test("resume leaves a usage-limit pause and names it", (t) => {
   const h = mk(t);
   h.db.prepare("INSERT INTO timers (id, spec, job, kind, due_at, payload, fired_at) VALUES ('usage:1', NULL, NULL, 'usage_reset', ?, NULL, NULL)").run(NOON + 7200);
-  pause.pauseNow(h.emit, NOON, null);
+  pause.pauseNow(h.emit, h.db, NOON, null);
   assert.equal(pause.resumeNow(h.emit, h.db, NOON), "[Engine] resumed: by you; the usage limit still holds until 14:00");
   assert.equal(h.log.at(-1).text, "[Engine] resumed: by you; the usage limit still holds until 14:00", "the event names it too");
   assert.deepEqual(pause.active(h.db, NOON).map((p) => p.kind), ["usage_limit"]);
@@ -122,9 +122,9 @@ test("the pause file: paused, the first reason, the latest end (null when one ha
   const h = mk(t);
   const read = () => { pause.writeFile("pause-test", pause.fileText(h.db, NOON, false), NOON); return pause.readFile("pause-test"); };
   assert.deepEqual(read(), { paused: false, reason: null, until: null, stopped_by_user: false, updated_at: NOON });
-  pause.pauseNow(h.emit, NOON, NOON + 600);
+  pause.pauseNow(h.emit, h.db, NOON, NOON + 600);
   assert.deepEqual(read(), { paused: true, reason: "by you", until: NOON + 600, stopped_by_user: false, updated_at: NOON });
-  pause.pauseNow(h.emit, NOON, null);
+  pause.pauseNow(h.emit, h.db, NOON, null);
   assert.equal(read().until, null);
   assert.equal(JSON.parse(pause.fileText(h.db, NOON, true)).stopped_by_user, true);
   assert.equal(pause.filePath("pause-test"), path.join(h.env.engineDir, "pause-test.pause.json"));

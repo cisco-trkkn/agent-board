@@ -109,9 +109,11 @@ function describe(db, t, config) {
   return out;
 }
 
-// The user pauses: until null is indefinite (manual), else timed. One `engine_paused` event; returns its line.
-function pauseNow(emit, t, until) {
-  const text = line({ reason: "by you", until: until || null }, t);
+// The user pauses: until null is indefinite (manual), else timed. One `engine_paused` event; returns its line. A
+// timed pause leaves a manual one in place, and its line says so: the engine does not resume at that time.
+function pauseNow(emit, db, t, until) {
+  const held = until && get(db, "paused") === "1" ? "; the pause without an end still holds (resume ends both)" : "";
+  const text = line({ reason: "by you", until: until || null }, t) + held;
   emit("engine_paused", { rows: [until ? row("pause_until", until, t) : row("paused", "1", t)], pause: until ? "timed" : "manual",
     reason: "by you", until: until || null, text });
   return text;

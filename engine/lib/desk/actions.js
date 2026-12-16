@@ -159,7 +159,7 @@ function run(dctx, action, args, src) {
     const when = args.until || args.for;
     const until = when ? pause.parseWhen(when, t) : null;
     if (when && until === null) return { text: "not a time" };
-    return { text: pause.pauseNow(emit, t, until) };
+    return { text: pause.pauseNow(emit, db, t, until) };
   }
   if (action === "resume") return { text: pause.resumeNow(emit, db, t) };
   if (action === "threshold") return { text: pause.setThreshold(emit, t, args.window, args.at) };

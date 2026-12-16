@@ -964,7 +964,7 @@ function start(opts) {
       if (row.kind === "drop") return onDrop(row);
       if (row.kind === "set_integration") return onSetIntegration(row);
       if (row.kind === "stop") return onStop(row);
-      if (row.kind === "pause") { pause.pauseNow(emit, now(), Number((parse(row.payload) || {}).until) || null); return undefined; }
+      if (row.kind === "pause") { pause.pauseNow(emit, db, now(), Number((parse(row.payload) || {}).until) || null); return undefined; }
       if (row.kind === "resume") { pause.resumeNow(emit, db, now()); return undefined; }
       return { drop: `unknown user row kind ${row.kind}` };
     }

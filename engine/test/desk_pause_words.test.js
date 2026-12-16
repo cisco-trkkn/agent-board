@@ -81,6 +81,17 @@ test("run applies pause until, pause for, threshold and resume through pause.js"
   assert.equal(h.state("pause_until"), null);
 });
 
+// mutation: reply only "paused: by you until <time>" after a plain pause -> it promises a resume that never comes
+test("a timed pause under an indefinite one says the indefinite pause still holds", (t) => {
+  for (const [text, hm] of [["pause 2h", "14:00"], ["pause until 07:00", "07:00"]]) {
+    const h = mk(t);
+    h.run("pause");
+    assert.equal(h.run(text), `[Engine] paused: by you until ${hm}; the pause without an end still holds (resume ends both)`, text);
+    assert.equal(h.run("resume"), "[Engine] resumed: by you");
+    assert.equal(h.run(text), `[Engine] paused: by you until ${hm}`, `${text}: nothing else holds`);
+  }
+});
+
 test("the confirm summary and state key follow the pause", (t) => {
   const h = mk(t);
   assert.equal(actions.summary("pause", { until: "07:00" }), "pause until 07:00: no new job starts; a running job finishes");
