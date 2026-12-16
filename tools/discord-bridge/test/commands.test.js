@@ -102,8 +102,8 @@ test('/status without project is the card; with project its block; one read even
   const s = setup();
   const a = await s.run(fakeCommand({ name: 'status' }));
   const b = await s.run(fakeCommand({ name: 'status', options: { project: 'alpha' } }));
-  assert.deepStrictEqual([a.replies[0].content, a.replies[0].flags], ['ALL CARD', 64]);
-  assert.strictEqual(b.replies[0].content, 'alpha block');
+  assert.deepStrictEqual([a.replies[0].content, a.replies[0].flags], ['ℹ️ ALL CARD', 64]);
+  assert.strictEqual(b.replies[0].content, 'ℹ️ alpha block');
   assert.deepStrictEqual(a.replies[0].allowedMentions, { parse: [] });
   assert.deepStrictEqual(evShape(s), [{ type: 'read', what: '/status', user: 'U1' }, { type: 'read', what: '/status', user: 'U1' }]);
 });
@@ -116,7 +116,7 @@ test('/queue with no project in ops mode: private "posting n queue cards" and a 
   assert.deepStrictEqual([a.replies[0].content, a.replies[0].flags], ['posting 3 queue cards', 64]);
   assert.deepStrictEqual(evShape(s), [{ type: 'slash', command: 'queue', project: null, user: 'U1' }]);
   const t = await s.run(fakeCommand({ name: 'queue', options: { project: 'alpha' } })); // with a project: today's reply
-  assert.strictEqual(t.replies[0].content, '```\nqa\n```');
+  assert.strictEqual(t.replies[0].content, 'ℹ️ alpha queue: 1 lines\n• qa');
 });
 
 test('/queue with no project counts only projects with a lead; zero leads says posting 0', async () => {
@@ -126,10 +126,10 @@ test('/queue with no project counts only projects with a lead; zero leads says p
   assert.strictEqual((await z.run(fakeCommand({ name: 'queue' }))).replies[0].content, 'posting 0 queue cards');
 });
 
-test('/queue answers in a code block; unknown project says so with only the read event', async () => {
+test('/queue answers as bullets; unknown project says so with only the read event', async () => {
   const s = setup();
   const a = await s.run(fakeCommand({ name: 'queue', options: { project: 'alpha' } }));
-  assert.strictEqual(a.replies[0].content, '```\nrunning x (1/2)\n```');
+  assert.strictEqual(a.replies[0].content, 'ℹ️ alpha queue: 1 lines\n• running x (1/2)');
   const b = await s.run(fakeCommand({ name: 'queue', options: { project: 'nope' } }));
   assert.deepStrictEqual([b.replies[0].content, b.replies[0].flags], ['Unknown project: nope', 64]);
   assert.deepStrictEqual(evShape(s).map((e) => e.type), ['read', 'read']);
@@ -139,7 +139,7 @@ test('/approvals gives the very text of the Inbox button', async () => {
   const s = setup();
   const a = await s.run(fakeCommand({ name: 'approvals' }));
   const b = await s.run(fakeInteraction({ customId: 'ab:ops:inbox', user: 'U1' }));
-  assert.strictEqual(a.replies[0].content, 'alpha · Merge spec-x https://d/1');
+  assert.strictEqual(a.replies[0].content, 'ℹ️ open decisions: 1\n• alpha · Merge spec-x https://d/1');
   assert.strictEqual(a.replies[0].content, b.replies[0].content);
 });
 
@@ -201,7 +201,7 @@ test('project mode: project defaults to the dir name; actions go to its own even
 test('project mode reads ../_ops/views.json; absent -> setup message; actions still work', async () => {
   const s = setup({ ops: false });
   const a = await s.run(fakeCommand({ name: 'status', options: { project: 'alpha' } }));
-  assert.strictEqual(a.replies[0].content, 'alpha block');
+  assert.strictEqual(a.replies[0].content, 'ℹ️ alpha block');
   const none = setup({ ops: false, opsViews: false });
   const b = await none.run(fakeCommand({ name: 'queue', options: { project: 'alpha' } }));
   assert.strictEqual(b.replies[0].content, 'Ops bot not set up (tmux-ctl discord ops-channels).');
@@ -209,11 +209,17 @@ test('project mode reads ../_ops/views.json; absent -> setup message; actions st
   assert.strictEqual(c.replies[0].content, 'Sent to myproj.');
 });
 
-test('a command whose reply would exceed 2000 chars is cut', async () => {
+test('/queue over 900: a detail.md file, nothing cut', async () => {
   const s = setup({ views: { ...VIEWS, queue: { alpha: 'q'.repeat(5000) } } });
-  const i = await s.run(fakeCommand({ name: 'queue', options: { project: 'alpha' } }));
-  assert.ok(i.replies[0].content.length <= 2000);
-  assert.ok(i.replies[0].content.endsWith('```'));
+  const i = fakeCommand({ name: 'queue', options: { project: 'alpha' } });
+  const seen = [];
+  const orig = i.reply;
+  i.reply = async (x) => { seen.push((x.files || []).map((f) => ({ name: f.name, text: fs.readFileSync(f.attachment, 'utf8') }))); return orig(x); };
+  await s.run(i);
+  assert.ok(Array.from(i.replies[0].content).length <= 900);
+  assert.strictEqual(seen[0][0].name, 'detail.md');
+  assert.ok(seen[0][0].text.includes('q'.repeat(5000)));
+  assert.deepStrictEqual(fs.readdirSync(path.join(s.dir, 'tmp')), []); // deleted after the reply
 });
 
 test('attach wires command and modal interactions through the same handler', async () => {
@@ -222,7 +228,7 @@ test('attach wires command and modal interactions through the same handler', asy
   const i = fakeCommand({ name: 'status' });
   s.client.emit('interactionCreate', i);
   await new Promise((r) => setTimeout(r, 20));
-  assert.strictEqual(i.replies[0].content, 'ALL CARD');
+  assert.strictEqual(i.replies[0].content, 'ℹ️ ALL CARD');
 });
 
 test('project option has max_length 60 so the modal custom_id stays under 100 chars', () => {
@@ -363,12 +369,12 @@ test('strangers are refused for every new command, button, select and modal', as
   assert.deepStrictEqual(items.map((i) => (i.deferredReplies?.length || 0) + (i.modals?.length || 0) + (i.edits?.length || 0) + (i.updates?.length || 0)), items.map(() => 0));
 });
 
-test('/tasks <p>: private fenced reply from views.tasks, or no task list', async () => {
+test('/tasks <p>: private bulleted reply from views.tasks, or no task list', async () => {
   const s = setup();
   const a = await s.run(fakeCommand({ name: 'tasks', options: { project: 'alpha' } }));
-  assert.deepStrictEqual([reply0(a).content, reply0(a).flags], ['```\nT1 do it\nT2 done\n```', 64]);
+  assert.deepStrictEqual([reply0(a).content, reply0(a).flags], ['ℹ️ alpha tasks: 2 lines\n• T1 do it\n• T2 done', 64]);
   const b = await s.run(fakeCommand({ name: 'tasks', options: { project: 'beta' } }));
-  assert.strictEqual(reply0(b).content, '```\nno task list for beta\n```');
+  assert.strictEqual(reply0(b).content, 'no task list for beta');
 });
 
 test('/tasks alone: a select of projects with tasks; picking one gives the same reply', async () => {
@@ -377,7 +383,7 @@ test('/tasks alone: a select of projects with tasks; picking one gives the same 
   const sel = reply0(a).components[0].components[0];
   assert.deepStrictEqual([reply0(a).flags, sel.type, sel.custom_id, sel.options.map((o) => o.value)], [64, 3, 'ab:tasks:pick', ['alpha']]);
   const p = await s.run(fakeInteraction({ customId: 'ab:tasks:pick', user: 'U1', values: ['alpha'], ephemeral: true }));
-  assert.strictEqual(p.updates[0].content, '```\nT1 do it\nT2 done\n```');
+  assert.strictEqual(p.updates[0].content, 'ℹ️ alpha tasks: 2 lines\n• T1 do it\n• T2 done');
 });
 
 test('/tasks alone with no task lists says so', async () => {
@@ -387,13 +393,13 @@ test('/tasks alone with no task lists says so', async () => {
   assert.ok(!reply0(a).components);
 });
 
-test('/lead status: private fenced block from views.leads', async () => {
+test('/lead status: private bulleted reply from views.leads', async () => {
   const s = setup();
   const a = await s.run(fakeCommand({ name: 'lead', options: { action: 'status', project: 'alpha' } }));
   assert.strictEqual(reply0(a).flags, 64);
-  assert.strictEqual(reply0(a).content, '```\nwindow claude · pane %3 · pid 4242\nstate idle · bot held\ncontext 41%\nnewest handoff 2026-handoff-a.md (9m ago)\n```');
+  assert.strictEqual(reply0(a).content, 'ℹ️ alpha lead: status\n• window claude · pane %3 · pid 4242\n• state idle · bot held\n• context 41%\n• newest handoff 2026-handoff-a.md (9m ago)');
   const b = await s.run(fakeCommand({ name: 'lead', options: { action: 'status', project: 'beta' } }));
-  assert.match(reply0(b).content, /context unknown\nnewest handoff none/);
+  assert.match(reply0(b).content, /context unknown\n• newest handoff none/);
   assert.match(reply0(b).content, /bot not held/);
 });
 

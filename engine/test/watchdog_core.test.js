@@ -799,7 +799,7 @@ test("with the desk on, a new ask is one question card in the park card's shape,
   const cardsOf = () => feedLines().filter((l) => l.kind === "card" && l.card.type === "question");
   assert.equal(cardsOf().length, 1, "one card for three ticks of the same ask");
   const card = cardsOf()[0].card;
-  assert.equal(card.text, `pane:%3: ${ASK.text}`);
+  assert.equal(card.text, `⏸ pane:%3: ${ASK.text}\n**Pick an option below**`);
   assert.deepEqual(card.buttons.map((b) => [b.label, b.custom_id]), [["nudge", `ab:desk:${card.id}:opt:0`], ["close", `ab:desk:${card.id}:opt:1`], ["leave", `ab:desk:${card.id}:opt:2`]]);
   assert.equal(feedLines().filter((l) => l.kind === "watch_ask")[0].tier, "routine", "the card replaces the line");
   const row = w.db.prepare("SELECT * FROM desk_cards WHERE id=?").get(card.id);
@@ -811,14 +811,14 @@ test("with the desk on, a new ask is one question card in the park card's shape,
   assert.equal(waitRows(w)[0].answer, "close");
   assert.deepEqual(events(w, "watch_answer").map((e) => [e.pane, e.answer, e.by]), [["%3", "close", "desk"]]);
   const replies = feedLines().filter((l) => l.kind === "card" && l.card.type === "reply").map((l) => l.card.text);
-  assert.deepEqual(replies, ["answered pane:%3: close"]);
+  assert.deepEqual(replies, ["ℹ️ answered pane:%3: close"]);
   await w.step();
   assert.deepEqual(events(w, "pane_close").map((e) => [e.pane, e.verified]), [["%3", true]]);
   // a second tap on the used card changes nothing
   inbox.insert(w.db, { source: "button", source_id: "900002", kind: "tap", payload: { custom_id: `ab:desk:${card.id}:opt:0`, message_id: "m", author_id: "1" } }, w.t);
   await w.step();
   assert.equal(waitRows(w)[0].answer, "close");
-  assert.equal(feedLines().filter((l) => l.kind === "card" && l.card.type === "reply").pop().card.text, "state changed; ask again");
+  assert.equal(feedLines().filter((l) => l.kind === "card" && l.card.type === "reply").pop().card.text, "ℹ️ state changed; ask again");
 });
 
 test("with the desk on, the option word in a reply to the card answers it too", async (t) => {
@@ -841,7 +841,7 @@ test("with the desk on, an open question with no card gets its card on the next 
   await w.step(); await w.step();
   const cards = feedLines().filter((l) => l.kind === "card" && l.card.type === "question");
   // mutation: post a card only when the wait is created -> none
-  assert.deepEqual(cards.map((l) => l.card.text), [`pane:%3: ${ASK.text}`]);
+  assert.deepEqual(cards.map((l) => l.card.text), [`⏸ pane:%3: ${ASK.text}\n**Pick an option below**`]);
   assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM desk_cards WHERE wait=?").get(made.id).n, 1);
 });
 

@@ -632,7 +632,7 @@ function renderWorktrees() {
       all.onclick = () => action({ action: "remove_safe_worktrees", session: s.name });
       bar.append(all);
     }
-    if (ls) bar.append(el("small", null, `last sweep ${ls.at}: removed ${ls.removed}, ${ls.stale} stale`));
+    if (ls) bar.append(el("small", null, `last sweep change ${ls.at}: removed ${ls.removed}, ${ls.stale} newly stale`));
     box.append(bar);
   }
   if (!wt.items.length) { box.append(el("div", "empty", "No agent worktrees. Finished workers show up here for cleanup.")); return; }

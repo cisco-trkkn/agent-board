@@ -385,7 +385,7 @@ class Tick(Base):
         self.tick([rec("a")])
         (ap,) = [o for o in self.outbox() if o["op"] == "approval"]
         self.assertEqual((ap["kind"], ap["mention_user"], ap["link"]), ("other", True, "https://discord.com/channels/999/123"))
-        self.assertEqual(ap["text"], "a: needs a call")
+        self.assertEqual(ap["text"], "⏸ a: needs a call")
         self.assertEqual(ap["project"], "a")   # mutation: drop op["project"] in _approve -> fails
         self.assertEqual(self.state()["approvals"][ap["key"]]["project"], "a")
 
@@ -434,7 +434,31 @@ class Tick(Base):
         self.feed("a", kind="failing", tier="critical", text="boom")
         self.tick([rec("a")])
         (p,) = [o for o in self.outbox() if o["op"] == "post"]
-        self.assertEqual((p["text"], p["tier"], p["mention_user"]), ("a: boom", "critical", True))
+        self.assertEqual((p["text"], p["tier"], p["mention_user"]), ("❌ a: boom", "critical", True))
+
+    def test_a_3000_char_approval_reaches_the_outbox_whole(self):
+        self.configure()
+        self.project("a")
+        self.tick([rec("a")])
+        text = "x" * 3000
+        self.feed("a", kind="custom", tier="decision", text=text)
+        self.tick([rec("a")])
+        (ap,) = [o for o in self.outbox() if o["op"] == "approval"]
+        self.assertEqual(ap["text"], "\u23f8 a: " + text)   # mutation: cut at 2000 again -> fails
+
+    def test_a_3000_char_critical_post_is_short_with_a_detail_file(self):
+        self.configure()
+        self.project("a")
+        self.tick([rec("a")])
+        self.feed("a", kind="failing", tier="critical", text="boom " + "y" * 3000)
+        self.tick([rec("a")])
+        (p,) = [o for o in self.outbox() if o["op"] == "post"]
+        self.assertLessEqual(len(p["text"]), 900)
+        self.assertTrue(p["text"].startswith("\u274c"))
+        self.assertTrue(p["delete_files"])
+        (fp,) = p["files"]
+        self.assertEqual(Path(fp).parent, self.ops / "tmp")
+        self.assertIn("y" * 3000, Path(fp).read_text())
 
     def test_needs_you_decision_not_mirrored_twice(self):
         # mutation: drop the _COVERED filter -> a needs_you event also becomes an `other` approval beside the perm/question ones
@@ -468,7 +492,7 @@ class Tick(Base):
                 aps = [o for o in self.outbox() if o["op"] == "approval"]
                 self.assertEqual(len(aps), 1)
                 ap = aps[0]
-                self.assertEqual((ap["kind"], ap["mention_user"], ap["text"], ap["project"]), ("other", True, f"a: {text}", "a"))
+                self.assertEqual((ap["kind"], ap["mention_user"], ap["text"], ap["project"]), ("other", True, f"⏸ a: {text}", "a"))
                 self.assertEqual([o for o in self.outbox() if o["op"] == "post"], [])
                 st = self.state()
                 self.assertEqual([v["spec"] for v in st["approvals"].values()], ["s"])
@@ -512,7 +536,7 @@ class Tick(Base):
         (self.ops / "ops-state.json").write_text(json.dumps(st))
         self.tick([rec("a")])
         self.assertEqual([(o["text"], o["tier"], o["mention_user"]) for o in self.outbox() if o["op"] == "post"],
-                         [(f"a: {t}", "decision", True) for t in texts])
+                         [(f"⏸ a: {t}", "decision", True) for t in texts])
         self.assertEqual([o for o in self.outbox() if o["op"] == "approval"], [])
         self.assertEqual(self.state()["approvals"], {})
 
@@ -639,10 +663,10 @@ class Tick(Base):
         self.tick([rec("a", needs=["claude"])])
         self.tick([rec("a", needs=["claude"])], now=NOW + 10)
         (ap,) = [o for o in self.outbox() if o["op"] == "approval"]
-        self.assertEqual((ap["kind"], ap["text"], ap["link"]), ("question", "a: the lead is waiting on you", "https://discord.com/channels/999/123"))
+        self.assertEqual((ap["kind"], ap["text"], ap["link"]), ("question", "⏸ a: the lead is waiting on you", "https://discord.com/channels/999/123"))
         self.tick([rec("a")], now=NOW + 20)
         (ed,) = [o for o in self.outbox() if o["op"] == "edit"]
-        self.assertEqual((ed["key"], ed["text"]), (ap["key"], "a: answered"))
+        self.assertEqual((ed["key"], ed["text"]), (ap["key"], "✅ a: answered"))
         self.assertEqual(self.state()["questions"], {})
         self.assertEqual(self.state()["approvals"], {})
 
@@ -821,9 +845,9 @@ class Events(Base):
         (m,) = self.merges
         self.assertEqual((m[0], m[1], m[2]["kind"], m[2]["spec"]), ("a", "merge:7", "merge", "s1"))
         (ed,) = self.outbox()
-        self.assertEqual(ed, {"op": "edit", "key": k, "text": "a: merge approved — sent to the lead"})
+        self.assertEqual(ed, {"op": "edit", "key": k, "text": "✅ a: merge approved — sent to the lead"})
         (ped,) = self.outbox(self.pd)
-        self.assertEqual(ped, {"op": "edit", "key": "merge:7", "text": "merge approved — sent to the lead"})
+        self.assertEqual(ped, {"op": "edit", "key": "merge:7", "text": "✅ merge approved — sent to the lead"})
         self.assertEqual(self.audit()[-1]["result"], "merged abc")
         self.assertEqual(self.state()["approvals"], {})
         self.event("2.json", ok(f"ab:ops:merge:{k}"))   # second tap: record is gone
@@ -844,14 +868,22 @@ class Events(Base):
         self.assertEqual(self.outbox(), [])
         self.assertEqual(list((self.ops / "events").glob("*.json")), [])
 
+    def test_stale_merge_edit_is_info_not_needs_you(self):
+        k = self.seed_merge()
+        self.on_merge = lambda *a: {"result": "stale", "text": "branch changed since this was posted"}
+        self.event("1.json", ok(f"ab:ops:merge:{k}"))
+        self.consume()
+        self.assertEqual(self.outbox()[-1]["text"], "ℹ️ a: branch changed since this was posted")
+        self.assertEqual(self.outbox(self.pd)[-1]["text"], "ℹ️ branch changed since this was posted")
+
     def test_keep_edits_both_copies(self):
         # mutation: edit only the ops copy -> the project outbox stays empty and the test fails
         k = self.seed_merge("merge:8", "s2")
         self.event("1.json", ok(f"ab:ops:keep:{k}"))
         self.consume()
         self.assertEqual(self.lines, [("a", "[Discord] keep branch for s2")])
-        self.assertEqual(self.outbox()[-1], {"op": "edit", "key": k, "text": "a: kept"})
-        self.assertEqual(self.outbox(self.pd)[-1], {"op": "edit", "key": "merge:8", "text": "kept"})
+        self.assertEqual(self.outbox()[-1], {"op": "edit", "key": k, "text": "✅ a: kept"})
+        self.assertEqual(self.outbox(self.pd)[-1], {"op": "edit", "key": "merge:8", "text": "✅ kept"})
         self.assertEqual(self.state()["approvals"], {})
 
     def test_keep_names_the_branch_when_the_record_has_it(self):
@@ -861,8 +893,8 @@ class Events(Base):
         (self.ops / "ops-state.json").write_text(json.dumps(st))
         self.event("1.json", ok(f"ab:ops:keep:{k}"))
         self.consume()
-        self.assertEqual(self.outbox()[-1]["text"], "a: kept: feat/z")
-        self.assertEqual(self.outbox(self.pd)[-1]["text"], "kept: feat/z")
+        self.assertEqual(self.outbox()[-1]["text"], "✅ a: kept: feat/z")
+        self.assertEqual(self.outbox(self.pd)[-1]["text"], "✅ kept: feat/z")
 
     def test_event_exception_audited_as_error(self):
         # mutation: drop the audit line in consume's except -> no `error:` audit and the test fails
@@ -902,7 +934,7 @@ class Events(Base):
         self.assertEqual(self.audit()[-1]["result"], "posted 3")
         o = self.outbox()
         self.assertEqual([x["op"] for x in o], ["post"] * 3)
-        self.assertEqual([x["text"] for x in o], ["a queue", "b queue", "c queue"])
+        self.assertEqual([x["text"] for x in o], ["ℹ️ a queue", "ℹ️ b queue", "ℹ️ c queue"])
         self.assertEqual(o[0]["select"], {"custom_id": "ab:ops:spec:a", "placeholder": "Pick a spec",
                                           "options": [{"label": "spec three", "value": "3"}, {"label": "spec five", "value": "5"}]})
         self.assertNotIn("select", o[1])
@@ -917,7 +949,7 @@ class Events(Base):
         self.assertEqual(r, "posted 1")
         posts = [x for x in self.outbox()[before:] if x["op"] == "post"]
         self.assertEqual(len(posts), 1)
-        self.assertEqual(posts[0]["text"], json.loads((self.ops / "views.json").read_text())["queue"]["a"])
+        self.assertEqual(posts[0]["text"], "ℹ️ " + json.loads((self.ops / "views.json").read_text())["queue"]["a"])
 
     def test_queue_slash_reads_the_specs_a_real_tick_wrote(self):
         self.configure(); self.project("a")
@@ -1160,7 +1192,7 @@ class LeadGauth(Base):
     def test_lead_restart_runs_engine_pane_restart_and_ireplies_its_line(self):
         self.send(self.lead("restart"))
         self.assertEqual(self.runs, [self.ctl("restart", "%5", "--project", "a")])
-        self.assertEqual(self.ireplies(), [{"op": "ireply", "iid": "I1", "content": "restarted a: pane %5"}])
+        self.assertEqual(self.ireplies(), [{"op": "ireply", "iid": "I1", "content": "ℹ️ restarted a: pane %5"}])
         self.assertEqual((self.audit()[-1]["target"], self.audit()[-1]["result"]), ("a:lead:restart", "restarted"))
 
     def test_lead_restart_through_a_grouped_projects_member_session(self):
@@ -1197,19 +1229,19 @@ class LeadGauth(Base):
         self.tmux_sessions = []
         self.send(self.lead("handoff"))
         self.assertEqual(self.runs, [])
-        self.assertEqual(self.ireplies()[0]["content"], "no lead pane for a")
+        self.assertEqual(self.ireplies()[0]["content"], "ℹ️ no lead pane for a")
         self.assertEqual(self.audit()[-1]["result"], "no lead pane")
 
     def test_lead_handoff_without_a_doc_does_not_restart(self):
         self.send(self.lead("handoff"))
         self.assertEqual(self.runs, [])
-        self.assertEqual(self.ireplies()[0]["content"], "no handoff doc for a")
+        self.assertEqual(self.ireplies()[0]["content"], "ℹ️ no handoff doc for a")
         self.assertEqual(self.audit()[-1]["result"], "no handoff doc")
 
     def test_lead_failure_is_ireplied_and_audited(self):
         self.run_err = RuntimeError("engine: no claude window")
         self.send(self.lead("restart"))
-        self.assertEqual(self.ireplies()[0]["content"], "lead restart failed: engine: no claude window")
+        self.assertEqual(self.ireplies()[0]["content"], "ℹ️ lead restart failed: engine: no claude window")
         self.assertEqual(self.audit()[-1]["result"], "failed")
 
     def test_lead_bad_action_or_unknown_project_runs_nothing(self):
@@ -1384,7 +1416,7 @@ class LeadGauth(Base):
         ops.consume(self.add, self.fake_run, NOW, lead_run=lambda a: calls.append(a) or "ok line", spawn=lambda f: f())
         self.assertEqual(len(calls), 1)
         self.assertEqual(self.runs, [])
-        self.assertEqual(self.ireplies()[0]["content"], "ok line")
+        self.assertEqual(self.ireplies()[0]["content"], "ℹ️ ok line")
 
     # ---- any exception in the worker closes the window ----
     def test_read_url_raising_closes_and_ireplies(self):

@@ -24,13 +24,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import context  # noqa: E402
+import context_sources  # noqa: E402
 import dream_actions  # noqa: E402
 import dream_check  # noqa: E402
 import dream_discord  # noqa: E402
 import dream_paths as P  # noqa: E402
+import dream_sessions  # noqa: E402
 import metrics  # noqa: E402
+import metrics_lead  # noqa: E402
 import paneclass  # noqa: E402
 import sessions  # noqa: E402
+import planview  # noqa: E402
+import redact  # noqa: E402
 import tc_env  # noqa: E402,F401
 import usage  # noqa: E402
 
@@ -70,7 +75,7 @@ def live_session_root(project):
     for ln in out.stdout.splitlines():
         f = ln.split("\t") + [""] * 4
         name, group, path, bg = f[:4]
-        if bg or (group or name) != project or not path:
+        if bg or name.startswith("_web-") or (group or name) != project or not path:
             continue
         r = sessions.root_for(path)
         if r and (Path(r) / ".git").exists():
@@ -123,9 +128,29 @@ def _sources(root):
     return sorted(r.glob("ledgers/*/progress.md")) + sorted(r.glob("reports/*.md"))
 
 
-def digest(project, root):
+def transcript_dir(root):
+    """Where Claude Code keeps the transcripts of sessions started in `root` (the main checkout, not its worktrees)."""
+    return usage.root() / metrics.slug_of(root)
+
+
+def lead_ids(project, root, since, now):
+    """Session ids the lineage file names for [since, now], plus the live lead's (tmux session `project`)."""
+    ids = set(metrics_lead.lead_session_ids(transcript_dir(root), tc_env.lineage_dir() / f"{Path(root).name}.jsonl",
+                                            since, now))
+
+    def tmux(*args):
+        r = subprocess.run(paneclass.tmux_cmd() + list(args), capture_output=True, text=True, timeout=10)
+        if r.returncode:
+            raise OSError(r.stderr.strip())
+        return r.stdout
+    sid = planview.lead_entry(project, usage.root().parent, tmux)[0]
+    return ids | ({sid} if sid else set())
+
+
+def digest(project, root, since=None):
     """sha1 over the core, the archive, each ledger progress.md and top-level report (path and bytes, sorted), the byte
-    total of the observer log dir and the repo's HEAD sha."""
+    total of the observer log dir and the repo's HEAD sha; with `since`, also the name, size and mtime of each lead
+    transcript changed after it (dream_sessions.signature)."""
     h = hashlib.sha1()
     h.update(_rd(context.context_path(project)) + b"\0" + _rd(context.archive_path(project)) + b"\0")
     for f in _sources(root):
@@ -133,6 +158,9 @@ def digest(project, root):
     od = observer_dir()
     total = sum(f.stat().st_size for f in od.glob("*.md") if f.is_file()) if od.is_dir() else 0
     h.update(f"observer:{total}\0head:{_head(root)}".encode())
+    if since is not None:
+        for name, size, mtime in dream_sessions.signature(transcript_dir(root), since):
+            h.update(f"\0session:{name}:{size}:{mtime}".encode())
     return h.hexdigest()
 
 
@@ -145,7 +173,8 @@ def _cited_paths(*texts):
 
 
 def prepare(run_dir, project, root, state, core, archive, now):
-    """Build the run dir the prompt reads (the `inputs/ contract` of Task 3's report). core and archive are the texts."""
+    """Build the run dir the prompt reads (the `inputs/ contract` of Task 3's report). core and archive are the texts.
+    -> {session id: last JSONL line read} for the lead sessions written under inputs/sessions/."""
     run_dir = Path(run_dir)
     (run_dir / "out").mkdir(parents=True, exist_ok=True)
     (run_dir / "core.md").write_text(core)
@@ -180,11 +209,16 @@ def prepare(run_dir, project, root, state, core, archive, now):
     missing = sorted(p for p in _cited_paths(core, archive)
                      if p != "none" and not p.startswith(("~/", "/")) and not (Path(root) / p).exists())
     (inp / "missing-files.txt").write_text("".join(m + "\n" for m in missing))
+    msgs, marks = dream_sessions.gather(transcript_dir(root), state, now,
+                                        lead_ids(project, root, dream_sessions.since_of(state, now), now))
+    dream_sessions.write_inputs(inp / "sessions", msgs)
+    return marks
 
 
 def _kill_group(proc):
     """TERM the child's process group, give the leader a short grace, then KILL the group whether or not the leader
-    is still alive (a grandchild may ignore TERM and hold the pipes), and reap with a bound: never hangs the night."""
+    is still alive (a grandchild may ignore TERM and hold the pipes), and reap with a bound: never hangs the night.
+    Returns (stdout, stderr) the child wrote, or ("", "") when the pipes could not be drained."""
     try:
         os.killpg(proc.pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
@@ -198,14 +232,16 @@ def _kill_group(proc):
     except (ProcessLookupError, PermissionError):
         pass
     try:
-        proc.communicate(timeout=REAP)
+        out, err = proc.communicate(timeout=REAP)
     except subprocess.TimeoutExpired:
+        out = err = None
         proc.kill()
         for f in (proc.stdout, proc.stderr, proc.stdin):
             try:
                 f and f.close()
             except OSError:
                 pass
+    return out or "", err or ""
 
 
 def _save_model_output(run_dir, out, err):
@@ -268,8 +304,66 @@ def _restore(project, run, core_before, had_archive):
         ap.unlink(missing_ok=True)
 
 
-def commit(project, snapshot, new_core, new_archive, run, run_dir):
-    """G8. snapshot = (core text, archive text or None) taken at the start. -> (failure text or None, final core, notice)."""
+def _excerpt(path, line):
+    """The redacted evidence at `line` of an input file; OSError or ValueError when there is none."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    text = redact.mask_pem_lines(text)   # the whole file first: a line from inside a key is not recognised on its own
+    text = redact.redact_text(context_sources.excerpt_at(text, line))
+    return "\n".join(text.split("\n")[:context_sources.MAX_LINES]).rstrip()
+
+
+def _session_source(run_dir, rel, line):
+    """(normalised session ref, excerpt) for an inputs/sessions/<id>.md line: the JSONL line it stands for, read again
+    from the transcript by context_sources.capture. OSError or ValueError when there is none."""
+    jl = dream_sessions.jsonl_line(Path(run_dir) / rel, line)
+    _, ref, excerpt = context_sources.capture(f"session:{Path(rel).name[:-3]}:{jl}", home=str(usage.root().parent))
+    return ref, excerpt
+
+
+def stamp_sources(run_dir, root, report, old_core, old_arch, new_core, new_arch, records, now, from_sessions=None):
+    """Give each added entry the id of the input line its `sources` item names (dream_check.check saw there is one).
+    An entry cited from inputs/sessions/ gets a `session:` record, and each quote in it must be in that excerpt; it is
+    listed in `from_sessions` as {"entry", "id"}. -> (failure text or None, core, archive, records to append).
+    Writes nothing."""
+    old = [l for t in (old_core, old_arch) for _, l in dream_check.parse(t)[0]]
+    refs = {s["entry"]: s["ref"] for s in report.get("sources", [])}
+    new_records, texts = [], []
+    for text in (new_core, new_arch):
+        lines = [l for _, l in dream_check.parse(text)[0]]
+        stamped = {}
+        for l in dream_check.added(old, lines, report["changed"]["merged"]):
+            ref = refs[l[:60]]
+            rel, line = ref.rsplit(":", 1)
+            if rel.startswith("inputs/sessions/"):
+                try:
+                    sref, excerpt = _session_source(run_dir, rel, int(line))
+                except (OSError, ValueError):
+                    return f"source unreadable: {ref}", new_core, new_arch, []
+                q = dream_check.unquoted(l, excerpt)
+                if q:
+                    return f"quote not in source: {q[:60]}", new_core, new_arch, []
+                rid, rec = context_sources.make_record(records + new_records, "session", sref, excerpt, now)
+                if from_sessions is not None:
+                    from_sessions.append({"entry": l[2:82], "id": rid})
+            else:
+                try:
+                    excerpt = _excerpt(Path(run_dir) / rel, int(line))
+                except (OSError, ValueError):
+                    return f"source unreadable: {ref}", new_core, new_arch, []
+                # inputs/ledgers/… and inputs/reports/… are copies of the same paths under the repo's docs/superpowers
+                original = Path(root) / "docs" / "superpowers" / Path(rel).relative_to("inputs")
+                rid, rec = context_sources.make_record(records + new_records, "report", f"report:{original}:{line}",
+                                                       excerpt, now)
+            if rec:
+                new_records.append(rec)
+            stamped[l] = context.with_id(l, rid)
+        texts.append("\n".join(stamped.get(l, l) for l in text.split("\n")))
+    return None, texts[0], texts[1], new_records
+
+
+def commit(project, snapshot, new_core, new_archive, run, run_dir, records=()):
+    """G8. snapshot = (core text, archive text or None) taken at the start. -> (failure text or None, final core, notice).
+    `records` are the sources of the added entries, stored before the files that cite them."""
     snap_core, snap_arch = snapshot
     cp, ap = context.context_path(project), context.archive_path(project)
     try:
@@ -295,6 +389,7 @@ def commit(project, snapshot, new_core, new_archive, run, run_dir):
         P.backup_core(project, run).write_text(live_core)
         P.backup_archive(project, run).write_text(live_arch or "")
         try:
+            context_sources.append(project, records)   # under this lock; no id is ever in a file without its record
             for path, text in ((ap, new_archive), (cp, new_core)):
                 tmp = path.with_name(f".{path.name}.tmp")
                 tmp.write_text(text)
@@ -351,7 +446,8 @@ def run_project(project, now, dry_run=False, force=False, root=None):
     run = P.run_id(now)
     res = {"project": project, "run": run, "outcome": "skipped", "dry_run": dry_run, "failures": 0, "at": P.iso_utc(now),
            "check": None, "counts": None, "cost_usd": None, "tokens": None, "duration_s": 0, "proposals": [],
-           "contradictions": [], "posted": False, "message": None, "diff": "", "notice": None, "summary": ""}
+           "contradictions": [], "posted": False, "message": None, "diff": "", "notice": None, "summary": "", "lint": None,
+           "from_sessions": [], "session_lines": None}
     state = P.load(project)
     res["failures"] = state.get("failures", 0) if isinstance(state.get("failures"), int) else 0
     root = resolve_root(project, state, root)
@@ -371,7 +467,7 @@ def run_project(project, now, dry_run=False, force=False, root=None):
             return res
     run_dir = None
     try:
-        before = digest(project, root)
+        before = digest(project, root, dream_sessions.since_of(state, now))
         if not force and state.get("sources_digest") == before:
             res["message"] = f"dream: {project} skipped, unchanged sources"
             return res
@@ -419,7 +515,7 @@ def _attempt(res, project, now, root, state, run_dir, run, dry_run):
         problems = dream_check.parse(text)[1]
         if problems:
             return f"{name} invalid: {problems[0]}"
-    prepare(run_dir, project, root, state, old_core, arch_work, now)
+    res["session_lines"] = prepare(run_dir, project, root, state, old_core, arch_work, now)
     fail, info = run_model(run_dir, project, now)
     res.update({k: v for k, v in info.items() if k in ("cost_usd", "tokens")})
     if fail:
@@ -446,20 +542,29 @@ def _attempt(res, project, now, root, state, run_dir, run, dry_run):
     if new_core == old_core and new_arch == arch_work:
         res["outcome"] = "unchanged"
         return None
+    from_sessions = []
+    bad, new_core, new_arch, new_records = stamp_sources(run_dir, root, report, old_core, arch_work, new_core, new_arch,
+                                                         context_sources.load(project), now, from_sessions)
+    if bad:
+        return bad
+    res["from_sessions"] = from_sessions
     res["outcome"] = "ok"
     res["diff"] = dream_check.diff(old_core, arch_work, new_core, new_arch, project)
     if dry_run:
         return None
-    err, final_core, notice = commit(project, (old_core, old_arch), new_core, new_arch, run, run_dir)
+    err, final_core, notice = commit(project, (old_core, old_arch), new_core, new_arch, run, run_dir, records=new_records)
     if err:
         return err
     res["notice"] = notice
-    res["diff"] = dream_check.diff(old_core, arch_work, final_core, (ap.read_text()), project)
+    final_arch = ap.read_text()
+    res["diff"] = dream_check.diff(old_core, arch_work, final_core, final_arch, project)
+    res["lint"] = dream_check.lint_ids([final_core, final_arch], {r["id"] for r in context_sources.load(project)})
     return None
 
 
 def _write_run_json(out, res):
-    keys = ("project", "run", "outcome", "check", "counts", "cost_usd", "tokens", "duration_s", "proposals", "contradictions", "posted")
+    keys = ("project", "run", "outcome", "check", "counts", "cost_usd", "tokens", "duration_s", "proposals", "contradictions", "posted",
+            "lint", "from_sessions")
     _json_safe_write(out / "run.json", {k: res[k] for k in keys})
 
 
@@ -469,7 +574,7 @@ def _finish(res, project, state, root, now, run_dir, run):
     if out:
         out.mkdir(parents=True, exist_ok=True)
     ok = res["outcome"] in ("ok", "unchanged")
-    sd = digest(project, root) if ok else None
+    sd = digest(project, root, P.parse_iso(res["at"])) if ok else None
     try:
         lock = context.locked(project, wait=30)
         lock.__enter__()
@@ -480,6 +585,8 @@ def _finish(res, project, state, root, now, run_dir, run):
         d["root"] = root
         if ok:
             d.update({"last_run": res["at"], "sources_digest": sd, "failures": 0})
+            marks = d.get("session_lines") if isinstance(d.get("session_lines"), dict) else {}
+            d["session_lines"] = dict(marks, **(res.get("session_lines") or {}))   # read up to here; never again
             if res["outcome"] == "ok":   # `run`, `reverted` and `last_report` follow the last run that committed: an unchanged night keeps Revert possible
                 d.update({"last_report": str(out / "report.json"), "run": run, "reverted": None})
         else:
@@ -534,6 +641,11 @@ def render(res):
         s += res["diff"] if res["diff"].endswith("\n") else res["diff"] + "\n"
     if res.get("notice"):
         s += res["notice"] + "\n"
+    for item in res.get("from_sessions") or []:
+        s += f"  + {item['entry']} · src:{item['id']}\n"
+    lint = res.get("lint") or {}
+    if lint.get("orphans") or lint.get("dangling"):
+        s += f"lint: {len(lint['orphans'])} orphan record(s), {len(lint['dangling'])} dangling id(s)\n"
     return s
 
 

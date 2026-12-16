@@ -7,7 +7,10 @@ const { redact } = require("./redact");
 
 const CRITICAL = new Set(["fail_spec", "engine_error"]);
 const DECISION = new Set(["park", "awaiting_you", "stale_wait", "watch_ask"]);
-const PROGRESS = new Set(["job_done", "review", "integrated", "spec_done", "spec_dropped", "drop_refused"]);
+const PROGRESS = new Set(["job_done", "review", "integrated", "spec_done", "spec_dropped", "drop_refused",
+  "engine_paused", "engine_resumed", "usage_resumed",
+  "usage_threshold"]);
+const AS_WRITTEN = new Set(["stale_wait", "engine_paused", "engine_resumed", "usage_resumed", "usage_threshold"]);
 
 // A watchdog firing is a progress line (one row per firing, with its rule number), but for an ask: the ask's own
 // `watch_ask` line is the one that reaches the user.
@@ -44,26 +47,24 @@ function line(project, event) {
   detail = detail && typeof detail === "object" ? detail : {};
   if (event.kind === "desk" && detail.card && typeof detail.card === "object") {
     const card = typeof detail.card.text === "string" ? { ...detail.card, text: redact(detail.card.text) } : detail.card;
-    return { ts: event.ts, src: "desk", project, spec: "", kind: "card", tier: "routine", text: flatten(detail.card.text).slice(0, 300), refs: {}, card };
+    return { ts: event.ts, src: "desk", project, spec: "", kind: "card", tier: "routine", text: flatten(detail.card.text), refs: {}, card };
   }
   const s = summary(detail);
   const asked = event.kind === "awaiting_you" || event.kind === "watch_ask";
+  // Every line keeps its whole text: the board's relay shapes each post and moves overflow to a detail file.
+  // A stale_wait (queue-fixes D14) and the pause lines are kept as written.
   let flat;
-  // Posted whole (the bridge cuts a post at Discord's limit): a stale_wait, as written (queue-fixes D14), and an ask
-  // (awaiting_you, watch_ask), whose evidence and answer command are the ask (D13).
-  let whole = asked;
-  if (event.kind === "stale_wait") { flat = flatten(s); whole = true; }
+  if (AS_WRITTEN.has(event.kind)) flat = flatten(s);
   else if (event.kind === "watchdog") {
-    // a post is the line itself, whole and as the rule wrote it (rule 7's text); any other firing names its rule, action and subject
+    // a post is the line itself, as the rule wrote it (rule 7's text); any other firing names its rule, action and subject
     const who = detail.pane || detail.item || "";
-    whole = detail.action === "post";
-    flat = whole ? flatten(s) : flatten(`watchdog rule ${detail.rule} ${detail.action}${who ? ` ${who}` : ""}${s ? `: ${s}` : ""}`);
+    flat = detail.action === "post" ? flatten(s) : flatten(`watchdog rule ${detail.rule} ${detail.action}${who ? ` ${who}` : ""}${s ? `: ${s}` : ""}`);
   } else flat = flatten(`${event.kind}${s ? ": " + s : ""}`);
   const refs = event.job ? { run: event.job } : {};
   if (event.kind === "watchdog" && detail.rule !== undefined) refs.rule = detail.rule;
   return {
     ts: event.ts, src: "engine", project, spec: specName(event.spec), kind: event.kind,
-    tier: asked && paths.deskOn(project) ? "routine" : tier(event, detail), text: whole ? flat : flat.slice(0, 300), refs,
+    tier: asked && paths.deskOn(project) ? "routine" : tier(event, detail), text: flat, refs,
   };
 }
 

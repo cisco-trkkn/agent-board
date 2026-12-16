@@ -21,6 +21,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 import context  # noqa: E402
+import context_sources  # noqa: E402
 import dream  # noqa: E402
 import dream_check  # noqa: E402
 import dream_paths  # noqa: E402
@@ -233,6 +234,26 @@ class SkipTest(DreamBase):
         self.run_dream()   # --root points at self.repo, the live session says other
         self.assertEqual(self.dj()["root"], str(other.resolve()))
 
+    def test_web_session_never_decides_the_root(self):
+        other = self.tmp / "other"
+        self.make_repo(other)
+        fake = self.tmp / "tmux"
+        fake.write_text(f"#!/bin/sh\nprintf '_web-1\\tp\\t{other}\\t\\np\\tp\\t{self.repo}\\t\\n'\n")
+        fake.chmod(0o755)
+        with mock.patch.dict(os.environ, {"TC_TMUX": str(fake)}):
+            self.assertEqual(dream.live_session_root("p"), str(self.repo.resolve()))
+
+    def test_only_web_session_gives_no_live_root(self):
+        other = self.tmp / "other"
+        self.make_repo(other)
+        fake = self.tmp / "tmux"
+        fake.write_text(f"#!/bin/sh\nprintf '_web-1\\tp\\t{other}\\t\\n'\n")
+        fake.chmod(0o755)
+        with mock.patch.dict(os.environ, {"TC_TMUX": str(fake)}):
+            self.assertIsNone(dream.live_session_root("p"))
+            self.run_dream()   # --root points at self.repo; the _web-1 line must not override it
+        self.assertEqual(self.dj()["root"], str(self.repo.resolve()))
+
 
 class LaunchdLookupTest(DreamBase):
     def test_live_root_found_without_TMUX_on_the_agent_board_socket(self):
@@ -407,7 +428,7 @@ class FailTest(DreamBase):
         entry = "added mid run (files: docs/real.txt)"
 
         def add():
-            subprocess.run([sys.executable, str(HERE / "context.py"), "add", "--project", "p", "--section", "Gotchas", "--", entry],
+            subprocess.run([sys.executable, str(HERE / "context.py"), "add", "--project", "p", "--section", "Gotchas", "--internal", "--", entry],
                            check=True, capture_output=True)
         rc, out = self.run_dream_mutating(add)
         self.assertEqual(rc, 0, out)
@@ -623,6 +644,266 @@ class KillGroupTest(DreamBase):
         time.sleep(0.3)
         with self.assertRaises(ProcessLookupError):
             os.kill(int((self.tmp / "gc.pid").read_text()), 0)
+
+
+class SourcedAddTest(DreamBase):
+    RULING = "- Ruling: lockf is per process, never nest locked()"
+    NEW = "- the lock is per process (files: board/context.py) · "
+
+    def setUp(self):
+        super().setUp()
+        self.ledger = self.repo / "docs/superpowers/ledgers/s1/progress.md"
+        self.ledger.parent.mkdir(parents=True)
+        self.ledger.write_text(f"# s1\n{self.RULING}\n")
+        self.sources = self.D / "p.sources.jsonl"
+
+    def records(self):
+        return [json.loads(l) for l in self.sources.read_text().splitlines()] if self.sources.exists() else []
+
+    def today(self):
+        return time.strftime("%Y-%m-%d")   # the fake model dates its entry with the real day
+
+    def added_line(self, path):
+        return next(l for l in path.read_text().split("\n") if l.startswith(self.NEW))
+
+    def untouched(self, mode, text):
+        before = self.core.read_bytes()
+        rc, out = self.run_dream(mode=mode)
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(out.startswith(f"dream: p failed — {text}"), out)
+        self.assertEqual(self.core.read_bytes(), before)
+        self.assertFalse((self.D / "p.archive.md").exists())
+        self.assertFalse(self.sources.exists())
+        self.assertFalse((self.D / "backups").exists())
+
+    def test_added_entry_is_stamped_and_recorded(self):
+        rc, out = self.run_dream(mode="add_sourced")
+        self.assertEqual(rc, 0, out)
+        line = self.added_line(self.core)
+        self.assertRegex(line, re.escape(f"· {self.today()}") + r" · src:[a-z2-7]{6}$")
+        [rec] = self.records()
+        self.assertEqual(rec["id"], line[-6:])
+        self.assertEqual(rec["kind"], "report")
+        self.assertEqual(rec["ref"], f"report:{self.repo.resolve()}/docs/superpowers/ledgers/s1/progress.md:2")
+        self.assertEqual(rec["excerpt"], self.RULING)
+        self.assertIn("+" + line, (self.rundir() / "out/diff.txt").read_text())
+        run = json.loads((self.rundir() / "out/run.json").read_text())
+        self.assertEqual(run["lint"], {"orphans": [], "dangling": [], "bad": []})
+        self.assertNotIn("lint:", out)
+
+    def test_added_archive_entry_is_stamped_before_the_suffix(self):
+        rc, out = self.run_dream(mode="add_sourced_archive")
+        self.assertEqual(rc, 0, out)
+        line = self.added_line(self.D / "p.archive.md")
+        [rec] = self.records()
+        self.assertTrue(line.endswith(f"· {self.today()} · src:{rec['id']} · archived {self.today()}"), line)
+
+    def test_report_source_maps_to_the_repo_reports_dir(self):
+        (self.repo / "docs/superpowers/reports/r1.md").write_text("title\nthe fact\n  and its detail\n")
+        rc, out = self.run_dream(mode="add_from_report")
+        self.assertEqual(rc, 0, out)
+        [rec] = self.records()
+        self.assertEqual(rec["ref"], f"report:{self.repo.resolve()}/docs/superpowers/reports/r1.md:2")
+        self.assertEqual(rec["excerpt"], "the fact\n  and its detail")
+
+    def test_excerpt_is_redacted(self):
+        token = "ghp_" + "A1b2C3d4" * 5
+        self.ledger.write_text(f"# s1\n- Ruling: use token={token} here\n")
+        rc, out = self.run_dream(mode="add_sourced")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len(self.records()), 1)
+        self.assertEqual(self.sources.read_text().count(token), 0)
+
+    def test_a_line_inside_a_private_key_is_masked(self):
+        self.ledger.write_text("-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n")
+        rc, out = self.run_dream(mode="add_sourced")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([r["excerpt"] for r in self.records()], ["***"])
+
+    def test_excerpt_is_capped(self):
+        self.ledger.write_text("# s1\n- Ruling: long\n" + "  more\n" * 100)
+        self.run_dream(mode="add_sourced")
+        self.assertEqual(len(self.records()[0]["excerpt"].split("\n")), 40)
+
+    def test_record_is_appended_under_the_lock_after_backups_before_writes(self):
+        before = self.core.read_text()
+        held, seen = [], []
+        real_locked, real_append = context.locked, context_sources.append
+
+        @contextlib.contextmanager
+        def locked(*a, **k):
+            with real_locked(*a, **k) as p:
+                held.append(1)
+                try:
+                    yield p
+                finally:
+                    held.pop()
+
+        def append(project, recs):
+            seen.append((len(held), self.core.read_text() == before, len(list((self.D / "backups").glob("p.md.*")))))
+            real_append(project, recs)
+        with mock.patch.object(context, "locked", locked), mock.patch.object(context_sources, "append", append):
+            rc, out = self.run_dream(mode="add_sourced")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(seen, [(1, True, 1)])
+
+    def test_dry_run_writes_no_record(self):
+        before = listing(self.D)
+        with mock.patch.object(context_sources, "append") as append:
+            rc, out = self.run_dream("--dry-run", mode="add_sourced")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"\+- the lock is per process .* · src:[a-z2-7]{6}\n")
+        append.assert_not_called()
+        self.assertEqual(listing(self.D), before)
+
+    def test_unsourced_add_fails_and_changes_nothing(self):
+        self.untouched("add_unsourced", "added entry has no source: " + self.NEW[:40])
+
+    def test_bad_line_fails_and_changes_nothing(self):
+        self.untouched("add_bad_line", "source unreadable: inputs/ledgers/s1/progress.md:99\n")
+
+    def test_missing_input_file_fails_and_changes_nothing(self):
+        self.ledger.unlink()
+        self.untouched("add_sourced", "source unreadable: inputs/ledgers/s1/progress.md:2\n")
+
+    def test_dropping_an_id_fails(self):
+        self.core.write_text(core_text(n=1).replace("· 2026-11-01", "· 2026-11-01 · src:aaaaaa", 1))
+        self.untouched("drop_id", "entry lost: ")
+
+    def test_lint_is_reported_not_failed(self):
+        rec = {"id": "orphan", "kind": "user", "ref": "user:2026-11-01", "excerpt": "x", "added_at": "2026-11-01T00:00:00Z"}
+        self.sources.write_text(json.dumps(rec) + "\n")
+        results = []
+        real = dream.render
+        with mock.patch.object(dream, "render", lambda res: results.append(res) or real(res)):
+            rc, out = self.run_dream()
+        self.assertEqual(rc, 0, out)
+        [res] = results
+        self.assertEqual(res["outcome"], "ok")
+        self.assertEqual(res["lint"]["orphans"], ["orphan"])
+        self.assertIn("lint: 1 orphan record(s), 0 dangling id(s)\n", out)
+        run = json.loads((self.rundir() / "out/run.json").read_text())
+        self.assertEqual(run["lint"]["orphans"], ["orphan"])
+
+
+class SessionBase(DreamBase):
+    """A lead transcript lead1 (plus a teammate's and a headless one) where Claude Code keeps the repo's transcripts."""
+    DISCORD = ('<channel source="plugin:discord:discord" chat_id="1" ts="2026-12-11T15:31:58Z">\n'
+               'Keep the awake hold on despite the pause, GH_TOKEN=ghp_FAKEFAKE1234567890\n</channel>')
+
+    def setUp(self):
+        super().setUp()
+        for k in ("USAGE_ROOT", "CLAUDE_CONFIG_DIR", "TC_LINEAGE", "XDG_STATE_HOME"):
+            os.environ.pop(k, None)   # DreamBase's patch.dict puts them back
+        self.tdir = self.tmp / "home" / ".claude" / "projects" / metrics.slug_of(str(self.repo.resolve()))
+        self.tdir.mkdir(parents=True)
+        self.ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        self.lead = self.write("lead1", self.rows())
+        self.write("mate1", [dict(r, agentName="pr34-fix") for r in self.rows()])
+        self.write("head1", [dict(r, entrypoint="sdk-cli") for r in self.rows()])
+
+    def rows(self):
+        return [{"type": "user", "origin": {"kind": "human"}, "timestamp": self.ts, "message": {"content": "Read the handoff and continue"}},
+                {"type": "assistant", "timestamp": self.ts, "message": {"content": [{"type": "text", "text": "The engine holds the queue."}]}},
+                {"type": "user", "timestamp": self.ts, "message": {"content": [{"type": "tool_result", "content": "TOOL RESULT"}]}},
+                {"type": "user", "isMeta": True, "origin": {"kind": "channel"}, "timestamp": self.ts, "message": {"content": self.DISCORD}}]
+
+    def write(self, sid, rows):
+        p = self.tdir / f"{sid}.jsonl"
+        p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return p
+
+    def say(self, text, at):
+        """Append an assistant message stamped `at` (epoch) and give the transcript that mtime."""
+        row = {"type": "assistant", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at)),
+               "message": {"content": [{"type": "text", "text": text}]}}
+        with open(self.lead, "a") as f:
+            f.write(json.dumps(row) + "\n")
+        os.utime(self.lead, (at, at))
+
+    def last_rundir(self):
+        return sorted(d for d in (self.D / "dream/p").iterdir() if d.is_dir())[-1]
+
+    def session_file(self):
+        return (self.last_rundir() / "inputs/sessions/lead1.md").read_text()
+
+
+class SessionInputTest(SessionBase):
+    def test_lead_session_is_an_input_teammate_and_headless_are_not(self):
+        rc, out = self.run_dream()
+        self.assertEqual(rc, 0, out)
+        sessions = self.last_rundir() / "inputs/sessions"
+        self.assertEqual(sorted(p.name for p in sessions.iterdir()), ["lead1.md"])
+        self.assertEqual(self.session_file(),
+                         f"# session lead1\n## {self.ts[:10]}\nL1: user: Read the handoff and continue\n"
+                         "L2: assistant: The engine holds the queue.\n"
+                         "L4: user (Discord): Keep the awake hold on despite the pause, GH_TOKEN=***\n")
+        self.assertNotIn("ghp_", "".join(p.read_text() for p in (self.last_rundir() / "inputs").rglob("*") if p.is_file()))
+
+    def test_watermark_saved_and_next_night_reads_only_new_lines(self):
+        self.assertEqual(self.run_dream()[0], 0)
+        self.assertEqual(self.dj()["session_lines"], {"lead1": 4})
+        self.say("a new fact", self.now + 90)
+        rc, out = self.run_dream()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.session_file().split("\n")[2:], ["L5: assistant: a new fact", ""])
+        self.assertEqual(self.dj()["session_lines"], {"lead1": 5})
+
+    def test_new_chat_alone_makes_an_unchanged_night_run(self):   # mutation: no signature in digest -> third run skips
+        self.assertEqual(self.run_dream()[0], 0)
+        self.assertEqual(self.run_dream()[1], "dream: p skipped, unchanged sources\n")
+        self.say("a new fact", self.now + 90)
+        rc, out = self.run_dream()
+        self.assertTrue(out.startswith("dream: p ok"), out)
+
+    def test_failed_night_keeps_the_watermark(self):   # mutation: save session_lines on failure too -> L1 not read again
+        rc, out = self.run_dream(mode="lost")
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn("session_lines", self.dj())
+        self.assertEqual(self.run_dream()[0], 0)
+        self.assertIn("L1: user: Read the handoff and continue", self.session_file())
+
+
+class SessionSourceTest(SessionBase):
+    def setUp(self):
+        super().setUp()
+        self.sources = self.D / "p.sources.jsonl"
+
+    def untouched(self, mode, text):
+        before = self.core.read_bytes()
+        rc, out = self.run_dream(mode=mode)
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(out.startswith(f"dream: p failed — {text}"), out)
+        self.assertEqual(self.core.read_bytes(), before)
+        self.assertFalse(self.sources.exists())
+
+    def test_entry_cited_from_a_session_gets_a_session_record(self):
+        rc, out = self.run_dream(mode="add_from_session")
+        self.assertEqual(rc, 0, out)
+        line = next(l for l in self.core.read_text().split("\n") if l.startswith("- the user (2026-12-11)"))
+        [rec] = [json.loads(l) for l in self.sources.read_text().splitlines()]
+        self.assertTrue(line.endswith(f" · src:{rec['id']}"), line)
+        self.assertEqual((rec["kind"], rec["ref"]), ("session", "session:lead1:4"))
+        self.assertEqual(rec["excerpt"], self.DISCORD.replace("ghp_FAKEFAKE1234567890", "***"))
+        run = json.loads((self.last_rundir() / "out/run.json").read_text())
+        self.assertEqual(run["from_sessions"], [{"entry": line[2:82], "id": rec["id"]}])
+        self.assertIn(f"  + {line[2:82]} · src:{rec['id']}\n", out)
+
+    def test_a_quote_the_source_does_not_hold_fails_the_night(self):
+        self.untouched("add_from_session_badquote", "quote not in source: Turn the awake hold off\n")
+
+    def test_citing_a_heading_line_fails_the_night(self):
+        self.untouched("add_from_session_heading", "source unreadable: inputs/sessions/lead1.md:1\n")
+
+    def test_a_gone_transcript_fails_the_night(self):
+        real = dream.prepare
+
+        def prep_then_delete(*a, **kw):
+            marks = real(*a, **kw)
+            self.lead.unlink()
+            return marks
+        with mock.patch.object(dream, "prepare", prep_then_delete):
+            self.untouched("add_from_session", "source unreadable: inputs/sessions/lead1.md:5\n")
 
 
 class ReportTest(DreamBase):

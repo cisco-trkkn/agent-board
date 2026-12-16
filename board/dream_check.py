@@ -11,7 +11,14 @@ from pathlib import Path
 
 CAP = 8192   # context.CAP; test_cap_matches_context keeps them equal
 SECTIONS = ("Map", "How to run", "Gotchas", "Decisions")
-ENTRY_RE = re.compile(r"^- .+ · (\d{4}-\d{2}-\d{2})( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?$")
+# context.ENTRY_RE's grammar: only the src: group and the archive suffixes may follow the entry's date
+ENTRY_RE = re.compile(r"^- .+ · (\d{4}-\d{2}-\d{2})( · src:[a-z2-7]{6}(?:,[a-z2-7]{6})*)?"
+                      r"( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?$")
+SRC_RE = re.compile(r" · src:([a-z2-7]{6}(?:,[a-z2-7]{6})*)")
+REF_RE = re.compile(r"inputs/(?:ledgers/[^/]+/progress\.md|reports/[^/]+\.md|sessions/[A-Za-z0-9_-]+\.md):[1-9]\d*")
+QUOTED_RE = re.compile(r'"([^"]*)"|“([^”]*)”')
+REF_FORMS = ("inputs/ledgers/<n>/progress.md:<line>, inputs/reports/<f>.md:<line> "
+             "or inputs/sessions/<id>.md:<line>")
 SUFFIX_RE = re.compile(r"( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?$")
 FILES_RE = re.compile(r"\(files: ([^)]*)\)")
 STALE_RE = re.compile(r" · stale: .+ gone$")
@@ -21,6 +28,11 @@ SKELETON = "".join(f"## {s}\n\n" for s in SECTIONS)
 def base(line):
     """The entry without its archive suffixes: what must survive a run byte for byte."""
     return SUFFIX_RE.sub("", line)
+
+
+def ids_of(line):
+    """The source ids a line cites."""
+    return {i for group in SRC_RE.findall(line) for i in group.split(",")}
 
 
 def files_of(line):
@@ -66,11 +78,20 @@ def lost(old_lines, new_lines, merged):
             if o[:60] not in m.get("from", []):
                 continue
             for t in new_lines:
-                if t[:60] == m.get("into") and files_of(t) >= files_of(o) and date_of(t) >= date_of(o):
+                if t[:60] == m.get("into") and files_of(t) >= files_of(o) and date_of(t) >= date_of(o) \
+                        and ids_of(t) >= ids_of(o):
                     ok = True
         if not ok:
             out.append(o)
     return out
+
+
+def added(old_lines, new_lines, merged):
+    """The new lines that are neither an old entry nor the target of a merge of at least one old entry."""
+    old_bases = {base(l) for l in old_lines}
+    old_starts = {l[:60] for l in old_lines}
+    intos = {m.get("into") for m in merged if old_starts.intersection(m.get("from", []))}
+    return [l for l in new_lines if base(l) not in old_bases and l[:60] not in intos]
 
 
 def _is_str_list(v):
@@ -117,6 +138,31 @@ def report_problem(report):
             return "proposals evidence is not a list of strings"
     if not isinstance(report.get("summary"), str):
         return "summary is not a string"
+    sources = report.get("sources", [])
+    if not isinstance(sources, list):
+        return "sources is not a list"
+    for s in sources:
+        if not (isinstance(s, dict) and isinstance(s.get("entry"), str) and isinstance(s.get("ref"), str)
+                and REF_RE.fullmatch(s["ref"])):
+            return f"sources item needs entry and ref ({REF_FORMS})"
+    return None
+
+
+def _fold(text):
+    """Whitespace runs and the ` ⏎ ` line marks collapse to one space."""
+    return " ".join(text.replace("⏎", " ").split())
+
+
+def unquoted(line, excerpt):
+    """The first quoted span (8+ characters) of `line` that `excerpt` does not hold, else None.
+
+    Quotes pair left to right, so `"a" and then the other "b"` yields the spans `a` and `b`,
+    never the text between them."""
+    held = _fold(excerpt)
+    for m in QUOTED_RE.finditer(line):
+        span = m.group(1) if m.group(1) is not None else m.group(2)
+        if len(span) >= 8 and _fold(span) not in held:
+            return span
     return None
 
 
@@ -149,6 +195,16 @@ def check(old_core, old_archive, new_core, new_archive, report, root=None):
     gone = lost(old, new, report["changed"]["merged"])
     if gone:
         return f"entry lost: {gone[0][:60]}"
+    old_ids = set().union(*map(ids_of, old))
+    new_ids = set().union(*map(ids_of, new))
+    if old_ids - new_ids:
+        return f"src id lost: {min(old_ids - new_ids)}"
+    if new_ids - old_ids:
+        return f"src id unknown: {min(new_ids - old_ids)}"
+    sourced = {s["entry"] for s in report.get("sources", [])}
+    for l in added(old, new, report["changed"]["merged"]):
+        if l[:60] not in sourced:
+            return f"added entry has no source: {l[:60]}"
     if root is not None:
         was_stale = {base(l) for l in old if STALE_RE.search(l)}
         for _, l in a_entries:
@@ -170,16 +226,32 @@ def counts(old_core, old_archive, new_core, new_archive, report):
     new = new_core_l + new_arch_l
     merged = report.get("changed", {}).get("merged", [])
     new_bases = {base(l) for l in new}
-    old_bases = {base(l) for l in old}
     unaccounted = set(lost(old, new, merged))
     n_merged = sum(1 for o in old if base(o) not in new_bases and o not in unaccounted)
     arch_bases = {base(l) for l in new_arch_l}
     archived = sum(1 for o in old_core_l if base(o) in arch_bases)
     was_stale = {base(l) for l in old if STALE_RE.search(l)}
     stale = sum(1 for l in new_arch_l if STALE_RE.search(l) and base(l) not in was_stale)
-    intos = {m.get("into") for m in merged}
-    added = sum(1 for l in new if base(l) not in old_bases and l[:60] not in intos)
-    return {"merged": n_merged, "archived": archived, "stale": stale, "added": added}
+    return {"merged": n_merged, "archived": archived, "stale": stale, "added": len(added(old, new, merged))}
+
+
+def _bad_src(line):
+    """context._bad_src: a ` · src:` that is not the one well-formed group right after the entry's date."""
+    n = line.count(" · src:")
+    if not n:
+        return False
+    m = ENTRY_RE.match(line)
+    return n > 1 or not (m and m.group(2))
+
+
+def lint_ids(texts, record_ids):
+    """{"orphans": records no line cites, "dangling": [(id, line start)] cited with no record,
+    "bad": entry lines with a malformed or misplaced src:} over the file texts."""
+    lines = [l for t in texts for l in t.split("\n") if l.startswith("- ")]
+    cited = [(rid, l) for l in lines for rid in sorted(ids_of(l))]
+    return {"orphans": sorted(set(record_ids) - {rid for rid, _ in cited}),
+            "dangling": [(rid, l[:60]) for rid, l in cited if rid not in record_ids],
+            "bad": [l for l in lines if _bad_src(l)]}
 
 
 def diff(old_core, old_archive, new_core, new_archive, project):

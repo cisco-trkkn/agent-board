@@ -131,6 +131,8 @@ agent-board worktrees schedule uninstall
 
 Run it from `~/agent-board` (the main checkout), not from a worktree: the plist points at the `agent-board` beside the CLI you ran (or at `~/.local/bin/agent-board` when that link exists), and a worktree is the kind of directory the sweep removes. `install` refuses, and writes nothing, when neither is executable. `agent-board worktrees classify` and `sweep --dry-run` show what a sweep would do without removing anything.
 
+The sweep keeps a worktree that holds git-ignored files other than caches, except its `.superpowers/` notes and the two files Claude Code generates for the plugin mods (`claude/plugin/.claude-plugin/types/`, `claude/plugin/tsconfig.json`). Before any removal (sweep, `worktrees remove`, or the board) it copies every file under `.superpowers/` (generated ones such as `sdd/.gitignore` included) to `~/.local/state/agent-board/archive/<project>/<worktree>/`; if the copy fails, the worktree stays. `~/.local/state/agent-board/worktree-sweep.log` records changes only: removals, archives, and a `kept` or `stale` worktree the first time or when its reason changes.
+
 ### Restore after a reboot (recommended)
 
 A forced reboot (a macOS update installed by an MDM profile, a crash) kills the `agent-board` tmux server and every lead, worker and Discord bridge in it. A LaunchAgent snapshots the server every minute (projects, leads, awake state) and, on the first tick after a new boot, restarts the server and board, reopens each project's session, resumes its lead with a prompt and posts the result to Discord.
@@ -264,7 +266,7 @@ Only for a machine that has the author's earlier install: agent-board hooks in `
 | agent-board lines in `~/.tmux.conf` | strips the two hooks and the bindings `W`, `f` and `D` (which called tools in `~/.local/bin` that no longer exist). Backup `.tmux.conf.bak-YYYYMMDD` is kept. The rest of your file is left alone. |
 | your **running** tmux server | not touched. `--migrate` prints the commands to run, `tmux set-hook -gu after-split-window; tmux set-hook -gu session-closed; tmux unbind W; tmux unbind f; tmux unbind D`, or you can restart tmux. |
 | links in `~/.local/bin` (`claude-orchestrator`, `dev`, `tmux-*`, 10 in all) and `~/.claude` (`hooks/{bash-mirror,artifact-register,kill-guard,worktree-sweep}.sh`, `orchestrator.md`, `worker.md`) that point into this clone | removes them. A link that points elsewhere is kept. A link that `settings.json` or `~/.tmux.conf` still names, because that file could not be updated, is kept too. |
-| `~/.claude/skills/tmux-orchestrator`, `~/.claude/skills/handoff`, `~/.claude/agents/effort-{low,medium,high}.md` | moves them (never deletes) to `~/.local/state/agent-board/migrated-YYYYMMDD/`, because the agent-board plugin now ships them. A `handoff` that is a real directory rather than a link is kept, with a note. `--keep-agents` leaves the `effort-*` agents in `~/.claude/agents/`. |
+| `~/.claude/skills/tmux-orchestrator`, `~/.claude/skills/handoff`, `~/.claude/agents/effort-{low,medium,high,medium-full}.md` | moves them (never deletes) to `~/.local/state/agent-board/migrated-YYYYMMDD/`, because the agent-board plugin now ships them. A `handoff` that is a real directory rather than a link is kept, with a note. `--keep-agents` leaves the `effort-*` agents in `~/.claude/agents/`. |
 
 Moving the `effort-*` agents means plain `claude` sessions outside agent-board no longer have them; use `--keep-agents` if you rely on them there.
 

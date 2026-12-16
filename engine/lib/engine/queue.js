@@ -43,10 +43,11 @@ function enqueue(db, spec, payload, now) {
 }
 
 // `engine done`: returns the exit code and message instead of exiting, as inbox.signal does. Writes only the inbox.
-function done(db, spec, outcome, now) {
+// `branch` (from --branch, optional) is the lead-run spec's own branch: the core's done handler records it on the spec.
+function done(db, spec, outcome, now, branch) {
   const s = db.prepare("SELECT runner, state FROM specs WHERE id=?").get(spec);
   if (!s || s.runner !== "lead" || s.state !== "running") return { rc: 2, msg: `no lead turn open for ${spec}` };
-  inbox.insert(db, { source: "user", source_id: `done:${spec}`, spec, kind: "done", payload: { outcome: String(outcome) } }, now);
+  inbox.insert(db, { source: "user", source_id: `done:${spec}`, spec, kind: "done", payload: { outcome: String(outcome), ...(branch ? { branch: String(branch) } : {}) } }, now);
   return { rc: 0 };
 }
 
@@ -75,6 +76,27 @@ function drop(db, spec, outcome, now) {
   return { rc: 0 };
 }
 
+// Why `engine set-integration` may not change the spec, or null when it may: only a queued spec has not used its
+// integration yet. The command and the core's drain ask the same question.
+function setIntegrationRefusal(db, spec) {
+  const s = db.prepare("SELECT state FROM specs WHERE id=?").get(spec);
+  if (!s) return `${spec} is not in the queue`;
+  return s.state === "queued" ? null : `${spec} is ${s.state}: only a queued spec can change`;
+}
+
+// `engine set-integration`: as `drop`, returns the exit code and message and writes only the inbox. An unknown spec is a
+// usage error (2), a started one a refusal (1). Each row takes the next source id, so a refused or applied one does not
+// swallow the next.
+function setIntegration(db, spec, integration, push, now) {
+  if (!db.prepare("SELECT 1 FROM specs WHERE id=?").get(spec)) return { rc: 2, msg: `${spec} is not in the queue` };
+  const why = setIntegrationRefusal(db, spec);
+  if (why) return { rc: 1, msg: why };
+  const n = db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE spec=? AND source='user' AND kind='set_integration'").get(spec).n;
+  inbox.insert(db, { source: "user", source_id: n ? `set_integration:${spec}#${n + 1}` : `set_integration:${spec}`, spec, kind: "set_integration",
+    payload: { integration, push } }, now);
+  return { rc: 0 };
+}
+
 // Integrate-only (queue-fixes D10): all the spec has left is its tests and merge. Its newest wait has step `integrate`
 // (tests red before the merge), or was asked while it was integrating (a park raised by the integrate itself, or
 // after it), or its PR is open and watched or merged (a `pr_watch` row, D12). An answer to such a parked spec is
@@ -90,8 +112,63 @@ function integrateOnly(db, spec) {
 
 // Every spec past `queued` that is neither parked nor done, in queue order.
 const active = (db) => db.prepare("SELECT * FROM specs WHERE state NOT IN ('queued','done','awaiting_you') ORDER BY position, created_at").all();
-// The spec that holds the turn, but for the spec id `but`, or null: an integrate-only spec that integrates is skipped.
-const holder = (db, but) => active(db).find((s) => s.id !== but && !(s.state === "integrating" && integrateOnly(db, s))) || null;
+// The grace of a parked spec (engine-hold-grace-wait): {wait, until} while `spec` keeps the turn for the open question
+// it parked on, else null. The row is `desk_state` `turn_hold:<spec>`, written by the park and ended by the core's tick
+// at `until`, so it holds across a restart. An answer, a drop or a forced end ends it at once.
+const HOLD_KEY = "turn_hold:";
+function graceOf(db, spec) {
+  if (!spec || spec.state !== "awaiting_you" || spec.outcome !== null || dropPending(db, spec.id)) return null;
+  const r = db.prepare("SELECT value FROM desk_state WHERE key=?").get(HOLD_KEY + spec.id);
+  if (!r || !r.value) return null;
+  const v = JSON.parse(r.value);
+  const w = inbox.openWaitFor(db, spec.id);
+  return w && w.id === v.wait ? v : null;
+}
+// The text `engine status`, the desk's status reply and a question card use: the minutes left, never below 1.
+const graceText = (g, now) => `holding the queue: moves on in ${Math.max(1, Math.ceil((g.until - now) / 60))} min`;
+// The parked spec that keeps the turn for its grace, but for the spec id `but`, or null.
+const graceHolder = (db, but) => db.prepare("SELECT * FROM specs WHERE state='awaiting_you' ORDER BY position, created_at").all()
+  .find((s) => s.id !== but && graceOf(db, s)) || null;
+// The spec that has the turn, but for the spec id `but`, or null: an integrate-only spec that integrates is skipped,
+// and with none at work a parked spec in its grace has it.
+const atTurn = (db, but) => active(db).find((s) => s.id !== but && !(s.state === "integrating" && integrateOnly(db, s))) || graceHolder(db, but);
+const ENDED_AT_PROMPT = ["worker_busy", "job_ended"]; // how a needs-you wait closes without the user
+// Parked specs whose wait is answered and not applied yet, oldest answer first: a user answer stored while another
+// spec held the turn, or a needs-you wait its worker ended. A pending drop outranks the answer, and `dropped` is no
+// answer to apply: it is the wait of an accepted drop that has not ended the spec yet (core.js onDrop).
+function held(db) {
+  const out = [];
+  for (const spec of db.prepare("SELECT * FROM specs WHERE state='awaiting_you' AND COALESCE(runner, 'engine') != 'lead'").all()) {
+    if (inbox.openWaitFor(db, spec.id) || dropPending(db, spec.id)) continue;
+    const wait = db.prepare("SELECT * FROM waits WHERE spec=? ORDER BY asked_at DESC, rowid DESC LIMIT 1").get(spec.id);
+    if (!wait || wait.answered_at === null || wait.answer === "dropped") continue;
+    if (!ENDED_AT_PROMPT.includes(wait.answer)) { // a user answer whose signal is written has its commands pending, not its turn
+      const sig = db.prepare("SELECT json_extract(detail, '$.wait') AS wait FROM events WHERE spec=? AND kind='signal' ORDER BY seq DESC LIMIT 1").get(spec.id);
+      if (sig && sig.wait === wait.id) continue;
+    }
+    out.push({ spec, wait });
+  }
+  return out.sort((x, y) => x.wait.answered_at - y.wait.answered_at);
+}
+// When the spec last left a park on an answer (its newest `signal` or `unparked` event), or 0.
+const resumedAt = (db, spec) => db.prepare("SELECT MAX(ts) AS t FROM events WHERE spec=? AND kind IN ('signal','unparked')").get(spec).t || 0;
+// Whether the spec at the turn gives it to a park answered at `answeredAt` (engine-desk-controls Part 4): an engine-run
+// spec that has only planned or set up. It is `running` and no implement job of its has started. A spec that left a
+// park on an answer of its own keeps the turn against an answer given before that: both were held then and the older
+// one went first, so answered parks still go oldest answer first. An answer given after it resumed goes ahead of it.
+const yields = (db, s, answeredAt) => (s.runner || "engine") !== "lead" && s.state === "running"
+  && !db.prepare("SELECT 1 FROM jobs WHERE spec=? AND kind='implement' AND started_at IS NOT NULL LIMIT 1").get(s.id)
+  && answeredAt > resumedAt(db, s.id);
+// The job a yielding spec still runs (a refresh job): the turn passes when it ends, never before.
+const runningJob = (db, spec) => db.prepare("SELECT * FROM jobs WHERE spec=? AND state='running' ORDER BY rowid LIMIT 1").get(spec) || null;
+// The spec a held answer waits for to be done, but for the spec id `but`, or null: the spec at the turn unless it
+// yields to the oldest held answer, the one the turn goes to. `engine status` and the desk's edited card name this
+// one, so neither names a spec the answer goes ahead of.
+const holder = (db, but) => {
+  const s = atTurn(db, but);
+  const first = held(db)[0];
+  return s && !(first && yields(db, s, first.wait.answered_at)) ? s : null;
+};
 
 // Why `engine stop` may not end the engine now, or null when it may: a spec at work, integrating or queued. The command
 // and the core's drain ask the same question; parked and finished specs never refuse it.
@@ -145,4 +222,4 @@ async function run(eng, { project, alwaysOn = false, onFinished = () => {} }) {
   }
 }
 
-module.exports = { reportHooks, enqueue, done, drop, dropRefusal, dropPending, integrateOnly, active, holder, stopRefusal, openSpecs, unfinished, pendingEnqueue, step, run };
+module.exports = { reportHooks, enqueue, done, drop, dropRefusal, dropPending, setIntegration, setIntegrationRefusal, integrateOnly, active, atTurn, HOLD_KEY, graceOf, graceText, ENDED_AT_PROMPT, held, yields, runningJob, holder, stopRefusal, openSpecs, unfinished, pendingEnqueue, step, run };

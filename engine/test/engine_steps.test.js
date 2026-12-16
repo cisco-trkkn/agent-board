@@ -246,9 +246,8 @@ test("feed.publish: tier map, spec name, text, refs", () => {
   assert.equal(lines[0].text, "fail_spec");
   assert.deepEqual(lines[0].refs, {});
   const last = lines[n + 1];
-  assert.equal(last.text.length, 300);
+  assert.equal(last.text, `job_done: ${"x".repeat(400)} more`);
   assert.ok(!last.text.includes("\n"));
-  assert.ok(last.text.startsWith("job_done: xxx"));
   assert.deepEqual(last.refs, { run: "s:implement1:1" });
   assert.ok(e);
 });

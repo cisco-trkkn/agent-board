@@ -1,0 +1,15 @@
+{
+  "icons": {"needs_you": "⏸", "done": "✅", "failed": "❌", "info": "ℹ️"},
+  "reply": {"short_max_lines": 2, "short_max_chars": 200, "max_chars": 1200, "max_bullets": 6, "max_paragraph_lines": 3, "max_lines": 12},
+  "post": {"max_chars": 900, "max_bullets": 6, "max_paragraph_lines": 3, "max_lines": 12, "max_head_chars": 200, "max_bullet_chars": 160, "max_command_chars": 300},
+  "wrap_chars": 100,
+  "hard_max": 2000,
+  "part_chars": 1900,
+  "bullet": "• ",
+  "default_ask": "Your answer is needed",
+  "detail_name": "detail.md",
+  "detail_line": "details attached ↓ (detail.md)",
+  "spill_name": "full.md",
+  "spill_line": "full text attached ↓ (full.md)",
+  "sent_log_max_bytes": 1000000
+}

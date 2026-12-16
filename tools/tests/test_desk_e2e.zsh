@@ -49,7 +49,7 @@ check "the free text is handled" wait_for 30 handled
 "$CTL" engine stop >/dev/null
 check "engine stop ends it" wait_for 60 engine_done
 check "status was answered at once"        test "$(steps 1000000002)" = "message action"
-check "the status reply is the first card" test "$(cards | head -1)" = "reply|0 specs"
+check "the status reply is the first card" test "$(cards | head -1)" = "reply|ℹ️ 0 specs"
 check "free text: only its message event"  test "$(steps 1000000001)" = message
 check "free text: its row was handled"     test "$(sql "SELECT state FROM inbox WHERE source_id='1000000001'")" = done
 check "free text: no card beside the command words' three" test "$(cards | wc -l | tr -d ' ')" = 3

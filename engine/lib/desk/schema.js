@@ -8,6 +8,7 @@ const ACTIONS = {
   answer: { kind: "change" },
   pause: { kind: "change" },
   resume: { kind: "change" },
+  threshold: { kind: "change" },
   skip: { kind: "change" },
   reorder: { kind: "change" },
   enqueue: { kind: "change" },

@@ -99,7 +99,10 @@ import json, os, sys, time
 open({str(t / 'argv.json')!r}, 'w').write(json.dumps({{"argv": sys.argv, "cwd": os.getcwd(), "stdin": sys.stdin.read(),
     "env": [k for k in os.environ if k in ("TMUX", "CLAUDECODE")]}}))
 mode = {mode!r}
-if mode == "sleep":
+if mode == "partial":
+    sys.stdout.write("partial-out"); sys.stdout.flush()
+    sys.stderr.write("partial-err"); sys.stderr.flush()
+if mode in ("sleep", "partial"):
     time.sleep(30)
 if mode == "exit1":
     sys.exit(1)
@@ -222,6 +225,21 @@ class RankTest(Base):
         r = self.run_rank("{}", mode="sleep", timeout=1)
         self.assertEqual(r[0], "model timeout")
         self.assertFalse((self.run_dir / "rank.json").exists())
+        self.assertEqual((self.run_dir / "model-output.txt").read_text(), "")
+
+    def test_timeout_keeps_partial_output(self):
+        r = self.run_rank("{}", mode="partial", timeout=1)
+        self.assertEqual(r[0], "model timeout")
+        self.assertFalse((self.run_dir / "rank.json").exists())
+        self.assertEqual((self.run_dir / "model-output.txt").read_text(), "partial-out")
+        self.assertEqual((self.run_dir / "model-stderr.txt").read_text(), "partial-err")
+
+    def test_rank_timeout_is_900(self):
+        self.assertEqual(D.RANK_TIMEOUT, 900)
+
+    def test_success_writes_stderr_file(self):
+        self.run_rank(json.dumps({"items": []}))
+        self.assertTrue((self.run_dir / "model-stderr.txt").is_file())
 
     def test_unparseable(self):
         for text in ("not json at all", json.dumps([1]), json.dumps({"items": "x"}), json.dumps({"nope": []})):

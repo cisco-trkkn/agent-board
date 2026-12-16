@@ -1,6 +1,6 @@
 "use strict";
 // The engine's command line (spec sections 5 and 6): run, status, events, resume, signal, rebuild, the queue's
-// enqueue, start, done and drop, and merge-branch (the improve loop's merge entry).
+// enqueue, start, done, drop and set-integration, and merge-branch (the improve loop's merge entry).
 // main(argv, io) resolves to the exit code; io = {out, err, cwd} (defaults: stdout, stderr, process.cwd()).
 const fs = require("node:fs");
 const path = require("node:path");
@@ -11,6 +11,7 @@ const feed = require("./feed");
 const { compile } = require("./compile");
 const { findPlan, mainRoot } = require("../registry/git");
 const { loadConfig, integrationRefusal } = require("./policy");
+const pause = require("./pause");
 
 // node:sqlite prints an experimental warning on load: these load only when a subcommand needs the database, so a
 // usage error stays one clean line.
@@ -27,8 +28,8 @@ const desk = lazy("../desk");
 const deskLead = lazy("../desk/lead");
 const watchWaits = lazy("./watchdog/waits");
 
-const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "schedule", "wake", "merge-branch",
-  "repo", "inbox-add", "ask", "say", "pane", "note", "keepalive", "stop"];
+const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "set-integration", "schedule", "wake", "merge-branch",
+  "repo", "inbox-add", "ask", "say", "pane", "keepalive", "note", "pause", "unpause", "stop"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
 const ANSWERS = ["approve", "deny", "fail"];
 const OK_OUTCOME = /^(merged|mr|kept)/;
@@ -38,7 +39,8 @@ const QUIET = /^(deadline|timer_fired|inbox_.*|job_session|step_intent|step_done
 const TICK_MS_FAKE = 100;
 
 const VALUE_FLAGS = new Set(["--integration", "--batch", "--project", "--backend", "--note", "--script", "--budget-attempts", "--budget-tokens",
-  "--runner", "--gate", "--worktree", "--outcome", "--rule", "--skip-if-weekly-usage", "--key", "--proposal", "--session"]);
+  "--runner", "--gate", "--worktree", "--outcome", "--rule", "--skip-if-weekly-usage", "--key", "--proposal", "--session", "--branch",
+  "--until", "--for", "--at", "--window"]);
 const BOOL_FLAGS = new Set(["--push", "--waiting", "--check", "--apply", "--preflight", "--here", "--unfinished", "--dry-run", "--lead", "--keepalive"]);
 
 // `extra`: value flags only this subcommand takes.
@@ -275,10 +277,18 @@ function waitsFor(d) {
   return h ? `, waits for ${h.id}` : "";
 }
 
-// The state `engine status` prints: a parked spec with a held answer reads as answered.
+// `holding the queue: moves on in N min` for a parked spec in its grace (engine-hold-grace-wait), else "".
+function graceLine(d, s) {
+  const g = queue.graceOf(d, s);
+  return g ? queue.graceText(g, Date.now() / 1000) : "";
+}
+
+// The state `engine status` prints: a parked spec with a held answer reads as answered, one in its grace says how long.
 function shownState(d, s) {
   const w = heldAnswer(d, s);
-  return w ? `answered (${w.answer})${waitsFor(d)}` : s.state;
+  if (w) return `answered (${w.answer})${waitsFor(d)}`;
+  const g = graceLine(d, s);
+  return g ? `${s.state}, ${g}` : s.state;
 }
 
 function cmdStatus(args, io) {
@@ -315,11 +325,18 @@ function cmdStatus(args, io) {
         io.out(`  question: ${w.question}`);
         io.out(`  options:  ${w.options}`);
         io.out(`  asked at: ${iso(w.asked_at)}`);
+        const g = graceLine(d, d.prepare("SELECT * FROM specs WHERE id=?").get(w.spec));
+        if (g) io.out(`  ${g}`);
         io.out(`  answer:   tmux-ctl engine signal ${w.spec} ${w.options}`);
       }
       return 0;
     }
     if (p.pos.length === 0) {
+      const f = pause.readFile(project);
+      if (f && f.stopped_by_user && !engineRunning(project)) io.out("stopped: by the user");
+      let cfg = {};
+      try { cfg = loadConfig(mainRoot(git(io.cwd, ["rev-parse", "--show-toplevel"]) || io.cwd)); } catch (_) { cfg = {}; }
+      for (const l of pause.describe(d, Date.now() / 1000, cfg)) io.out(l);
       const specs = d.prepare("SELECT * FROM specs ORDER BY position, created_at").all();
       if (!specs.length) { io.out("no specs"); return 0; }
       for (const s of specs) io.out(`${s.id}  ${shownState(d, s)}  ${s.outcome || "-"}  ${s.integration}${s.push ? "+push" : ""}${lockWait(d, s)}${dropRefused(d, s)}`);
@@ -531,8 +548,9 @@ function cmdEnqueue(args, io) {
     if (bad) { io.err(`engine: enqueue: ${stored} is not in ${project}'s repo ${repoStore.shown(bad.stored || "")}\n`); return 2; }
     const have = d.prepare("SELECT state FROM specs WHERE id=?").get(stored);
     if (have) { io.err(`engine: enqueue: ${stored} is already in the database (${have.state})\n`); return 1; }
+    // the branch is the spec's own only when its checkout is: --worktree given, or an engine request (enqueued from its worktree)
     queue.enqueue(d, stored, { runner, integration: f.integration, push: pushConsent(f), batch: f.batch, gate: f.gate || null, worktree: worktree || null,
-      branch: (worktree && git(worktree, ["branch", "--show-current"])) || null, plan, ...budget, ...(why ? { reason: why } : {}) }, Date.now() / 1000);
+      branch: (worktree && (f.worktree || f.runner === "engine") && git(worktree, ["branch", "--show-current"])) || null, plan, ...budget, ...(why ? { reason: why } : {}) }, Date.now() / 1000);
   } finally { d.close(); }
   if (why) io.err(`engine: enqueue: ${why}: queued for the lead\n`);
   io.out(`queued ${stored} (${runner})`);
@@ -618,9 +636,9 @@ function cmdRepo(args, io) {
 
 function cmdDone(args, io) {
   const p = parseArgs(args);
-  const usage = () => { io.err(`engine: done: ${p.error || "usage: engine done <spec> --outcome <text> | engine done --lead"}\n`); return 2; };
+  const usage = () => { io.err(`engine: done: ${p.error || "usage: engine done <spec> --outcome <text> [--branch <branch>] | engine done --lead"}\n`); return 2; };
   if (p.flags.lead) { // the on-demand lead declares its ask finished: only then does the desk wrap a free-form one up
-    if (p.error || p.pos.length || p.flags.outcome) return usage();
+    if (p.error || p.pos.length || p.flags.outcome || p.flags.branch) return usage();
     const project = resolveProject(p.flags, io);
     if (!project) return 2;
     const refusal = (d) => (deskLead.active(d) ? null : NO_LEAD);
@@ -636,7 +654,7 @@ function cmdDone(args, io) {
   if (!dbExists(project)) { io.err(`engine: done: no lead turn open for ${spec}\n`); return 2; }
   const d = db.open(project);
   try {
-    const r = queue.done(d, spec, p.flags.outcome, Date.now() / 1000);
+    const r = queue.done(d, spec, p.flags.outcome, Date.now() / 1000, p.flags.branch);
     if (r.rc !== 0) { io.err(`engine: done: ${r.msg}\n`); return r.rc; }
   } finally { d.close(); }
   io.out(`done ${spec}: ${p.flags.outcome}`);
@@ -669,6 +687,37 @@ function cmdDrop(args, io) {
   return 0;
 }
 
+const SET_INTEGRATION_USAGE = "usage: engine set-integration <spec> merge|mr|keep [--push (implied by mr)] [--project P]";
+
+// Changes a queued spec's integration and push: one inbox row, which the engine drains. engine.json `integrations`
+// refuses a value as it does for `engine enqueue`; push is `--push`, or implied by mr, else 0.
+function cmdSetIntegration(args, io) {
+  const p = parseArgs(args);
+  if (p.error || p.pos.length !== 2 || !["merge", "mr", "keep"].includes(p.pos[1])) {
+    io.err(`engine: set-integration: ${p.error ? `${p.error}: ` : ""}${SET_INTEGRATION_USAGE}\n`);
+    return 2;
+  }
+  const [spec, integration] = p.pos;
+  const top = git(io.cwd, ["rev-parse", "--show-toplevel"]);
+  const refusal = top && integrationRefusal(loadConfig(mainRoot(top)), integration); // no checkout: no engine.json to read
+  if (refusal) { io.err(`engine: set-integration: ${refusal}\n`); return 2; }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  if (!dbExists(project)) { io.err(`engine: set-integration: ${spec} is not in the queue\n`); return 2; }
+  const push = pushConsent({ push: p.flags.push, integration });
+  let lead = false;
+  const d = db.open(project);
+  try {
+    const r = queue.setIntegration(d, spec, integration, push, Date.now() / 1000);
+    if (r.rc !== 0) { io.err(`engine: set-integration: ${r.msg}\n`); return r.rc; }
+    lead = d.prepare("SELECT runner FROM specs WHERE id=?").get(spec).runner === "lead";
+  } finally { d.close(); }
+  io.out(`set-integration of ${spec} sent: ${integration}${push ? " with push" : ""}; the engine applies it at its next tick`);
+  if (lead) io.out(`${spec} is lead-run: the lead integrates from its task's metadata.queue, not from the engine; set "integration": "${integration}" and "push": ${!!push} there too`);
+  if (!engineRunning(project)) io.out("no engine is running: tmux-ctl engine start applies the change");
+  return 0;
+}
+
 // `engine stop`: one inbox row asking the running engine to end its idle queue on purpose. Refused with no engine, or
 // while a spec is at work, integrating or queued (the core asks the same question again when it drains the row).
 function cmdStop(args, io) {
@@ -687,7 +736,58 @@ function cmdStop(args, io) {
   return 0;
 }
 
-const SCHEDULE_USAGE = "usage: engine schedule add <name> --rule \"<rule>\" [--skip-if-weekly-usage <0-100|none>] -- <command...> | list | rm <name> | run-now <name> | migrate [--dry-run]";
+// `engine pause` / `engine unpause` (engine-desk-controls Parts 3, 5): one inbox row the engine applies, now when it runs,
+// else at its next start. Plain pause holds until unpause; --until HH:MM (local, next occurrence) or --for <n>h|<n>m end
+// it; --at <1-100>|off [--window weekly|5h] sets a usage threshold instead.
+const PAUSE_USAGE = "usage: engine pause [--until HH:MM | --for <n>h|<n>m | --at <1-100>|off [--window weekly|5h]] [--project P]";
+const NOT_RUNNING_PAUSE = "no engine is running: it applies at the next tmux-ctl engine start";
+function pauseRow(project, kind, payload, io) {
+  if (!dbExists(project)) { io.err(`engine: ${kind === "resume" ? "unpause" : "pause"}: no engine database for ${project}\n`); return 1; }
+  const d = db.open(project);
+  try { inbox.insert(d, { source: "user", source_id: `${kind}:${crypto.randomUUID()}`, kind, payload }, Date.now() / 1000); } finally { d.close(); }
+  if (!engineRunning(project)) io.out(NOT_RUNNING_PAUSE);
+  return 0;
+}
+function cmdPause(args, io) {
+  const p = parseArgs(args);
+  const usage = (why) => { io.err(`engine: pause: ${why || PAUSE_USAGE}\n`); return 2; };
+  if (p.error || p.pos.length) return usage(p.error);
+  const f = p.flags;
+  const timed = [f.until, f.for].filter((v) => v !== undefined);
+  if (timed.length > 1 || (timed.length && f.at !== undefined) || (f.window !== undefined && f.at === undefined)) return usage();
+  const t = Date.now() / 1000;
+  let kind = "pause";
+  let payload = {};
+  if (f.at !== undefined) {
+    const at = f.at === "off" ? "off" : /^(100|[1-9][0-9]?)$/.test(f.at) ? Number(f.at) : null;
+    const window = f.window === undefined ? "weekly" : f.window;
+    if (at === null || !["weekly", "5h"].includes(window)) return usage();
+    kind = "threshold";
+    payload = { at, window };
+  } else if (timed.length) {
+    const okShape = f.until !== undefined ? /^[0-9]{1,2}:[0-9]{2}$/.test(f.until) : /^[0-9]{1,4}[hm]$/.test(f.for);
+    const until = okShape ? pause.parseWhen(timed[0], t) : null;
+    if (until === null) return usage(`not a time: ${timed[0]}`);
+    payload = { until };
+  }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  const rc = pauseRow(project, kind, payload, io);
+  if (rc === 0) io.out(kind === "threshold" ? `threshold sent: ${payload.window} ${payload.at === "off" ? "off" : `${payload.at}%`}`
+    : `pause sent${payload.until ? `: until ${pause.fmt(payload.until, t)}` : ""}`);
+  return rc;
+}
+function cmdUnpause(args, io) {
+  const p = parseArgs(args);
+  if (p.error || p.pos.length) { io.err(`engine: unpause: ${p.error || "usage: engine unpause [--project P]"}\n`); return 2; }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  const rc = pauseRow(project, "resume", {}, io);
+  if (rc === 0) io.out("unpause sent");
+  return rc;
+}
+
+const SCHEDULE_USAGE ="usage: engine schedule add <name> --rule \"<rule>\" [--skip-if-weekly-usage <0-100|none>] -- <command...> | list | rm <name> | run-now <name> | migrate [--dry-run]";
 const lt = (n) => String(n).padStart(2, "0");
 // Local time as YYYY-MM-DD HH:MM.
 function localTime(ts) {
@@ -1099,6 +1199,7 @@ async function main(argv, io0) {
       case "start": return await cmdStart(rest, io);
       case "done": return cmdDone(rest, io);
       case "drop": return cmdDrop(rest, io);
+      case "set-integration": return cmdSetIntegration(rest, io);
       case "schedule": return await cmdSchedule(rest, io);
       case "wake": return await cmdWake(rest, io);
       case "merge-branch": return cmdMergeBranch(rest, io);
@@ -1109,6 +1210,8 @@ async function main(argv, io0) {
       case "pane": return await cmdPane(rest, io);
       case "repo": return cmdRepo(rest, io);
       case "keepalive": return cmdKeepalive(rest, io);
+      case "pause": return cmdPause(rest, io);
+      case "unpause": return cmdUnpause(rest, io);
       case "stop": return cmdStop(rest, io);
       default: return cmdRebuild(rest, io);
     }
