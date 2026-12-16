@@ -353,7 +353,7 @@ In variant B, name only the files that exist (`board/discord_feed.py board/tests
 
 **Steps:**
 
-- [ ] **Step 0: Which variant.** `grep -c '"lead_idle"' board/notify.py`: 1 or more is variant A (skip Step 3B), 0 is variant B (do Step 3B before Step 3). Also run `grep -rn -i "pace" engine/lib/engine/watchdog/ 2>/dev/null`. At S1 05599575 it prints nothing. If it prints a weekly pace rule, stop and report it to the lead instead of adding a second one.
+- [ ] **Step 0: Which variant.** `grep -c '"weekly_pace"' board/notify.py`: 1 or more means the pace condition exists (latch only, skip Step 3B), 0 means it is gone (do Step 3B before Step 3). This check, not `lead_idle`, decides Step 3B: an S1 merge may drop lead_idle but keep weekly_pace. Also run `grep -rn -i "pace" engine/lib/engine/watchdog/ 2>/dev/null`. At S1 05599575 it prints nothing. If it prints a weekly pace rule, stop and report it to the lead instead of adding a second one.
 
 - [ ] **Step 1: Write the failing test** `board/tests/test_notify_pace.py`:
 
