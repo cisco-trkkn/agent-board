@@ -26,7 +26,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        p = mock.patch.dict(os.environ, {"TC_STATE": self.tmp.name})
+        p = mock.patch.dict(os.environ, {"TC_STATE": self.tmp.name, "TC_ENGINE_DIR": self.tmp.name})   # questions.tick reads no real database
         p.start()
         self.addCleanup(p.stop)
         os.environ.pop("TC_DISCORD_BRIDGE", None)
@@ -291,6 +291,42 @@ class FeedStepWiringTest(Base):
              mock.patch.object(server.discord_controls, "step") as step:
             server.feed_tick([rec("p"), rec("q")], 1000.0)
         step.assert_not_called()
+
+    def test_feed_tick_runs_questions_for_a_desk_on_project(self):
+        # mutation: drop the desk_on check -> the desk-off project is ticked too
+        self.configure("a")
+        self.configure("b")
+        with mock.patch.object(server.discord_feed, "tick"), mock.patch.object(server.discord_controls, "step"), \
+             mock.patch.object(server.discord_dialogs, "scan"), \
+             mock.patch.object(server.tc_env, "desk_on", side_effect=lambda p, *a, **k: p == "a"), \
+             mock.patch.object(server.questions, "tick") as q, \
+             mock.patch.object(server, "run_script", return_value="out") as rs:
+            server.feed_tick([rec("a"), rec("b"), rec("nochan")], 1000.0)
+            q.assert_called_once()
+            project, run, add_line, now = q.call_args[0]
+            self.assertEqual(run(["/bin/x"]), "out")
+        self.assertEqual(project, "a")
+        self.assertIs(add_line, server.discord_line)
+        self.assertIsInstance(now, float)
+        self.assertEqual((rs.call_args[0][0], rs.call_args[1]["timeout"]), (["/bin/x"], 30))
+
+    def test_questions_failure_is_logged_and_the_next_project_runs(self):
+        self.configure("a")
+        self.configure("b")
+        seen = []
+
+        def tick(project, *a):
+            seen.append(project)
+            raise RuntimeError("questions broke")
+        with mock.patch.object(server.discord_feed, "tick"), mock.patch.object(server.discord_controls, "step"), \
+             mock.patch.object(server.discord_dialogs, "scan"), \
+             mock.patch.object(server.tc_env, "desk_on", return_value=True), \
+             mock.patch.object(server.questions, "tick", side_effect=tick), \
+             mock.patch("sys.stderr") as err:
+            server.feed_tick([rec("a"), rec("b")], 1000.0)
+        self.assertEqual(seen, ["a", "b"])
+        self.assertIn("tmux-dash: questions failed (a): RuntimeError: questions broke",
+                      "".join(c[0][0] for c in err.write.call_args_list))
 
     def test_runner_passes_tc_session_and_timeout(self):
         self.configure("p")
