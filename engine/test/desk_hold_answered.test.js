@@ -130,7 +130,7 @@ test("a tap on the edited card changes nothing", async (t) => {
   const signals = h.q("SELECT * FROM inbox WHERE kind='signal'").length;
   h.tap(h.card.buttons[1].custom_id);
   await h.step();
-  assert.equal(h.cards().at(-1).text, STALE);
+  assert.equal(h.cards().at(-1).text, "answered approve at 15:50Z by the terminal");
   assert.equal(h.q("SELECT * FROM inbox WHERE kind='signal'").length, signals);
   assert.deepEqual(h.q("SELECT * FROM waits"), before);
   assert.equal(h.edits().length, 1);

@@ -12,6 +12,8 @@ const pass = require("./pass");
 const { match, optionWord } = require("./match");
 const { ACTIONS, never, NEVER_REPLY } = require("./schema");
 const actions = require("./actions");
+const store = require("../questions/store");
+const qtext = require("../questions/text");
 
 const parse = (s) => { if (s && typeof s === "object") return s; try { return JSON.parse(s); } catch (_) { return null; } };
 const RESUMED = "already resumed; nothing to change";
@@ -20,10 +22,20 @@ const waitEvent = (db, kind, waitId) => !!db.prepare("SELECT 1 FROM events WHERE
 // the wait's answer was held and then applied (a signal event names it): only then could a Change answer button exist
 const resumed = (db, waitId) => waitEvent(db, "answer_held", waitId) && waitEvent(db, "signal", waitId);
 const ended = (db, spec) => !!db.prepare("SELECT 1 FROM specs WHERE id=? AND state='done'").get(spec);
+// The closing line of a card's closed question row (the wait's linked row), else null: the honest reply to a tap on it
+const closedOf = (db, card) => { const q = card && card.wait ? store.byWait(db, card.wait) : null; return q ? qtext.closedLine(q) : null; };
+// The same for a Confirm card of an answer: the newest linked row of its spec's waits. null for any other card.
+function closedOfConfirm(db, card) {
+  const spec = card && card.type === "confirm" && card.action === "answer" ? (parse(card.args) || {}).spec : null;
+  const q = spec ? db.prepare("SELECT q.* FROM questions q JOIN waits w ON w.id = q.wait WHERE w.spec=? ORDER BY q.id DESC LIMIT 1").get(spec) : null;
+  return q ? qtext.closedLine(q) : null;
+}
 // the reply to a press on a question card that can no longer answer anything
 const stale = (db, card) => (card && resumed(db, card.wait) ? RESUMED
-  : card && ended(db, card.spec) && waitEvent(db, "answer_held", card.wait) ? ENDED : "state changed; ask again");
+  : card && ended(db, card.spec) && waitEvent(db, "answer_held", card.wait) ? ENDED : closedOf(db, card) || "state changed; ask again");
 const TAP = /^ab:desk:(c[0-9]{1,9}):(?:(confirm|cancel):([0-9a-f]{12})|opt:([0-9]{1,2})|hold:(approve|deny):([0-9a-f]{12})|change:([0-9a-f]{12}))$/;
+// A tap on a question-table row's option (S4 b): the same pattern as the bridge's QTAP_RE (tools/discord-bridge/lib/desk.js)
+const QTAP = /^ab:desk:q([0-9]{1,9}):opt:([0-9]{1,2})$/;
 
 // Rules whose Approve tap only asks for a Confirm tap: the call cannot be taken back (engine-keeps-going Task 10)
 const CONFIRM_FIRST = ["git_push", "pr_merge", "git_reset_hard", "git_branch_force_delete", "git_clean"];
@@ -99,8 +111,27 @@ function onMessage(dctx, row, p) {
   return undefined;
 }
 
+// A tap on a table row's option: an open board or lead row is answered here; the board applies a board row's answer
+// (board/questions.py), a lead row's goes to the lead's window as a lead line. A hold or park row never has q buttons.
+function onQuestionTap(dctx, row, p, m) {
+  const { db, now, emit } = dctx;
+  const say = (text) => { reply(dctx, "answer", text, { row: row.id }); return undefined; };
+  const q = store.get(db, m[1]);
+  if (!q || q.wait !== null || q.source === "hold" || q.source === "park") return say("state changed; ask again");
+  const closedLine = qtext.closedLine(q);
+  if (closedLine) return say(closedLine);
+  const option = String(q.options || "").split("|")[Number(m[2])];
+  if (option === undefined) return say("state changed; ask again");
+  const done = store.answered(q, option, p.author_id ? `<@${p.author_id}>` : "you on Discord", now());
+  emit("desk", { step: "question_answered", row: row.id, question: store.qid(q), option, rows: [["questions", done]],
+    ...(q.source === "lead" ? { lead_line: `[Desk] answer: ${store.qid(q)}: ${option}` } : {}) });
+  return say(`answered ${store.qid(q)} (${q.subject}): ${option}`);
+}
+
 function onTap(dctx, row, p) {
   const { db, now, emit } = dctx;
+  const qm = QTAP.exec(String(p.custom_id || ""));
+  if (qm) return onQuestionTap(dctx, row, p, qm);
   const m = TAP.exec(String(p.custom_id || ""));
   if (!m) return { drop: "not a desk button" };
   const card = cardRow(db, m[1]);
@@ -146,7 +177,7 @@ function onTap(dctx, row, p) {
     const w = card && card.type === "question" ? inbox.openWaitFor(db, card.spec) : null;
     const option = card ? String(card.options || "").split("|")[Number(m[4])] : undefined;
     if (!card || card.used_at !== null || !w || w.id !== card.wait || option === undefined) {
-      reply(dctx, "answer", "state changed; ask again", { row: row.id });
+      reply(dctx, "answer", closedOf(db, card) || "state changed; ask again", { row: row.id });
       return undefined;
     }
     // a hold card answers only through its hold buttons; the card is used only once the answer went through
@@ -156,7 +187,7 @@ function onTap(dctx, row, p) {
     return undefined;
   }
   const bad = pass.check(card, m[3], t);
-  if (bad) { reply(dctx, "confirm", bad, { row: row.id }); return undefined; }
+  if (bad) { reply(dctx, "confirm", closedOfConfirm(db, card) || bad, { row: row.id }); return undefined; }
   const args = JSON.parse(card.args);
   if (m[2] === "cancel") {
     emit("desk", { step: "cancel", row: row.id, rows: [use(card)], action: card.action });
@@ -165,7 +196,7 @@ function onTap(dctx, row, p) {
   }
   if (actions.stateKey(db, card.action, args) !== card.state_key) {
     emit("desk", { step: "confirm", row: row.id, rows: [use(card)], action: card.action, args, stale: true });
-    reply(dctx, "confirm", "state changed; ask again", { row: row.id });
+    reply(dctx, "confirm", closedOfConfirm(db, card) || "state changed; ask again", { row: row.id });
     return undefined;
   }
   if (card.action === "answer" && args.hold) { // the Confirm of a destructive git hold: it answers the hold and uses its card too
@@ -343,4 +374,4 @@ function context(o) {
   return dctx;
 }
 
-module.exports = { LINGER_S, handle, afterDrain, paused, busy, pendingRows, leadForSpec, context, respond, post, reply, TAP };
+module.exports = { LINGER_S, handle, afterDrain, paused, busy, pendingRows, leadForSpec, context, respond, post, reply, TAP, QTAP };

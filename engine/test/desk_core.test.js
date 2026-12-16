@@ -175,7 +175,7 @@ test("a parked spec gets a question card; a tap on an option answers it through 
     assert.notEqual(h.db.prepare("SELECT answered_at FROM waits WHERE spec=?").get(A).answered_at, null);
     h.tap(q.buttons[0].custom_id); // a second tap on the same card
     await h.eng.tick();
-    assert.equal(h.last().text, "state changed; ask again");
+    assert.equal(h.last().text, "answered fail at 00:16Z by you on Discord");
   } finally { h.done(); }
 });
 
