@@ -28,6 +28,12 @@ LIST_FMT = SEP.join(["#{pane_id}", "#{session_name}", "#{window_name}", "#{pane_
 LEAD_WINDOWS = ("claude", "claude-next")
 TEAMMATE_PREFIX = "✦ "
 CHANNEL = "plugin:discord@claude-plugins-official"
+CAPS_FILE = Path(__file__).resolve().parent.parent / "docs" / "superpowers" / "run-caps.json"
+DEFAULT_CAPS = {"default_s": 900, "caps": [
+    {"match": "node --test", "cap_s": 360}, {"match": "npm test", "cap_s": 360},
+    {"match": "unittest discover -s board/tests", "cap_s": 1080},
+    {"match": "tools/tests/all.zsh", "cap_s": 1620}, {"match": "tools/tests/run-all.zsh", "cap_s": 1620}]}
+_caps_logged = set()
 # the Discord plugin's launchers (moved from tools/discord_watch.py _is_server/DC_BUN, same logic)
 DC_BUN = re.compile(r"\bbun run\b.*\bstart\b|\bbun\b.*\bserver\.ts\b|\bnode\b.*(?:^|[ /])server\.ts\b")
 TAIL_BYTES = 256 * 1024
@@ -238,11 +244,26 @@ def _runs(project, tmux, procs, state_dir, now, caps, out):
     return res
 
 
+def load_caps(path=None):
+    """{"default_s", "caps": [{"match", "cap_s"}]} from `path`, else $TC_RUN_CAPS, else docs/superpowers/run-caps.json.
+    A missing or unparsable file gives DEFAULT_CAPS and one log line (once per file and error kind)."""
+    p = Path(path or os.environ.get("TC_RUN_CAPS") or CAPS_FILE)
+    try:
+        d = json.loads(p.read_text())
+        caps = [{"match": str(c["match"]), "cap_s": int(c["cap_s"])} for c in d.get("caps") or []]
+        return {"default_s": int(d.get("default_s", DEFAULT_CAPS["default_s"])), "caps": caps}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        k = (str(p), type(e).__name__)
+        if k not in _caps_logged:
+            _caps_logged.add(k)
+            print(f"watch: run caps {p}: {type(e).__name__}: {e}; using the defaults", file=sys.stderr, flush=True)
+        return DEFAULT_CAPS
+
+
 def snapshot(project, *, tmux, ps_text, now, state_dir, home, status_dir=None, caps=None, discord_dir=None, holder=None):
     state_dir = Path(state_dir)
     if caps is None:
-        import watch   # load_caps stays there until Task 32; watch imports cap_for from this module
-        caps = watch.load_caps()
+        caps = load_caps()
     recs = paneclass.mod_records(now, status_dir if status_dir is not None else state_dir / "agent-status")
     procs = overview.parse_ps(ps_text)
     kids = overview._kids(procs)

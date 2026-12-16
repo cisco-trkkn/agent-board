@@ -763,6 +763,45 @@ def observe_overview(ov):
     return events
 
 
+def write_heartbeat(ov, now):
+    """<state_dir>/watch/heartbeat for the bridge's board-down alarm: {"at", "queue": [projects in queue mode]}. Never raises."""
+    p = tc_env.state_dir() / "watch" / "heartbeat"
+    queue = sorted(x["project"] for x in ov.get("projects") or [] if x.get("queue"))
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "queue": queue}))
+        os.replace(tmp, p)
+    except OSError as e:
+        print(f"tmux-dash: heartbeat failed: {e}", file=sys.stderr, flush=True)
+
+
+FEED_TAIL = 256 * 1024
+
+
+def watchdog_age(project, now):
+    """Seconds since the last `watchdog_beat` line in the last 256 KiB of the project's feed, else None."""
+    try:
+        with open(tc_env.feed_path(project), "rb") as f:
+            f.seek(max(0, f.seek(0, os.SEEK_END) - FEED_TAIL))
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            row = json.loads(line)
+            if row["kind"] == "watchdog_beat":
+                return int(now - row["ts"])
+        except (ValueError, TypeError, KeyError):
+            continue
+    return None
+
+
+def with_watchdog_age(ov, now):
+    """A copy of the overview whose projects carry `watchdog_age_s`."""
+    return {**ov, "projects": [{**p, "watchdog_age_s": watchdog_age(p["project"], now)} for p in ov.get("projects") or []]}
+
+
 def overview_payload():
     """The /api/overview body: a fresh overview at most every OVERVIEW_EVERY seconds, observed by the notifier, plus its events."""
     with _overview_lock:
@@ -772,7 +811,8 @@ def overview_payload():
         limits = read_limits(now)   # the tick's one tap read: the overview (pace) and feed_tick/ops_tick share it
         ov = build_overview(now, limits)
         observe_overview(ov)
-        value = {**ov, "events": NOTIFIER.recent(), "overseer": overseer_info()}
+        write_heartbeat(ov, now)
+        value = {**with_watchdog_age(ov, now), "events": NOTIFIER.recent(), "overseer": overseer_info()}
         _overview_cache.update(at=time.monotonic(), value=value)
     ensure_overseer()   # once per fresh build, outside the lock: its run_script can take up to 20 s and must not stall /api/overview
     ensure_discord_bridges(ov["projects"])
