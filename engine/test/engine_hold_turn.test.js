@@ -213,6 +213,53 @@ test("approve inside the grace: the same worker is told and goes on", async (t) 
 });
 // mutation: keep the stale report → the next `ready` finishes the job as blocked and `existsSync` is true
 
+test("an approve while the worker is still busy: the blocked report it writes afterwards ends nothing, and it is told again", async (t) => {
+  const { h, id } = await held(t);
+  h.signal("approve");
+  await h.step(2);
+  assert.equal(h.tells.length, 1);
+  await stopWorker(h, HELD, id); // the report and the stop the deny reason asked for, after the answer
+  await h.step(3);
+  assert.equal(h.job(HELD).state, "running");
+  assert.equal(h.of("job_done").length, 0);
+  assert.equal(h.q("SELECT COUNT(*) AS n FROM jobs WHERE spec=?", SPEC)[0].n, 1);
+  assert.equal(fs.existsSync(h.job(HELD).report), false);
+  assert.deepEqual(h.tells.map((x) => x.text), [APPROVE_TEXT(id), APPROVE_TEXT(id)]);
+  h.check();
+});
+// mutation: no stale-report branch at `ready` → the report stays and the worker is told once
+
+test("a window that goes away with the stale report ends as gone, not as blocked", async (t) => {
+  const { h, id } = await held(t);
+  h.signal("approve");
+  await h.step(2);
+  const j = h.job(HELD);
+  fs.mkdirSync(path.dirname(j.report), { recursive: true });
+  fs.writeFileSync(j.report, BLOCKED(id));
+  h.backend.push({ handle: { job: j.id, window: j.window, pane: j.pane }, type: "gone" });
+  await h.step(3);
+  assert.equal(h.of("job_failed")[0].detail.reason, "gone");
+});
+// mutation: validReport accepts the stale report → the reason is `blocked`
+
+test("after being told again, a report that still awaits the approval counts", async (t) => {
+  const { h, id } = await held(t);
+  h.signal("approve");
+  await h.step(2);
+  await stopWorker(h, HELD, id);
+  await h.step(2);
+  assert.equal(h.tells.length, 2);
+  const j = h.job(HELD); // it goes busy on the message (a status is recorded only when it changes), then stops again
+  h.backend.push({ handle: { job: j.id, window: j.window, pane: j.pane }, type: "status", state: "busy", updatedAt: h.clock.t,
+    tool: null, lastToolAt: null, turnStartedAt: h.clock.t });
+  await h.step(2);
+  await stopWorker(h, HELD, id);
+  await h.step(2);
+  assert.notEqual(h.job(HELD).state, "running");
+  assert.equal(h.tells.length, 2);
+});
+// mutation: `retold` not stored → the job stays `running` and is told a third time
+
 test("deny inside the grace: the note is typed to the same worker", async (t) => {
   const { h } = await held(t);
   h.signal("deny", "not on main");

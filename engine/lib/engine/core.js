@@ -660,7 +660,17 @@ function start(opts) {
     emit("job_done", { spec: spec.id, job: job.id, rows, task: job.task === null ? undefined : job.task, status: st,
       text: `${label(job)} ${st.status || st.verdict}`, ...extra, ...ctx });
   }
-  const validReport = (job) => (job.report ? report.parse(readOr(job.report, null), job.kind) : null);
+  // A hold answered in place may reach a worker still busy, which then writes the "awaiting approval <id>" report the
+  // deny reason asked for. That report is stale until the worker has been told its answer again.
+  const staleHoldReport = (job, st) => {
+    const a = detailOf(job).answered;
+    return !!a && !a.retold && !!st && st.status === "blocked" && st.concerns.some((c) => c.includes(`awaiting approval ${a.hold}`));
+  };
+  const writtenReport = (job) => (job.report ? report.parse(readOr(job.report, null), job.kind) : null);
+  const validReport = (job) => {
+    const st = writtenReport(job);
+    return staleHoldReport(job, st) ? null : st;
+  };
 
   // ---- inbox handlers (each runs inside the drain's transaction for its row) ----
 
@@ -710,6 +720,15 @@ function start(opts) {
     }
     if (p.state !== "ready") return undefined;
     if (detailOf(cur).held) { endHeld(cur, validReport(cur) ? "report" : "ready"); return undefined; }
+    if (staleHoldReport(cur, writtenReport(cur))) { // it stopped as the deny reason said: say the answer again
+      const d = detailOf(cur);
+      fs.rmSync(cur.report, { force: true });
+      emit("hold_answer_retold", { spec: cur.spec, job: cur.id, hold: d.answered.hold,
+        rows: [["jobs", withDetail(cur, { ...d, answered: { ...d.answered, retold: true } })]], text: `told again: ${cur.id}` });
+      const handle = handleOf(cur);
+      effects.push(() => tell(handle, d.answered.text));
+      return undefined;
+    }
     const st = validReport(cur);
     if (st) { finishJob(cur, st); return undefined; }
     const d = detailOf(cur);
@@ -1283,7 +1302,8 @@ function start(opts) {
           // a report it wrote on being held would finish the job at its next `ready`
           if (old.report) fs.rmSync(old.report, { force: true });
           const d = detailOf(old);
-          const nd = { ...d, held: undefined, keep: undefined, held_at: undefined, resumed_at: t, nudged_at: undefined, told_at: undefined };
+          const nd = { ...d, held: undefined, keep: undefined, held_at: undefined, resumed_at: t, nudged_at: undefined, told_at: undefined,
+            answered: { hold: c.hold, text } };
           // held time is not job time; the new deadline cancels the hold_keep timer
           const r = deadlineRows({ ...old, needs_you_total: (old.needs_you_total || 0) + (t - d.held_at) }, nd, t + HEARTBEAT_S);
           emit("hold_resumed_in_place", { ...base, job: old.id, rows: r.rows, hold: c.hold, hold_answer: c.answer, text: `${c.answer}: ${old.id} goes on` });
