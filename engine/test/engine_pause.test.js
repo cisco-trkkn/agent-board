@@ -111,7 +111,8 @@ test("check: >= on the raw percentage, override until reset, a reset waits for a
   pause.resumeNow(h.emit, h.db, NOON);
   assert.deepEqual(pause.active(h.db, NOON), []);
   assert.deepEqual(pause.check(h.db, NOON + 60, cfg, tapAt(90, NOON + 60)).start, []);
-  assert.equal(pause.check(h.db, R, cfg, tapAt(90, R)).start.length, 1);
+  assert.deepEqual(pause.check(h.db, R + 1, cfg, tapAt(90, R + 1)).start, [], "still the overridden window's reading");
+  assert.equal(pause.check(h.db, R, cfg, tapAt(90, R, R + 7 * 86400)).start.length, 1);
   // off clears an active threshold pause
   h.emit("usage_threshold", { rows: [pause.startRow(s[0], NOON)] });
   pause.setThreshold(h.emit, NOON, "weekly", "off");

@@ -164,7 +164,8 @@ function check(db, t, config, tapNow) {
     }
     if (at === null) continue;
     const over = Number(get(db, `threshold_override:${lim}`));
-    if (over && t < over) continue;
+    // a resume holds until that reset, and after it against any tap still reading the window it overrode
+    if (over && (t < over || (w && w.resets_at <= over))) continue;
     if (!w) { out.unknown = true; continue; }
     if (w.used >= at) out.start.push({ limit: lim, used: w.used, at, resets_at: w.resets_at });
   }

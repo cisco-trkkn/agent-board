@@ -195,7 +195,26 @@ test("resume overrides a threshold pause until the reset", async (t) => {
   assert.equal(h.of("usage_threshold").length, 2);
 });
 
-test("both limits over wait for the later reset", async (t) => {
+// mutation: drop the w.resets_at <= over check in pause.check -> the old tap pauses again and nothing is dispatched
+test("resume during the post-reset wait holds against the tap from before the reset", async (t) => {
+  const h = mk(t, W65);
+  h.tap({ weekly: [10, 5000] });
+  h.add();
+  h.clock.t = 4500;
+  h.tap({ weekly: [70, 5000] }); // still fresh (900 s) after the reset
+  await h.ticks(3);
+  assert.equal(h.of("usage_threshold").length, 1);
+  h.clock.t = 5001;
+  h.row("resume");
+  await h.until(() => h.of("dispatched").length === 1, 5);
+  assert.deepEqual(h.said("engine_resumed"), ["[Engine] resumed: by you"]);
+  assert.equal(h.of("usage_threshold").length, 1);
+  h.tap({ weekly: [70, 20000] }); // the next window is watched again
+  await h.ticks(1);
+  assert.equal(h.of("usage_threshold").length, 2);
+});
+
+test("both limits over wait for the later reset",async (t) => {
   const h = mk(t, { config: { weekly: 65, "5h": 50 } });
   h.tap({ weekly: [70, 8000], "5h": [60, 4000] });
   h.add();
