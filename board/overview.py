@@ -521,7 +521,7 @@ def build(sessions, live, now, *, home, state_dir, tmux, th=None, spend=None, ac
     sample = _once(ps) if ps else None
     projects = [record(s, live or [], now, home=home, state_dir=state_dir, tmux=tmux, th=th, spend=spend, activity=activity, mods=mods,
                        limits=limits, pid_alive=pid_alive, ps=sample, heads=heads)
-                for s in sessions if not s["name"].startswith("_web-") and s["name"] != "overseer"]
+                for s in sessions if not s["name"].startswith("_web-")]
     return {"generated": now, "projects": projects}
 
 

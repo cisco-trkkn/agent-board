@@ -237,7 +237,6 @@ COMMENTS = artifacts.CommentQueue()
 ENGINE_LINE_STATE = {}   # project -> engine_lines in-flight state (memory only: the cursor file is the durable part)
 INDEXER = None   # usage.Indexer, set only when run as a script (see __main__)
 NOTIFIER = notify.Notifier()   # TC_NOTIFY=0 turns banners and the events list off
-OVERSEER_SESSION = "overseer"   # the read-only overseer's tmux session: never a project card
 TERMINAL_SESSION = os.environ.get("TC_TERMINAL_SESSION", "main")   # the session new terminals attach to: no card unless Claude runs in it; "" shows it always
 OVERVIEW_EVERY = 10   # seconds between overview builds (the notifier thread) and the cache life of /api/overview
 NAME_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")   # the same rule as ideas.py
@@ -384,18 +383,6 @@ def discord_leads(leads):
     return on
 
 
-def _overseer_sessions(every, rows_by):
-    """[session] for the overseer's `claude` window, for line delivery only (build_state keeps it off the cards)."""
-    if not COMMENTS.pending(OVERSEER_SESSION):
-        return []   # no waiting line: skip the per-pane capture
-    panes = []
-    for f in every:
-        if f[0] == OVERSEER_SESSION and f[3] == "claude":
-            kind, status = classify(f[9], rows_by.get(f[7]) or capture_panes([f[7]]).get(f[7], []), f[4] == "1", None)
-            panes.append({"id": f[7], "kind": kind, "status": status})
-    return [{"name": OVERSEER_SESSION, "windows": [{"name": "claude", "panes": panes}]}] if panes else []
-
-
 def label_waiting_on_lead(sessions):
     """A pane in status waiting-on-lead gets `waiting_on`: the name of its session's lead window (`claude` in a dev session)."""
     for s in sessions:
@@ -443,7 +430,7 @@ def build_state():
     for f in every:
         windows.setdefault(f[0], {})[f[3]] = int(f[2])
     _last["windows"] = windows
-    panes = [f for f in every if not f[0].startswith("_web-") and f[14] != "1" and f[0] != OVERSEER_SESSION]
+    panes = [f for f in every if not f[0].startswith("_web-") and f[14] != "1"]
     if TERMINAL_SESSION:
         has_claude = any(f[0] == TERMINAL_SESSION and is_claude_cmd(f[9]) for f in panes)
         if not has_claude:
@@ -488,9 +475,8 @@ def build_state():
     out.sort(key=lambda s: (not s["attached"], s["name"]))
     label_waiting_on_lead(out)
     global _dialog_sessions
-    seen = out + _overseer_sessions(every, rows_by)
-    _dialog_sessions = seen   # the dialog scan of the next feed tick reads these panes
-    deliver_comments(seen)   # the overseer gets queued lines (/ideas) but never a card
+    _dialog_sessions = out   # the dialog scan of the next feed tick reads these panes
+    deliver_comments(out)
     snap = INDEXER.snapshot() if INDEXER else []
     usage.card_alerts(out, snap)
     usage.card_labels(out, snap)
@@ -502,7 +488,7 @@ def build_state():
 # ---------------------------------------------------------------- overview and notifier
 
 _overview_lock = threading.Lock()
-_dialog_sessions = []   # the sessions (plus the overseer's) of the last build_state, for discord_dialogs.scan
+_dialog_sessions = []   # the sessions of the last build_state, for discord_dialogs.scan
 _overview_cache = {"at": 0.0, "value": None}
 
 
@@ -527,36 +513,6 @@ def spend_today(repo, now):
     finally:
         if conn is not None:
             conn.close()
-
-
-def overseer_info():
-    """{"session", "running", "window_index"} from the last state build's window map."""
-    wins = _last["windows"].get(OVERSEER_SESSION)
-    return {"session": OVERSEER_SESSION, "running": bool(wins), "window_index": (wins or {}).get("claude")}
-
-
-_overseer_checked = None   # time.monotonic() of the last ensure run while the session existed
-OVERSEER_RECHECK_S = 60
-
-
-def ensure_overseer():
-    """Start the overseer when a project with a claude window exists and the overseer session doesn't (TC_OVERSEER=0: never).
-    When the session exists, run bin/tmux-overseer at most once per OVERSEER_RECHECK_S: it retypes the command if Claude exited
-    at a shell, and has its own rate limit. The script decides; it is also the dev-layout and session-closed path."""
-    global _overseer_checked
-    if os.environ.get("TC_OVERSEER") == "0":
-        return
-    if OVERSEER_SESSION in _last["windows"]:
-        now = time.monotonic()
-        if _overseer_checked is not None and now - _overseer_checked < OVERSEER_RECHECK_S:
-            return
-        _overseer_checked = now
-    elif not any("claude" in w for s, w in _last["windows"].items() if not s.startswith("_web-") and not s.endswith("-bg")):
-        return
-    try:
-        run_script([str(BIN / "tmux-overseer"), "ensure"], timeout=20)
-    except Exception as e:   # noqa: BLE001 - never on the request path's error budget
-        print(f"tmux-dash: overseer ensure failed: {e}", file=sys.stderr, flush=True)
 
 
 _discord_checked = {}   # project -> time.monotonic() of the last bridge ensure
@@ -769,9 +725,8 @@ def overview_payload():
         ov = build_overview(now, limits)
         observe_overview(ov)
         write_heartbeat(ov, now)
-        value = {**with_watchdog_age(ov, now), "events": NOTIFIER.recent(), "overseer": overseer_info()}
+        value = {**with_watchdog_age(ov, now), "events": NOTIFIER.recent()}
         _overview_cache.update(at=time.monotonic(), value=value)
-    ensure_overseer()   # once per fresh build, outside the lock: its run_script can take up to 20 s and must not stall /api/overview
     ensure_discord_bridges(ov["projects"])
     feed_tick(ov["projects"], ov["generated"], live=INDEXER.snapshot() if INDEXER else [], limits=limits)
     return value
@@ -1352,7 +1307,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self._json(200, overview_payload(), etag=True)
             except Exception as e:  # tmux server not running, etc.
-                self._json(200, {"generated": time.time(), "projects": [], "events": [], "overseer": overseer_info(), "error": str(e)}, etag=True)
+                self._json(200, {"generated": time.time(), "projects": [], "events": [], "error": str(e)}, etag=True)
         elif sub == "api/artifacts":
             try:
                 sess = project_arg(q)

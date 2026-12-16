@@ -92,9 +92,9 @@ class BuildTest(Base):
 
     def test_last_run_label_from_a_real_long_command(self):
         cmd = ("cd /private/tmp/claude-503/scratch/x && TC_STATE=/private/tmp/claude-503/scratch/state "
-               "zsh /Users/me/agent-board/.claude/worktrees/overseer/tools/tests/e2e-overseer.zsh "
+               "zsh /Users/me/agent-board/.claude/worktrees/digest/tools/tests/e2e-digest.zsh "
                "> /private/tmp/claude-503/scratch/out.log 2>&1")
-        self.assertEqual(overview.run_label(cmd), "e2e-overseer")
+        self.assertEqual(overview.run_label(cmd), "e2e-digest")
 
     def test_last_run_label_module_after_dash_m(self):
         self.assertEqual(overview.run_label("python3 -m unittest discover -s board/tests -p 'test_*.py' 2>&1"), "unittest")
@@ -174,8 +174,8 @@ class BuildTest(Base):
         self.assertIsNone(r["last_run"]); self.assertEqual(r["alerts"], []); self.assertEqual(r["artifacts"], []); self.assertEqual(r["epoch"], 0)
         self.assertIsNone(r["spend_today"])
 
-    def test_web_views_and_overseer_are_not_projects(self):
-        names = [p["project"] for p in self.build([card(), card("_web-1"), card("overseer")])["projects"]]
+    def test_web_views_are_not_projects(self):
+        names = [p["project"] for p in self.build([card(), card("_web-1")])["projects"]]
         self.assertEqual(names, ["proj"])
 
     def test_failing_spend_and_tmux_do_not_raise(self):
