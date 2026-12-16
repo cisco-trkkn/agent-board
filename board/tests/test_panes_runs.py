@@ -10,6 +10,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
+import overview  # noqa: E402
 import panes  # noqa: E402
 
 NOW = 1_800_000_000.0
@@ -139,6 +140,20 @@ class RunsTest(unittest.TestCase):
         self.assertEqual(bg(runs, "tests")[0]["cap_s"], 1620)
         self.assertEqual(bg(runs, "tests·fake")[0]["cap_s"], 900)
         self.assertEqual([r["cap_s"] for r in runs if r["bg_window"] is None], [360])
+
+    def test_run_commands_are_redacted(self):
+        # the tests window's secret sits above the run (chain); the lane's is the run itself (cmd, pcmds)
+        e = Env(self)
+        ps = ps_text(cmd="zsh tools/tests/all.zsh GH_TOKEN=chain_SECRET", lane_cmd="env GH_TOKEN=run_SECRET sleep 999")
+        runs = overview.pane_runs("p", Tmux(WINDOWS), overview.parse_ps(ps), e.dir, NOW)   # pcmds is not in the snapshot
+        [above], [lane] = bg(runs, "tests"), bg(runs, "tests·fake")
+        # mutation: drop redact() in pane_runs' chain() -> chain_SECRET is shown
+        self.assertEqual(above["chain"], ["zsh tools/tests/all.zsh GH_TOKEN=***"])
+        # mutation: drop redact() on entry()'s cmd -> run_SECRET is shown
+        self.assertEqual(lane["cmd"], "env GH_TOKEN=*** sleep 999")
+        # mutation: drop redact() on entry()'s pcmds -> run_SECRET is shown
+        self.assertEqual(lane["pcmds"], ["env GH_TOKEN=*** sleep 999"])
+        self.assertNotIn("_SECRET", json.dumps(runs))
 
 
 if __name__ == "__main__":
