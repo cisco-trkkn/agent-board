@@ -276,20 +276,38 @@ test('/status with an unknown project answers Unknown project and still writes e
   assert.deepStrictEqual(evShape(s), [{ type: 'read', what: '/status', user: 'U1' }]);
 });
 
-const ACK = 'asked the overseer, about 1 min';
+const ACK = (p) => `asked the ${p} lead, about 1 min`;
+// <root>/<project>/lead-state.json, the file the liveness rule reads; `ageMs` before the bridge's clock
+function leadState(s, project, ageMs = 0) {
+  const d = path.join(s.dir, '..', project);
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, 'lead-state.json'), JSON.stringify({ state: 'ready', at: new Date(1700000000000 - ageMs).toISOString() }));
+}
 
-test('/ideas with no project: ephemeral ack, slash event with project null and bridge _ops (ops mode)', async () => {
+test('/ideas with no project on the ops bot: name a project, no event', async () => {
   const s = setup();
   const i = await s.run(fakeCommand({ name: 'ideas' }));
-  assert.deepStrictEqual([i.replies[0].content, i.replies[0].flags], [ACK, 64]);
-  assert.deepStrictEqual(evShape(s), [{ type: 'slash', command: 'ideas', project: null, bridge: '_ops', user: 'U1' }]);
+  assert.deepStrictEqual([i.replies[0].content, i.replies[0].flags], ['name a project: /ideas <project>', 64]);
+  assert.deepStrictEqual(s.events(), []);
 });
 
 test('/ideas on a project bot covers its own project in any channel', async () => {
   const s = setup({ ops: false });
+  leadState(s, 'myproj');
   const i = await s.run(fakeCommand({ name: 'ideas' }));
-  assert.strictEqual(i.replies[0].content, ACK);
+  assert.deepStrictEqual([i.replies[0].content, i.replies[0].flags], [ACK('myproj'), 64]);
   assert.deepStrictEqual(evShape(s), [{ type: 'slash', command: 'ideas', project: 'myproj', bridge: 'myproj', user: 'U1' }]);
+});
+
+test('ideas: no live lead answers and writes no event', async () => {
+  // mutation: skip the liveness check -> the ack is "asked the … lead" and an event is written
+  const s = setup();
+  leadState(s, 'alpha', 181 * 1000); // stale; beta has no lead-state.json
+  for (const project of ['alpha', 'beta']) {
+    const i = await s.run(fakeCommand({ name: 'ideas', options: { project } }));
+    assert.deepStrictEqual([i.replies[0].content, i.replies[0].flags], [`no lead running for ${project}`, 64]);
+  }
+  assert.deepStrictEqual(s.events(), []);
 });
 
 test('/ideas on a project bot refuses another project in one line and writes no event', async () => {
@@ -301,7 +319,9 @@ test('/ideas on a project bot refuses another project in one line and writes no 
 
 test('/ideas <project> writes that project; an unknown one is answered and writes no event', async () => {
   const s = setup();
-  await s.run(fakeCommand({ name: 'ideas', options: { project: 'alpha' } }));
+  leadState(s, 'alpha');
+  const a = await s.run(fakeCommand({ name: 'ideas', options: { project: 'alpha' } }));
+  assert.strictEqual(a.replies[0].content, ACK('alpha'));
   assert.deepStrictEqual(evShape(s), [{ type: 'slash', command: 'ideas', project: 'alpha', bridge: '_ops', user: 'U1' }]);
   const u = await s.run(fakeCommand({ name: 'ideas', options: { project: 'nope' } }));
   assert.strictEqual(u.replies[0].content, 'Unknown project: nope');

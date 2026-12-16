@@ -103,10 +103,12 @@ def request(project, bridge, add_line, now):
         return "unknown project"
     if not _valid_bridge(bridge):
         return "invalid bridge"
+    if project is None:   # a request goes to one project's lead
+        return "no project"
     rid = secrets.token_hex(4)
     with _locked() as d:
         _write(d / f"req-{rid}.json", {"id": rid, "project": project, "bridge": bridge, "ts": now, "state": "open"})
-    add_line("overseer", f"[Discord] /ideas {rid}: group the open ideas of {project or 'all projects'}, "
+    add_line(project, f"[Discord] /ideas {rid}: group the open ideas of {project}, "
                          "then run tmux-ctl discord ideas-post with the groups JSON")
     return "asked"
 
@@ -222,7 +224,7 @@ def expire(now):
             if not r or r.get("state") != "open" or now - float(r.get("ts", now)) < TIMEOUT:
                 continue
             try:
-                _plain(r.get("bridge", "_ops"), f"ideas-{r['id']}-timeout", "overseer didn't answer /ideas")
+                _plain(r.get("bridge", "_ops"), f"ideas-{r['id']}-timeout", "the lead didn't answer /ideas")
             except (OSError, ValueError):
                 continue
             r["state"] = "closed"

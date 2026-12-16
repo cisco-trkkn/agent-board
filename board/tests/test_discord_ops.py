@@ -979,6 +979,26 @@ class Events(Base):
         self.assertEqual(len(self.outbox(self.pd)), n_pd)
         self.assertEqual(self.outbox(), [])
 
+    def test_ideas_goes_to_the_project_lead(self):   # mutation: add_line("overseer", ...) -> the session is not "p"
+        import discord_ideas as di
+        ideas_dir = Path(self.tmp.name) / "ideas"
+        ideas_dir.mkdir()
+        (ideas_dir / "p.md").write_text("- [ ] 2026-11-18 10:00 · p one\n")
+        add = mock.Mock()
+        with mock.patch.dict(os.environ, {"TC_IDEAS_DIR": str(ideas_dir)}):
+            self.assertEqual(di.request("p", "_ops", add, NOW), "asked")
+        (req,) = (self.ops / "ideas").glob("req-*.json")
+        rid = json.loads(req.read_text())["id"]
+        add.assert_called_once_with("p", f"[Discord] /ideas {rid}: group the open ideas of p, "
+                                         "then run tmux-ctl discord ideas-post with the groups JSON")
+
+    def test_ideas_without_project_asks_no_one(self):   # mutation: drop the None check -> add_line is called
+        import discord_ideas as di
+        add = mock.Mock()
+        self.assertEqual(di.request(None, "_ops", add, NOW), "no project")
+        add.assert_not_called()
+        self.assertEqual(list((self.ops / "ideas").glob("req-*.json")), [])
+
     def test_analytics_click_routes_and_audits(self):   # mutation: no ab:analytics branch in _click -> audit says "ignored"
         self.configure()
         self.event("1-a.json", ok("ab:analytics:idea:2026-W47:2"))

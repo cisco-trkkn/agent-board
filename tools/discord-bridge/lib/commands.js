@@ -3,6 +3,7 @@
 // Exports: payload(ops, project), handle(i, ctx), inboxText(data), fence(text) (escapes ``` for code blocks), SOURCE_PROJECT.
 // handle(i, ctx) gets the bridge's ctx: {dir, ops, views, allowFrom, writeEvent, now, say, snip, answer, keep, notePrompt}.
 const path = require('node:path');
+const { readState, stale } = require('./liveness');
 
 const REPLY_MAX = 2000;
 const PROJECT_MAX = 60; // ab:modal:new-spec:<project> stays under Discord's 100-char custom_id limit
@@ -115,7 +116,7 @@ async function handleCommand(i, ctx) {
   // a project bot defaults to its own project only in its home channel (or a thread of it); elsewhere it acts like the ops bot
   const homeId = ctx.ops ? null : ctx.homeChannel?.();
   const inHome = !ctx.ops && !!homeId && (i.channelId === homeId || i.channel?.parentId === homeId); // an unknown home channel means no default
-  const project = name === 'ideas' ? (ctx.ops ? given : own) : (given || (inHome ? own : null)); // /ideas: the ops bot covers every project unless one is given (R2); a project bot covers only its own
+  const project = name === 'ideas' ? (ctx.ops ? given : own) : (given || (inHome ? own : null)); // /ideas: the ops bot needs a project named; a project bot covers only its own
 
   if (name === 'new-project') {
     if (!ctx.ops) { await ctx.answer(i, 'Use /new-project on the ops bot.'); return; }
@@ -225,7 +226,10 @@ async function handleCommand(i, ctx) {
     return;
   }
   if (name === 'ideas') {
-    await ctx.answer(i, 'asked the overseer, about 1 min');
+    if (!project) { await ctx.answer(i, 'name a project: /ideas <project>'); return; }
+    // the request is typed into the lead's pane, so without a live lead nothing is sent
+    if (stale(readState(path.join(ctx.dir, '..', project, 'lead-state.json')), ctx.now())) { await ctx.answer(i, `no lead running for ${project}`); return; }
+    await ctx.answer(i, `asked the ${project} lead, about 1 min`);
     event({ type: 'slash', command: 'ideas', project, bridge: own });
     return;
   }
