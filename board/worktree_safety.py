@@ -25,11 +25,14 @@ TIMEOUT = 20          # seconds, for every subprocess
 STALE_DAYS = 7        # unmerged and clean, last commit this old: stale
 AGENT_DIR = "/.claude/worktrees/"
 DARWIN_USER_TEMP_DIR = 65537   # _CS_DARWIN_USER_TEMP_DIR in <unistd.h>
-# git-ignored paths that are only caches: removing the worktree may delete these. Anything else ignored (SDD
-# workspaces in .superpowers/, .agent-ci/, venvs) is work state, so the worktree is kept.
+# git-ignored paths that are only caches: removing the worktree may delete these. Anything else ignored
+# (.agent-ci/, venvs) is work state, so the worktree is kept, except the REMOVABLE paths below.
 CACHE_NAMES = {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", "node_modules", ".DS_Store"}
 STATES = ("safe", "stale", "in_use", "dirty", "kept")
 NOTES_DIR = ".superpowers"   # a worktree's own notes (SDD ledgers, engine briefs, reports, logs)
+# ignored paths a worktree may take with it: its notes (remove() archives them first) and the two Claude Code generates
+# when it loads this repo's plugin mods
+REMOVABLE = (NOTES_DIR, "claude/plugin/.claude-plugin/types", "claude/plugin/tsconfig.json")
 
 
 class NotARepo(Exception):
@@ -140,6 +143,11 @@ def _inside(pane, wt):
     return any(p == w or p.startswith(w + "/") for p in panes for w in wts)
 
 
+def _removable(rel):
+    """True when the ignored path `rel` is one of REMOVABLE or inside one."""
+    return any(rel == r or rel.startswith(r + "/") for r in REMOVABLE)
+
+
 def _holds_non_cache(root):
     """True when the directory `root` holds a file that is not a cache (git collapses a wholly ignored directory
     to `dir/`, which can hide `dir/sub/__pycache__/`). Cache directories are not entered."""
@@ -187,7 +195,7 @@ def _ignored_files(wt):
         full = os.path.join(wt, p)
         if code != "!!" or os.path.islink(full):   # a link holds no data
             continue
-        if p.endswith(".pyc") or CACHE_NAMES & set(p.split("/")):
+        if p.endswith(".pyc") or CACHE_NAMES & set(p.split("/")) or _removable(p):
             continue
         isdir = os.path.isdir(full)
         if isdir and not _holds_non_cache(full):

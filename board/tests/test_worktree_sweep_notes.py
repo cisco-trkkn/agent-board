@@ -87,5 +87,47 @@ class Archive(NotesBase):
         self.assertTrue(outside.exists())
 
 
+GENERATED = ("claude/plugin/tsconfig.json", "claude/plugin/.claude-plugin/types/tsconfig.json")
+
+
+class Removable(NotesBase):
+    def plugin_repo(self):
+        # claude/plugin is tracked, as in the real repo, so git lists the two generated paths themselves
+        self.put(self.repo, "claude/plugin/.claude-plugin/plugin.json", "{}")
+        git("add", "claude", cwd=self.repo)
+        git("commit", "-m", "plugin", cwd=self.repo)
+        self.ignore(".superpowers/", "claude/plugin/tsconfig.json", "claude/plugin/.claude-plugin/types/")
+
+    def test_sweep_removes_a_worktree_held_only_by_notes_and_generated_files(self):   # mutation: drop `_removable(p)` -> fails
+        self.plugin_repo()
+        wt = add_worktree(self.repo, "w1")
+        self.put(wt, ".superpowers/sdd/ledger.md", "ledger")
+        for rel in GENERATED:
+            self.put(wt, rel, "{}")
+        self.assertEqual(ws.sweep(str(self.repo), now=NOW), ["removed w1"])
+        self.assertFalse(wt.exists())
+        self.assertEqual((self.archive() / "sdd" / "ledger.md").read_text(), "ledger")
+
+    def test_another_ignored_file_still_keeps_it(self):   # mutation: `_removable` returns True -> fails
+        wt = self.noted()
+        self.ignore(".env")
+        self.put(wt, ".env", "x")
+        item = self.one()
+        self.assertEqual((item["state"], item["reason"]), ("kept", "ignored files: .env"))
+
+    def test_a_lookalike_path_is_not_removable(self):   # mutation: startswith(r) without the "/" -> fails
+        self.ignore(".superpowers-old/")
+        wt = add_worktree(self.repo, "w1")
+        self.put(wt, ".superpowers-old/x.md")
+        self.assertEqual(self.one()["reason"], "ignored files: .superpowers-old/")
+
+    def test_untracked_work_beside_notes_stays_dirty(self):   # mutation: skip the status check for noted worktrees -> fails
+        wt = self.noted()
+        self.put(wt, "work.txt")
+        self.assertEqual(ws.sweep(str(self.repo), now=NOW), ["kept w1 (uncommitted or untracked files)"])
+        self.assertTrue(wt.exists())
+        self.assertFalse(self.archive().exists())
+
+
 if __name__ == "__main__":
     unittest.main()
