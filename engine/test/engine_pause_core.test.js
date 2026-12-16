@@ -143,11 +143,22 @@ test("pause events are lead lines and progress feed lines, as written", async (t
 });
 
 // mutation: post the bare "resumed" line -> these fail
-test("a timed pause that ends under a manual pause says the engine is still paused", async (t) => {
+// mutation: keep the manual pause under a timed one -> no dispatch, and the line says still paused
+test("a timed pause replaces a manual one: the engine resumes at its end", async (t) => {
   const h = mk(t);
   h.add();
   h.row("pause");
   h.row("pause", { until: h.clock.t + 60 });
+  await h.ticks(30);
+  assert.deepEqual(h.of("engine_resumed").map((e) => e.detail.text), ["[Engine] resumed: timer"]);
+  assert.notEqual(h.of("dispatched").length, 0);
+});
+
+test("a timed pause that ends under a later manual pause says the engine is still paused", async (t) => {
+  const h = mk(t);
+  h.add();
+  h.row("pause", { until: h.clock.t + 60 });
+  h.row("pause");
   await h.ticks(30);
   assert.deepEqual(h.of("engine_resumed").map((e) => e.detail.text), ["[Engine] resumed: timer; still paused: by you"]);
   assert.equal(h.of("dispatched").length, 0);
