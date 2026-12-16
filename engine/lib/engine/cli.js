@@ -1051,7 +1051,8 @@ async function main(argv, io0) {
       case "merge-branch": return cmdMergeBranch(rest, io);
       case "inbox-add": return cmdInboxAdd(rest, io);
       case "ask": return cmdAsk(rest, io);
-      case "question": return await require("../questions/cli").main(rest, io, { resolveProject, now: () => Date.now() / 1000 });
+      case "question": return await require("../questions/cli").main(rest, io, { resolveProject, now: () => Date.now() / 1000,
+        tick: (project, out) => require("../questions/tick").cli(project, out, engineRunning) });
       case "say": return cmdSay(rest, io);
       case "note": return cmdNote(rest, io);
       case "repo": return cmdRepo(rest, io);
