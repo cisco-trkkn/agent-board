@@ -229,7 +229,29 @@ test("an approve while the worker is still busy: the blocked report it writes af
 });
 // mutation: no stale-report branch at `ready` → the report stays and the worker is told once
 
-test("a window that goes away with the stale report ends as gone, not as blocked", async (t) => {
+test("a stop from before the answer, drained after it, is no report-less ready", async (t) => {
+  const { h, id } = await held(t);
+  h.signal("approve"); // its inbox row is older than the ready the next tick records
+  await stopWorker(h, HELD, id);
+  await h.step(2);
+  assert.equal(h.of("hold_resumed_in_place").length, 1);
+  assert.equal(h.of("report_nudge").length, 0);
+  assert.equal(h.detail(HELD).told_at, undefined);
+  assert.deepEqual(h.tells.map((x) => x.text), [APPROVE_TEXT(id)]);
+  // the turn the answer started ends without a report: that stop counts, and the worker is asked for one
+  const j = h.job(HELD);
+  for (const state of ["busy", "ready"]) {
+    h.backend.push({ handle: { job: j.id, window: j.window, pane: j.pane }, type: "status", state, updatedAt: h.clock.t,
+      tool: null, lastToolAt: null, turnStartedAt: h.clock.t });
+    await h.step();
+  }
+  assert.equal(h.of("report_nudge").length, 1);
+  assert.equal(h.job(HELD).state, "running");
+  h.check();
+});
+// mutation: no \`answered.at\` guard at \`ready\` → the worker is told its report is missing right after the approval
+
+test("a window that goes away with the stale report ends as gone, not as blocked",async (t) => {
   const { h, id } = await held(t);
   h.signal("approve");
   await h.step(2);

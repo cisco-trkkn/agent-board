@@ -720,6 +720,8 @@ function start(opts) {
     }
     if (p.state !== "ready") return undefined;
     if (detailOf(cur).held) { endHeld(cur, validReport(cur) ? "report" : "ready"); return undefined; }
+    // a stop from before an in-place answer, drained after it: the answer's own turn has not ended yet
+    if (detailOf(cur).answered && p.updatedAt <= detailOf(cur).answered.at) return undefined;
     if (staleHoldReport(cur, writtenReport(cur))) { // it stopped as the deny reason said: say the answer again
       const d = detailOf(cur);
       fs.rmSync(cur.report, { force: true });
@@ -1303,7 +1305,7 @@ function start(opts) {
           if (old.report) fs.rmSync(old.report, { force: true });
           const d = detailOf(old);
           const nd = { ...d, held: undefined, keep: undefined, held_at: undefined, resumed_at: t, nudged_at: undefined, told_at: undefined,
-            answered: { hold: c.hold, text } };
+            answered: { hold: c.hold, text, at: t } };
           // held time is not job time; the new deadline cancels the hold_keep timer
           const r = deadlineRows({ ...old, needs_you_total: (old.needs_you_total || 0) + (t - d.held_at) }, nd, t + HEARTBEAT_S);
           emit("hold_resumed_in_place", { ...base, job: old.id, rows: r.rows, hold: c.hold, hold_answer: c.answer, text: `${c.answer}: ${old.id} goes on` });
