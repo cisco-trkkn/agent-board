@@ -5,7 +5,6 @@
 // one `desk` event. The core calls handle() inside its drain and afterDrain() after it.
 const inbox = require("../engine/inbox");
 const queue = require("../engine/queue");
-const paths = require("../engine/paths");
 const cards = require("./cards");
 const pass = require("./pass");
 const { match, optionWord } = require("./match");
@@ -47,7 +46,7 @@ function respond(dctx, a, srcRow) {
 }
 
 function onMessage(dctx, row, p) {
-  const { db, now, emit } = dctx;
+  const { db, emit } = dctx;
   const text = String(p.text || "").trim();
   emit("desk", { step: "message", row: row.id, text: text.slice(0, 200) });
   if (!text) return { drop: "empty message" };

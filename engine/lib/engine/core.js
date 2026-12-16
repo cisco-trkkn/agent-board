@@ -312,7 +312,7 @@ function start(opts) {
     return e ? { ...e, detail: parse(e.detail) || {} } : null;
   };
 
-  // Several emits outside the drain in one transaction (the desk's readings and lead steps); inside the drain, its own.
+  // Several emits outside the drain in one transaction (the desk's cards and the watchdog's writes); inside the drain, its own.
   const atomic = (fn) => (inTx ? fn() : tx(db, () => { inTx = true; try { return fn(); } finally { inTx = false; } }));
   const dctx = deskOn ? desk.context({ db, now, emit, atomic, get, all, project, repo, tmuxCtl, env, effects, session: opts.session,
     tmuxArgs: opts.tmuxArgs }) : null;
