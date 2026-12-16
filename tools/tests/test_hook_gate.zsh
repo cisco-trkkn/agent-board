@@ -53,6 +53,6 @@ S="$R/claude/session-settings.json"
 check "settings.json exists"                         test -f "$S"
 check "settings.json has no absolute path"           test -z "$(grep -E '/(Users|home)/' "$S" 2>/dev/null)"
 HJ="$R/claude/plugin/hooks/hooks.json"   # hook registration lives in the plugin now
-check "hooks.json hooks pass --scoped"               test "$(grep -c -- '--scoped' "$HJ" 2>/dev/null)" -ge 4
+check "hooks.json commands are the router or pass --scoped" python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))["hooks"]; assert all(h["command"].endswith(" --scoped") or "/scripts/hook-router.py\" " in h["command"] for v in d.values() for e in v for h in e["hooks"])' "$HJ"
 check "hooks.json has no absolute path"              test -z "$(grep -E '/(Users|home)/' "$HJ" 2>/dev/null)"
 tt_done

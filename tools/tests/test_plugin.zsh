@@ -16,17 +16,35 @@ manifests() {
 }
 check "plugin manifests valid" manifests
 check "plugin.json name is agent-board" test "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["name"])' "$P/.claude-plugin/plugin.json" 2>/dev/null)" = agent-board
-check "hooks.json uses CLAUDE_PLUGIN_ROOT/scripts for all four hooks" python3 - "$P/hooks/hooks.json" <<'PY'
+# registered <event> <kind> <matcher> <timeout> <script>: <script> runs on <event> exactly once, either from a direct
+# hooks.json entry (matcher, "${CLAUDE_PLUGIN_ROOT}/scripts/<script>" --scoped, timeout, async for kind async; no
+# matcher counts as *) or through the router (hooks.json registers hook-router.py for <event> <kind> and
+# hook-routes.tsv has the row). Both at once is a double run and fails.
+registered() { python3 - "$P/hooks/hooks.json" "$P/scripts/hook-routes.tsv" "$@" <<'PY'
 import json, sys
-d = json.load(open(sys.argv[1]))["hooks"]
-cmds = [h["command"] for v in d.values() for e in v for h in e["hooks"]]
-want = {n: 0 for n in ("kill-guard", "bash-mirror", "artifact-register", "worktree-sweep")}
-for c in cmds:
-    assert c.startswith('"${CLAUDE_PLUGIN_ROOT}/scripts/') and c.endswith('.sh" --scoped'), c
-    for n in want:
-        if "/" + n + ".sh" in c: want[n] += 1
-assert all(want.values()), want
+hj, tsv, ev, kind, matcher, timeout, script = sys.argv[1:]
+entries = json.load(open(hj))["hooks"].get(ev, [])
+direct = [(e.get("matcher") or "*", h) for e in entries for h in e["hooks"]
+          if h["command"] == '"${CLAUDE_PLUGIN_ROOT}/scripts/%s" --scoped' % script]
+direct = [x for x in direct if x[0] == matcher and x[1].get("timeout") == int(timeout) and bool(x[1].get("async")) == (kind == "async")]
+router = [h for e in entries for h in e["hooks"] if h["command"] == '"${CLAUDE_PLUGIN_ROOT}/scripts/hook-router.py" %s %s' % (ev, kind)]
+rows = [l.split() for l in open(tsv) if l.strip() and not l.lstrip().startswith("#")]
+routed = len(router) == 1 and [ev, kind, matcher, timeout, script] in rows
+assert len(direct) + int(routed) == 1, (direct, router, routed)
 PY
+}
+check "hooks.json commands are the router or a --scoped script under CLAUDE_PLUGIN_ROOT/scripts" python3 - "$P/hooks/hooks.json" <<'PY'
+import json, re, sys
+d = json.load(open(sys.argv[1]))["hooks"]
+for ev, v in d.items():
+    for e in v:
+        for h in e["hooks"]:
+            c = h["command"]
+            ok = c == '"${CLAUDE_PLUGIN_ROOT}/scripts/hook-router.py" %s %s' % (ev, "async" if h.get("async") else "sync") \
+                or re.fullmatch(r'"\$\{CLAUDE_PLUGIN_ROOT\}/scripts/[a-z-]+\.sh" --scoped', c)
+            assert ok, c
+PY
+check "hook-router.py is executable" test -x "$P/scripts/hook-router.py"
 check "hooks.json registers the one entry module, which registers agent-status, team-band, usage-gauges, kill-guard, bash-mirror and artifact-register" python3 - "$P/hooks/hooks.json" "$P" <<'PY'
 import json, os, sys
 d = json.load(open(sys.argv[1]))
@@ -39,71 +57,44 @@ assert "./agent-status.js" in idx and "./team-band.js" in idx and "./usage-gauge
 for m in ("kill-guard", "bash-mirror", "artifact-register"):
     assert "from './%s.js'" % m in idx, m
 PY
-check "hooks.json registers engine-hold first under PreToolUse: matcher *, --scoped, timeout 10" python3 - "$P/hooks/hooks.json" <<'PY'
+check "engine-hold runs first on PreToolUse (first hooks.json entry, or first PreToolUse row of the table)" python3 - "$P/hooks/hooks.json" "$P/scripts/hook-routes.tsv" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
-want = {"matcher": "*", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/engine-hold.sh\" --scoped", "timeout": 10}]}
-assert d[0] == want, d[0]
-assert len([h for e in d for h in e["hooks"] if "engine-hold" in h["command"]]) == 1
+first = d[0]["hooks"][0]["command"]
+if first.endswith("/scripts/hook-router.py\" PreToolUse sync"):
+    rows = [l.split() for l in open(sys.argv[2]) if l.strip() and not l.lstrip().startswith("#")]
+    assert [r for r in rows if r[0] == "PreToolUse"][0] == ["PreToolUse", "sync", "*", "10", "engine-hold.sh"]
+else:
+    assert d[0] == {"matcher": "*", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/engine-hold.sh\" --scoped", "timeout": 10}]}, d[0]
 PY
-check "hooks.json registers agent-name-guard alone on PreToolUse Agent, --scoped, timeout 10" python3 - "$P/hooks/hooks.json" <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
-ent = [e for e in d if e["matcher"] == "Agent"]
-assert len(ent) == 1, ent
-hs = ent[0]["hooks"]
-assert len(hs) == 1 and hs[0]["command"].endswith("/scripts/agent-name-guard.sh\" --scoped") and hs[0]["timeout"] == 10, hs
-PY
+check "engine-hold: PreToolUse *, timeout 10"                       registered PreToolUse sync '*' 10 engine-hold.sh
+check "kill-guard: PreToolUse Bash, timeout 10"                     registered PreToolUse sync Bash 10 kill-guard.sh
+check "agent-name-guard: PreToolUse Agent, timeout 10"              registered PreToolUse sync Agent 10 agent-name-guard.sh
+check "plan-handoff-guard: PreToolUse AskUserQuestion, timeout 10"  registered PreToolUse sync AskUserQuestion 10 plan-handoff-guard.sh
+check "remote-ask-guard: PreToolUse AskUserQuestion, timeout 10"    registered PreToolUse sync AskUserQuestion 10 remote-ask-guard.sh
 check "the retired sdd-call-guard is gone: no script, no hooks.json or plugin.json mention" zsh -c '! test -e "$1/scripts/sdd-call-guard.sh" && ! grep -q sdd-call-guard "$1/hooks/hooks.json" "$1/.claude-plugin/plugin.json"' _ "$P"
 check "agent-name-guard.sh is executable" test -x "$P/scripts/agent-name-guard.sh"
-check "hooks.json registers context-inject on SessionStart (no matcher: every source), --scoped, timeout 5" python3 - "$P/hooks/hooks.json" <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1]))["hooks"]["SessionStart"]
-hit = [(e.get("matcher"), h) for e in d for h in e["hooks"] if h["command"].endswith("/scripts/context-inject.sh\" --scoped")]
-assert len(hit) == 1 and hit[0][0] is None and hit[0][1]["timeout"] == 5, hit
-PY
-check "hooks.json registers context-recall on UserPromptSubmit (no matcher), --scoped, timeout 5" python3 - "$P/hooks/hooks.json" <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1]))["hooks"]["UserPromptSubmit"]
-hit = [(e.get("matcher"), h) for e in d for h in e["hooks"] if h["command"].endswith("/scripts/context-recall.sh\" --scoped")]
-assert len(hit) == 1 and hit[0][0] is None and hit[0][1]["timeout"] == 5 and not hit[0][1].get("async"), hit
-PY
+check "context-inject: SessionStart, timeout 5"                     registered SessionStart sync '*' 5 context-inject.sh
+check "discord-env-scrub: SessionStart, timeout 5"                  registered SessionStart sync '*' 5 discord-env-scrub.sh
+check "context-recall: UserPromptSubmit, timeout 5"                 registered UserPromptSubmit sync '*' 5 context-recall.sh
 check "context-recall.sh is executable" test -x "$P/scripts/context-recall.sh"
-check "hooks.json registers context-recall-file on PostToolUse Read|Edit|Write|Grep|Glob, --scoped, timeout 5, not async" python3 - "$P/hooks/hooks.json" <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1]))["hooks"]["PostToolUse"]
-hit = [(e.get("matcher"), h) for e in d for h in e["hooks"] if h["command"].endswith("/scripts/context-recall-file.sh\" --scoped")]
-assert len(hit) == 1 and hit[0][0] == "Read|Edit|Write|Grep|Glob" and hit[0][1]["timeout"] == 5 and not hit[0][1].get("async"), hit
-PY
+check "context-recall-file: PostToolUse Read|Edit|Write|Grep|Glob, timeout 5, sync" registered PostToolUse sync 'Read|Edit|Write|Grep|Glob' 5 context-recall-file.sh
 check "context-recall-file.sh is executable" test -x "$P/scripts/context-recall-file.sh"
-check "hooks.json registers shutdown-record on PostToolUse SendMessage, --scoped, timeout 5, not async" python3 - "$P/hooks/hooks.json" <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1]))["hooks"]["PostToolUse"]
-hit = [(e["matcher"], h) for e in d for h in e["hooks"] if h["command"].endswith("/scripts/shutdown-record.sh\" --scoped")]
-assert len(hit) == 1 and hit[0][0] == "SendMessage" and hit[0][1]["timeout"] == 5 and not hit[0][1].get("async"), hit
-PY
-check "hooks.json registers handoff-arm on PostToolUse Write|Edit|MultiEdit, --scoped, timeout 5, not async" python3 - "$P/hooks/hooks.json" <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1]))["hooks"]["PostToolUse"]
-hit = [(e.get("matcher"), h) for e in d for h in e["hooks"] if h["command"].endswith("/scripts/handoff-arm.sh\" --scoped")]
-assert len(hit) == 1 and hit[0][0] == "Write|Edit|MultiEdit" and hit[0][1]["timeout"] == 5 and not hit[0][1].get("async"), hit
-PY
+check "handoff-arm: PostToolUse Write|Edit|MultiEdit, timeout 5, sync" registered PostToolUse sync 'Write|Edit|MultiEdit' 5 handoff-arm.sh
 check "handoff-arm.sh is executable" test -x "$P/scripts/handoff-arm.sh"
-check "hooks.json registers lead-stop-guard on Stop (no matcher), --scoped, timeout 10, not async" python3 - "$P/hooks/hooks.json" <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1]))["hooks"]["Stop"]
-hit = [(e.get("matcher"), h) for e in d for h in e["hooks"] if h["command"].endswith("/scripts/lead-stop-guard.sh\" --scoped")]
-assert len(hit) == 1 and hit[0][0] is None and hit[0][1]["timeout"] == 10 and not hit[0][1].get("async"), hit
-PY
+check "shutdown-record: PostToolUse SendMessage, timeout 5, sync"   registered PostToolUse sync SendMessage 5 shutdown-record.sh
+check "spec-boundary-nudge: PostToolUse TaskUpdate, timeout 5, sync" registered PostToolUse sync TaskUpdate 5 spec-boundary-nudge.sh
+check "teammate-remind: PostToolUse *, timeout 5, sync"             registered PostToolUse sync '*' 5 teammate-remind.sh
+check "bash-mirror: PostToolUse Bash, timeout 5, async"             registered PostToolUse async Bash 5 bash-mirror.sh
+check "worktree-sweep: PostToolUse Bash, timeout 5, async"          registered PostToolUse async Bash 5 worktree-sweep.sh
+check "artifact-register: PostToolUse writes and docs tools, timeout 5, async" registered PostToolUse async 'Write|Edit|MultiEdit|Artifact|mcp__claude_ai_Claude_Docs__batch|mcp__claude_ai_Claude_Docs__create|mcp__claude_ai_Claude_Docs__update' 5 artifact-register.sh
+check "bash-mirror: PostToolUseFailure Bash, timeout 5, async"      registered PostToolUseFailure async Bash 5 bash-mirror.sh
+check "lead-stop-guard: Stop, timeout 10"                           registered Stop sync '*' 10 lead-stop-guard.sh
+check "teammate-stop: Stop, timeout 5"                              registered Stop sync '*' 5 teammate-stop.sh
+check "teammate-remind: Stop, timeout 5"                            registered Stop sync '*' 5 teammate-remind.sh
 check "shutdown-record.sh and lead-stop-guard.sh are executable" test -x "$P/scripts/shutdown-record.sh" -a -x "$P/scripts/lead-stop-guard.sh"
 check "settings.json no longer registers hooks (no double run)" python3 -c 'import json,sys; assert "hooks" not in json.load(open(sys.argv[1]))' "$R/claude/session-settings.json"
 check "legacy hook paths are symlinks into the plugin" zsh -c 'cd "$1/claude/hooks" && for n in kill-guard bash-mirror artifact-register worktree-sweep; do [[ -L $n.sh && $(readlink $n.sh) == ../plugin/scripts/$n.sh && -x $n.sh ]] || exit 1; done' _ "$R"
-check "hooks.json registers spec-boundary-nudge on PostToolUse TaskUpdate, --scoped, timeout 5, not async" python3 - "$P/hooks/hooks.json" <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1]))["hooks"]["PostToolUse"]
-hit = [(e.get("matcher"), h) for e in d for h in e["hooks"] if h["command"].endswith("/scripts/spec-boundary-nudge.sh\" --scoped")]
-assert len(hit) == 1 and hit[0][0] == "TaskUpdate" and hit[0][1].get("timeout") == 5 and not hit[0][1].get("async"), hit
-PY
 check "spec-boundary-nudge.sh is executable and claude/hooks links to it" zsh -c '[[ -x $1/claude/plugin/scripts/spec-boundary-nudge.sh && -L $1/claude/hooks/spec-boundary-nudge.sh && $(readlink $1/claude/hooks/spec-boundary-nudge.sh) == ../plugin/scripts/spec-boundary-nudge.sh ]]' _ "$R"
 check "superpowers-hook.sh stays in claude/hooks (regular file)" test -f "$R/claude/hooks/superpowers-hook.sh" -a ! -L "$R/claude/hooks/superpowers-hook.sh"
 check "plugin ships skills and agents" zsh -c 'cd "$1" && for f in skills/tmux-orchestrator/SKILL.md skills/handoff/SKILL.md skills/handoff/agents/openai.yaml agents/effort-low.md agents/effort-medium.md agents/effort-high.md; do [[ -s $f ]] || exit 1; done' _ "$P"
