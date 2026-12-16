@@ -33,6 +33,21 @@ try:
         with open(tp, errors="replace") as f:
             for line in f:
                 pending.update(re.findall(r"Command running in background with ID: ([A-Za-z0-9_-]+)", line))
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    d = None
+                if isinstance(d, dict):
+                    tr = d.get("toolUseResult")
+                    if isinstance(tr, dict) and isinstance(tr.get("backgroundTaskId"), str):
+                        pending.add(tr["backgroundTaskId"])
+                    msg = d.get("message")
+                    content = msg.get("content") if isinstance(msg, dict) else None
+                    for c in content if isinstance(content, list) else []:
+                        if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "TaskStop":
+                            inp = c.get("input")
+                            if isinstance(inp, dict) and isinstance(inp.get("task_id"), str):
+                                pending.discard(inp["task_id"])
                 pending.difference_update(re.findall(r"<task-id>([A-Za-z0-9_-]+)</task-id>", line))
                 if "tool_result" in line:
                     last_result = line

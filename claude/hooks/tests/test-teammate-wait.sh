@@ -17,6 +17,8 @@ printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","conte
 printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","content":"Command running in background with ID: bx7k2"}]}}' '{"type":"user","message":{"content":"<task-notification>\n<task-id>zz9</task-id>\n</task-notification>"}}' > "$T/otherid.jsonl"
 printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","content":"tmux-ctl: still running after 600s — check: tmux-ctl read tests"}]}}' > "$T/still.jsonl"
 printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}' > "$T/plain.jsonl"
+printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","content":"Command was moved to the background"}]},"toolUseResult":{"stdout":"","backgroundTaskId":"mv42"}}' > "$T/moved.jsonl"
+printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","content":"Command running in background with ID: bx7k2"}]}}' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TaskStop","input":{"task_id":"bx7k2"}}]}}' > "$T/stopped.jsonl"
 
 # stop <transcript>: records the stop for teammate w1 and prints its waiting flag
 stop_waiting() {
@@ -37,6 +39,8 @@ check "bg run: stop whose background id was notified is not waiting" "$(stop_wai
 check "tmux-ctl run: stop recorded as waiting" "$(stop_waiting "$T/still.jsonl")" True
 check "bg run: a notification for another id leaves this one waiting" "$(stop_waiting "$T/otherid.jsonl")" True
 check "plain stop: not waiting" "$(stop_waiting "$T/plain.jsonl")" False
+check "moved to background: id from toolUseResult is waiting" "$(stop_waiting "$T/moved.jsonl")" True
+check "TaskStop: stopped background id is not waiting" "$(stop_waiting "$T/stopped.jsonl")" False
 
 # lead reminder
 stop_waiting "$T/bg.jsonl" >/dev/null
