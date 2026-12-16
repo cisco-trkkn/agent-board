@@ -132,24 +132,6 @@
       "blockedBy": [
         14
       ]
-    },
-    {
-      "id": 16,
-      "subject": "Task 16: LEAD-RUN: real Claude session probe",
-      "status": "pending",
-      "description": "**Goal:** One headless Claude session started with this worktree's plugin and session settings shows the router working end to end (SessionStart context reaches the model, a PreToolUse exit-2 deny reaches it, Stop runs), with no router log lines; the result is a notes file.\n\n**Files:**\n- Create: `docs/superpowers/notes/2026-12-15-s4-c-hook-probe.md`\n\n**Acceptance Criteria:**\n- [ ] Probe 1 (SessionStart): the answer quotes the context preface `Shared project context`.\n- [ ] Probe 2 (PreToolUse, lead): an Agent call with no `name` is denied with agent-name-guard's text `Give this agent a name`; no subagent runs.\n- [ ] `~/.local/state/agent-board/hook-router.log` gains 0 lines over both probes (no timeout, crash or plain-output drop).\n- [ ] The notes file has `## Probe 1`, `## Probe 2`, `## Router log` sections with the commands run and their output.\n\n**Verify:** `f=docs/superpowers/notes/2026-12-15-s4-c-hook-probe.md; echo \"h2=$(grep -c '^## ' $f) ctx=$(grep -c 'Shared project context' $f) deny=$(grep -c 'Give this agent a name' $f) logdelta=$(grep -c '^router log lines added: 0$' $f)\"` → `h2=3 ctx=1` or more, `deny=1` or more, `logdelta=1`\n\n```json:metadata\n{\"files\": [\"docs/superpowers/notes/2026-12-15-s4-c-hook-probe.md\"], \"verifyCommand\": \"f=docs/superpowers/notes/2026-12-15-s4-c-hook-probe.md; echo \\\"h2=$(grep -c '^## ' $f) ctx=$(grep -c 'Shared project context' $f) deny=$(grep -c 'Give this agent a name' $f) logdelta=$(grep -c '^router log lines added: 0$' $f)\\\"\", \"acceptanceCriteria\": [\"probe 1 answer quotes Shared project context\", \"probe 2 Agent call without a name is denied with Give this agent a name\", \"hook-router.log gains 0 lines\", \"notes file has Probe 1, Probe 2, Router log sections\"], \"modelTier\": \"mechanical\", \"leadOnly\": true}\n```",
-      "blockedBy": [
-        15
-      ]
-    },
-    {
-      "id": 17,
-      "subject": "Task 17: LEAD-RUN: global settings diff and mirror",
-      "status": "pending",
-      "description": "**Goal:** A staged copy of the user's `~/.claude/settings.json` without its `\"hooks\"` key and the `diff -u` that makes it, under `~/.local/state/agent-board/s4c/` (nothing in `~/.claude` changes), passing `patch --dry-run`; the repo mirror `claude/settings.json` becomes that staged copy (what `bin/claude-config-sync` writes once the user applies the diff); the lead shows the user the diff and the one command that applies it.\n\n**Files:**\n- Modify: `claude/settings.json`\n\n**Acceptance Criteria:**\n- [ ] `~/.local/state/agent-board/s4c/settings.json.next` has no `hooks` key and otherwise equals the live file (`json.dumps(indent=2)` round trip checked first).\n- [ ] `patch --dry-run` of `settings.json.diff` against the live file succeeds.\n- [ ] `claude/settings.json` equals `settings.json.next` and has no `hooks` key; `zsh tools/tests/test_plugin.zsh` still ends `ALL PASS`.\n- [ ] The lead's message to the user names the file, quotes the removed-line count, gives `patch ~/.claude/settings.json < ~/.local/state/agent-board/s4c/settings.json.diff` as the apply command, and says that after applying, `claude/hooks/superpowers-hook.sh` can be deleted (a follow-up) and plain Claude sessions stop running context-size-guard, spawn-record and the nudge.\n\n**Verify:** `python3 -c 'import json,os,sys; n=json.load(open(os.path.expanduser(\"~/.local/state/agent-board/s4c/settings.json.next\"))); m=json.load(open(\"claude/settings.json\")); print(\"next_hooks=%s mirror_hooks=%s same=%s\" % (\"hooks\" in n, \"hooks\" in m, n == m))' && patch --dry-run -s ~/.claude/settings.json < ~/.local/state/agent-board/s4c/settings.json.diff && echo dry-run-ok` → `next_hooks=False mirror_hooks=False same=True` then `dry-run-ok`\n\n```json:metadata\n{\"files\": [\"claude/settings.json\"], \"verifyCommand\": \"python3 -c 'import json,os,sys; n=json.load(open(os.path.expanduser(\\\"~/.local/state/agent-board/s4c/settings.json.next\\\"))); m=json.load(open(\\\"claude/settings.json\\\")); print(\\\"next_hooks=%s mirror_hooks=%s same=%s\\\" % (\\\"hooks\\\" in n, \\\"hooks\\\" in m, n == m))' && patch --dry-run -s ~/.claude/settings.json < ~/.local/state/agent-board/s4c/settings.json.diff && echo dry-run-ok\", \"acceptanceCriteria\": [\"settings.json.next has no hooks key and otherwise equals the live file\", \"patch --dry-run of the diff against the live file succeeds\", \"claude/settings.json equals settings.json.next, test_plugin ALL PASS\", \"the lead tells the user the file, the count, the apply command and the follow-ups\"], \"modelTier\": \"mechanical\", \"leadOnly\": true}\n```",
-      "blockedBy": [
-        16
-      ]
     }
   ],
   "lastUpdated": "2026-12-15T19:30:00Z"

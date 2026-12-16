@@ -196,7 +196,9 @@
 }
 ```
 
-**Lead-run tasks (protected paths or a `claude` run; the engine must not run them as ordinary jobs):** Task 3, Task 4, Task 5, Task 6 (`claude/plugin/hooks/hooks.json`, protected by `claude/plugin/hooks/**`), Task 15 (`docs/superpowers/improve/protected.txt`, protected by `docs/superpowers/improve/**`), Task 16 (starts `claude -p`, which an engine job may not), Task 17 (reads the user's `~/.claude/settings.json`, protected by `~/.claude/settings*.json`, and stages the diff the user applies). Each carries `"leadOnly": true` in its metadata. Run them lead-side, in task order, between the engine-run tasks.
+**Protected-path tasks:** Task 3, Task 4, Task 5, Task 6 (`claude/plugin/hooks/hooks.json`, protected by `claude/plugin/hooks/**`) and Task 15 (`docs/superpowers/improve/protected.txt`, protected by `docs/superpowers/improve/**`) run in the engine run with approval holds: each protected-file write waits for the user's tap. They keep `"leadOnly": true` and "LEAD-RUN" in their text, but the engine ignores the mark and runs them as ordinary jobs.
+
+**Post-merge tasks:** Task 16 (starts `claude -p`, which an engine job may not) and Task 17 (reads the user's `~/.claude/settings.json` and stages its diff outside the worktree) are not in the engine run or in `.tasks.json`. The lead runs them after the merge: see "Post-merge, lead-side" at the end.
 
 ## Global Constraints
 
@@ -2408,9 +2410,13 @@ git commit -m "feat(improve): protect hook-router.py and hook-routes.tsv" -- doc
 {"files": ["docs/superpowers/improve/protected.txt", "board/tests/test_improve_class.py"], "verifyCommand": "python3 -m unittest board.tests.test_improve_class && (cd engine && node --test test/improve_holds.test.js test/improve_merge.test.js)", "acceptanceCriteria": ["test_improve_class OK with 27 globs, last still bin/tmux-ctl#improve", "engine improve_holds and improve_merge tests pass"], "modelTier": "mechanical", "leadOnly": true}
 ```
 
+## Post-merge, lead-side
+
+Task 16, then Task 17, run by the lead after the branch is merged, from the main checkout (`~/agent-board`, on `main`). The engine does not run them (they are not in `.tasks.json`), and their commits land on `main`.
+
 ### Task 16: LEAD-RUN: real Claude session probe
 
-**Goal:** One headless Claude session started with this worktree's plugin and session settings shows the router working end to end (SessionStart context reaches the model, a PreToolUse exit-2 deny reaches it, Stop runs), with no router log lines; the result is a notes file.
+**Goal:** One headless Claude session started with the main checkout's plugin and session settings shows the router working end to end (SessionStart context reaches the model, a PreToolUse exit-2 deny reaches it, Stop runs), with no router log lines; the result is a notes file.
 
 **Files:**
 - Create: `docs/superpowers/notes/2026-12-15-s4-c-hook-probe.md`
@@ -2425,7 +2431,7 @@ git commit -m "feat(improve): protect hook-router.py and hook-routes.tsv" -- doc
 
 **Steps:**
 
-- [ ] **Step 1: Run the probes from the worktree, in the lead's tmux pane** (context-inject needs `$TMUX`; `AGENT_BOARD_LEAD=1` makes agent-name-guard act). Each is a plain command; read each output before the next.
+- [ ] **Step 1: Run the probes from the main checkout, in the lead's tmux pane** (context-inject needs `$TMUX`; `AGENT_BOARD_LEAD=1` makes agent-name-guard act). Each is a plain command; read each output before the next.
 
 ```bash
 L=~/.local/state/agent-board/hook-router.log; b=$(cat $L 2>/dev/null | wc -l | tr -d ' '); echo "before=$b"
