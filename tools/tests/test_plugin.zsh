@@ -54,6 +54,15 @@ assert len(ent) == 1, ent
 hs = ent[0]["hooks"]
 assert len(hs) == 1 and hs[0]["command"].endswith("/scripts/agent-name-guard.sh\" --scoped") and hs[0]["timeout"] == 10, hs
 PY
+check "hooks.json registers remote-ask-guard for the Discord reply tool" python3 - "$P/hooks/hooks.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
+ent = [e for e in d if e["matcher"] == "mcp__plugin_discord_discord__reply"]
+want = {"matcher": "mcp__plugin_discord_discord__reply", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/remote-ask-guard.sh\" --scoped", "timeout": 10}]}
+assert ent == [want], ent
+ask = [i for i, e in enumerate(d) if e["matcher"] == "AskUserQuestion"]
+assert [i for i, e in enumerate(d) if e["matcher"] == "mcp__plugin_discord_discord__reply"] == [ask[0] + 1], (ask, d)
+PY
 check "the retired sdd-call-guard is gone: no script, no hooks.json or plugin.json mention" zsh -c '! test -e "$1/scripts/sdd-call-guard.sh" && ! grep -q sdd-call-guard "$1/hooks/hooks.json" "$1/.claude-plugin/plugin.json"' _ "$P"
 check "agent-name-guard.sh is executable" test -x "$P/scripts/agent-name-guard.sh"
 check "hooks.json registers context-inject on SessionStart (no matcher: every source), --scoped, timeout 5" python3 - "$P/hooks/hooks.json" <<'PY'
