@@ -126,7 +126,7 @@ class BuildTest(Base):
         self.assertEqual(no_act, {"status": "working", "last_active": None, "idle_s": None})
 
     def test_lead_at_its_prompt_counts_as_working_while_a_teammate_runs(self):
-        # mutation: read only the lead pane -> the board says Idle (and the notifier's lead-idle event can fire) while teammates work
+        # mutation: read only the lead pane -> the board says Idle while teammates work
         lead = lambda **kw: self.build([card(**kw)], activity={"proj": {"claude": NOW - 1000}})["projects"][0]["lead"]
         r = lead(lead_status="ready", mate_status="working")
         self.assertEqual((r["status"], r["last_active"], r["idle_s"]), ("working", NOW - 1000, 1000))
@@ -138,15 +138,6 @@ class BuildTest(Base):
         c = card(lead_status="ready", mate_status="ready")
         c["windows"][1]["panes"][0].update(kind="shell", status="working")
         self.assertEqual(self.build([c])["projects"][0]["lead"]["status"], "ready")
-
-    def test_lead_idle_event_does_not_fire_while_a_teammate_works(self):
-        import notify
-        def kinds(mate):
-            rec = self.build([card(lead_status="ready", mate_status=mate)], activity={"proj": {"claude": NOW - 3600}})["projects"][0]
-            rec["plan"] = dict(rec["plan"], total=3, done=1, active=True)
-            return [c["kind"] for c in notify.conditions({"projects": [rec]})]
-        self.assertNotIn("lead_idle", kinds("working"))
-        self.assertIn("lead_idle", kinds("ready"))   # the same project, teammates idle: the event still fires
 
     def test_lead_missing_without_claude_window(self):
         c = card(); c["windows"] = c["windows"][1:]

@@ -85,7 +85,7 @@ class HeartbeatTest(Base):
         self.feed("p", {"ts": NOW - 40, "kind": "watchdog_beat"})
         ov = {"projects": [{"project": "p", "queue": True}], "generated": NOW}
         quiet = ("observe_overview", "overseer_info", "ensure_overseer", "ensure_discord_bridges", "feed_tick",
-                 "lead_state_tick", "read_limits")
+                 "read_limits")
         patches = [mock.patch.object(server, n, return_value=None) for n in quiet]
         patches += [mock.patch.object(server, "build_overview", return_value=ov),
                     mock.patch.object(server, "INDEXER", None),

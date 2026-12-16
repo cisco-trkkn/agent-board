@@ -1,9 +1,8 @@
 "use strict";
-// lead-state.json from the engine (engine/lib/engine/lead_state.js): the same keys, value forms and liveness reaction as
-// board/lead_state.py, built from the watchdog's pane snapshot.
+// lead-state.json from the engine (engine/lib/engine/lead_state.js): the keys, value forms and liveness reaction the
+// bridge reads, built from the watchdog's pane snapshot.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const cp = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { tmpEnv, homeChannel } = require("./engine_helpers");
@@ -11,7 +10,6 @@ const leadState = require("../lib/engine/lead_state");
 const liveness = require("../../tools/discord-bridge/lib/liveness");
 const { P, lead, worker, world, tick } = require("./watchdog_helpers");
 
-const BOARD = path.resolve(__dirname, "../../board");
 const NOW = Date.parse("2026-12-12T12:00:00Z") / 1000;
 const KEYS = ["at", "state", "since", "tool", "queued", "last_read_text", "last_read_message_id", "holder", "reason", "window"];
 const NONE = { text: null, mid: null, queued: 0 };
@@ -51,41 +49,24 @@ test("classify table", () => {
   for (const [name, panes, want] of cases) assert.deepEqual(leadState.classify(snapOf(...panes)), want, name);
 });
 
-// ---- the Python file is the reference ------------------------------------------------------------------------------
+// ---- the keys and value forms --------------------------------------------------------------------------------------
 
-const PY = `
-import json, sys
-sys.path.insert(0, sys.argv[1])
-import lead_state
-a = json.loads(sys.argv[2])
-print(json.dumps(lead_state.compute(a["rec"], a["holder"], tuple(a["info"]), None, a["now"])))
-`;
-function python(rec, holder, info) {
-  const arg = JSON.stringify({ rec, holder, info: [info.text, info.mid, info.queued], now: NOW });
-  const r = cp.spawnSync("python3", ["-I", "-c", PY, BOARD, arg], { encoding: "utf8" });
-  assert.equal(r.status, 0, r.stderr);
-  return JSON.parse(r.stdout);
-}
-
-test("keys and forms match python", () => {
+test("keys, value forms and the bridge's reaction", () => {
   const target = { id: "900", text: "are you there?", answered: false };
   const read = { text: "are you there?", mid: "900", queued: 0 };
+  const at = "2026-12-12T12:00:00Z";
+  const form = (state, o = {}) => ({ at, state, since: at, tool: null, queued: 0, last_read_text: null, last_read_message_id: null, holder: true, reason: null, window: "claude", ...o });
   const cases = [
-    ["working", snapOf(L({ state: "spinner" })), { lead: { status: "working" } }, true, NONE, liveness.E.busy],
-    ["idle", snapOf(L()), { lead: { status: "ready" } }, true, NONE, liveness.E.posted],
-    ["idle, the message read", snapOf(L()), { lead: { status: "ready" } }, true, read, liveness.E.read],
-    ["down", snapOf(W()), { lead: { status: "missing" } }, false, NONE, liveness.E.down],
+    ["working", snapOf(L({ state: "spinner" })), NONE, form("busy"), liveness.E.busy],
+    ["idle", snapOf(L()), NONE, form("ready"), liveness.E.posted],
+    ["idle, the message read", snapOf(L()), read, form("ready", { last_read_text: "are you there?", last_read_message_id: "900" }), liveness.E.read],
+    ["down", snapOf(W()), NONE, form("down", { holder: false, reason: "no claude in the lead window" }), liveness.E.down],
   ];
-  for (const [name, snap, rec, holder, info, mark] of cases) {
+  for (const [name, snap, info, want, mark] of cases) {
     const node = leadState.compute(snap, info, null, NOW);
-    const py = python(rec, holder, info);
     assert.deepEqual(Object.keys(node), KEYS, name);
-    assert.deepEqual(Object.keys(py), KEYS, name);
-    assert.deepEqual(node, py, name);
-    const ms = (NOW + 5) * 1000;
-    assert.equal(liveness.pick(node, target, ms), mark, name);
-    assert.equal(liveness.pick(py, target, ms), mark, name);
-    assert.equal(liveness.replyLine(node, ms), liveness.replyLine(py, ms), name);
+    assert.deepEqual(node, want, name);
+    assert.equal(liveness.pick(node, target, (NOW + 5) * 1000), mark, name);
   }
 });
 
