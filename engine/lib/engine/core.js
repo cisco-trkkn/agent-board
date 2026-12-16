@@ -365,6 +365,7 @@ function start(opts) {
     plans.set(spec.id, p);
     return p;
   }
+  const leadTasks = (spec) => plan(spec).tasks.filter((t) => t.leadOnly);
   const retryRow = (kind) => policy.retryFor(config, policy.DEFAULT_RETRY[kind] || (config.retry || {})[kind] ? kind : RETRY_ALIAS[kind] || kind);
   const retryTable = () => {
     const out = {};
@@ -1242,6 +1243,8 @@ function start(opts) {
           return undefined;
         }
       }
+      // the lead-only tasks of a spec that ends well go to the lead (read before finalize, which may remove the worktree)
+      const lead = c.dropped || realIntegrate.isFailure(c.outcome) ? [] : leadTasks(spec);
       // every terminal outcome, failed and denied included, gets its ledger archive and metrics record. This runs before
       // the event commits; finalize's steps are keyed per spec, so a replay after a crash runs none of them twice.
       // A dropped spec's ledger stays on its branch and its worktree stays, whatever its outcome says (`dropped`).
@@ -1250,8 +1253,16 @@ function start(opts) {
       const rows = [["specs", { ...spec, state: "done", outcome: c.outcome === undefined ? null : c.outcome, updated_at: t }]];
       const wait = inbox.openWaitFor(db, spec.id);
       if (wait) rows.push(["waits", { ...wait, answered_at: t, answer: "closed", note: "the spec ended" }]);
-      if (c.dropped) emit("spec_dropped", { ...base, rows, outcome: c.outcome, by: "user", text: String(c.outcome) });
-      else emit(realIntegrate.isFailure(c.outcome) ? "fail_spec" : "spec_done", { ...base, rows, outcome: c.outcome, text: String(c.outcome) });
+      // one transaction: a kill can neither end the spec without the hand-over nor hand over twice
+      atomic(() => {
+        if (c.dropped) emit("spec_dropped", { ...base, rows, outcome: c.outcome, by: "user", text: String(c.outcome) });
+        else emit(realIntegrate.isFailure(c.outcome) ? "fail_spec" : "spec_done", { ...base, rows, outcome: c.outcome, text: String(c.outcome) });
+        // no `cause`: pump counts the events that carry it as applied commands
+        if (lead.length) {
+          emit("lead_tasks", { spec: spec.id, tasks: lead.map((x) => ({ n: x.n, subject: x.subject })),
+            text: `[Engine] lead tasks: ${spec.id}: ${lead.map((x) => `Task ${x.n}`).join(", ")}` });
+        }
+      });
     } else if (c.type === "set_state") {
       emit("spec_state", { ...base, rows: [["specs", { ...spec, state: c.state, updated_at: t }]], state: c.state });
     } else if (c.type === "log") {
@@ -1556,6 +1567,8 @@ function start(opts) {
       if (job.kind !== "review") {
         const parked = all("SELECT * FROM events WHERE spec=? AND kind IN ('minor','awaiting_you') ORDER BY seq", spec.id).map((e) => `- ${architect.eventLine(e)}`);
         out.push("", "## Deferred and parked so far", "", parked.join("\n") || "(none)");
+        const lead = leadTasks(spec).map((t) => `Task ${t.n}`).join(", ");
+        if (lead) out.push("", "## Left to the lead", "", `${lead} are lead-only (run after integration): their work is not on this branch, and its absence is no finding.`);
       }
       out.push("");
     } else {

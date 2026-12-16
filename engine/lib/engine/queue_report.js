@@ -128,6 +128,11 @@ function render({ db, project, outputs = {}, now }) {
     const gates = db.prepare("SELECT question FROM waits WHERE spec=? AND kind='user_gate' AND answered_at IS NULL ORDER BY asked_at").all(s.id);
     if (!gates.length) out.push("- User gates waiting: none");
     else { out.push("- User gates waiting:"); for (const g of gates) out.push(`  - ${redact(g.question)}`); }
+    const lead = evs(s.id, "lead_tasks").pop();
+    if (lead) {
+      out.push("- Lead tasks to run:");
+      for (const t of lead.d.tasks || []) out.push(`  - Task ${t.n}: ${redact(String(t.subject).replace(/^Task \d+:\s*/, ""))}`);
+    }
     out.push("");
   }
   out.push("## Awaiting you", "");
