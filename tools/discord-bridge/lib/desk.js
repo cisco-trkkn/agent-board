@@ -8,6 +8,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const TAP_RE = /^ab:desk:(c[0-9]{1,9}):(?:(confirm|cancel):([0-9a-f]{12})|opt:([0-9]{1,2})|hold:(approve|deny):([0-9a-f]{12})|change:([0-9a-f]{12}))$/;
+// A question-table row's option (S4 b): the engine's QTAP (engine/lib/desk/index.js), the same pattern
+const QTAP_RE = /^ab:desk:q([0-9]{1,9}):opt:([0-9]{1,2})$/;
 const TEXT_MAX = 1900;
 // The Start / Not now prompt for a stopped engine is the bridge's own: never a desk row (TAP_RE does not match it).
 const START_RE = /^ab:deskstart:([0-9a-f]{12}):(start|cancel)$/;
@@ -38,8 +40,8 @@ function readCards(file, offset) {
   return { cards: out, size: buf.length };
 }
 
-// A card -> a message payload: its text, and its buttons in rows of five (Discord's limit, 5 rows). A question card (a
-// parked wait, or a failed on-demand lead's retry|drop) waits on the user, so it pings them; no other card pings anyone.
+// A card -> a message payload: its text, and its buttons in rows of five (Discord's limit, 5 rows). No card pings: a burst
+// of new questions is pinged by an outbox post (engine/lib/desk/questions.js).
 function render(card, user) {
   const text = String(card.text ?? '');
   const buttons = Array.isArray(card.buttons) ? card.buttons.slice(0, 25) : [];
@@ -48,8 +50,7 @@ function render(card, user) {
     rows.push({ type: 1, components: buttons.slice(i, i + 5).map((b) => ({ type: 2, style: Number(b.style) || 2, label: String(b.label).slice(0, 80), custom_id: String(b.custom_id) })) });
   }
   const content = text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX - 1)}…` : text;
-  const ping = card.type === 'question' && user ? String(user) : null;
-  return { content: ping ? `<@${ping}> ${content}` : content, allowedMentions: ping ? { users: [ping] } : { parse: [] }, ...(rows.length ? { components: rows } : {}) };
+  return { content, allowedMentions: { parse: [] }, ...(rows.length ? { components: rows } : {}) };
 }
 
 // The real engine side: tmux-ctl engine inbox-add (payload on stdin) and tmux-ctl engine start --session <project>, both with
@@ -88,4 +89,4 @@ function real({ dir, tmuxCtl, spawn = cp.spawn, spawnSync = cp.spawnSync }) {
   };
 }
 
-module.exports = { TAP_RE, START_RE, startPrompt, feedFile, readCards, render, real };
+module.exports = { TAP_RE, QTAP_RE, START_RE, startPrompt, feedFile, readCards, render, real };

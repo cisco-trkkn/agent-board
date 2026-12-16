@@ -609,7 +609,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   // logged and skipped; one that fails retryably stops the pass and is posted on a later tick. With no home channel (none
   // in bridge.json, a failed fetch, or the null discord.js returns while the guild is not cached, as before the client is
   // ready) every card waits: the offset stays, one log line says so, and a later tick tries again.
-  // An edit card: replace the newest message that showed card.id (render with no user: no ping; components [] when it has
+  // An edit card: replace the newest message that showed card.id (components [] when it has
   // no buttons, which clears the old ones). True when edited. False when no message is known or the fetch/edit fails for
   // good (a 4xx): the caller then posts the card as a new message. A retryable failure throws, so the offset stays.
   async function editShown(ch, card) {
@@ -1028,7 +1028,8 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (await commands.handle(i, ctx)) return;
     const id = i?.customId;
     if (typeof id !== 'string' || !id.startsWith('ab:')) return;
-    const deskTap = desk && !ops && deskLib.TAP_RE.test(id);
+    const qTap = desk && !ops && deskLib.QTAP_RE.test(id);
+    const deskTap = desk && !ops && (deskLib.TAP_RE.test(id) || qTap);
     const startTap = deskLib.START_RE.exec(id); // matched with no desk too: a leftover prompt is never an event
     if (!allowFrom().has(String(i.user?.id)) || ((deskTap || startTap) && !isHome(i))) { // desk cards live in the home channel only
       try { await i.reply({ content: 'Not authorized.', flags: 64 }); } catch (e) { say(`reply failed: ${snip(e?.message)}`); }
@@ -1039,7 +1040,8 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (startTap) return onDeskStart(i, startTap[1], startTap[2]);
     if (deskTap) { // a desk card's button: one engine inbox row (source button), keyed by the interaction id
       try { await i.deferUpdate(); } catch (e) { say(`ack failed: ${snip(e?.message)}`); }
-      await deskAdd({ source: 'button', source_id: String(i.id), payload: { custom_id: id, message_id: String(i.message?.id ?? ''), author_id: String(i.user?.id) } });
+      // a q tap needs no engine: the board's question tick drains it (engine question tick)
+      await deskAdd({ source: 'button', source_id: String(i.id), payload: { custom_id: id, message_id: String(i.message?.id ?? ''), author_id: String(i.user?.id) } }, { prompt: !qTap });
       say(`desk tap ${snip(id)}`);
       return;
     }
