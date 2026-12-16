@@ -32,7 +32,7 @@ const withDesk = (fn) => {
 const ASKED = "asked: the answer comes to this window as [Desk] answer: <option>";
 const OPEN = "engine: ask: a question is already open; wait for its answer\n";
 const askArgv = (question) => ["ask", "--lead", question, "--option", "yes", "--option", "no", "--project", "p"];
-// One lead_asks row in the given state, as the desk's lifecycle would leave it.
+// One lead_asks row in the given state, as an on-demand lead's ask.
 const seedAsk = (id, state) => { const d = dbm.open("p"); try { dbm.put(d, "lead_asks", { id, ask: "write the spec", state, created_at: 1 }); } finally { d.close(); } };
 
 test("inbox-add writes one user row per Discord message id and says when no engine runs", async () => {

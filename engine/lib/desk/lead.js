@@ -19,8 +19,8 @@ function request(dctx, ask, spec, reading) {
   return cur ? `queued behind: ${cur.ask.slice(0, 80)}` : `starting an on-demand lead: ${row.ask.slice(0, 200)}`;
 }
 
-// The answer to a `lead:<ask>` wait: the wait closes, and the lead hears it as a lead line. A failed ask's wait
-// (retry|drop) is the lifecycle's: retry queues the ask again, drop ends it. -> the reply text.
+// The answer to a `lead:<ask>` wait: the wait closes, and the lead hears it as a lead line. For a failed ask's wait
+// (retry|drop), retry queues the ask again, drop ends it. -> the reply text.
 function answer(dctx, wait, option, text) {
   const { db, now, emit } = dctx;
   const t = now();

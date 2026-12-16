@@ -866,9 +866,8 @@ function start(opts) {
   // `engine drop`: the user closes a spec that runs no job. The wait it is parked on, open or answered, is answered
   // `dropped` and that answer is never applied (heldSpecs, onSignal and startQueued leave a spec with a pending drop alone;
   // skipEnded stops an input not pumped yet). A revert that waits for the main lock is not cancelled: it ends the spec.
-  // An open question of the spec's on-demand lead (`lead:<ask>`) is moot and closed too: left open, it keeps the desk
-  // from wrapping that lead up, and no other lead starts. The desk closes one asked later (desk/lifecycle.js). A lead at
-  // work on the spec only learns of the drop from a lead line, as with the desk's skip.
+  // An open question of the spec's on-demand lead (`lead:<ask>`) is moot and closed too: nobody is left to hear its
+  // answer. A lead at work on the spec only learns of the drop from a lead line, as with the desk's skip.
   // A queued spec and a lead-run spec end here. An engine-run spec that is parked has started: its end is finalized, after
   // the revert of a red merge, and neither can run inside the drain's transaction. The drain accepts that drop, and pump
   // answers `drop_accepted` with the one command that ends the spec (engine git safety).

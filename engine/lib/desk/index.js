@@ -239,7 +239,6 @@ async function skips(dctx, hooks) {
 async function afterDrain(dctx, hooks) {
   await skips(dctx, hooks);
   if (dctx.readPending) await dctx.readPending(dctx, respond); // read.js (the model's reading), wired by context() with leads on
-  if (dctx.leadStep) await dctx.leadStep(dctx); // lifecycle.js (the on-demand lead's window), wired by context() with leads on
   answeredCards(dctx);
   questionCards(dctx); // last: a wait opened above gets its card in the same tick
 }
@@ -265,14 +264,11 @@ const pendingRows = (db) => db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE st
 function leadForSpec(dctx, spec) { return require("./lead").request(dctx, `[Engine] your turn: ${spec.id}`, spec.id, "lead_turn"); }
 
 // The core's handles: {db, now, emit, atomic, get, all, project, repo, tmuxCtl, env, effects, session, tmuxArgs, routing}
-// plus the seams a test passes (model, lead). With on-demand leads on, read.js adds readPending, lifecycle.js leadStep.
+// plus the seams a test passes (model, lead). With on-demand leads on, read.js adds readPending.
 function context(o) {
   const dctx = { ...o };
   if (dctx.db) beginAnswered(dctx);
-  if (paths.deskLeads()) {
-    require("./read").wire(dctx);
-    require("./lifecycle").wire(dctx);
-  }
+  if (paths.deskLeads()) require("./read").wire(dctx);
   return dctx;
 }
 

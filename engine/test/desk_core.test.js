@@ -920,7 +920,7 @@ leadsOff("with leads off a command word still acts and a card option word still 
   } finally { h.done(); }
 });
 
-// mutation: count lead_asks or desk_reads in busy with leads off, or wire read or lifecycle -> this test fails
+// mutation: count lead_asks or desk_reads in busy with leads off, or wire read -> this test fails
 leadsOff("busy ignores a queued lead ask and a pending reading with leads off", async () => {
   const h = mk();
   const busy = () => desk.busy(h.db, h.clock.t);
@@ -941,10 +941,10 @@ leadsOff("busy ignores a queued lead ask and a pending reading with leads off", 
     assert.equal(h.db.prepare("SELECT state FROM desk_reads").get().state, "pending");
     assert.equal(h.db.prepare("SELECT state FROM lead_asks").get().state, "queued");
     const off = desk.context({});
-    assert.deepEqual([off.readPending, off.leadStep, off.model, off.lead], [undefined, undefined, undefined, undefined]);
+    assert.deepEqual([off.readPending, off.model], [undefined, undefined]);
     process.env.TC_DESK_LEADS = "1";
-    const on = desk.context({ model: {}, lead: {} });
-    assert.deepEqual([typeof on.readPending, typeof on.leadStep], ["function", "function"]);
+    const on = desk.context({ model: {} });
+    assert.equal(typeof on.readPending, "function");
   } finally { h.done(); }
 });
 

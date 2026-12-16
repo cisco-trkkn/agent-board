@@ -4,8 +4,7 @@
 // the engine never types there itself. The queue loop calls publish after every tick; `engine run` does not.
 // With the engine desk on (TC_DESK not 0) and on-demand leads on (TC_DESK_LEADS=1) a `lead_turn` is no line: the desk
 // starts an on-demand lead for that spec, whose brief carries the turn (desk spec §4), and the board would type the line
-// into whatever lead sits in window claude. When a lead the desk did not start holds that window, the desk publishes the
-// turn itself, as a `desk` event (desk/lifecycle.js). With on-demand leads off the turn is the resident lead's line.
+// into whatever lead sits in window claude. With on-demand leads off the turn is the resident lead's line.
 const fs = require("node:fs");
 const path = require("node:path");
 const paths = require("./paths");
@@ -21,7 +20,7 @@ const TEXT = {
   engine_error: (e, d) => `[Engine] stopped: ${d.error}`,
   engine_stopped: (e, d) => `[Engine] stopped: ${d.text}`,
   queue_finished: (e, d) => `[Engine] queue finished: ${typeof d.report === "string" && d.report ? d.report : "(no report)"}`, // R15
-  desk: (e, d) => d.lead_line, // the desk's lines to the on-demand lead ([Desk] answer: …, [Desk] reply: …, [Desk] wrap up: …)
+  desk: (e, d) => d.lead_line, // the desk's lines to the on-demand lead ([Desk] answer: …, [Desk] reply: …)
 };
 const KINDS = Object.keys(TEXT);
 
