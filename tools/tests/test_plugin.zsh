@@ -37,6 +37,11 @@ if direct:
     assert m == matcher and h.get("timeout") == int(timeout) and bool(h.get("async")) == (kind == "async"), direct[0]
 else:
     assert len(router) == 1 and via_router[0] == [ev, kind, matcher, timeout, script], (router, via_router)
+    # the router entry must reach every row of its event and kind: matcher * or none, and a timeout covering the largest row
+    rentry = [e for e in entries if router[0] in e["hooks"]][0]
+    assert rentry.get("matcher") in (None, "*"), ("router matcher", rentry.get("matcher"))
+    top = max(int(r[3]) for r in rows if r[0] == ev and r[1] == kind)
+    assert router[0].get("timeout", 0) >= top, ("router timeout", router[0].get("timeout"), top)
 PY
 }
 check "hooks.json commands are the router or a --scoped script under CLAUDE_PLUGIN_ROOT/scripts" python3 - "$P/hooks/hooks.json" <<'PY'
