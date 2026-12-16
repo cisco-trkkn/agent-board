@@ -1,11 +1,11 @@
 source "${0:A:h}/lib.zsh"
-# context-inject: SessionStart hook that injects ${TC_CONTEXT_DIR}/<project>.md as additionalContext, capped at 8 KB.
+# context-inject: SessionStart hook that injects ${TC_CONTEXT_DIR}/<project>.md as additionalContext, capped at 3500 bytes.
 # The hook runs for real inside the scratch server: tt_setup exports TMUX and TMUX_PANE for session `tt`, so the key is `tt`.
 H="${TC_CTXINJECT:-$TT_REPO/claude/plugin/scripts/context-inject.sh}"
 tt_setup claude
 export TC_CONTEXT_DIR="$TT_DIR/ctx"; mkdir -p "$TC_CONTEXT_DIR"
 f="$TC_CONTEXT_DIR/tt.md"
-CAP=8192
+CAP=3500
 PREFACE="Shared project context, curated by the lead; propose additions as 'Context learned' in your report."
 # stdin shape of a real SessionStart (claude 2.1.312, probed 2026-10-28): session_id, transcript_path, cwd, hook_event_name, source
 payload() { print -r -- '{"session_id":"s1","transcript_path":"/tmp/none.jsonl","cwd":"/tmp","hook_event_name":"SessionStart","source":"startup"}' }
@@ -66,12 +66,12 @@ check "fixture is over the cap"  test "$(wc -c < "$f")" -gt $CAP
 run_hook
 check "over the cap: exit 0, nothing on stderr"          test $rc -eq 0 -a -z "$err"
 ctx > "$TT_DIR/ctx.txt"
-check "over the cap: cut at an entry boundary, body <= 8192 bytes, note names the path" python3 - "$f" "$TT_DIR/ctx.txt" "$PREFACE" "$CAP" <<'PY'
+check "over the cap: cut at an entry boundary, body <= 3500 bytes, note names the path and the search hint" python3 - "$f" "$TT_DIR/ctx.txt" "$PREFACE" "$CAP" <<'PY'
 import sys
 src, got, preface, cap = open(sys.argv[1]).read(), open(sys.argv[2]).read(), sys.argv[3], int(sys.argv[4])
 assert got.startswith(preface + "\n\n"), got[:120]
 rest = got[len(preface) + 2:]
-note = "… truncated, full file at " + sys.argv[1] + "\n"
+note = "… truncated, full file at " + sys.argv[1] + "; for the rest run tmux-ctl context search <words>\n"
 assert rest.endswith(note), rest[-200:]
 body = rest[: -len(note)]
 assert len(body.encode()) <= cap, len(body.encode())
@@ -97,14 +97,25 @@ head = "# tt: shared agent context\nLast curated: 2026-12-04\n\n## Map\n"
 tail = "\n## How to run\n\n## Gotchas\n\n## Decisions\n"
 line = "- " + "x" * 80 + " (files: a) · 2026-12-04"
 body, n = "", 0
-while len((head + body + line + "\n" + tail).encode()) <= 8192:
+while len((head + body + line + "\n" + tail).encode()) <= 3500:
     body += line + "\n"; n += 1
 open(sys.argv[1], "w").write(head + body.replace(" · 2026-12-04\n", " · 2026-12-04 · src:abc234\n") + tail)
 PY
 run_hook
 notrunc() { [[ "$(ctx)" != *'truncated, full file at'* ]] }
 check "src ids: a file that fits without ids is not truncated"  notrunc
-# mutation: strip after measuring instead of before -> the file is over 8 KB with ids and gets the truncation note
+# mutation: strip after measuring instead of before -> the file is over 3500 bytes with ids and gets the truncation note
+
+# real state (read-only): a copy of the user's shared context file injects at most 4000 chars (~1K tokens).
+# The copy goes to the scratch ctx dir under the session key `tt`, so the live file is only read.
+REAL="$HOME/.local/state/agent-board/context/agent-board.md"
+if [[ -r "$REAL" ]]; then
+  cp "$REAL" "$f"; run_hook
+  real_n="$(python3 -c 'import json,sys; sys.stdout.write(str(len(json.load(sys.stdin)["hookSpecificOutput"]["additionalContext"])))' < "$TT_DIR/o" 2>/dev/null || echo 0)"
+  check "real context file: injection is at most 4000 chars (got ${real_n})" test "$real_n" -gt 0 -a "$real_n" -le 4000
+else
+  print "skip - real context file: $REAL not readable"
+fi
 
 # recall hook (file): an archive entry with a src: group is emitted, without the group (fix round 1, Critical 1 and Important 2).
 # TC_CTXRECALLFILE lets a mutant copy of the hook stand in for the real one (the RED runs).
