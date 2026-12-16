@@ -112,8 +112,19 @@ function integrateOnly(db, spec) {
 
 // Every spec past `queued` that is neither parked nor done, in queue order.
 const active = (db) => db.prepare("SELECT * FROM specs WHERE state NOT IN ('queued','done','awaiting_you') ORDER BY position, created_at").all();
-// The spec that holds the turn, but for the spec id `but`, or null: an integrate-only spec that integrates is skipped.
-const holder = (db, but) => active(db).find((s) => s.id !== but && !(s.state === "integrating" && integrateOnly(db, s))) || null;
+// The spec that has the turn, but for the spec id `but`, or null: an integrate-only spec that integrates is skipped.
+const atTurn = (db, but) => active(db).find((s) => s.id !== but && !(s.state === "integrating" && integrateOnly(db, s))) || null;
+// Whether the spec at the turn gives it to an answered park (engine-desk-controls Part 4): an engine-run spec that has
+// only planned or set up. It is `running`, no implement job of its has started, and it was never parked: a spec that
+// resumed on an answer of its own keeps the turn, so answered parks still go oldest answer first.
+const yields = (db, s) => (s.runner || "engine") !== "lead" && s.state === "running"
+  && !db.prepare("SELECT 1 FROM jobs WHERE spec=? AND kind='implement' AND started_at IS NOT NULL LIMIT 1").get(s.id)
+  && !db.prepare("SELECT 1 FROM waits WHERE spec=? LIMIT 1").get(s.id);
+// The job a yielding spec still runs (a refresh job): the turn passes when it ends, never before.
+const runningJob = (db, spec) => db.prepare("SELECT * FROM jobs WHERE spec=? AND state='running' ORDER BY rowid LIMIT 1").get(spec) || null;
+// The spec a held answer waits for to be done, but for the spec id `but`, or null: the spec at the turn unless it
+// yields. `engine status` and the desk's edited card name this one, so neither names a spec the answer goes ahead of.
+const holder = (db, but) => { const s = atTurn(db, but); return s && !yields(db, s) ? s : null; };
 
 // Why `engine stop` may not end the engine now, or null when it may: a spec at work, integrating or queued. The command
 // and the core's drain ask the same question; parked and finished specs never refuse it.
@@ -155,4 +166,4 @@ async function run(eng, { project }) {
   }
 }
 
-module.exports = { reportHooks, enqueue, done, drop, dropRefusal, dropPending, setIntegration, setIntegrationRefusal, integrateOnly, active, holder, stopRefusal, openSpecs, unfinished, pendingEnqueue, step, run };
+module.exports = { reportHooks, enqueue, done, drop, dropRefusal, dropPending, setIntegration, setIntegrationRefusal, integrateOnly, active, atTurn, yields, runningJob, holder, stopRefusal, openSpecs, unfinished, pendingEnqueue, step, run };

@@ -780,9 +780,15 @@ function start(opts) {
   // Who is at work and who holds the turn: queue.js, so that `engine status` names the same spec.
   const integrateOnly = (spec) => queue.integrateOnly(db, spec);
   const active = () => queue.active(db);
-  const holder = (but) => queue.holder(db, but);
+  const holder = (but) => queue.atTurn(db, but);
   // Whether a parked spec may go on now: no other spec holds the turn and no other answered spec is ahead of it.
   const turnFreeFor = (specId) => !holder(specId) && !heldSpecs().some((h) => h.spec.id !== specId);
+  // The spec at the turn when it is about to give it to an answered park (queue.yields; startQueued takes the turn at
+  // the next tick, once no job of that spec runs): no job of its starts meanwhile, or it would keep the turn after all.
+  const yielding = () => { const s = holder(); return s && queue.yields(db, s) && heldSpecs().length ? s : null; };
+  // A queued spec that gave its turn to an answered park and has not had it back: it started once already.
+  const yielded = (specId) => (db.prepare("SELECT kind FROM events WHERE spec=? AND kind IN ('spec_added','turn_yielded','turn_returned') ORDER BY seq DESC LIMIT 1")
+    .get(specId) || {}).kind === "turn_yielded";
   // A needs-you wait its worker ended while the spec is still parked: the job's end is decided when the spec is unparked.
   function waitsForUnpark(spec) {
     if (spec.state !== "awaiting_you" || inbox.openWaitFor(db, spec.id)) return false;
@@ -825,10 +831,15 @@ function start(opts) {
     if (integrateOnly(spec) || turnFreeFor(spec.id)) { writeSignal(spec, answered); return undefined; }
     // another spec holds the turn: the answer is stored on the wait at once and applied when the turn is free; until
     // then a later answer replaces it. With no spec at work, the answered spec ahead of this one goes first.
-    const ahead = holder(spec.id) || heldSpecs().find((h) => h.spec.id !== spec.id).spec;
+    // The line names what the answer waits for and nothing else (the desk's card reads it): a spec at the turn that
+    // yields (queue.yields) is not waited for, only the job it still runs; with none, the answer is applied next.
+    const at = holder(spec.id);
+    const ahead = at && !queue.yields(db, at) ? at : (heldSpecs().find((h) => h.spec.id !== spec.id) || {}).spec;
+    const job = ahead ? null : queue.runningJob(db, at.id);
+    const after = ahead ? `resumes after ${ahead.id}` : job ? `resumes after ${at.id}'s ${label(job)} job` : "resumes next";
     const replaces = wait.answered_at === null ? "" : ` (replaces ${wait.answer})`;
     emit("answer_held", { spec: spec.id, rows: [["waits", answered]], answer: answered.answer, note: answered.note, wait: wait.id,
-      text: `[Engine] answered: ${spec.id}: ${answered.answer}; resumes after ${ahead.id}${replaces}` });
+      text: `[Engine] answered: ${spec.id}: ${answered.answer}; ${after}${replaces}` });
     return undefined;
   }
 
@@ -1624,8 +1635,9 @@ function start(opts) {
     if (db.prepare("SELECT 1 FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='running' AND s.state!='awaiting_you' LIMIT 1").get()) return;
     thresholdTick(); // again: this tick's rows may have set a threshold
     if (pausedNow()) return; // any pause: a running job finishes, no new one starts
+    const giving = yielding(); // it gives the turn to an answered park at the next tick: its next job waits for its return
     const job = all(`SELECT j.* FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='pending' AND s.state NOT IN ('queued','done','awaiting_you') AND ${NOT_LEAD.replace("runner", "s.runner")} ORDER BY j.rowid`)
-      .find((j) => !skipPending(j.spec));
+      .find((j) => !skipPending(j.spec) && !(giving && j.spec === giving.id));
     if (!job) return;
     if (!usagePaused()) { // the status-line tap reads 100%: pause before spending a start
       const until = tapReset(now());
@@ -1836,22 +1848,35 @@ function start(opts) {
 
   // The turn: at most one spec is past `queued` and not parked or done. When none is, an answered parked spec gets it
   // first (oldest answer first), then the next queued spec by position.
+  // Answered parks first (engine-desk-controls Part 4): an answered park also goes ahead of the spec at the turn while
+  // that spec has only planned or set up (queue.yields). That spec goes back to `queued` with its row, its jobs and its
+  // steps as they are, and no job of its is ended: one still running (a refresh job) keeps the turn until it ends. At
+  // its next turn it is `running` again (turn_returned), with no second start.
   function startQueued() {
-    if (holder()) return;
-    if (pausedNow()) return; // any pause: no spec starts and no held answer is applied
+    if (pausedNow()) return; // any pause: no spec starts, yields or returns, and no held answer is applied
+    const at = holder();
+    if (at && (!queue.yields(db, at) || queue.runningJob(db, at.id))) return;
     const held = heldSpecs()[0];
+    if (at && !held) return;
     if (held) {
-      if (ENDED_AT_PROMPT.includes(held.wait.answer)) {
-        const prev = (lastEvent(held.spec.id, "awaiting_you") || { detail: {} }).detail.prev_state || "running";
-        emit("unparked", { spec: held.spec.id, rows: [["specs", { ...held.spec, state: prev, outcome: null, updated_at: now() }]], answer: held.wait.answer, text: held.wait.answer });
-      } else {
-        writeSignal(held.spec, held.wait);
-      }
+      atomic(() => { // the turn given and taken in one transaction
+        if (at) emit("turn_yielded", { spec: at.id, rows: [["specs", { ...at, state: "queued", updated_at: now() }]], to: held.spec.id, text: `to ${held.spec.id}` });
+        if (ENDED_AT_PROMPT.includes(held.wait.answer)) {
+          const prev = (lastEvent(held.spec.id, "awaiting_you") || { detail: {} }).detail.prev_state || "running";
+          emit("unparked", { spec: held.spec.id, rows: [["specs", { ...held.spec, state: prev, outcome: null, updated_at: now() }]], answer: held.wait.answer, text: held.wait.answer });
+        } else {
+          writeSignal(held.spec, held.wait);
+        }
+      });
       return;
     }
     const spec = all("SELECT * FROM specs WHERE state='queued' ORDER BY position, created_at").find((s) => !queue.dropPending(db, s.id));
     if (!spec) return;
     if (spec.runner === "lead") { leadTurn(spec); return; }
+    if (yielded(spec.id)) { // back from its yield: everything it had is still there, and nothing starts a second time
+      emit("turn_returned", { spec: spec.id, rows: [["specs", { ...spec, state: "running", updated_at: now() }]], text: spec.id });
+      return;
+    }
     const added = lastEvent(spec.id, "spec_added");
     if (added && added.detail.queued) { // a queue's spec whose plan no longer compiles is handed to the lead; its turn comes on the next tick
       try { plan(spec); } catch (e) {
