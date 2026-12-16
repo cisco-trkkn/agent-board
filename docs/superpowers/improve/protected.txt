@@ -21,5 +21,7 @@ engine/lib/engine/hold.js
 engine/bin/hold.js
 claude/hooks/engine-hold.sh
 claude/plugin/scripts/engine-hold.sh
+claude/plugin/scripts/hook-router.py
+claude/plugin/scripts/hook-routes.tsv
 claude/improve-rank.md
 bin/tmux-ctl#improve
