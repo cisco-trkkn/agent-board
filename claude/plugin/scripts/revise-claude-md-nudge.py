@@ -10,13 +10,38 @@ without approval. Set CLAUDE_MD_REVISE_HOOK=0 to disable (e.g. headless runs).
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 MARKER_DIR = Path.home() / ".claude" / "state" / "revise-claude-md"
 
 
+def is_lead() -> bool:
+    # lead only: AGENT_BOARD_LEAD=1 and the Claude args hold no --agent-name (teammates carry one)
+    if os.environ.get("AGENT_BOARD_LEAD") != "1":
+        return False
+    args_file = os.environ.get("TC_TEAMMATE_ARGS_FILE")
+    if args_file:
+        try:
+            args = Path(args_file).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+    else:
+        try:
+            args = subprocess.run(
+                ["ps", "-o", "args=", "-p", os.environ.get("CLAUDE_PID", "")],
+                capture_output=True, text=True, timeout=5,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return "--agent-name" not in args
+
+
 def main() -> int:
+    # only the lead nudges: never a teammate, worker or plain session (S4 c, spec goal 5)
+    if not is_lead():
+        return 0
     # dedupe (S4 c): the router's call (--scoped) covers agent-board sessions; the user's global registration defers to
     # it until its hook entries are removed (spec 2026-12-15-s4-c-fewer-hooks goal 5)
     if "--scoped" not in sys.argv[1:] and os.environ.get("AGENT_BOARD") == "1":

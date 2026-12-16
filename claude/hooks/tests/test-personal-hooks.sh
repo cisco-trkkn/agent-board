@@ -27,6 +27,12 @@ nudge() {  # nudge <AGENT_BOARD> <session> [--scoped]
 }
 check "nudge --scoped in agent-board: blocks" "$(nudge 1 n1 --scoped | grep -c '"block"')" 1
 check "nudge unscoped in agent-board: silent" "$(nudge 1 n2)" ""
+# lead-only: a teammate (args carry --agent-name), a worker (no AGENT_BOARD_LEAD) and a plain session stay silent
+# mutation: make is_lead() return True at its first line -> the three "silent" checks below fail
+echo "claude --agent-name w1 --dangerously-skip-permissions" > "$T/teammate.args"
+check "nudge in a teammate (--agent-name): silent" "$(printf '{"session_id":"n3","transcript_path":"%s"}' "$T/long.jsonl" | env CLAUDE_MD_REVISE_HOOK=1 AGENT_BOARD=1 AGENT_BOARD_LEAD=1 TC_TEAMMATE_ARGS_FILE="$T/teammate.args" HOME="$T/home" python3 "$D/revise-claude-md-nudge.py" --scoped)" ""
+check "nudge in a worker (no AGENT_BOARD_LEAD): silent" "$(printf '{"session_id":"n4","transcript_path":"%s"}' "$T/long.jsonl" | env -u AGENT_BOARD_LEAD CLAUDE_MD_REVISE_HOOK=1 AGENT_BOARD=1 TC_TEAMMATE_ARGS_FILE="$T/lead.args" HOME="$T/home" python3 "$D/revise-claude-md-nudge.py" --scoped)" ""
+check "nudge in a plain session (no AGENT_BOARD_LEAD): silent" "$(printf '{"session_id":"n5","transcript_path":"%s"}' "$T/long.jsonl" | env -u AGENT_BOARD_LEAD -u AGENT_BOARD CLAUDE_MD_REVISE_HOOK=1 TC_TEAMMATE_ARGS_FILE="$T/lead.args" HOME="$T/home" python3 "$D/revise-claude-md-nudge.py")" ""
 check "nudge via the router's path is executable" "$([ -x "$D/../plugin/scripts/revise-claude-md-nudge.py" ] && echo yes)" yes
 
 echo "personal-hooks: $pass passed, $fail failed"
