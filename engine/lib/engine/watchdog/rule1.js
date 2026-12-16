@@ -3,7 +3,10 @@
 // once it has been idle r1_idle_s; one question to the user when it is still idle r1_ask_s after the nudge.
 // A stretch is one stay at the prompt (the snapshot row's `since`, kept as the timer's data.since). The timer's `since`
 // is when its stage was reached: stage 0 seen, 1 nudged, 2 asked.
+// A paused engine (manual, timed or usage threshold) leaves the lead alone: it has nothing to go on with.
 // Only cond `idle` is touched: rule 1's `swap-dialog` question is the context swap's (swap.js).
+const pause = require("../pause");
+
 const N = 1;
 const COND = "idle";
 const ROLES = new Set(["lead", "worker", "teammate"]);
@@ -21,10 +24,12 @@ function check(snap, mem, now, caps, ctx) {
   // the questions not cleared yet: one can outlive its timer (a usage-limit hold drops the timers)
   const asked = new Map(ctx.db.prepare("SELECT subject, created_at FROM watch_waits WHERE rule=? AND cond=? AND cleared_at IS NULL ORDER BY created_at")
     .all(N, COND).map((w) => [w.subject, w.created_at]));
+  const paused = pause.active(ctx.db, now).some((p) => p.kind !== "usage_limit");
   const idle = new Set();
   const actions = [];
   for (const row of snap.panes) {
     if (!ROLES.has(row.role) || row.state !== "prompt" || (row.teammates || []).length) continue;
+    if (paused && row.role === "lead") continue;
     const what = work(row, turn && turn.id);
     if (!what) continue;
     idle.add(row.pane);

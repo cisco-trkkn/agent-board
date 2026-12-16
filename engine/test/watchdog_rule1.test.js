@@ -227,3 +227,20 @@ test("the core's watchdog runs the rule table when no `rules` override is given"
   assert.deepEqual(typed(w, "%3"), ["[Engine] idle 15 min with work pending: 2 open tasks"]);
   assert.equal(pt.timer(w.db, 1, "%3", "idle").stage, 1);
 });
+
+// engine-desk-controls Part 3 (main), carried onto S1's idle nag: a paused engine does not nag the lead.
+const pauseRow = (w, key, value) => w.db.prepare("INSERT OR REPLACE INTO desk_state (key, value, updated_at) VALUES (?, ?, 0)").run(key, value);
+for (const [name, key, value] of [["a manual pause", "paused", "1"], ["a timed pause", "pause_until", "999999"],
+  ["a usage-threshold pause", "usage_pause:weekly", JSON.stringify({ used: 70, at: 65, resets_at: 999999 })]]) {
+  // mutation: drop the pause check in rule 1 -> the paused lead is nudged
+  test(`under ${name} an idle lead is left alone, a worker and a teammate are not; it is nudged once the pause ends`, async (t) => {
+    const w = mk(t, [lead({ since: IDLE, open_tasks: 3 }), worker({ since: IDLE, open_tasks: 2 })]);
+    pauseRow(w, key, value);
+    await tick(w);
+    assert.deepEqual(typed(w, "%1"), []);
+    assert.deepEqual(typed(w, "%3"), ["[Engine] idle 15 min with work pending: 2 open tasks"]);
+    pauseRow(w, key, null);
+    await pass(w, CAPS.tick_s);
+    assert.equal(typed(w, "%1").length, 1);
+  });
+}

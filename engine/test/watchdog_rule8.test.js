@@ -180,3 +180,29 @@ test("the answer leave does nothing", async (t) => {
 test("rule 8 is in the engine's rule table", () => {
   assert.ok(require("../lib/engine/watchdog/rules").includes(rule8()));
 });
+
+// engine-desk-controls Part 3 (main), carried onto S1's standstill check: nothing is asked while the engine is paused,
+// and the hour restarts when the pause ends.
+const pauseRow = (w, value) => w.db.prepare("INSERT OR REPLACE INTO desk_state (key, value, updated_at) VALUES ('paused', ?, 0)").run(value);
+// mutation: drop the pause check in rule 8 -> asked under the pause
+test("nothing is asked while the engine is paused", async (t) => {
+  const w = mk(t);
+  addSpec(w);
+  event(w, 61);
+  pauseRow(w, "1");
+  await tick(w);
+  assert.deepEqual(asks(w), []);
+});
+
+// mutation: count from the spec's last event only -> asked on the tick after the resume
+test("the hour restarts when the pause ends", async (t) => {
+  const w = mk(t);
+  addSpec(w);
+  event(w, 600);
+  edb.event(w.db, { kind: "engine_resumed", ts: w.t - 600 });
+  await tick(w);
+  assert.deepEqual(asks(w), []);
+  w.t += 3600;
+  await tick(w);
+  assert.deepEqual(asks(w).map((e) => e.question), [`${SPEC} has had no progress for 70 min`]);
+});
