@@ -6,19 +6,17 @@
 _DC_TOOLS="${${(%):-%x}:A:h:h}"   # file scope: tools/
 _dc_root() { print -r -- "${TC_STATE:-$HOME/.local/state/agent-board}/discord" }
 _dc_ops_dir() { print -r -- "$(_dc_root)/_ops" }
-_dc_usage() { print -u2 "usage: tmux-ctl discord [--ops] token|pair <code>|deny <code>|policy pairing|allowlist|disabled|allow <id>|remove <id>|forget|status|channel <id>|ops-channels <command-center id> <approvals id>|bridge install|start [--keeper]|stop|audit [--since <ISO>] [--project <name>]|merge-request --project <p> --task <id> --spec <s> --branch <b> [--target main] --tests <line> --verdict <text> [--finding <line>]…|ideas-list [<project>]|ideas-post <file|-> [--dry-run]|send [--thread <key>] [<file>…] [-m <text>]|snap [<project>] (the token is read from stdin)"; return 2 }
+_dc_usage() { print -u2 "usage: tmux-ctl discord [--ops] token|pair <code>|deny <code>|policy pairing|allowlist|disabled|allow <id>|remove <id>|forget|status|channel <id>|ops-channels <command-center id> <approvals id>|bridge install|start [--keeper]|stop|audit [--since <ISO>] [--project <name>]|merge-request --project <p> --task <id> --spec <s> --branch <b> [--target main] --tests <line> --verdict <text> [--finding <line>]…|ideas-list [<project>]|ideas-post <file|-> [--dry-run]|uninstall-watch|send [--thread <key>] [<file>…] [-m <text>]|snap [<project>] (the token is read from stdin)"; return 2 }
 _dc_tokenish() { [[ "$1" == *.* && ${#1} -ge 50 ]] }
 
 discord_cmd() {
   local sub="$1" project="" a since="" keeper=0 ops=0
   shift 2>/dev/null
-  if [[ "$sub" == watch ]]; then   # the watchdog: no project, no tmux of our own (it finds the leads' panes itself)
-    python3 "$_DC_TOOLS/discord_watch.py" "${@:---once}"; return $?
-  fi
   [[ "$sub" == (send|snap) ]] && { _dc_send "$sub" "$@"; return $? }   # files out: paths and a message, never a token
   [[ "$sub" == merge-request ]] && { python3 -I "${_DC_TOOLS:h}/board/discord_merge.py" request "$@"; return $? }   # the queue's merge approval: free text (tests, verdict, findings) goes to Python's argv, never a token check or a shell
   [[ "$sub" == (ideas-list|ideas-post) ]] && { python3 -I "${_DC_TOOLS:h}/board/discord_ideas.py" "${sub#ideas-}" "$@"; return $? }   # /ideas: free-text argv goes to Python, never a token check
   [[ "$sub" == migrate ]] && { _dc_migrate; return 0 }   # machine cleanup: no project
+  [[ "$sub" == uninstall-watch ]] && { _dc_uninstall_watch; return 0 }   # machine cleanup: no project
   local -a pos=()
   while (( $# )); do
     case "$1" in
@@ -148,7 +146,7 @@ _dc_status() {
     [[ "$(jq -r '.mcpServers.discord.command' "$d/.mcp.json" 2>/dev/null)" == '${CLAUDE_PLUGIN_ROOT}/discord-mcp-launch' ]] || bad=1
   done
   (( any && ! bad )) && print -r -- "launcher: ok" || print -r -- "launcher: drift"
-  launchctl print "gui/$(id -u)/com.user.agent-board-discord-watch" >/dev/null 2>&1 && print -r -- "watch: loaded" || print -r -- "watch: not loaded"
+  launchctl print "gui/$(id -u)/com.user.agent-board-discord-watch" >/dev/null 2>&1 && print -r -- "watch: legacy job loaded, run tmux-ctl discord uninstall-watch"
   if [[ -f "$HOME/.claude/channels/discord/.env" ]]; then
     print -r -- "discord: a token in ~/.claude/channels/discord/.env makes every session connect that bot; run tmux-ctl discord token for a project and delete that file"
   fi
@@ -244,6 +242,13 @@ _dc_migrate() {
   fi
   [[ -d "$tg" ]] && print -r -- "telegram: token dirs kept in $tg (delete them by hand when done)"
   return 0
+}
+
+# _dc_uninstall_watch: remove the legacy reconnect watchdog's launchd job (the engine's watchdog replaces it; idempotent, exit 0)
+_dc_uninstall_watch() {
+  local label=com.user.agent-board-discord-watch plist="$HOME/Library/LaunchAgents/com.user.agent-board-discord-watch.plist"
+  if launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1; then print -r -- "discord watch: booted out"; else print -r -- "discord watch: not loaded"; fi
+  if [[ -e "$plist" ]]; then rm -f "$plist" && print -r -- "discord watch: plist removed"; else print -r -- "discord watch: no plist"; fi
 }
 
 # _dc_channel <dir> <id>: the project's home channel -> access.json groups[<id>] and bridge.json; a no-op when both already hold it

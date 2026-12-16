@@ -46,7 +46,7 @@ const ANSWER_KINDS = ["status", "drop"];             // only the user's answer d
 const BLOCKING = new Set(["close", "restart"]);       // awaited for up to a minute and more: they run last in a tick
 const DIALOG = new Set(["permission", "question"]);
 const MCP_LINE = "/mcp reconnect plugin:discord:discord";
-const MCP_SETTLE_S = 0.3;   // the slash-command list needs a moment before Enter submits (tools/discord_watch.py)
+const MCP_SETTLE_S = 0.3;   // the slash-command list needs a moment before Enter submits (learned from the former discord watchdog)
 
 const firstLine = (s) => String(s || "").split("\n").map((l) => l.trim()).find(Boolean) || "";
 const msg = (e) => firstLine(e && e.message ? e.message : e) || "failed";

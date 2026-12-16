@@ -64,7 +64,7 @@
 #   tmux-ctl discord channel <id>|bridge install|start|stop|audit [--since <ISO>] [--project <name>]  the home channel, the bridge process (window discord in <project>-bg) and its audit log
 #   tmux-ctl discord merge-request --project <p> --task <id> --spec <s> --branch <b> [--target main] --tests <line> --verdict <text> [--finding <line>]…  post a merge approval (queue integration ask)
 #   tmux-ctl discord send [--thread <key>] [<file>…] [-m <text>] [--project <name>]  post up to 10 files; snap [<project>]  post a PNG of the board
-#   tmux-ctl discord watch --once|install|status|uninstall  the reconnect watchdog
+#   tmux-ctl discord uninstall-watch  remove the legacy reconnect watchdog's launchd job
 #   tmux-ctl gauth config <project> [--adc|--no-adc] [--impersonate <sa>] [--account <email>]  set the fixed Google re-auth command (terminal only, file mode 0600)
 #   tmux-ctl gauth start|status|close <project>  run it in window gauth-<project> of <project>-bg; the code is typed by the board (/gauth), never by this command
 #   tmux-ctl metrics backfill-tasks [--log P]  task lines (tasks.jsonl) for past runs that have none

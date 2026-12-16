@@ -34,7 +34,7 @@ DEFAULT_CAPS = {"default_s": 900, "caps": [
     {"match": "unittest discover -s board/tests", "cap_s": 1080},
     {"match": "tools/tests/all.zsh", "cap_s": 1620}, {"match": "tools/tests/run-all.zsh", "cap_s": 1620}]}
 _caps_logged = set()
-# the Discord plugin's launchers (moved from tools/discord_watch.py _is_server/DC_BUN, same logic)
+# the Discord plugin's launchers (moved from the former discord watchdog's _is_server/DC_BUN, same logic)
 DC_BUN = re.compile(r"\bbun run\b.*\bstart\b|\bbun\b.*\bserver\.ts\b|\bnode\b.*(?:^|[ /])server\.ts\b")
 TAIL_BYTES = 256 * 1024
 REPORT_CHARS = 120
@@ -158,7 +158,7 @@ def last_report(path):
 
 
 def _discord_token(discord_dir, project):
-    """True when <discord_dir>/discord/<project>/.env holds a bot token (the test of discord_watch.projects_with_token)."""
+    """True when <discord_dir>/discord/<project>/.env holds a bot token (the token test of the former discord watchdog)."""
     try:
         lines = (Path(discord_dir) / "discord" / project / ".env").read_text().splitlines()
     except (OSError, ValueError):
@@ -167,7 +167,7 @@ def _discord_token(discord_dir, project):
 
 
 def _dc_holder(discord_dir, project):
-    """tools/lib/discord.zsh dc_holder, called as discord_watch._holder does: '<pid> <pane|->' or ''. Raises when it cannot ask."""
+    """tools/lib/discord.zsh dc_holder, called as the former discord watchdog did: '<pid> <pane|->' or ''. Raises when it cannot ask."""
     lib = Path(__file__).resolve().parent.parent / "tools" / "lib" / "discord.zsh"
     d = Path(discord_dir) / "discord" / project
     r = subprocess.run(["zsh", "-c", 'source "$1" && dc_holder "$2"', "dc", str(lib), str(d)],
