@@ -353,7 +353,7 @@ class TextTest(unittest.TestCase):
         self.assertEqual(len(notify.flat_cmd("x" * 200, 80)), 80)
         self.assertIn("run_overdue", notify.KINDS)
         import discord_feed
-        self.assertEqual(discord_feed.NOTIFY_TIERS["run_overdue"], "critical")
+        self.assertEqual(discord_feed.NOTIFY_TIERS["run_overdue"], "progress")
 
 
 if __name__ == "__main__":

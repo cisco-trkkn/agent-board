@@ -85,8 +85,8 @@ class ConditionsTest(unittest.TestCase):
     def test_kinds_and_feed_tiers(self):
         for k in ("teammate_gone", "teammate_silent", "awake_dropped", "weekly_pace"):
             self.assertIn(k, notify.KINDS)
-            self.assertEqual(discord_feed.NOTIFY_TIERS[k], "critical")
-        self.assertEqual(discord_feed.NOTIFY_TIERS["watch"], "critical")
+            self.assertEqual(discord_feed.NOTIFY_TIERS[k], "critical" if k == "weekly_pace" else "progress")
+        self.assertEqual(discord_feed.NOTIFY_TIERS["watch"], "progress")
         self.assertEqual(discord_feed.NOTIFY_TIERS["lead_idle"], "routine")
 
 

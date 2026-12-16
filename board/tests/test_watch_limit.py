@@ -293,7 +293,7 @@ class LimitHoldTest(unittest.TestCase):
 
     def test_kind_and_tier(self):
         self.assertIn("limit_hold", notify.KINDS)
-        self.assertEqual(discord_feed.NOTIFY_TIERS["limit_hold"], "critical")
+        self.assertEqual(discord_feed.NOTIFY_TIERS["limit_hold"], "progress")
 
 
 

@@ -105,10 +105,10 @@ class TeammateWarnTest(Base):
         self.at(17)
         self.assertEqual(self.nudges, [D2])
 
-    def test_stall_kinds_are_critical_notify_kinds(self):
+    def test_stall_kinds_are_silent_notify_kinds(self):
         for k in ("stall", "standstill"):
             self.assertIn(k, notify.KINDS)
-            self.assertEqual(discord_feed.NOTIFY_TIERS[k], "critical")
+            self.assertEqual(discord_feed.NOTIFY_TIERS[k], "progress")
 
 
 class TeammateInterruptTest(Base):
