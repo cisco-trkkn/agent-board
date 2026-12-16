@@ -103,9 +103,12 @@ check "bash-mirror: PostToolUseFailure Bash, timeout 5, async"      registered P
 check "lead-stop-guard: Stop, timeout 10"                           registered Stop sync '*' 10 lead-stop-guard.sh
 check "teammate-stop: Stop, timeout 5"                              registered Stop sync '*' 5 teammate-stop.sh
 check "teammate-remind: Stop, timeout 5"                            registered Stop sync '*' 5 teammate-remind.sh
+check "context-size-guard: UserPromptSubmit, timeout 10"              registered UserPromptSubmit sync '*' 10 context-size-guard.sh
+check "context-size-guard: PostToolUse SendMessage|Agent, timeout 10" registered PostToolUse sync 'SendMessage|Agent' 10 context-size-guard.sh
+check "context-size-guard: Stop, timeout 10"                          registered Stop sync '*' 10 context-size-guard.sh
 check "shutdown-record.sh and lead-stop-guard.sh are executable" test -x "$P/scripts/shutdown-record.sh" -a -x "$P/scripts/lead-stop-guard.sh"
 check "settings.json no longer registers hooks (no double run)" python3 -c 'import json,sys; assert "hooks" not in json.load(open(sys.argv[1]))' "$R/claude/session-settings.json"
-check "legacy hook paths are symlinks into the plugin" zsh -c 'cd "$1/claude/hooks" && for n in kill-guard bash-mirror artifact-register worktree-sweep; do [[ -L $n.sh && $(readlink $n.sh) == ../plugin/scripts/$n.sh && -x $n.sh ]] || exit 1; done' _ "$R"
+check "legacy hook paths are symlinks into the plugin" zsh -c 'cd "$1/claude/hooks" && for n in kill-guard bash-mirror artifact-register worktree-sweep context-size-guard; do [[ -L $n.sh && $(readlink $n.sh) == ../plugin/scripts/$n.sh && -x $n.sh ]] || exit 1; done' _ "$R"
 check "spec-boundary-nudge.sh is executable and claude/hooks links to it" zsh -c '[[ -x $1/claude/plugin/scripts/spec-boundary-nudge.sh && -L $1/claude/hooks/spec-boundary-nudge.sh && $(readlink $1/claude/hooks/spec-boundary-nudge.sh) == ../plugin/scripts/spec-boundary-nudge.sh ]]' _ "$R"
 check "superpowers-hook.sh stays in claude/hooks (regular file)" test -f "$R/claude/hooks/superpowers-hook.sh" -a ! -L "$R/claude/hooks/superpowers-hook.sh"
 check "plugin ships skills and agents" zsh -c 'cd "$1" && for f in skills/tmux-orchestrator/SKILL.md skills/handoff/SKILL.md skills/handoff/agents/openai.yaml agents/effort-low.md agents/effort-medium.md agents/effort-high.md; do [[ -s $f ]] || exit 1; done' _ "$P"

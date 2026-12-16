@@ -7,6 +7,7 @@
 SessionStart        sync   *                                          5        context-inject.sh
 SessionStart        sync   *                                          5        discord-env-scrub.sh
 UserPromptSubmit    sync   *                                          5        context-recall.sh
+UserPromptSubmit    sync   *                                          10       context-size-guard.sh
 PreToolUse          sync   *                                          10       engine-hold.sh
 PreToolUse          sync   Bash                                       10       kill-guard.sh
 PreToolUse          sync   Agent                                      10       agent-name-guard.sh
@@ -17,6 +18,7 @@ PostToolUse         sync   Write|Edit|MultiEdit                       5        h
 PostToolUse         sync   SendMessage                                5        shutdown-record.sh
 PostToolUse         sync   TaskUpdate                                 5        spec-boundary-nudge.sh
 PostToolUse         sync   *                                          5        teammate-remind.sh
+PostToolUse         sync   SendMessage|Agent                          10       context-size-guard.sh
 PostToolUse         async  Bash                                       5        bash-mirror.sh
 PostToolUse         async  Bash                                       5        worktree-sweep.sh
 PostToolUse         async  Write|Edit|MultiEdit|Artifact|mcp__claude_ai_Claude_Docs__batch|mcp__claude_ai_Claude_Docs__create|mcp__claude_ai_Claude_Docs__update  5  artifact-register.sh
@@ -24,3 +26,4 @@ PostToolUseFailure  async  Bash                                       5        b
 Stop                sync   *                                          10       lead-stop-guard.sh
 Stop                sync   *                                          5        teammate-stop.sh
 Stop                sync   *                                          5        teammate-remind.sh
+Stop                sync   *                                          10       context-size-guard.sh

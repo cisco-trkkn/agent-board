@@ -17,7 +17,7 @@ tap() { printf '{"session_id":"%s","received_at":%s,"context_window":{"used_perc
 # run <event> <sid> -> hook stdout; a fresh band dir each run (run is called in $(...), so a counter would not persist)
 run() {
   jq -n --arg t "$T/transcript.jsonl" --arg s "$2" --arg e "$1" '{transcript_path:$t, session_id:$s, hook_event_name:$e}' \
-    | HOME="$T/home" TC_STATE="$T/tc" CLAUDE_CTXSIZE_PY="$T/reader.py" CLAUDE_CONTEXT_GUARD_STATE="$(mktemp -d "$T/band.XXXXXX")" \
+    | AGENT_BOARD= HOME="$T/home" TC_STATE="$T/tc" CLAUDE_CTXSIZE_PY="$T/reader.py" CLAUDE_CONTEXT_GUARD_STATE="$(mktemp -d "$T/band.XXXXXX")" \
       bash "$H" 2>>"$T/err"
 }
 sm() { printf '%s' "$1" | jq -r "$2" 2>/dev/null; }
@@ -71,8 +71,22 @@ check "path-like session_id: old text" "$(sm "$(run UserPromptSubmit ../evil)" .
 mkdir -p "$T/tmp/tmux-ctl-$(id -u)/statusline"
 printf '{"session_id":"s10","received_at":%s,"context_window":{"used_percentage":12.4}}\n' "$NOW" > "$T/tmp/tmux-ctl-$(id -u)/statusline/s10.json"
 o=$(jq -n --arg t "$T/transcript.jsonl" '{transcript_path:$t, session_id:"s10", hook_event_name:"UserPromptSubmit"}' \
-  | env -u TC_STATE HOME="$T/home" TMPDIR="$T/tmp/" CLAUDE_CTXSIZE_PY="$T/reader.py" CLAUDE_CONTEXT_GUARD_STATE="$T/bandx" bash "$H" 2>>"$T/err")
+  | env -u TC_STATE AGENT_BOARD= HOME="$T/home" TMPDIR="$T/tmp/" CLAUDE_CTXSIZE_PY="$T/reader.py" CLAUDE_CONTEXT_GUARD_STATE="$T/bandx" bash "$H" 2>>"$T/err")
 check "default state dir: tap found" "$(sm "$o" .systemMessage | grep -cF ', 12% OF')" 1
+
+# real reader (no CLAUDE_CTXSIZE_PY): the moved script finds board/ctxsize.py three levels up from claude/plugin/scripts/
+printf '%s\n' '{"type":"assistant","requestId":"r1","message":{"model":"claude-x","usage":{"input_tokens":342000,"output_tokens":5}}}' > "$T/real.jsonl"
+o=$(jq -n --arg t "$T/real.jsonl" '{transcript_path:$t, session_id:"s11", hook_event_name:"UserPromptSubmit"}' \
+  | AGENT_BOARD= HOME="$T/home" TC_STATE="$T/tc" CLAUDE_CONTEXT_GUARD_STATE="$(mktemp -d "$T/band.XXXXXX")" bash "$H" 2>>"$T/err")
+check "real reader: warns at 342K" "$(sm "$o" .systemMessage | grep -cF "CONTEXT AT 342K TOKENS")" 1
+# AGENT_BOARD=1 in an agent-board session: the unscoped (legacy) registration exits at once, silent
+o=$(jq -n --arg t "$T/real.jsonl" '{transcript_path:$t, session_id:"s12", hook_event_name:"UserPromptSubmit"}' \
+  | AGENT_BOARD=1 HOME="$T/home" TC_STATE="$T/tc" CLAUDE_CONTEXT_GUARD_STATE="$(mktemp -d "$T/band.XXXXXX")" bash "$H" 2>>"$T/err")
+check "unscoped with AGENT_BOARD=1: silent" "$o" ""
+# AGENT_BOARD empty: the unscoped registration warns
+o=$(jq -n --arg t "$T/real.jsonl" '{transcript_path:$t, session_id:"s13", hook_event_name:"UserPromptSubmit"}' \
+  | AGENT_BOARD= HOME="$T/home" TC_STATE="$T/tc" CLAUDE_CONTEXT_GUARD_STATE="$(mktemp -d "$T/band.XXXXXX")" bash "$H" 2>>"$T/err")
+check "unscoped with AGENT_BOARD empty: warns" "$(sm "$o" .systemMessage | grep -cF "CONTEXT AT 342K TOKENS")" 1
 
 check "stderr empty" "$(wc -c < "$T/err" | tr -d ' ')" 0
 echo "pass=$pass fail=$fail"; [ "$fail" = 0 ]
