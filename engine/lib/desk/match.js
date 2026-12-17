@@ -54,8 +54,7 @@ function pauseWords(parts) {
 }
 
 // text: the message; ctx: {specs: [known spec ids], replyCard: the desk_cards row the message replies to, or null}.
-// -> {action, args} | {error: "<reply text>"} | null (not a command: the resident lead's, or with on-demand leads on the
-// model reads it).
+// -> {action, args} | {error: "<reply text>"} | null (not a command: the resident lead's).
 function match(text, ctx = {}) {
   const t = String(text === undefined || text === null ? "" : text).trim();
   if (!t) return null;

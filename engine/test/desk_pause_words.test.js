@@ -1,6 +1,6 @@
 // tier: fast
 "use strict";
-// engine-desk-controls Parts 3 and 5: the desk's pause words (match, validate, actions). A scratch database and a
+// engine-desk-controls Parts 3 and 5: the desk's pause words (match, actions). A scratch database and a
 // scratch TC_STATE (tmpEnv); TZ is fixed so "07:00" is checked in a zone that is not UTC.
 process.env.TZ = "America/New_York";
 const test = require("node:test");
@@ -9,7 +9,6 @@ const { tmpEnv } = require("./engine_helpers");
 const dbm = require("../lib/engine/db");
 const pause = require("../lib/engine/pause");
 const { match } = require("../lib/desk/match");
-const { validate } = require("../lib/desk/schema");
 const actions = require("../lib/desk/actions");
 
 // 2026-01-15 12:00 in New York (17:00Z)
@@ -54,14 +53,6 @@ test("a reply to a hold card never turns a pause word into an answer", () => {
     assert.notEqual(match(text, { specs: [S], replyCard }).action, "answer", text);
   }
   assert.deepEqual(match("pause at 65%", { specs: [S], replyCard }), { action: "threshold", args: { at: 65, window: "weekly" } });
-});
-
-test("validate accepts threshold {at, window} and refuses at 0, at 101, window 1h", () => {
-  const v = (args) => validate({ action: "threshold", args, reply: "" });
-  assert.deepEqual(v({ at: 65, window: "weekly" }), { action: "threshold", args: { at: 65, window: "weekly" }, reply: "", kind: "change" });
-  assert.deepEqual(v({ at: "off", window: "5h" }).args, { at: "off", window: "5h" });
-  for (const at of [0, 101, 1.5, "65"]) assert.deepEqual(v({ at, window: "5h" }), { error: "at must be 1..100 or off" }, String(at));
-  assert.deepEqual(v({ at: 65, window: "1h" }), { error: "window must be weekly or 5h" });
 });
 
 test("run applies pause until, pause for, threshold and resume through pause.js", (t) => {

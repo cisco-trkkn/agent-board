@@ -55,6 +55,7 @@ function batchable(task) {
 function newModel(state) {
   const tasks = new Map();
   for (const task of state.tasks || []) {
+    if (task.leadOnly) continue; // the lead's: no job, no batch, not waited for by the final review
     tasks.set(task.n, {
       n: task.n, plan: task,
       tier: tierOf(task), // the tier its implement and fix jobs run on; retry_higher_tier raises it
@@ -392,7 +393,11 @@ function onSignal(ctx, d) {
 }
 
 const HANDLERS = {
-  spec_started: () => [{ type: "run_check", check: "stale" }],
+  spec_started: (ctx) => [
+    ...(ctx.state.tasks || []).filter((t) => t.leadOnly)
+      .map((t) => ({ type: "ledger", kind: "lead_task_skipped", task: t.n, text: `Task ${t.n} is lead-only: no job` })),
+    { type: "run_check", check: "stale" },
+  ],
   stale_result: (ctx, d) => (d.stale ? [startJob({ kind: "refresh", tier: "frontier" })] : advance(ctx)),
   job_done: onJobDone,
   job_failed: onJobFailed,

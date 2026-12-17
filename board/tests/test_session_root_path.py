@@ -5,7 +5,7 @@ from unittest import mock
 os.environ.setdefault("TMUX_DASH_TOKEN", "test-token")  # server.py reads it at import
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-import relay, server
+import sessions, server
 
 
 def git(*a, cwd):
@@ -26,29 +26,29 @@ class Repo:
 
 class RootForTest(unittest.TestCase):
     def setUp(self):
-        relay._roots.clear()
+        sessions._roots.clear()
         self.r = Repo(); self.addCleanup(self.r.tmp.cleanup)
         self.home = tempfile.TemporaryDirectory(); self.addCleanup(self.home.cleanup)
 
     def test_repo_is_its_own_root(self):
-        self.assertEqual(relay.root_for(str(self.r.repo)), str(self.r.repo))
+        self.assertEqual(sessions.root_for(str(self.r.repo)), str(self.r.repo))
 
     def test_worktree_maps_to_main_checkout(self):
-        self.assertEqual(relay.root_for(str(self.r.wt)), str(self.r.repo))
+        self.assertEqual(sessions.root_for(str(self.r.wt)), str(self.r.repo))
 
     def test_removed_worktree_maps_to_main_checkout(self):   # mutation: return None for every gone path -> fails
         git("worktree", "remove", "--force", str(self.r.wt), cwd=self.r.repo)
         with mock.patch.dict(os.environ, {"HOME": self.home.name}):
-            self.assertEqual(relay.root_for(str(self.r.wt)), str(self.r.repo))
+            self.assertEqual(sessions.root_for(str(self.r.wt)), str(self.r.repo))
 
     def test_gone_non_git_path_and_empty_are_none(self):   # mutation: restore the $HOME fallback -> home returned
         with mock.patch.dict(os.environ, {"HOME": self.home.name}):
-            self.assertIsNone(relay.root_for(str(Path(self.home.name) / "gone" / "deeper")))
-            self.assertIsNone(relay.root_for(""))
+            self.assertIsNone(sessions.root_for(str(Path(self.home.name) / "gone" / "deeper")))
+            self.assertIsNone(sessions.root_for(""))
 
     def test_cached_per_start_path(self):   # mutation: drop the cache -> called twice
-        with mock.patch.object(relay, "_git_root", wraps=relay._git_root) as mc:
-            relay.root_for(str(self.r.repo)); relay.root_for(str(self.r.repo))
+        with mock.patch.object(sessions, "_git_root", wraps=sessions._git_root) as mc:
+            sessions.root_for(str(self.r.repo)); sessions.root_for(str(self.r.repo))
         self.assertEqual(mc.call_count, 1)
 
 def commit(cwd):
@@ -58,7 +58,7 @@ def commit(cwd):
 class HomeGuardTest(unittest.TestCase):
     """~ is itself a git repo: a plain folder under it must not resolve to ~ (bin/dev's rule)."""
     def setUp(self):
-        relay._roots.clear()
+        sessions._roots.clear()
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         base = Path(os.path.realpath(self.tmp.name))
         self.home = base / "home"; self.home.mkdir()
@@ -68,36 +68,36 @@ class HomeGuardTest(unittest.TestCase):
 
     def test_gone_path_under_the_home_repo_is_none(self):   # mutation: drop the toplevel == $HOME check -> ~ returned
         with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
-            self.assertIsNone(relay.root_for(str(self.home / "gone-project" / "x")))
+            self.assertIsNone(sessions.root_for(str(self.home / "gone-project" / "x")))
 
     def test_plain_child_of_home_repo_is_itself(self):   # mutation: remove the guard -> home
         child = self.home / "newproj"; child.mkdir()
-        self.assertEqual(relay.main_checkout(str(child)), str(child))
-        self.assertEqual(relay.root_for(str(child)), str(child))
+        self.assertEqual(sessions.main_checkout(str(child)), str(child))
+        self.assertEqual(sessions.root_for(str(child)), str(child))
 
     def test_home_is_home(self):
-        self.assertEqual(relay.main_checkout(str(self.home)), str(self.home))
+        self.assertEqual(sessions.main_checkout(str(self.home)), str(self.home))
 
     def test_plain_child_of_other_repo_is_that_repo(self):
         other = self.base / "other"; other.mkdir(); git("init", "-q", cwd=other)
         child = other / "sub"; child.mkdir()
-        self.assertEqual(relay.main_checkout(str(child)), str(other))
+        self.assertEqual(sessions.main_checkout(str(child)), str(other))
 
     def test_linked_worktree_of_home_repo_is_home(self):   # mutation: compare common-dir parent, not toplevel -> worktree
         wt = self.base / "hw"
         git("worktree", "add", "-q", str(wt), cwd=self.home)
-        self.assertEqual(relay.main_checkout(str(wt)), str(self.home))
+        self.assertEqual(sessions.main_checkout(str(wt)), str(self.home))
 
     def test_symlinked_home_still_guards(self):
         link = self.base / "homelink"; link.symlink_to(self.home)
         child = self.home / "np"; child.mkdir()
         with mock.patch.dict(os.environ, {"HOME": str(link)}):
-            self.assertEqual(relay.main_checkout(str(link / "np")), str(link / "np"))
+            self.assertEqual(sessions.main_checkout(str(link / "np")), str(link / "np"))
 
 
 class StaleCacheTest(unittest.TestCase):
     def setUp(self):
-        relay._roots.clear()
+        sessions._roots.clear()
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         base = Path(os.path.realpath(self.tmp.name))
         self.home = base / "home"; self.home.mkdir()
@@ -106,35 +106,35 @@ class StaleCacheTest(unittest.TestCase):
         p = mock.patch.dict(os.environ, {"HOME": str(self.home)}); p.start(); self.addCleanup(p.stop)
 
     def test_git_init_after_first_lookup_takes_effect(self):   # mutation: no .git staleness check -> parent
-        self.assertEqual(relay.root_for(str(self.child)), str(self.parent))
+        self.assertEqual(sessions.root_for(str(self.child)), str(self.parent))
         git("init", "-q", cwd=self.child)
-        self.assertEqual(relay.root_for(str(self.child)), str(self.child))
+        self.assertEqual(sessions.root_for(str(self.child)), str(self.child))
 
     def test_session_root_sees_git_init(self):
         tm = lambda *a, **k: str(self.child) + "\n"
-        self.assertEqual(relay.session_root(tm, "s"), str(self.parent))
+        self.assertEqual(sessions.session_root(tm, "s"), str(self.parent))
         git("init", "-q", cwd=self.child)
-        self.assertEqual(relay.session_root(tm, "s"), str(self.child))
+        self.assertEqual(sessions.session_root(tm, "s"), str(self.child))
 
 
 class GitFailureTest(unittest.TestCase):
     def setUp(self):
-        relay._roots.clear()
+        sessions._roots.clear()
         self.r = Repo(); self.addCleanup(self.r.tmp.cleanup)
         self.home = tempfile.TemporaryDirectory(); self.addCleanup(self.home.cleanup)
         p = mock.patch.dict(os.environ, {"HOME": self.home.name}); p.start(); self.addCleanup(p.stop)
 
     def failing(self, exc):
-        return mock.patch.object(relay.subprocess, "run", side_effect=exc)
+        return mock.patch.object(sessions.subprocess, "run", side_effect=exc)
 
     def test_git_missing_or_hung_returns_d_and_is_not_cached(self):   # mutation: drop the except -> raises
         d = str(self.r.repo)
         for exc in (FileNotFoundError("git"), subprocess.TimeoutExpired("git", 10)):
             with self.subTest(exc=type(exc).__name__), self.failing(exc):
-                relay._roots.clear()
-                self.assertEqual(relay.main_checkout(d), d)
-                self.assertEqual(relay.root_for(d), d)
-                self.assertNotIn(d, relay._roots)
+                sessions._roots.clear()
+                self.assertEqual(sessions.main_checkout(d), d)
+                self.assertEqual(sessions.root_for(d), d)
+                self.assertNotIn(d, sessions._roots)
 
     def test_build_state_survives_git_failing(self):
         S = server.SEP
@@ -147,18 +147,18 @@ class GitFailureTest(unittest.TestCase):
 
     def test_retry_after_failure_returns_real_root(self):
         with self.failing(FileNotFoundError("git")):
-            self.assertEqual(relay.root_for(str(self.r.wt)), str(self.r.wt))
-        self.assertEqual(relay.root_for(str(self.r.wt)), str(self.r.repo))
+            self.assertEqual(sessions.root_for(str(self.r.wt)), str(self.r.wt))
+        self.assertEqual(sessions.root_for(str(self.r.wt)), str(self.r.repo))
 
     def test_not_a_repo_is_cached(self):
         plain = Path(self.home.name) / "plain"; plain.mkdir()
-        relay.root_for(str(plain))
-        self.assertIn(str(plain), relay._roots)
+        sessions.root_for(str(plain))
+        self.assertIn(str(plain), sessions._roots)
 
 
 class RootedBase(unittest.TestCase):
     def setUp(self):
-        relay._roots.clear()
+        sessions._roots.clear()
         self.r = Repo(); self.addCleanup(self.r.tmp.cleanup)
         self.home = tempfile.TemporaryDirectory(); self.addCleanup(self.home.cleanup)
         p = mock.patch.dict(os.environ, {"HOME": self.home.name}); p.start(); self.addCleanup(p.stop)
@@ -219,14 +219,14 @@ class RootOncePerSessionTest(RootedBase):
                          for i in (1, 2, 3))
         with mock.patch.object(server, "INDEXER", None), mock.patch.object(server, "tmux", return_value=rows), \
              mock.patch.object(server, "pane_text", return_value=[]), mock.patch.object(server, "cached_worktrees", return_value=[]), \
-             mock.patch.object(relay, "root_for", wraps=relay.root_for) as rf:
+             mock.patch.object(sessions, "root_for", wraps=sessions.root_for) as rf:
             st = server.build_state()["sessions"][0]
         self.assertEqual(rf.call_count, 1)
         self.assertEqual(st["path"], self.gone())
 
     def test_label_targets_calls_root_for_once_per_session(self):   # mutation: same
         rows = "\n".join(server.SEP.join(["p", "1", "claude", "", "", "", f"%{i}", "/elsewhere", "", self.gone()]) for i in (1, 2, 3))
-        with mock.patch.object(relay, "root_for", wraps=relay.root_for) as rf:
+        with mock.patch.object(sessions, "root_for", wraps=sessions.root_for) as rf:
             st = server.label_targets(run=lambda *a, **k: rows)[0]
         self.assertEqual(rf.call_count, 1)
         self.assertEqual(st["path"], self.gone())
@@ -237,12 +237,12 @@ class LeadRootGoneTest(unittest.TestCase):
 
     def test_gone_folder_keeps_lead_entry_with_empty_root(self):   # mutation: delete the try/except in _lead_root -> entry dropped
         def gone(t, p):
-            raise relay.FolderGone("project folder is gone: /x")
+            raise sessions.FolderGone("project folder is gone: /x")
         with mock.patch.object(server, "tmux", lambda *a, **k: "%7\t4242\tclaude\t0\n"), \
                 mock.patch.object(server, "capture_panes", lambda ids: {i: ["row"] for i in ids}), \
                 mock.patch.object(server, "classify", lambda cmd, rows, bell, mod: ("claude", "idle")), \
                 mock.patch.object(server, "mod_states", lambda: {}), \
-                mock.patch.object(server.relay, "session_root", gone):
+                mock.patch.object(server.sessions, "session_root", gone):
             info = server.lead_infos(["p"], {"p": "sid-1"}, {"p": 99})
         self.assertIn("p", info)
         self.assertEqual(info["p"]["root"], "")

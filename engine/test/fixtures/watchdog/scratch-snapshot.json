@@ -1,0 +1,64 @@
+{
+  "ts": 1797004080.572365,
+  "project": "tt",
+  "limit_hold": false,
+  "panes": [
+    {
+      "pane": "%0",
+      "session": "tt",
+      "window": "claude",
+      "role": "lead",
+      "name": "claude",
+      "session_id": null,
+      "transcript": null,
+      "transcript_exists": false,
+      "state": "prompt",
+      "since": 1797004079.984239,
+      "asked": false,
+      "output_tokens": null,
+      "context_tokens": null,
+      "tokens_src": "unknown",
+      "teammates": [],
+      "pid": 30733,
+      "cwd": "/tmp/tctest.X",
+      "procs": [
+        {
+          "pid": 30733,
+          "ppid": 30732,
+          "cpu_s": 0.02,
+          "cmd": "/tmp/tctest.X/claude -f /repo/tools/tests/fixtures/fake_claude_tui.zsh m1"
+        }
+      ],
+      "mcp_discord": "none"
+    },
+    {
+      "pane": "%1",
+      "session": "tt",
+      "window": "✦ mate",
+      "role": "teammate",
+      "name": "mate",
+      "session_id": null,
+      "transcript": null,
+      "transcript_exists": false,
+      "state": "prompt",
+      "since": 1797004079.984239,
+      "asked": false,
+      "output_tokens": null,
+      "context_tokens": null,
+      "tokens_src": "unknown",
+      "teammates": [],
+      "pid": 30735,
+      "cwd": "/tmp/tctest.X",
+      "procs": [
+        {
+          "pid": 30735,
+          "ppid": 30732,
+          "cpu_s": 0.02,
+          "cmd": "/tmp/tctest.X/claude -f /repo/tools/tests/fixtures/fake_claude_tui.zsh m1"
+        }
+      ],
+      "mcp_discord": "none"
+    }
+  ],
+  "runs": []
+}

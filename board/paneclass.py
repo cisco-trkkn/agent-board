@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """paneclass: what a tmux pane is doing (claude working/waiting/ready, a shell, a program).
 
-Shared by tmux-dash (server.py) and the handoff relay (relay.py), so both read panes the same way.
+Shared by tmux-dash (server.py) and the session helpers (sessions.py), so both read panes the same way.
 CLI: paneclass.py status <pane-id>   -> prints "<kind> <status>"
 """
 import json
@@ -264,6 +264,17 @@ def _wrap_joined(rows):
 
 def _waiting(tail_rows):
     return bool(WAITING_RE.search("\n".join(tail_rows)) or WAITING_RE.search("\n".join(_wrap_joined(tail_rows))))
+
+
+PERMISSION_RE = re.compile(r"Do you want|Would you like")   # the permission text tools/lib/dialog.zsh tests
+
+
+def dialog_kind(rows):
+    """`permission` when the open dialog is a `Do you want…`/`Would you like…` prompt, `question` for any other open dialog, None when none is open."""
+    tail_rows = _above_tasklist(rows)[-12:]
+    if not _waiting(tail_rows):
+        return None
+    return "permission" if PERMISSION_RE.search("\n".join(tail_rows)) else "question"
 
 
 def classify(cmd, rows, bell, mod=None):

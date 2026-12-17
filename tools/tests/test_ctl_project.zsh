@@ -1,15 +1,35 @@
 source "${0:A:h}/lib.zsh"
 # tmux-ctl project new|start (spec 2026-11-23-new-project-remote §2 tmux-ctl). Scratch tmux server (lib.zsh, -f /dev/null);
-# HOME and TC_STATE are temp; the lead is a stub (TC_PROJECT_LEAD_CMD) that prints its arguments; the dev layout is off.
+# HOME and TC_STATE are temp; the lead is a stub (TC_LEAD_CMD, the seam of `tmux-ctl _launch`) that prints a mark; the dev
+# layout is off. The lead starts through `engine pane start --role lead`: its first message is the brief its pane-table row names.
 C="${TC_CTL:-$TT_REPO/bin/tmux-ctl}"
 tt_setup claude
 H="$TT_DIR/home"; mkdir -p "$H"
 export HOME="$H" TC_LAYOUT=/usr/bin/true GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 print -r -- '#!/bin/sh
 echo "LEAD-STUB $*"' > "$TT_DIR/lead"; chmod +x "$TT_DIR/lead"
-export TC_PROJECT_LEAD_CMD="$TT_DIR/lead"
+export TC_LEAD_CMD="${(q)TT_DIR}/lead"
+# a `claude` that only leaves a mark, first on the scratch server's PATH: a start that still typed claude-orchestrator
+# into the pane would run it, never the real claude
+mkdir -p "$TT_DIR/stubbin"
+print -r -- "#!/bin/sh
+echo \"\$*\" >> ${(q)TT_DIR}/real-claude-ran" > "$TT_DIR/stubbin/claude"; chmod +x "$TT_DIR/stubbin/claude"
+# a pane started by a command-line tmux client gets that client's PATH, not the server's: the stub goes first on both
+export PATH="$TT_DIR/stubbin:$PATH"
+tt set-environment -g PATH "$PATH"
 N=0
 run() { (( N++ )); "$@" > "$TT_DIR/out.$N" 2>&1; rc=$?; out="$(<$TT_DIR/out.$N)" }
+# lead_brief <project>: the brief of the lead's pane-table row (the engine's database of that project); empty when it has none
+lead_brief() {
+  [[ -f "$TC_ENGINE_DIR/$1.sqlite" ]] || return 1
+  node --no-warnings -e 'const { DatabaseSync } = require("node:sqlite");
+const d = new DatabaseSync(process.argv[1], { readOnly: true });
+const r = d.prepare("SELECT role, brief FROM panes WHERE window = ?").all("claude");
+if (r.length !== 1 || r[0].role !== "lead") process.exit(1);
+console.log(r[0].brief || "");' "$TC_ENGINE_DIR/$1.sqlite"
+}
+greet() { print -r -- "New project $1, set up from Discord. Post exactly \"hello from $1\" in Discord channel $2 with the reply tool, then wait for the user." }
+stub_ran() { tt capture-pane -p -t "=${1}:claude" 2>/dev/null | grep -q 'LEAD-STUB' }
 
 # --- new --init
 run $C project new np1 --init
@@ -83,21 +103,24 @@ check "start: exit 0"                    test $rc = 0
 check "start: says started"              test "$out" = "project: started np1"
 check "start: session exists"            tt has-session -t '=np1'
 check "start: session runs in the folder" test "$(tt display -p -t '=np1:claude' '#{pane_current_path}')" = "$H/np1"
-tt_wait 5 sh -c "$TT_BIN -L $TT_SOCK_NAME capture-pane -p -t '=np1:claude' | grep -q 'LEAD-STUB New project np1'"
-check "start: the lead got the hello prompt with the channel" sh -c "$TT_BIN -L $TT_SOCK_NAME capture-pane -p -J -t '=np1:claude' | grep -q 'LEAD-STUB New project np1, set up from Discord. Post exactly \"hello from np1\" in Discord channel 4242'"
+check "start: the lead runs in the claude pane" tt_wait 15 stub_ran np1
+bf="$(lead_brief np1)"
+check "start: the lead's row names a brief" test -n "$bf"
+check "start: the lead got the hello prompt with the channel" eval '[[ -n "$bf" && "$(<"$bf")" == "$(greet np1 4242)" ]]'
 run env -u TMUX -u TMUX_PANE $C project start np1
 check "start again: exit 0, no second session" test "$rc $out" = "0 project: np1 already running"
 run $C project start np2
-tt_wait 5 sh -c "$TT_BIN -L $TT_SOCK_NAME capture-pane -p -t '=np2:claude' | grep -q 'LEAD-STUB'"
-check "start without a channel: plain lead, no prompt" sh -c "$TT_BIN -L $TT_SOCK_NAME capture-pane -p -J -t '=np2:claude' | grep 'LEAD-STUB' | grep -qv 'hello from'"
+check "start without a channel: exit 0"  test $rc = 0
+check "start without a channel: the lead runs" tt_wait 15 stub_ran np2
+check "start without a channel: plain lead, no prompt" eval 'bf="$(lead_brief np2)" && [[ -z "$bf" ]]'
 # the engine desk on (TC_DESK not 0 and a home channel): a resident lead keeps the Discord plugin, so the same hello prompt
 mkdir -p $H/np8; git -C $H/np8 init -q -b main; mkdir -p "$TC_STATE/discord/np8"; print -r -- '{"channel": "4343", "user": "U1"}' > "$TC_STATE/discord/np8/bridge.json"
 run env -u TMUX -u TMUX_PANE TC_DESK=1 $C project start np8
 check "start, desk on: exit 0"           test $rc = 0
-tt_wait 5 sh -c "$TT_BIN -L $TT_SOCK_NAME capture-pane -p -t '=np8:claude' | grep -q 'LEAD-STUB New project np8'"
-np8="$(tt capture-pane -p -J -t '=np8:claude' | grep 'LEAD-STUB')"
-check "start, desk on: the hello is posted with the reply tool" test -n "$(print -r -- "$np8" | grep -F 'LEAD-STUB New project np8, set up from Discord. Post exactly "hello from np8" in Discord channel 4343 with the reply tool, then wait for the user.')"
-check "start, desk on: no bridge send"   test -z "$(print -r -- "$np8" | grep -F 'discord send')"
+check "start, desk on: the lead runs"    tt_wait 15 stub_ran np8
+bf="$(lead_brief np8)"
+check "start, desk on: the hello is posted with the reply tool" eval '[[ -n "$bf" && "$(<"$bf")" == "$(greet np8 4343)" ]]'
+check "start, desk on: no bridge send"   eval '[[ -n "$bf" ]] && ! grep -qF "discord send" "$bf"'
 
 run $C project start np4 --dir $H/np4
 check "start --dir: exit 0"              test $rc = 0
@@ -108,4 +131,5 @@ check "start without a folder: exit 1"   test $rc = 1
 h="$($C help)"
 check "help: project line"               test -n "$(print -r -- "$h" | grep -F 'tmux-ctl project new <name> --init|--clone <url>|--dir <path> | start <name> [--dir <path>]')"
 check "help: ends at the header's last line" test "$(print -r -- "$h" | tail -1)" = "  tmux-ctl metrics <sub> …                run-log metrics (board/metrics.py)"
+check "no start reached the real claude" test ! -e "$TT_DIR/real-claude-ran"
 tt_done
