@@ -848,7 +848,7 @@ class UsageApiTest(unittest.TestCase):
         port = self.httpd.server_address[1]
         self.hosts = mock.patch.object(self.server, "ALLOWED_HOSTS", {f"127.0.0.1:{port}"}); self.hosts.start()
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True); self.thread.start()
-        ident = mock.patch.object(self.server.relay, "root_for", side_effect=lambda p: p); ident.start(); self.addCleanup(ident.stop)   # fake paths like "/r" stay as given
+        ident = mock.patch.object(self.server.sessions, "root_for", side_effect=lambda p: p); ident.start(); self.addCleanup(ident.stop)   # fake paths like "/r" stay as given
         self.base = f"http://127.0.0.1:{port}/{self.server.TOKEN}"
     def tearDown(self):
         self.httpd.shutdown(); self.httpd.server_close(); self.thread.join(5); self.hosts.stop()

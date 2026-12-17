@@ -6,8 +6,10 @@ const path = require("node:path");
 const db = require("./db");
 const paths = require("./paths");
 
-// `locks` is runtime state no event carries (locks.js): it is neither replayed nor compared.
-const tablesOf = (d) => d.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('events', 'locks') ORDER BY name")
+// `locks` (locks.js), `panes`, `watch_waits` and `watch_timers` (panetable.js, watchdog) are runtime state that no event
+// carries: they are neither replayed nor compared, and `apply` leaves them as they are.
+const RUNTIME_TABLES = "('events', 'locks', 'panes', 'watch_waits', 'watch_timers')";
+const tablesOf = (d) => d.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ${RUNTIME_TABLES} ORDER BY name`)
   .all().map((r) => r.name);
 const pkOf = (d, t) => d.prepare(`PRAGMA table_info(${t})`).all().filter((c) => c.pk).sort((a, b) => a.pk - b.pk).map((c) => c.name);
 

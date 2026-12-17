@@ -244,7 +244,9 @@ test("a held worker's restart follows the same limit: 150,000 tokens is not resu
   await h.step();
   fs.mkdirSync(path.dirname(held.report), { recursive: true });
   fs.writeFileSync(held.report, report({ status: "blocked", commits: [], concerns: ["awaiting approval"] }));
-  await h.step();
+  // inside the grace the report ends nothing: the job hands over once the grace has passed
+  h.clock.t += core.HOLD_KEEP_TURN_S;
+  await h.step(2);
   assert.equal(h.job(IMPL).state, "escalated");
   assert.equal(inbox.signal(h.eng.db, SPEC, "approve", undefined, h.clock.t).rc, 0);
   await h.until(() => h.running(RESUMED));

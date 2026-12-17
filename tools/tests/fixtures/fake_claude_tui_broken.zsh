@@ -1,6 +1,6 @@
 # A stand-in for the claude TUI, enough for the discord watchdog's e2e: an idle prompt with an input line, and a fake
 # discord server child once `/mcp reconnect plugin:discord:discord` is submitted. (The screens the watchdog parses are
-# tested against real captures in fixtures/discord-watch/; this only gives the typing path a process to type into.)
+# tested against real captures in board/tests/fixtures/paneclass/; this only gives the typing path a process to type into.)
 # Run through a symlink named claude to zsh (so ps calls it claude):  claude -f fake_claude_tui.zsh <marker> [--channels ...]
 marker="$1"; buf=; last=
 RULE='────────────────────────────────────────────────────────────'

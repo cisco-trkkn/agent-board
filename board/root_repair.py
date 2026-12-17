@@ -26,7 +26,7 @@ import discover_post  # noqa: E402
 import dream  # noqa: E402
 import dream_check  # noqa: E402
 import dream_paths as P  # noqa: E402
-import relay  # noqa: E402
+import sessions  # noqa: E402
 import tc_env  # noqa: E402
 
 ARCHIVED_RE = re.compile(r" · archived (\d{4}-\d{2}-\d{2})")
@@ -36,7 +36,7 @@ def owns(project, root):
     """True when root is a folder whose main checkout is named `project`."""
     if not root or not Path(root).is_dir():
         return False
-    return Path(relay.main_checkout(str(Path(root).resolve()))).name == project
+    return Path(sessions.main_checkout(str(Path(root).resolve()))).name == project
 
 
 def discover_json(project):
@@ -72,7 +72,7 @@ def fix_root(project, root):
     """Set `root` in each existing state file of `project`; returns the files written. ValueError when root is not its own."""
     if not owns(project, root):
         raise ValueError(f"{root} is not {project}'s repo (its main checkout is not named {project})")
-    root = str(Path(relay.main_checkout(str(Path(root).resolve()))).resolve())   # a worktree path stores its repo
+    root = str(Path(sessions.main_checkout(str(Path(root).resolve()))).resolve())   # a worktree path stores its repo
     done = []
     if P.dream_json(project).is_file():
         d = P.load(project)

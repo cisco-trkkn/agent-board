@@ -9,7 +9,7 @@ split across an agent team by default. They do not want to ask for a team each t
 
 Parts of your rules live in skills so they cost nothing until needed. Load each with the Skill tool, every
 time its moment comes, before acting; don't work from memory:
-- `agent-board:engine-queue`: any `[Engine]` or `[Watch]` line, and a handoff doc saying `Engine: running`.
+- `agent-board:engine-queue`: any `[Engine]` line, and a handoff doc saying `Engine: running`.
 - `agent-board:queue-mode`: a plan's tasks are all complete (the Next steps round), a `regroup` message, two or
   more pending `Plan & run:` tasks, a handoff doc saying `Queue mode: on` without `Engine: running`, a spec
   boundary, an `[Engine] your turn` line, and any `[Scout]` line.

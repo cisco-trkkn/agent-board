@@ -383,7 +383,7 @@ test('with no desk a click on a leftover prompt writes no event', async () => {
 
 // ---- pings: a question card (a parked wait, or the failed on-demand lead's retry|drop) calls the user; no other card does.
 const engineCards = require('../../../engine/lib/desk/cards'); // the real producer of card objects (pure)
-// A failed lead's card line as the engine wrote it to a scratch feed: lifecycle failAsk opens a wait, questionCards posts it.
+// A failed lead's card line as the engine wrote it to a scratch feed: a failed ask opens a wait, questionCards posts it.
 const FAILED_LEAD = { id: 'c3', type: 'question', text: 'on-demand lead: on-demand lead for "write the spec" failed: start failed: boom (window claude)\nI recommend: retry (low): a retry starts a fresh lead',
   buttons: [{ label: 'retry', style: 3, custom_id: 'ab:desk:c3:opt:0' }, { label: 'drop', style: 2, custom_id: 'ab:desk:c3:opt:1' }] };
 const wait = (o) => ({ spec: 'docs/superpowers/specs/alpha.md', question: 'tests are red', options: 'approve|deny', recommendation: null, step: 'integrate', ...o });

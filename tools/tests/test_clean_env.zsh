@@ -6,6 +6,7 @@ R="${0:A:h:h:h}"
 # a suite run from a Claude session carries real values of these (a token among them): drop them before anything records an environment
 unset -m 'CLAUDE_CODE_*'; unset CLAUDECODE CLAUDE_PID CLAUDE_EFFORT AI_AGENT AGENT_BOARD_LEAD
 unset TMUX_DASH_TOKEN      # a board-opened shell has the real one; (d) expects only the token tmux-dash itself sets
+unset TC_PROJECT TC_SESSION   # an engine job exports them; (c) records them and (e) sets its own
 tt_setup claude
 LEAKS=(CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=x CLAUDE_CODE_MESSAGING_TOKEN=x CLAUDE_PID=1 CLAUDE_EFFORT=high AI_AGENT=x AGENT_BOARD_LEAD=stale)
 LEAK_NAMES='CLAUDECODE|CLAUDE_CODE_[A-Za-z0-9_]*|CLAUDE_PID|CLAUDE_EFFORT|AI_AGENT|AGENT_BOARD_LEAD'
@@ -35,18 +36,14 @@ lpath="$("$TT_BIN" -L "$lsock" display -p '#{socket_path}' 2>/dev/null)"
 check "(b) tc_tmux new-session: the new server keeps KEEP_ME"  grep -qx 'KEEP_ME=1' "$TT_DIR/srv.env"
 check "(b) tc_tmux new-session: no leak name in show-environment -g (found: $(leaked "$TT_DIR/srv.env"))" test -z "$(leaked "$TT_DIR/srv.env")"
 
-# (c) the two Claude launchers, with a stub `claude` first on PATH recording what it was exec'd with
+# (c) the lead's launcher, with a stub `claude` first on PATH recording what it was exec'd with
 stub="$TT_DIR/stub"; mkdir -p "$stub"
 print -r -- '#!/bin/sh
 env | grep -E "$REC" > "$SEEN"' > "$stub/claude"; chmod +x "$stub/claude"
-for l in orchestrator overseer; do
-  env HOME="$RH" PATH="$stub:$PATH" TC_TMUX="$TT_BIN" TC_DISCORD=0 SEEN="$TT_DIR/$l.env" "${LEAKS[@]}" KEEP_ME=1 \
-    "$R/bin/claude-$l" >/dev/null 2>"$TT_DIR/$l.err"
-done
+env -u TC_ENGINE_DIR HOME="$RH" PATH="$stub:$PATH" TC_TMUX="$TT_BIN" TC_DISCORD=0 SEEN="$TT_DIR/orchestrator.env" "${LEAKS[@]}" KEEP_ME=1 \
+  "$R/bin/claude-orchestrator" >/dev/null 2>"$TT_DIR/orchestrator.err"
 check "(c) claude-orchestrator: AGENT_BOARD_LEAD=1 and no other leak name (got: $(leaked "$TT_DIR/orchestrator.env"))" \
   test "$(seen "$TT_DIR/orchestrator.env")" = $'AGENT_BOARD_LEAD=1\nKEEP_ME=1'
-check "(c) claude-overseer: no leak name (got: $(leaked "$TT_DIR/overseer.env"))" \
-  test "$(seen "$TT_DIR/overseer.env")" = 'KEEP_ME=1'
 
 # (d) tmux-dash start: the board daemon (a stub python3) and ttyd (a stub) stay up, nothing real listens or opens
 dstub="$TT_DIR/dstub"; DH="$TT_DIR/dashhome"; DS="$DH/.local/state/tmux-dash"; mkdir -p "$dstub" "$DS"

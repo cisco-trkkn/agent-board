@@ -201,14 +201,8 @@ dialog .row[hidden] { display: none; }   /* .row sets display:flex, which would 
 .layout[hidden], .home[hidden] { display: none; }   /* .layout sets display:flex, which would beat [hidden] */
 .home { padding: 20px; }
 .home-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
-.home.ov-on .home-grid { grid-template-columns: minmax(0, 1fr) minmax(320px, 40%); }
-.ov-term { display: flex; flex-direction: column; position: sticky; top: 0; height: calc(100vh - var(--ov-top, 64px) - 40px); }
-.ov-term[hidden] { display: none; }
-.ov-term iframe { flex: 1; min-height: 0; width: 100%; border: 0; border-radius: 10px; background: #1e1e2e; }
 #btn-agent[hidden], #btn-close[hidden], #proj-menu hr[hidden] { display: none; }   /* project-scoped header controls, hidden on the Overview */
 .pill.missing { background: var(--gray-soft); color: var(--muted); }
-.ov-off { margin: 0; color: var(--muted); }
-.ov-off[hidden] { display: none; }
 .ov-rows { border-top: 1px solid var(--border); }
 .ov-row { padding: 9px 4px; border-bottom: 1px solid var(--border); min-width: 0; }
 .ov-top { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
@@ -238,8 +232,6 @@ dialog .row[hidden] { display: none; }   /* .row sets display:flex, which would 
 .tab.unnamed { color: var(--muted); font-style: italic; }
 @media (max-width: 900px) {
   .home { padding: 12px 16px; }
-  .home.ov-on .home-grid { grid-template-columns: minmax(0, 1fr); }
-  .ov-term { position: static; height: 60vh; }
   .ov-top { flex-wrap: wrap; row-gap: 0; }
   .ov-right { margin-left: calc(1.2em + 10px); flex-basis: 100%; }
 }
@@ -368,16 +360,11 @@ table.usage-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 <section class="home" id="home" hidden>
   <div class="home-grid">
     <div class="col">
-      <p class="ov-off" id="ov-off">No overseer is running. It starts by itself once a project has a lead session (unless the board was started with TC_OVERSEER=0).</p>
       <div class="section-title"><span>Projects</span></div>
       <div class="ov-rows" id="ov-cards"></div>
       <div class="section-title"><span>Notifications <span class="count" id="ov-unread"></span></span><button class="ghost" id="notif-enable" hidden>Enable browser notifications</button></div>
       <ul class="events" id="ov-events"></ul>
     </div>
-    <section class="term ov-term" id="ov-term" hidden>
-      <div class="term-head"><b>Overseer</b><button class="ghost" id="ov-pop" title="Open in a new tab">Pop out ↗</button></div>
-      <iframe id="ov-frame" title="overseer terminal"></iframe>
-    </section>
   </div>
 </section>
 
@@ -489,7 +476,7 @@ const $ = (s) => document.querySelector(s);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
 let data = { sessions: [] }, current = null, termKey = null, openForms = new Set();
-// routing: / is the overseer home; #<project> is a project page (the tabs set the hash; localStorage no longer picks one)
+// routing: / is the home; #<project> is a project page (the tabs set the hash; localStorage no longer picks one)
 function homeView() { return location.hash.length < 2; }
 function hashProject() { try { return decodeURIComponent(location.hash.slice(1)); } catch (e) { return ""; } }
 current = hashProject() || null;
@@ -1711,10 +1698,6 @@ function syncRows(parent, rows) {   // keep a row's node while its rendered mark
 function renderHome() {
   const d = OV.data; if (!d) return;
   $("#notif-enable").hidden = !("Notification" in window) || Notification.permission !== "default";
-  const o = d.overseer || {}, term = !!(o.running && o.window_index != null && data.ttyd);
-  $("#home").classList.toggle("ov-on", term);
-  $("#ov-off").hidden = term;
-  $("#ov-term").hidden = !term;
   const cards = $("#ov-cards");
   if (!d.projects.length) cards.replaceChildren(el("div", "empty", d.error ? "tmux isn't running" : "No projects open."));
   else {
@@ -1731,12 +1714,6 @@ function renderHome() {
     ul.append(li);
   }
   if (!(d.events || []).length) ul.append(el("li", "empty", "No notifications yet."));
-  if (term) {
-    const url = termUrl({ name: o.session }, { index: o.window_index });
-    if ($("#ov-frame").dataset.url !== url) { $("#ov-frame").src = url; $("#ov-frame").dataset.url = url; }
-    $("#ov-pop").onclick = () => window.open(url, "_blank", "noopener");
-    $("#home").style.setProperty("--ov-top", `${Math.round($("#home").getBoundingClientRect().top)}px`);   // the terminal fills the viewport below the header
-  }
   if (document.visibilityState === "visible") markSeen();
 }
 

@@ -134,7 +134,7 @@ function mk(t, o = {}) {
   const clock = { t: 1000 };
   const answers = o.reverts || [REVERTED];
   const h = { env, repo, clock, reverts: 0, finals: [], finalOpts: [] };
-  const desk = o.desk ? { desk: true, deskModel: { call: () => ({ error: "no model in this test" }) }, deskLead: { occupied: () => ({ busy: true }) } } : {};
+  const desk = o.desk ? { desk: true } : {};
   h.start = () => {
     h.eng = core.start({
       project: "demo", repo, backend: fake.createBackend({ script: scriptFor(o.decision || "fail_spec"), now: () => clock.t }), now: () => clock.t, tmuxCtl: ctl,
