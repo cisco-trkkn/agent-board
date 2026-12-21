@@ -24,6 +24,11 @@ const PLAN = "docs/superpowers/plans/2026-01-01-demo.md";
 const HELD = "demo:implement1:1";
 const RESUMED = "demo:implement1:2";
 const STALE = "ℹ️ state changed; ask again";
+// the closing line of the first wait's row (the clock starts at the real time, so the time is read from the wait)
+const closedLine = (h, answer, by) => {
+  const at = h.db.prepare("SELECT answered_at FROM waits ORDER BY rowid LIMIT 1").get().answered_at;
+  return `ℹ️ answered ${answer} at ${new Date(at * 1000).toISOString().slice(11, 16)}Z by ${by}`;
+};
 const BUSY = [{ status: "busy", at: 1 }];
 const tagOf = (waitId, callHash) => crypto.createHash("sha256").update(`${waitId}\n${callHash}`).digest("hex");
 
@@ -140,12 +145,12 @@ test("a tap on an old hold card after the call changed approves nothing", async 
   const before = h.signals().length;
   h.tap(first.buttons[0].custom_id);
   await h.step();
-  assert.equal(h.last().text, STALE);
+  assert.equal(h.last().text, closedLine(h, "deny", "the terminal"));
   // another card's tag on the first card's id
   const tag2 = second.buttons[0].custom_id.split(":").pop();
   h.tap(`ab:desk:${first.id}:hold:approve:${tag2}`);
   await h.step();
-  assert.equal(h.last().text, STALE);
+  assert.equal(h.last().text, closedLine(h, "deny", "the terminal"));
   // the second card's own tag on the second card's id, but the first card's tag on it
   const tag1 = first.buttons[0].custom_id.split(":").pop();
   h.tap(`ab:desk:${second.id}:hold:approve:${tag1}`);
@@ -164,7 +169,7 @@ test("a redelivered interaction is one row", async (t) => {
   assert.equal(h.signals().length, 1);
   h.tap(card.buttons[0].custom_id, "778");
   await h.step();
-  assert.equal(h.last().text, STALE);
+  assert.equal(h.last().text, closedLine(h, "approve", "you on Discord"));
   assert.equal(h.signals().length, 1);
 });
 

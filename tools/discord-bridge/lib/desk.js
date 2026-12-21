@@ -9,6 +9,8 @@ const path = require('node:path');
 const shape = require('../../../engine/lib/discord/shape');
 
 const TAP_RE = /^ab:desk:(c[0-9]{1,9}):(?:(confirm|cancel):([0-9a-f]{12})|opt:([0-9]{1,2})|hold:(approve|deny):([0-9a-f]{12})|change:([0-9a-f]{12}))$/;
+// A question-table row's option (S4 b): the engine's QTAP (engine/lib/desk/index.js), the same pattern
+const QTAP_RE = /^ab:desk:q([0-9]{1,9}):opt:([0-9]{1,2})$/;
 // The Start / Not now prompt for a stopped engine is the bridge's own: never a desk row (TAP_RE does not match it).
 const START_RE = /^ab:deskstart:([0-9a-f]{12}):(start|cancel)$/;
 const startPrompt = (nonce) => ({ content: 'engine not running; start it?', allowedMentions: { parse: [] }, components: [{ type: 1, components: [
@@ -38,20 +40,32 @@ function readCards(file, offset) {
   return { cards: out, size: buf.length };
 }
 
-// A card -> a message payload: its text, and its buttons in rows of five (Discord's limit, 5 rows). A question card (a
-// parked wait, or a failed on-demand lead's retry|drop) waits on the user, so it pings them; no other card pings anyone.
-function render(card, user) {
+// A card -> a message payload: its text, and its buttons in rows of five (Discord's limit, 5 rows). No card pings: a burst
+// of new questions is pinged by an outbox post (engine/lib/desk/questions.js).
+function render(card) {
   const text = String(card.text ?? '');
   const buttons = Array.isArray(card.buttons) ? card.buttons.slice(0, 25) : [];
   const rows = [];
   for (let i = 0; i < buttons.length; i += 5) {
     rows.push({ type: 1, components: buttons.slice(i, i + 5).map((b) => ({ type: 2, style: Number(b.style) || 2, label: String(b.label).slice(0, 80), custom_id: String(b.custom_id) })) });
   }
-  const ping = card.type === 'question' && user ? String(user) : null;
-  const lead = ping ? `<@${ping}> ` : '';
   // a card is shaped by the engine; spill only guards the last hop (the bridge attaches the whole text)
-  const content = lead + shape.spill(text, 2000 - lead.length).body;
-  return { content, allowedMentions: ping ? { users: [ping] } : { parse: [] }, ...(rows.length ? { components: rows } : {}) };
+  const content = shape.spill(text, 2000).body;
+  return { content, allowedMentions: { parse: [] }, ...(rows.length ? { components: rows } : {}) };
+}
+
+// The pinned "Needs you" text (S4 b): each ` {{c<n>}}` the engine wrote becomes a jump link to that card's newest message
+// (st.desk_msgs maps message id -> card id), or nothing while the card has none. unresolved: a token had no message yet.
+function needsYouText(text, msgs, guild, channel) {
+  const byCard = {};
+  for (const [mid, cid] of Object.entries(msgs || {})) byCard[cid] = mid; // insertion order: the newest message wins
+  let unresolved = false;
+  const content = String(text ?? '').replace(/ ?\{\{(c[0-9]{1,9})\}\}/g, (_, cid) => {
+    const mid = byCard[cid];
+    if (!mid || !guild || !channel) { unresolved = true; return ''; }
+    return ` <https://discord.com/channels/${guild}/${channel}/${mid}>`;
+  });
+  return { content: content.slice(0, 2000), unresolved };
 }
 
 // The real engine side: tmux-ctl engine inbox-add (payload on stdin) and tmux-ctl engine start --session <project>, both with
@@ -90,4 +104,4 @@ function real({ dir, tmuxCtl, spawn = cp.spawn, spawnSync = cp.spawnSync }) {
   };
 }
 
-module.exports = { TAP_RE, START_RE, startPrompt, feedFile, readCards, render, real };
+module.exports = { TAP_RE, QTAP_RE, START_RE, startPrompt, feedFile, readCards, render, needsYouText, real };

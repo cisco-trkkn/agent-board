@@ -35,6 +35,9 @@ CREATE TABLE IF NOT EXISTS panes(pane TEXT PRIMARY KEY, project TEXT, session TE
 CREATE TABLE IF NOT EXISTS watch_waits(id TEXT PRIMARY KEY, rule INT, subject TEXT, cond TEXT, question TEXT, options TEXT, created_at REAL, answered_at REAL, answer TEXT, cleared_at REAL);
 CREATE TABLE IF NOT EXISTS watch_timers(rule INT, subject TEXT, cond TEXT, since REAL, stage INT, data TEXT, PRIMARY KEY(rule, subject, cond));
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT, updated_at REAL);
+CREATE TABLE IF NOT EXISTS questions(id INTEGER PRIMARY KEY, source TEXT, subject TEXT, spec TEXT, wait TEXT, key TEXT, question TEXT,
+  options TEXT, evidence TEXT, ref TEXT, card TEXT, asked_at REAL, answered_at REAL, answer TEXT, answered_by TEXT, applied_at REAL,
+  applied TEXT, withdrawn_at REAL, withdrawn_reason TEXT, pinged_at REAL, closed_at REAL);
 `;
 // `locks` (locks.js) is runtime state: no event carries its rows, so `engine rebuild` does not replay it.
 

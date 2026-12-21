@@ -2,7 +2,9 @@
 
 scan(sessions, now, run) reads each waiting `claude` pane with `tmux-ctl dialog <pane id> show`, writes one `dialog` op per distinct
 dialog (key: pane number plus a hash of the dialog's lines) to the project's outbox, or to the ops dir when the session has no channel,
-and edits a message to `answered at the terminal` when its dialog left the screen. State: <agent_base>/dialogs/state.json under its own
+and edits a message to `answered at the terminal` when its dialog left the screen. A `permission` dialog with a `Yes` and a `No` option,
+in a desk-on project with a channel, is a row of the question table instead of an op (`qid` in its record): the board presses its
+answer (apply_answer) and withdraws the row when the prompt leaves the screen first. State: <agent_base>/dialogs/state.json under its own
 flock (state.lock); never the ops-state lock. `run(argv) -> str` raises on a non-zero exit (server.run_script).
 gates() posts pending user-gate tasks (Done / Not yet); scan() also posts an idle item (a claude pane that turned ready while a remote
 marker is fresh) with Reply only, and a reply to an idle or raw item is typed with `tmux-ctl dialog <pane> type`.
@@ -17,6 +19,7 @@ import sys
 from pathlib import Path
 
 import discord_feed
+import questions
 import tc_env
 
 BIN = Path(__file__).resolve().parent.parent / "bin"
@@ -155,18 +158,55 @@ def _waiting(pane):
     return pane.get("kind") == "claude" and pane.get("status") == "waiting"
 
 
-def _post(dialogs, key, pane, project, window, show, now, head=None):
-    """Post a dialog message and record it; False when there is nowhere to post it, else None."""
+def _option_n(show, word):
+    """The number of the option labelled exactly `word` (any case), or None: `yes` never matches `Yes, and don't ask again…`."""
+    return next((o.get("n") for o in _buttonable(show) if str(o.get("label", "")).strip().lower() == word), None)
+
+
+def _ask(run, d, key, project, window, show):
+    """The question id of the row opened for this dialog; None when it is posted as a `dialog` op instead (not a permission
+    prompt with Yes and No, desk off, no channel, or the open failed)."""
+    if not (run and show.get("kind") == "permission" and d == tc_env.discord_dir(project) and tc_env.desk_on(project)
+            and _option_n(show, "yes") is not None and _option_n(show, "no") is not None):
+        return None
+    # The card is markdown (`||` would hide part of a command), so the lines go in a code block. It cuts `<subject>: <question>` plus
+    # the evidence at 1900, so both stay short enough to keep the closing fence: BODY_MAX less the fences and the cut mark.
+    limit = BODY_MAX - 100
+    body = _body(show["lines"], limit)
+    if len(show["lines"]) == 1 and len(show["lines"][0]) > limit:   # _body marks only whole dropped lines
+        body += "…"
+    try:
+        return questions.open_q(run, project, "permission", f"{project} · {window}", key,
+                                _one_line(show.get("question") or f"{window} asks for permission", QUESTION_MAX), ["allow", "deny"],
+                                evidence=f"```\n{body}\n```")
+    except Exception as e:  # noqa: BLE001 -- the dialog op still asks the user
+        _warn(f"question open failed ({project} {window} {key})", e)
+        return None
+
+
+def _post(dialogs, key, pane, project, window, show, now, head=None, run=None):
+    """Post a dialog message (or open its question row) and record it; False when there is nowhere to post it, else None."""
     if key in dialogs:
         return
     d = target_dir(project)
     if d is None:
         return False
     head = head or header(project, window, show)
-    text, rows = message(key, head, show)
-    discord_feed.outbox_write(d, {"op": "dialog", "key": key, "text": text, "rows": rows, "mention_user": True})
+    qid = _ask(run, d, key, project, window, show)
+    if qid is None:
+        text, rows = message(key, head, show)
+        discord_feed.outbox_write(d, {"op": "dialog", "key": key, "text": text, "rows": rows, "mention_user": True})
     dialogs[key] = {"pane": pane, "window": window, "project": project, "dir": str(d), "kind": show["kind"], "show": show,
-                    "header": head, "ts": now}
+                    "header": head, "ts": now, **({"qid": qid} if qid else {})}
+
+
+def _close(rec, key, reason, run):
+    """Retire a recorded dialog that was not answered through us: withdraw its question row, or edit its message to
+    `<header>\n<reason>`. Raises when that fails."""
+    if rec.get("qid") and run:
+        questions.withdraw(run, rec["project"], reason, qid=rec["qid"])
+    else:
+        discord_feed.outbox_write(Path(rec["dir"]), {"op": "edit", "key": key, "text": f"{rec['header']}\n{reason}"})
 
 
 def _rows(run, pid, n=None):
@@ -257,13 +297,13 @@ def _scan(dialogs, sessions, now, run, last=None):
             _warn(f"idle post failed ({project} {window} {pid})", e)
     for key, pid, project, window, got in found:
         try:
-            _post(dialogs, key, pid, project, window, got, now)
+            _post(dialogs, key, pid, project, window, got, now, run=run)
         except Exception as e:  # noqa: BLE001 -- one pane's failed post never stops the others; it is retried next tick
             _warn(f"post failed ({project} {window} {pid})", e)
 
 
 def _sweep(dialogs, live, panes, show, run):
-    """Edit and drop every known dialog that is no longer on its pane's screen. A pane whose `show` failed keeps its keys this
+    """Close (_close) and drop every known dialog that is no longer on its pane's screen. A pane whose `show` failed keeps its keys this
     tick; a pane that no longer classifies as waiting is shown once more, so a dialog the classifier missed is not called answered."""
     for key, rec in list(dialogs.items()):
         if _record(dialogs, key, need_show=False) is None:   # a damaged record: no message to edit
@@ -282,9 +322,9 @@ def _sweep(dialogs, live, panes, show, run):
         if live.get(pid) in (ERROR, key):
             continue
         try:
-            discord_feed.outbox_write(Path(rec["dir"]), {"op": "edit", "key": key, "text": f"{rec['header']}\n{ANSWERED}"})
+            _close(rec, key, ANSWERED, run)
         except Exception as e:  # noqa: BLE001
-            _warn(f"edit failed ({key})", e)
+            _warn(f"close failed ({key})", e)
             continue
         del dialogs[key]
 
@@ -381,6 +421,28 @@ def _finish(rec, key, dialogs, run, args, label, now, verb="press"):
         except Exception as e:  # noqa: BLE001
             _warn(f"idle re-post failed ({key})", e)
     return result
+
+
+def apply_answer(project, row, run, add_line, now):
+    """Press the answer of a `permission` question row on its prompt (questions.tick calls this): `allow` presses the one-time
+    Yes, `deny` presses No, both with the exact-text re-check. -> ("applied", text) | ("withdrawn", reason); the record is
+    dropped on every press, which is never retried."""
+    with _locked() as dialogs:
+        key = row["key"]
+        rec = _record(dialogs, key)
+        if rec is None or rec.get("qid") != row["id"]:
+            return "withdrawn", "the prompt is no longer on screen"
+        word = {"allow": "Yes", "deny": "No"}.get(row.get("answer"))
+        n = _option_n(rec["show"], word.lower()) if word else None
+        if n is None:
+            return "withdrawn", f"not pressed: no option for {row.get('answer')}"
+        del dialogs[key]
+        try:
+            run([str(BIN / "tmux-ctl"), "dialog", rec["pane"], "press", "--option", str(n), "--expect", "\n".join(rec["show"]["lines"])])
+        except Exception as e:  # noqa: BLE001 -- any failure, TimeoutExpired included, is an outcome
+            first = (str(e).splitlines() or [""])[0] or "exit error"
+            return "withdrawn", "the prompt changed" if first.startswith(_CHANGED) else f"not pressed: {first}"[:200]
+        return "applied", f"pressed {word}"
 
 
 def click(d, user, cid, ev, run, now):

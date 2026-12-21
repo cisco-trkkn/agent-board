@@ -63,17 +63,19 @@ function workerRows(db, events, now) {
   return out;
 }
 
-// Handle every `new` row, oldest first (by id); with `{source}`, only that source's rows. `handle(row, db)` runs INSIDE the
+// Handle every `new` row, oldest first (by id); with `{source}`, only that source's rows; with `{tap}`, only rows whose
+// payload custom_id is LIKE that pattern. `handle(row, db)` runs INSIDE the
 // drain's tx for that row, so it may call put/event too. It returns undefined, or {drop: "<reason>"} to mark the row dropped.
 // The row is re-read inside the tx and skipped unless it is still `new`: another process may have handled it since the id was
 // chosen. A throw rolls back that row only (it stays `new`), stops the drain and is rethrown. Returns the number of rows handled.
-function drain(db, handle, now, { source } = {}) {
+function drain(db, handle, now, { source, tap } = {}) {
   const t = nowS(now);
   let n = 0;
   for (;;) {
-    const next = source === undefined
-      ? db.prepare("SELECT id FROM inbox WHERE state='new' ORDER BY id LIMIT 1").get()
-      : db.prepare("SELECT id FROM inbox WHERE state='new' AND source=? ORDER BY id LIMIT 1").get(source);
+    const where = ["state='new'"]; const args = [];
+    if (source !== undefined) { where.push("source=?"); args.push(source); }
+    if (tap !== undefined) { where.push("json_extract(payload, '$.custom_id') LIKE ?"); args.push(tap); }
+    const next = db.prepare(`SELECT id FROM inbox WHERE ${where.join(" AND ")} ORDER BY id LIMIT 1`).get(...args);
     if (!next) return n;
     const handled = tx(db, () => {
       const r = db.prepare("SELECT * FROM inbox WHERE id=?").get(next.id);

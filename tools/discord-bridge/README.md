@@ -70,8 +70,9 @@ What it does:
   other prompt gets `this prompt has expired`. The engine's `card` lines in `<base>/feed/<project>.jsonl` are posted oldest first, each once
   (`bridge-state.json` `card_offset`, `desk_msgs` maps a posted message to its card for replies). While the home channel
   cannot be resolved (the client is not ready yet, or `bridge.json` names no channel) the cards wait, and the log says
-  `desk cards wait: no home channel yet` once. A card that Discord refuses for good is logged and skipped. A `question` card (a
-  parked question) pings `bridge.json` `user` and nobody else; no other card pings. The bridge
+  `desk cards wait: no home channel yet` once. A card that Discord refuses for good is logged and skipped. No card pings
+  anyone; a burst of new questions is pinged by the engine's outbox post. A question-table tap (`ab:desk:q…`) is an inbox
+  row like a card tap, but never posts the Start prompt. The bridge
   does no pairing: it answers no unknown user and no direct message (add a user with `tmux-ctl discord allow <id>`).
   Switching the desk off means `TC_DESK=0` for the bridge, then a restart of the bridge and of the engine. The bridge's
   window takes the tmux server's environment (`tmux set-environment -g TC_DESK 0` on its server, then

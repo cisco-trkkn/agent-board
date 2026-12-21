@@ -85,7 +85,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        p = mock.patch.dict(os.environ, {"TC_STATE": self.tmp.name})
+        p = mock.patch.dict(os.environ, {"TC_STATE": self.tmp.name, "TC_DESK": "0"})   # QuestionTest turns the desk on
         p.start()
         self.addCleanup(p.stop)
         self.d = tc_env.discord_dir("proj")
@@ -1075,6 +1075,135 @@ class GoneTeammateTest(Base):
         show = {k: v for k, v in req("prober").items() if k != "from"}   # show omits `from` when the request is taller than the pane
         dd.scan(lead(), 100.0, QueueRunner({"%12": [show]}))
         self.assertTrue(self.ops()[0]["text"].startswith("🔐 proj · claude: Do you want to proceed?\n"), self.ops()[0]["text"])
+
+
+class QuestionTest(ConsumerBase):
+    """A desk-on permission dialog is a row of the question table, not a `dialog` op. `questions.open_q` / `withdraw` are fakes."""
+
+    def setUp(self):
+        super().setUp()
+        for target, name, kw in ((tc_env, "desk_on", {"return_value": True}), (dd.questions, "open_q", {"return_value": "q7"}),
+                                 (dd.questions, "withdraw", {"return_value": "withdrawn q7"})):
+            p = mock.patch.object(target, name, **kw)
+            setattr(self, name, p.start())
+            self.addCleanup(p.stop)
+
+    def row(self, key, answer="allow", qid="q7"):
+        return {"id": qid, "source": "permission", "key": key, "answer": answer}
+
+    def apply(self, row, run=None):
+        return dd.apply_answer("proj", row, run or self.run, None, 200.0)
+
+    def press_argv(self, show, n):
+        return [TC, "dialog", "%12", "press", "--option", str(n), "--expect", "\n".join(show["lines"])]
+
+    def test_permission_dialog_opens_a_question_not_a_dialog_op(self):
+        r = Runner({"%12": PERM})
+        dd.scan([sess()], 100.0, r)
+        dd.scan([sess()], 110.0, r)
+        key = key_of("%12", PERM["lines"])
+        self.open_q.assert_called_once_with(r, "proj", "permission", "proj · win", key, "Do you want to proceed?", ["allow", "deny"],
+                                            evidence="```\n" + "\n".join(PERM["lines"]) + "\n```")
+        self.assertEqual(self.ops(), [])
+        self.assertEqual(self.state()[key]["qid"], "q7")
+
+    def test_a_dialog_with_no_question_asks_in_the_windows_name(self):
+        show = dict(PERM, question="", lines=["x" * 2000])
+        dd.scan([sess()], 100.0, Runner({"%12": show}))
+        self.assertEqual(self.open_q.call_args.args[5], "win asks for permission")
+        self.assertEqual(self.open_q.call_args.kwargs["evidence"], "```\n" + "x" * 1400 + "…\n```")
+
+    def test_long_evidence_shows_where_it_was_cut(self):
+        lines = [f"{i:02d} " + "y" * 96 for i in range(30)]   # 99 characters a line: 14 fit in 1470
+        dd.scan([sess()], 100.0, Runner({"%12": dict(PERM, lines=lines)}))
+        evidence = self.open_q.call_args.kwargs["evidence"]
+        self.assertEqual(evidence, "\n".join(["```"] + lines[:14] + ["… (16 more lines)", "```"]))
+        self.assertLessEqual(len(evidence), 1500)
+
+    def test_evidence_is_a_code_block_that_a_command_cannot_close(self):
+        lines = ["   test -f a || rm *_old_*", "   echo ```"]
+        dd.scan([sess()], 100.0, Runner({"%12": dict(PERM, lines=lines)}))
+        self.assertEqual(self.open_q.call_args.kwargs["evidence"], "```\n   test -f a || rm *_old_*\n   echo `\u200b`\u200b`\n```")
+
+    def test_the_longest_card_keeps_the_closing_fence(self):
+        show = dict(PERM, question="q" * 2000, lines=["z" * 99] * 40)
+        dd.scan([sess()], 100.0, Runner({"%12": show}))
+        question, evidence = self.open_q.call_args.args[5], self.open_q.call_args.kwargs["evidence"]
+        # engine/lib/questions: the store clips the subject at 120, the card cuts `<subject>: <question>\n<evidence>` at 1900
+        self.assertLessEqual(120 + len(": ") + len(question) + len("\n") + len(evidence), 1900)
+
+    def test_other_kinds_and_desk_off_post_the_dialog_op(self):
+        no_yes = dict(PERM, options=[{"n": 1, "label": "Allow", "permanent": False}, {"n": 2, "label": "No", "permanent": False}])
+        dd.scan([sess()], 100.0, Runner({"%12": SINGLE}))
+        dd.scan([sess(panes=[pane("%13")])], 110.0, Runner({"%13": no_yes}))
+        self.desk_on.return_value = False
+        dd.scan([sess(panes=[pane("%14")])], 120.0, Runner({"%14": PERM}))
+        self.open_q.assert_not_called()
+        self.assertEqual([o["op"] for o in self.ops() if o["op"] != "edit"], ["dialog"] * 3)
+
+    def test_a_project_without_a_channel_posts_to_the_ops_dir(self):
+        self.ops_on()
+        dd.scan([sess(name="peer")], 100.0, Runner({"%12": PERM}))
+        self.open_q.assert_not_called()
+        self.assertEqual([o["op"] for o in self.ops(tc_env.ops_dir())], ["dialog"])
+
+    def test_open_q_failure_falls_back_to_the_dialog_op(self):
+        self.open_q.side_effect = RuntimeError("engine: down")
+        with mock.patch.object(sys, "stderr") as err:
+            dd.scan([sess()], 100.0, Runner({"%12": PERM}))
+        self.assertIn("question open failed", "".join(str(c.args[0]) for c in err.write.call_args_list))
+        self.assertEqual([o["op"] for o in self.ops()], ["dialog"])
+        self.assertNotIn("qid", self.state()[key_of("%12", PERM["lines"])])
+
+    def test_apply_answer_presses_the_one_time_yes(self):
+        key = self.post(PERM)
+        self.assertEqual(self.apply(self.row(key)), ("applied", "pressed Yes"))
+        self.assertEqual(self.run.presses, [self.press_argv(PERM, 1)])
+        self.assertEqual(self.state(), {})
+
+    def test_apply_answer_deny_presses_no(self):
+        key = self.post(PERM)
+        self.assertEqual(self.apply(self.row(key, "deny")), ("applied", "pressed No"))
+        self.assertEqual(self.run.presses, [self.press_argv(PERM, 4)])
+        self.assertEqual(self.state(), {})
+
+    def test_a_changed_prompt_withdraws_the_row(self):
+        key = self.post(PERM)
+        run = PressRunner(press_result=RuntimeError("dialog: the dialog in %12 changed"))
+        self.assertEqual(self.apply(self.row(key), run), ("withdrawn", "the prompt changed"))
+        self.assertEqual(self.state(), {})
+
+    def test_another_press_failure_withdraws_with_its_first_line(self):
+        key = self.post(PERM)
+        run = PressRunner(press_result=RuntimeError("dialog: %12 is in copy mode\nmore"))
+        self.assertEqual(self.apply(self.row(key), run), ("withdrawn", "not pressed: dialog: %12 is in copy mode"))
+        self.assertEqual(self.state(), {})
+
+    def test_no_record_or_another_qid_presses_nothing(self):
+        gone = ("withdrawn", "the prompt is no longer on screen")
+        key = self.post(PERM)
+        self.assertEqual(self.apply(self.row(key, qid="q8")), gone)
+        self.assertEqual(self.apply(self.row("p9-0000000000000000")), gone)
+        self.assertEqual(self.run.presses, [])
+        self.assertIn(key, self.state())
+
+    def test_sweep_withdraws_a_question_dialog_answered_at_the_terminal(self):
+        key = self.post(PERM)
+        r = Runner({})
+        dd.scan([sess(panes=[pane(status="ready")])], 110.0, r)
+        self.withdraw.assert_called_once_with(r, "proj", ANSWERED, qid="q7")
+        self.assertEqual(self.ops(), [])
+        self.assertNotIn(key, self.state())
+
+    def test_a_failed_withdraw_keeps_the_record_for_the_next_scan(self):
+        key = self.post(PERM)
+        self.withdraw.side_effect = RuntimeError("engine: down")
+        with mock.patch.object(sys, "stderr"):
+            dd.scan([], 110.0, Runner({}))
+        self.assertIn(key, self.state())
+        self.withdraw.side_effect = None
+        dd.scan([], 120.0, Runner({}))
+        self.assertEqual(self.state(), {})
 
 
 class RealShowTest(unittest.TestCase):

@@ -82,7 +82,7 @@ test("ask --lead, say and note write lead rows", async () => {
       ["lead", "note", { text: "the note", file: f }],
     ]);
     assert.equal((await run(["ask", "--lead", "q", "--option", "only", "--project", "p"])).rc, 2);
-    assert.equal((await run(["ask", "q", "--option", "a", "--option", "b", "--project", "p"])).rc, 2);
+    assert.equal((await run(["ask", "q", "--option", "a", "--option", "b", "--project", "p"])).rc, 1);
     assert.equal((await run(["note", "--file", path.join(e.root, "missing.md"), "--project", "p"])).rc, 1);
     assert.equal(rows().length, 3);
   } finally { e.restore(); }

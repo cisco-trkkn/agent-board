@@ -10,6 +10,7 @@ import hashlib
 import os
 import re
 import shutil
+import sys
 import time
 from pathlib import Path
 
@@ -17,6 +18,7 @@ import discord_feed
 import dream
 import findings
 import ideas
+import questions
 import tc_env
 
 REPO = Path(__file__).resolve().parents[1]  # the checkout holding this module: the root when no lead session runs
@@ -222,7 +224,7 @@ def publish(week, drafts, others, overlaps, dropped, health, tokens, now):
     op, post = _built(week, drafts, others, overlaps, dropped, health, tokens)
     with _both() as (ds, fs):
         dst, fst = ds.read(), fs.read()
-        kept = False
+        kept, stored = False, []
         for d in drafts:
             rec = dict(d)
             rec["id"] = d.get("id") or draft_id(d["key"])
@@ -234,6 +236,7 @@ def publish(week, drafts, others, overlaps, dropped, health, tokens, now):
             for k in ("note", "reason", "decided_at", "decided_by"):
                 rec.setdefault(k, None)
             dst["drafts"][rec["id"]] = rec
+            stored.append(rec)
         for i in post["items"]:
             if i["kind"] == "other":
                 old = fst["reported"].get(i["key"])
@@ -247,6 +250,14 @@ def publish(week, drafts, others, overlaps, dropped, health, tokens, now):
         discord_feed.outbox_write(tc_env.discord_dir(PROJECT), op)
         ds.write(dst)
         fs.write(fst)
+    desk = tc_env.desk_on(PROJECT)
+    for rec in stored if desk else []:
+        try:   # the question row is the second route to the same decision: a failure never stops the post
+            questions.open_q(questions.default_run, PROJECT, "scout", f"scout {week}", f"scout:{rec['id']}",
+                             f'approve the drafted spec "{rec.get("title")}"?', ["approve", "reject", "revise"],
+                             evidence=f"{rec.get('why') or ''}\n{rec.get('url') or ''}", ref={"draft": rec["id"]})
+        except Exception as e:  # noqa: BLE001
+            print(f"scout_post: question for draft {rec['id']} not opened: {e}", file=sys.stderr)
     return 1
 
 
@@ -276,14 +287,24 @@ def _find(fst, k):
     return next((h for h in hits if not h[1].get("decision")), hits[0] if hits else None)
 
 
-def click(user, cid, now, add_line=None, approve_fn=None):
+def withdraw_question(ident, reason):
+    """Withdraw the draft's question row (when the desk is on); a failure is logged, never raised."""
+    if not tc_env.desk_on(PROJECT):
+        return
+    try:
+        questions.withdraw(questions.default_run, PROJECT, reason, key=f"scout:{ident}")
+    except Exception as e:  # noqa: BLE001
+        print(f"scout_post: question for draft {ident} not withdrawn: {e}", file=sys.stderr)
+
+
+def click(user, cid, now, add_line=None, approve_fn=None, from_question=False):
     m = _CID.match(str(cid or ""))
     if not m:
         return "unknown"
     act, project, ident = m.groups()
     if project != PROJECT:
         return "ignored"
-    approved = None
+    approved, decided = None, None
     try:
         with _both() as (ds, fs):
             dst, fst = ds.read(), fs.read()
@@ -299,6 +320,7 @@ def click(user, cid, now, add_line=None, approve_fn=None):
                     fst["dismissed"][dr["key"]] = {"at": findings.iso(now), "evidence_count": len(dr.get("evidence") or [])}
                 done, week = dr["status"], dr.get("week")
                 approved = dr if act == "approve" else None
+                decided = done
             else:
                 hit = _find(fst, ident)
                 if not hit:
@@ -314,6 +336,8 @@ def click(user, cid, now, add_line=None, approve_fn=None):
                 _edit(week, dst, fst)
     except Exception as e:  # noqa: BLE001 -- one bad click is audited, never raised into the controls loop
         return f"error: {type(e).__name__}"
+    if decided and not from_question:
+        withdraw_question(ident, f"decided on the digest: {decided}")
     if approved is not None:
         try:
             if approve_fn is None:
@@ -325,6 +349,15 @@ def click(user, cid, now, add_line=None, approve_fn=None):
         except Exception as e:  # noqa: BLE001 -- the approval is stored; the failure is audited
             return f"error: {type(e).__name__}"
     return done
+
+
+def apply_answer(project, row, run, add_line, now):
+    """The answer of a `scout` question row (questions.tick calls this): the same decision as the digest button, through
+    click. -> ("applied", result) | ("withdrawn", result) when the draft was decided or is gone."""
+    ident = (row.get("ref") or {}).get("draft") or str(row.get("key") or "").partition(":")[2]
+    res = click(row.get("answered_by") or "desk", f"ab:scout:{row.get('answer')}:{PROJECT}:{ident}", now,
+                add_line=lambda t: add_line(project, t), from_question=True)
+    return ("applied" if res in ("approved", "rejected", "revise") else "withdrawn"), res
 
 
 def reply(user, key, text, now):

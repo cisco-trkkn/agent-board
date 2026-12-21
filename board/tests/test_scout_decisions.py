@@ -279,6 +279,15 @@ class ExpireTest(Base):
         self.assertIn("k1:c", findings.Store(Path(os.environ["TC_SCOUT_DIR"]) / "findings.json").read()["dismissed"])
         rf.assert_called_once_with(WEEK)
 
+    def test_expire_withdraws_expired_drafts(self):
+        old = self.draft(id="old000000000", key="k1:c", status="pending", created_at=findings.iso(NOW - 29 * 86400), decided_at=None)
+        self.store(old)
+        with mock.patch.object(scout_post, "refresh"), mock.patch.object(tc_env, "desk_on", return_value=True), \
+                mock.patch("questions.withdraw") as wd:
+            sd.expire(NOW)
+        self.assertEqual(wd.call_args.args[1:3], ("agent-board", "expired"))
+        self.assertEqual(wd.call_args.kwargs, {"key": "scout:old000000000"})
+
 
 class RedraftTest(Base):
     def test_revise_redrafts_and_supersedes(self):

@@ -77,7 +77,7 @@ const LOCK_MAX_AGE_S = realIntegrate.TEST_TIMEOUT / 1000 + 600; // a lock older 
 const INPUTS = ["spec_started", "stale_result", "job_done", "job_failed", "check_result", "architect_decision", "integrated", "signal"];
 const PUMPED = [...INPUTS, "drop_accepted"]; // what pump answers with commands: the strategy's inputs, and an accepted drop (the core's own)
 const PK = { specs: "id", jobs: "id", steps: "key", timers: "id", waits: "id", retry_policies: "kind", inbox: "id", holds: "hold_id",
-  desk_cards: "id", desk_reads: "id", desk_state: "key", lead_asks: "id" };
+  desk_cards: "id", desk_reads: "id", desk_state: "key", lead_asks: "id", questions: "id" };
 const PASS_S = 3600; // an approval's pass is good for one hour from its creation, when the answer is applied (never from answered_at)
 const MY_STEPS = ["check", "stale_check", "integrate"];
 const NEVER_PARK = ["metrics_start", "metrics_record", "metrics_ask", "artifact", "awake_off", "registry_report", "commit_report", "metrics_record_parked", "queue_report", "schedule_run", "plist_remove"]; // measurement and notices

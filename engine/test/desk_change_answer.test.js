@@ -129,7 +129,7 @@ test("a tap on the used first card is still stale", async (t) => {
   await h.tap(h.card.buttons[0].custom_id);
   const signals = h.signals();
   await h.tap(h.card.buttons[1].custom_id);
-  assert.equal(h.last().text, "ℹ️ state changed; ask again");
+  assert.equal(h.last().text, "ℹ️ answered approve at 16:00Z by you on Discord");
   assert.equal(h.signals(), signals);
 });
 
@@ -144,7 +144,7 @@ test("a second Change answer press uses the earlier fresh card", async (t) => {
   assert.equal(h.used(h.posted()[2].id), null);
   const signals = h.signals();
   await h.tap(first.buttons[0].custom_id);
-  assert.equal(h.last().text, "ℹ️ state changed; ask again");
+  assert.equal(h.last().text, "ℹ️ answered approve at 16:00Z by you on Discord");
   assert.equal(h.signals(), signals);
 });
 
@@ -202,7 +202,7 @@ test("a Confirm card left pending from before a Change answer cannot replace the
   assert.deepEqual(h.edits(confirm.id).at(-1).buttons, []);
   const signals = h.signals();
   await h.tap(confirm.buttons[0].custom_id);
-  assert.equal(h.last().text, "ℹ️ expired; ask again");
+  assert.equal(h.last().text, "ℹ️ answered deny at 16:00Z by you on Discord");
   assert.equal(h.signals(), signals);
   assert.equal(h.answer(), "deny");
   assert.equal(rebuild.check(PROJECT).rc, 0);

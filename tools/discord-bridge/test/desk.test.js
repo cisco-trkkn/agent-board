@@ -381,7 +381,7 @@ test('with no desk a click on a leftover prompt writes no event', async () => {
   assert.deepStrictEqual([i.replies, i.deferred, fs.existsSync(path.join(s.dir, 'events'))], [EXPIRED, 0, false]);
 });
 
-// ---- pings: a question card (a parked wait, or the failed on-demand lead's retry|drop) calls the user; no other card does.
+// ---- pings: no card calls the user; a burst of new questions is pinged by the engine's outbox post instead.
 const engineCards = require('../../../engine/lib/desk/cards'); // the real producer of card objects (pure)
 // A failed lead's card line as the engine wrote it to a scratch feed: a failed ask opens a wait, questionCards posts it.
 const FAILED_LEAD = { id: 'c3', type: 'question', text: 'on-demand lead: on-demand lead for "write the spec" failed: start failed: boom (window claude)\nI recommend: retry (low): a retry starts a fresh lead',
@@ -394,33 +394,47 @@ async function posted(s, cards) {
   return s.sends().map((c) => c.payload);
 }
 
-// mutations: drop the question check -> no ping; ping every card -> the second half fails
-test('a question card and a failed-lead card ping the user, and only the user', async () => {
-  const cards = [engineCards.question('c1', wait()), engineCards.question('c2', wait({ step: 'core:hold:h1' })), FAILED_LEAD];
-  const sent = await posted(setup(), cards);
-  assert.deepStrictEqual(sent.map((p) => p.content), cards.map((c) => `<@U1> ${c.text}`));
-  assert.deepStrictEqual(sent.map((p) => p.allowedMentions), cards.map(() => ({ users: ['U1'] })));
-  assert.strictEqual(sent[2].components[0].components.length, 2); // the buttons stay
-});
-
-test('no other card pings, whatever its text holds', async () => {
-  const cards = [engineCards.reply('c1', 'status for <@U1> @everyone'), engineCards.confirm('c2', 'skip alpha', '0123456789ab'),
-    engineCards.lead('c3', 'started', 'write the spec'), engineCards.lead('c4', 'waiting', 'x'), engineCards.lead('c5', 'done', 'x')];
+// mutation: keep the question ping -> the question cards' content starts with <@U1>
+test('no card pings the user, a question card included', async () => {
+  const cards = [engineCards.question('c1', wait()), engineCards.question('c2', wait({ step: 'core:hold:h1' })), FAILED_LEAD,
+    engineCards.reply('c4', 'status for <@U1> @everyone')];
   const sent = await posted(setup(), cards);
   assert.deepStrictEqual(sent.map((p) => p.content), cards.map((c) => c.text));
   assert.deepStrictEqual(sent.map((p) => p.allowedMentions), cards.map(() => ({ parse: [] })));
+  assert.strictEqual(sent[2].components[0].components.length, 2); // the buttons stay
 });
 
-test('a question card at the card limit keeps its ping within one Discord message; with no user there is no ping', async () => {
+test('a question card over the card limit stays within one Discord message, the whole text attached, with no ping', async () => {
   const long = { id: 'c1', type: 'question', text: 'q'.repeat(5000), buttons: [] }; // an unshaped card: the last hop spills it
   const s = setup();
   fs.writeFileSync(path.join(s.dir, 'bridge.json'), JSON.stringify({ channel: 'C1', user: '12345678901234567890' }));
   const [p] = await posted(s, [long]);
-  assert.ok(p.content.startsWith('<@12345678901234567890> ') && p.content.length <= 2000 && p.files.length === 1);
-  const n = setup();
-  fs.writeFileSync(path.join(n.dir, 'bridge.json'), JSON.stringify({ channel: 'C1' }));
-  const [q] = await posted(n, [engineCards.question('c1', wait())]);
-  assert.deepStrictEqual([q.content.startsWith('<@'), q.allowedMentions], [false, { parse: [] }]);
+  assert.ok(!p.content.startsWith('<@') && p.content.length <= 2000 && p.files.length === 1);
+  assert.deepStrictEqual(p.allowedMentions, { parse: [] });
+});
+
+// ---- question-table taps (S4 b): an inbox row like a card tap, but never a reason to start the engine.
+test("the bridge's q tap pattern is the engine's", () => {
+  assert.strictEqual(deskLib.QTAP_RE.source, require('../../../engine/lib/desk').QTAP.source);
+});
+
+// mutations: drop qTap from deskTap -> an event file and no row; drop { prompt: !qTap } -> the Start prompt is posted
+test('a q tap is one inbox row and never asks to start the engine', async () => {
+  const s = setup({ running: false });
+  const i = await press(s.bridge, 'ab:desk:q3:opt:1', { messageId: 'm5', id: '3200001' });
+  assert.deepStrictEqual(s.rows, [{ source: 'button', source_id: '3200001', payload: { custom_id: 'ab:desk:q3:opt:1', message_id: 'm5', author_id: 'U1' } }]);
+  assert.deepStrictEqual([i.deferred, s.sends().length, fs.existsSync(path.join(s.dir, 'events'))], [1, 0, false]);
+  await press(s.bridge, 'ab:desk:c2:opt:1', { id: '3200002' }); // a card tap still asks
+  assert.deepStrictEqual([s.rows.length, prompts(s).length], [2, 1]);
+});
+
+test('a q tap from outside the allowlist or the home channel is refused', async () => {
+  const s = setup();
+  for (const o of [{ user: 'U9' }, { channelId: 'C7' }]) {
+    const i = await press(s.bridge, 'ab:desk:q3:opt:1', o);
+    assert.deepStrictEqual([i.replies, i.deferred], [[{ content: 'Not authorized.', flags: 64 }], 0]);
+  }
+  assert.deepStrictEqual([s.rows, fs.existsSync(path.join(s.dir, 'events'))], [[], false]);
 });
 
 test('a card with files is posted with the file attached and the file is deleted after', async () => {
@@ -947,7 +961,7 @@ test('an edit card edits the message that showed the card: text replaced, button
   assert.strictEqual(s.sends().length, 1); // the first post only
   const edits = s.client.callsOf('edit');
   assert.deepStrictEqual(edits.map((c) => c.target), [shown]);
-  assert.strictEqual(edits[0].payload.content, EDITED); // no ping: the render got no user
+  assert.strictEqual(edits[0].payload.content, EDITED); // an edit pings nobody either
   assert.deepStrictEqual(edits[0].payload.components, []);
   assert.deepStrictEqual(edits[0].payload.allowedMentions, { parse: [] });
 });
@@ -958,7 +972,7 @@ test('an edit for a card with no known message is posted once', async () => {
   s.feed(editOf());
   await s.bridge.tick();
   await s.bridge.tick();
-  assert.deepStrictEqual(s.sends().map((c) => c.payload.content), ['<@U1> ' + EDITED]); // a new post renders as any card does
+  assert.deepStrictEqual(s.sends().map((c) => c.payload.content), [EDITED]); // a new post renders as any card does
   assert.strictEqual(s.client.callsOf('edit').length, 0);
 });
 
@@ -1003,4 +1017,19 @@ test('an edit that keeps failing retryably leaves the offset and sends nothing; 
   await s.bridge.tick();
   assert.strictEqual(s.client.callsOf('edit').length, 3); // nothing more
   assert.strictEqual(s.sends().length, 1);
+});
+
+// ---- the pinned "Needs you" text (S4 b): {{c<n>}} becomes a jump link to that card's newest message.
+test('needsYouText links a known card to its newest message', () => {
+  const r = deskLib.needsYouText('1. a {{c5}}\n2. b {{c6}}', { 11: 'c5', 12: 'c6', 13: 'c5' }, 'G1', 'C1');
+  assert.deepStrictEqual(r, { content: '1. a <https://discord.com/channels/G1/C1/13>\n2. b <https://discord.com/channels/G1/C1/12>', unresolved: false });
+});
+
+test('needsYouText drops the token of an unknown card and says so', () => {
+  assert.deepStrictEqual(deskLib.needsYouText('a {{c5}} b {{c6}}', { 12: 'c6' }, 'G1', 'C1'), { content: 'a b <https://discord.com/channels/G1/C1/12>', unresolved: true });
+});
+
+test('needsYouText without a guild or a channel links nothing', () => {
+  assert.deepStrictEqual(deskLib.needsYouText('a {{c5}}', { 11: 'c5' }, undefined, 'C1'), { content: 'a', unresolved: true });
+  assert.deepStrictEqual(deskLib.needsYouText('a {{c5}}', { 11: 'c5' }, 'G1', undefined), { content: 'a', unresolved: true });
 });

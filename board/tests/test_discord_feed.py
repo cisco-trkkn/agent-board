@@ -198,6 +198,24 @@ class OutboxTest(Base):
         self.assertEqual(len(ops), 200)
         self.assertEqual([o["op"] for o in ops if o["op"] == "ireply"], ["ireply"])
 
+    def test_needs_you_op_is_accepted(self):
+        df.outbox_write(self.dir, {"op": "needs_you", "text": "x", "rows": []})
+        df.outbox_write(self.dir, {"op": "needs_you", "text": "x"})
+        self.assertEqual(len(self.names()), 2)
+        for op in ({"op": "needs_you", "text": "x", "rows": [], "extra": 1}, {"op": "needs_you", "rows": []},
+                   {"op": "needs_you", "text": "x", "rows": "r"}):
+            with self.assertRaises(ValueError, msg=str(op)):
+                df.outbox_write(self.dir, op)
+        self.assertEqual(len(self.names()), 2)
+
+    def test_cap_keeps_needs_you(self):  # mutation: leave needs_you out of _enforce_cap's keep list -> the oldest op is removed
+        df.outbox_write(self.dir, {"op": "needs_you", "text": "x", "rows": []})
+        for i in range(205):
+            df.outbox_write(self.dir, post(f"p{i}"))
+        ops = [json.loads((self.dir / "outbox" / n).read_text()) for n in self.names()]
+        self.assertEqual(len(ops), 200)
+        self.assertEqual([o["op"] for o in ops if o["op"] == "needs_you"], ["needs_you"])
+
     def test_cap_drops_non_mention_after_cards(self):
         for i in range(201):
             df.outbox_write(self.dir, post(f"p{i}"))

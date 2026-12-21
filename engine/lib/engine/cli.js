@@ -29,7 +29,7 @@ const deskLead = lazy("../desk/lead");
 const watchWaits = lazy("./watchdog/waits");
 
 const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "set-integration", "schedule", "wake", "merge-branch",
-  "repo", "inbox-add", "ask", "say", "pane", "keepalive", "note", "pause", "unpause", "stop"];
+  "repo", "inbox-add", "ask", "question", "say", "pane", "keepalive", "note", "pause", "unpause", "stop"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
 const ANSWERS = ["approve", "deny", "fail"];
 const OK_OUTCOME = /^(merged|mr|kept)/;
@@ -1026,9 +1026,22 @@ function askRefusal(d) {
   return open ? "a question is already open; wait for its answer" : null;
 }
 
+// The resident lead's decision question (S4 b): one `lead` row of the question table, many open at once. The desk draws
+// its card and the pinned list; the answer comes back to the lead's window as `[Desk] answer: q<n>: <option>`.
+function residentAsk(io, project, { question, options, recommend, why }) {
+  if (!paths.deskOn(project)) { io.err(`engine: ask: the desk is off for ${project} (no home channel, or TC_DESK=0): ask in the terminal\n`); return 1; }
+  const d = db.open(project);
+  try {
+    const evidence = recommend === null ? null : `I recommend ${recommend}${why === null ? "" : `: ${why}`}`;
+    const { row } = require("../questions/store").create(d, { source: "lead", subject: "lead", question, options, evidence }, Date.now() / 1000);
+    io.out(`asked q${row.id}: the answer comes to this window as [Desk] answer: q${row.id}: <option>`);
+    return 0;
+  } finally { d.close(); }
+}
+
 function cmdAsk(args, io) {
   // The desk rewrites what it cannot show (an unknown recommendation, options past ten): the lead is told here instead.
-  const usage = (why) => { io.err(`engine: ask: ${why ? `${why}; ` : ""}usage: engine ask --lead "<question>" --option <a> --option <b> [--recommend <a> [--why "<reason>"]] [--project P]\n`); return 2; };
+  const usage = (why) => { io.err(`engine: ask: ${why ? `${why}; ` : ""}usage: engine ask --lead "<question>" --option <a> --option <b> [--recommend <a> [--why "<reason>"]] [--project P] | engine ask "<question>" (the same options, for the resident lead)\n`); return 2; };
   const options = [];
   let question = null; let recommend = null; let why = null; let lead = false; let project = null;
   for (let i = 0; i < args.length; i++) {
@@ -1044,7 +1057,7 @@ function cmdAsk(args, io) {
     } else if (a.startsWith("--") || question !== null) return usage();
     else question = a;
   }
-  if (!lead || question === null) return usage();
+  if (question === null) return usage();
   if (!question.trim()) return usage("the question is empty");
   if (options.some((o) => !/^[A-Za-z0-9._-]{1,40}$/.test(o))) return usage("options are 1-40 characters of A-Za-z0-9._-");
   if (options.length < 2) return usage("give at least two options");
@@ -1053,6 +1066,7 @@ function cmdAsk(args, io) {
   if (why !== null && recommend === null) return usage("--why needs --recommend");
   const p = resolveProject({ project }, io);
   if (!p) return 2;
+  if (!lead) return residentAsk(io, p, { question, options, recommend, why });
   if (!dbExists(p)) { io.err(`engine: ask: ${NO_LEAD}\n`); return 1; } // and no database is made for a refused ask
   const rc = leadRow(io, "ask", { question, options, recommend, why }, p, askRefusal);
   if (rc === 0) io.out("asked: the answer comes to this window as [Desk] answer: <option>");
@@ -1218,6 +1232,8 @@ async function main(argv, io0) {
       case "merge-branch": return cmdMergeBranch(rest, io);
       case "inbox-add": return cmdInboxAdd(rest, io);
       case "ask": return cmdAsk(rest, io);
+      case "question": return await require("../questions/cli").main(rest, io, { resolveProject, now: () => Date.now() / 1000,
+        tick: (project, out) => require("../questions/tick").cli(project, out, engineRunning) });
       case "say": return cmdSay(rest, io);
       case "note": return cmdNote(rest, io);
       case "pane": return await cmdPane(rest, io);
