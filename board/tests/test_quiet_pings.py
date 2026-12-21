@@ -101,5 +101,77 @@ class RoutingTest(unittest.TestCase):
                 self.assertEqual(len(posted), 0 if busy else 1)
 
 
+FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "quiet_pings", "feed-2026-12-16.jsonl")
+WINDOW = (1797437700.0, 1797440640.0)   # 2026-12-16 16:15Z .. 17:04Z, the spec's 11:15-12:04 local
+PACE_RE = re.compile(r"weekly usage ([\d.]+)% with ([\d.]+)% of the week gone")
+
+
+class ReplayTest(unittest.TestCase):
+    """The 2026-12-16 15:40-17:05Z feed (real lines, engine routine lines left out) replayed with the engine running S1 c:
+    the weekly pace ping at 71% (15:42Z, before the window) is the only post; nothing in the window posts or pings."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"TC_STATE": self.tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+        self.project = "agent-board"
+        d = tc_env.discord_dir(self.project)
+        d.mkdir(parents=True)
+        (d / "bridge.json").write_text(json.dumps({"channel": "123"}))
+        with open(FIXTURE, encoding="utf-8") as f:
+            self.lines = [json.loads(x) for x in f if x.strip()]
+
+    def record(self, pace=None, idle_s=0):
+        return {"project": self.project, "queue": True, "owned": [], "awake": True, "pace": pace, "agents": [],
+                "plan": {"name": "p", "total": 20, "done": 9}, "lead": {"status": "ready", "idle_s": idle_s},
+                "engine_quiet": False, "engine_busy": True}
+
+    def replay(self):
+        t = [self.lines[0]["ts"] - 600]
+        n = notify.Notifier(enabled=False, sinks=[notify.discord_sink], now=lambda: t[0])
+        n.observe({"projects": [self.record()]})   # the board was up before the window: seed
+        conds = []
+        for line in self.lines:
+            if line.get("src") == "engine":
+                with open(tc_env.feed_path(self.project), "a", encoding="utf-8") as f:
+                    f.write(json.dumps(line, ensure_ascii=False) + "\n")
+                continue
+            t[0] = line["ts"]
+            if line["kind"] == "weekly_pace":
+                m = PACE_RE.search(line["text"])
+                n.observe({"projects": [self.record()]})   # the margin flapped between the real lines (each one fired)
+                n.observe({"projects": [self.record(pace={"used": float(m[1]), "elapsed": float(m[2])})]})
+            elif line["kind"] in ("lead_idle", "watch"):
+                rec = self.record(idle_s=48 * 60)
+                conds += notify.conditions({"projects": [rec]})   # the watch's lead_idle alert reads the same conditions
+                n.observe({"projects": [rec]})
+            else:
+                df.sink_event({"project": self.project, "kind": line["kind"], "title": "", "text": line["text"], "ts": line["ts"]})
+        return conds
+
+    def ops(self):
+        events, _ = df.read_events(self.project, 0)
+        return [(e, o) for e in events for o in df.ops_for_events([e], {"running_thread_key": "", "engine_busy": True})]
+
+    def test_the_morning_of_2026_12_16_is_quiet(self):
+        # mutation: drop the engine_busy skip in ops_for_events -> the job_done and test_failed lines post, this fails
+        conds = self.replay()
+        self.assertEqual([c["kind"] for c in conds], [])   # no lead_idle while the engine has the queue
+        ops = self.ops()
+        self.assertEqual([(e["kind"], o["mention_user"]) for e, o in ops], [("weekly_pace", True)])
+        self.assertIn("71%", ops[0][1]["text"])
+        self.assertFalse(WINDOW[0] <= ops[0][0]["ts"] <= WINDOW[1])
+        self.assertEqual([e for e, _ in ops if WINDOW[0] <= e["ts"] <= WINDOW[1]], [])
+
+    def test_with_no_engine_the_silent_lines_reach_home_unpinged(self):
+        self.replay()
+        events, _ = df.read_events(self.project, 0)
+        ops = [o for e in events for o in df.ops_for_events([e], {"running_thread_key": "", "engine_busy": False})]
+        self.assertEqual(sum(1 for o in ops if o.get("mention_user")), 1)   # still only the 71% pace ping
+        self.assertGreater(len(ops), 1)                                      # job_done, review, test_failed post silently
+
+
 if __name__ == "__main__":
     unittest.main()
