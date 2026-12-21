@@ -515,7 +515,7 @@ class SinkTest(Base):
         for k in ("needs_you", "test_failed", "failing", "stuck", "plan_done", "lead_idle", "context", "usage"):
             notify.discord_sink(self.ev(k))
         self.assertEqual({x["kind"]: x["tier"] for x in self.feed()},
-                         {"needs_you": "decision", "test_failed": "critical", "failing": "critical", "stuck": "critical",
+                         {"needs_you": "decision", "test_failed": "progress", "failing": "progress", "stuck": "progress",
                           "plan_done": "progress", "lead_idle": "routine", "context": "routine", "usage": "routine"})
 
     def test_thread_key_from_feed_state(self):

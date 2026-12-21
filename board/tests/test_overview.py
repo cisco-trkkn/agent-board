@@ -215,8 +215,8 @@ class AgentsTest(Base):
     def alerts(self, mods, kinds=("failing", "stuck")):
         return [a for a in self.build(mods=mods)["projects"][0]["alerts"] if a["kind"] in kinds]
 
-    def test_record_keys_end_with_agents_progress_and_engine_quiet(self):
-        self.assertEqual(overview.RECORD_KEYS[-3:], ("agents", "progress", "engine_quiet"))
+    def test_record_keys_end_with_agents_progress_engine_quiet_and_engine_busy(self):
+        self.assertEqual(overview.RECORD_KEYS[-4:], ("agents", "progress", "engine_quiet", "engine_busy"))
         self.assertEqual(tuple(self.build()["projects"][0]), overview.RECORD_KEYS)
 
     def test_without_mods_every_agent_has_null_extras_and_no_new_alerts(self):
@@ -496,7 +496,7 @@ class RecordGatingTest(unittest.TestCase):
         r = self.rec(view(task(1, "Plan & run: d.md", "in_progress", queue=True), task(2, "Task 2: x", "in_progress", owner="fake")), calls)
         self.assertTrue(r["queue"])
         self.assertEqual(len(r["owned"]), 1)
-        self.assertEqual(tuple(r)[-8:], ("queue", "owned", "awake", "pace", "runs", "agents", "progress", "engine_quiet"))
+        self.assertEqual(tuple(r)[-9:], ("queue", "owned", "awake", "pace", "runs", "agents", "progress", "engine_quiet", "engine_busy"))
 
 
 class AwakeTest(unittest.TestCase):
