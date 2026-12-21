@@ -1349,7 +1349,7 @@ function start(opts) {
     const base = { spec: spec.id, ...tag };
     if (c.type === "start_job") {
       const job = newJob(spec, c, { try: 1, findings: c.findings, resume_of: c.resume_of, bounce: c.bounce, round: c.round, tasks: c.tasks,
-        mode: c.mode, logs: c.logs, url: c.url, checks: c.checks }); // the last four: a ci_fix job's
+        mode: c.mode, logs: c.logs, url: c.url, checks: c.checks, patch_failed: c.patch_failed }); // checks and before: a ci_fix job's; patch_failed: why the self-apply before an implement job failed
       emit("job_created", { ...base, job: job.id, rows: [["jobs", job]], task: c.task, tier: job.tier });
     } else if (c.type === "run_check") {
       const stale = c.check === "stale";
@@ -1691,6 +1691,14 @@ function start(opts) {
 
   const withRules = (kind, body) => `${jobRules[paths.JOB_RULES[kind]]}\n\n---\n\n${body}`;
 
+  // The one line an implement job carries after a failed self-apply (S2 Global Constraints "Fallback brief line").
+  function patchFailedLine(f) {
+    const log = f.log ? ` (log: ${f.log})` : "";
+    if (f.stage === "apply") return `The plan's patch did not apply cleanly: ${f.reason}${log}`;
+    if (f.stage === "verify") return `The plan's patch applied but Verify was red: ${f.reason}${log}`;
+    return `The plan's patch was not applied: ${f.reason}`;
+  }
+
   function briefFor(spec, job, reportPath) {
     const d = detailOf(job);
     if (job.kind === "architect") return withRules(job.kind, architectBrief(spec, job, d, reportPath));
@@ -1724,6 +1732,7 @@ function start(opts) {
     }
     const trial = improve.overlay(variantsOf(spec.id)); // worker and reviewer briefs only, never the architect's (A13)
     if (trial) out.push(trial);
+    if (job.kind === "implement" && d.patch_failed) out.push(patchFailedLine(d.patch_failed), "");
     for (const n of tasks) out.push(taskText(spec, n));
     if (d.findings !== undefined && d.findings !== null) {
       out.push(d.bounce ? `## The verify command is red (bounce ${d.bounce})` : "## Findings to fix", "",
