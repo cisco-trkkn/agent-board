@@ -10,7 +10,7 @@ const paths = require("./paths");
 const feed = require("./feed");
 const { compile } = require("./compile");
 const { findPlan, mainRoot } = require("../registry/git");
-const { loadConfig, integrationRefusal } = require("./policy");
+const { loadConfig, integrationRefusal, DEFAULT_BUDGET } = require("./policy");
 const pause = require("./pause");
 
 // node:sqlite prints an experimental warning on load: these load only when a subcommand needs the database, so a
@@ -291,6 +291,19 @@ function shownState(d, s) {
   return g ? `${s.state}, ${g}` : s.state;
 }
 
+// "attempts <spent>/<cap> · tokens <spent>/<cap>" of a spec row; a row without its own cap shows the configured one.
+function spendText(d, s, cfg) {
+  const b = (cfg && cfg.budget) || DEFAULT_BUDGET;
+  const a = s.budget_attempts == null ? b.attempts : s.budget_attempts;
+  const t = s.budget_tokens == null ? b.tokens : s.budget_tokens;
+  const lower = d.prepare("SELECT 1 FROM jobs WHERE spec=? AND ended_at IS NOT NULL AND started_at IS NOT NULL AND tokens IS NULL LIMIT 1").get(s.id);
+  return `attempts ${s.spent_attempts || 0}/${a} · tokens ${s.spent_tokens || 0}/${t}${lower ? " (lower bound)" : ""}`;
+}
+
+function configOf(io) {
+  try { return loadConfig(mainRoot(git(io.cwd, ["rev-parse", "--show-toplevel"]) || io.cwd)); } catch (_) { return {}; }
+}
+
 function cmdStatus(args, io) {
   const p = parseArgs(args);
   if (p.error || p.pos.length > 1) { io.err(`engine: status: ${p.error || "usage: engine status [<spec>] | status --waiting | status --unfinished"}\n`); return 2; }
@@ -334,20 +347,18 @@ function cmdStatus(args, io) {
     if (p.pos.length === 0) {
       const f = pause.readFile(project);
       if (f && f.stopped_by_user && !engineRunning(project)) io.out("stopped: by the user");
-      let cfg = {};
-      try { cfg = loadConfig(mainRoot(git(io.cwd, ["rev-parse", "--show-toplevel"]) || io.cwd)); } catch (_) { cfg = {}; }
+      const cfg = configOf(io);
       for (const l of pause.describe(d, Date.now() / 1000, cfg)) io.out(l);
       const specs = d.prepare("SELECT * FROM specs ORDER BY position, created_at").all();
       if (!specs.length) { io.out("no specs"); return 0; }
-      for (const s of specs) io.out(`${s.id}  ${shownState(d, s)}  ${s.outcome || "-"}  ${s.integration}${s.push ? "+push" : ""}${lockWait(d, s)}${dropRefused(d, s)}`);
+      for (const s of specs) io.out(`${s.id}  ${shownState(d, s)}  ${s.outcome || "-"}  ${s.integration}${s.push ? "+push" : ""}  ${spendText(d, s, cfg)}${lockWait(d, s)}${dropRefused(d, s)}`);
       return 0;
     }
     const s = d.prepare("SELECT * FROM specs WHERE id=?").get(p.pos[0]);
     if (!s) { io.err(`engine: status: no such spec ${p.pos[0]}\n`); return 1; }
     io.out(`${s.id}  ${shownState(d, s)}  ${s.outcome || "-"}${lockWait(d, s)}${dropRefused(d, s)}`);
     io.out(`  integration ${s.integration}${s.push ? " +push" : ""}  batch ${s.batch || "-"}  branch ${s.branch || "-"}  worktree ${s.worktree || "-"}`);
-    const lower = d.prepare("SELECT 1 FROM jobs WHERE spec=? AND ended_at IS NOT NULL AND started_at IS NOT NULL AND tokens IS NULL LIMIT 1").get(s.id);
-    io.out(`  attempts ${s.spent_attempts || 0}/${s.budget_attempts == null ? "-" : s.budget_attempts} · tokens ${s.spent_tokens || 0}/${s.budget_tokens == null ? "-" : s.budget_tokens}${lower ? " (lower bound)" : ""}`);
+    io.out(`  ${spendText(d, s, configOf(io))}`);
     io.out("jobs:");
     for (const j of d.prepare("SELECT * FROM jobs WHERE spec=? ORDER BY rowid").all(s.id)) {
       io.out(`  ${j.id}  ${j.state}  ${j.model}/${j.effort}  attempt ${j.attempt}${j.window ? "  " + j.window : ""}`);

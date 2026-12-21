@@ -1661,18 +1661,19 @@ test("two integrate-only specs approved together: the second waits for the test 
     .map((e) => [e.spec, JSON.parse(e.detail).text]);
   await r.until(() => lines().length === 1 && waits().length === 1);
   assert.deepEqual(waits(), [[SPEC_B, `waiting for the test lock (${SPEC})`]]);
+  const SP = "  attempts 3/60 · tokens 0/5000000";
   const status = () => {
     const out = cp.spawnSync(process.execPath, [path.resolve(__dirname, "../bin/engine.js"), "status", "--project", "demo"], { encoding: "utf8" });
     assert.equal(out.status, 0, out.stderr);
     return out.stdout.trim().split("\n");
   };
-  assert.deepEqual(status(), [`${SPEC}  integrating  -  keep`, `${SPEC_B}  integrating  -  keep  waiting for the test lock (${SPEC})`]);
+  assert.deepEqual(status(), [`${SPEC}  integrating  -  keep${SP}`, `${SPEC_B}  integrating  -  keep${SP}  waiting for the test lock (${SPEC})`]);
   assert.deepEqual(lines(), ["S wt"], "the second suite has not started while the first runs");
 
   fs.writeFileSync(path.join(gate, "go-wt"), "");
   await r.until(() => lines().length === 3);
   assert.deepEqual(lines(), ["S wt", "E wt", "S wt2"]);
-  assert.equal(status().find((l) => l.startsWith(SPEC_B)), `${SPEC_B}  integrating  -  keep`, "the wait is over");
+  assert.equal(status().find((l) => l.startsWith(SPEC_B)), `${SPEC_B}  integrating  -  keep${SP}`, "the wait is over");
   fs.writeFileSync(path.join(gate, "go-wt2"), "");
   await r.until(() => [SPEC, SPEC_B].every((id) => specOf(id).state === "done"));
   assert.deepEqual(lines(), ["S wt", "E wt", "S wt2", "E wt2"], "one suite at a time");

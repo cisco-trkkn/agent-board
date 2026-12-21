@@ -229,7 +229,7 @@ test("status: no database prints no specs; after a run it lists the spec and, by
   assert.equal(p.runSpec().code, 0);
   const all = p.run(["status"]);
   assert.equal(all.code, 0);
-  assert.match(all.out, new RegExp(`^${SPEC}  done  kept spec-demo  keep$`, "m"));
+  assert.match(all.out, new RegExp(`^${SPEC}  done  kept spec-demo  keep  attempts \\d+/\\d+ · tokens \\d+/\\d+$`, "m"));
   const one = p.run(["status", SPEC]);
   assert.equal(one.code, 0);
   assert.match(one.out, /:implement1:1 {2}done /);
@@ -714,7 +714,7 @@ test("tmux-ctl engine exports TC_PROJECT from the session's feed key: status rea
   delete env.TC_PROJECT;
   const r = cp.spawnSync("zsh", [TMUX_CTL, "engine", "status"], { env, encoding: "utf8", timeout: 30000 });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^s1\.md {2}queued {2}- {2}keep$/m);
+  assert.match(r.stdout, /^s1\.md {2}queued {2}- {2}keep {2}attempts 0\/60 · tokens 0\/5000000$/m);
 });
 
 // ---- budget (Task 5, spec 8b) ----
