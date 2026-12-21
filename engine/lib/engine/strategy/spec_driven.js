@@ -17,6 +17,9 @@
 
 const evidence = require("../evidence");
 const { SITE_RECS } = require("../policy");
+// plan_patch is loaded on first use: engine_strategy.test.js pins this file's require list to evidence and policy.
+const PLAN_PATCH = "../../plan_patch";
+const planPatch = () => require(PLAN_PATCH);
 
 const BOUNCE_MAX_LINES = 60; // cap of the bounce text, in lines (E2); bounce.js imports it
 
@@ -140,13 +143,24 @@ function fixRound(ctx, t) {
 }
 
 // The task's check is green: its first review (alone or in a batch), or the re-review of a fix.
-function afterGreen(ctx, t) {
+function afterGreen(ctx, t, changed) {
   if (t.reviewed) {
     const tier = t.plan.tier === "mechanical" && isSmall(t.fixStats) ? "mechanical" : "standard";
     return [startJob({ kind: "review", task: t.n, tier })];
   }
+  if (planPatch().skipAllowed(t.plan, changed)) { // `review: skip` and the diff is declared tests and docs only
+    t.passed = true;
+    return [{ type: "ledger", kind: "review_skipped", task: t.n, files: changed.length }].concat(advance(ctx));
+  }
+  const out = [];
+  if (t.plan && t.plan.review === "skip") {
+    const why = Array.isArray(changed) ? planPatch().forcing(t.plan.files, changed) : [];
+    const text = !Array.isArray(changed) ? "the diff is unknown"
+      : `${why[0]}${why.length > 1 ? ` and ${why.length - 1} more` : ""}`;
+    out.push({ type: "log", kind: "review_forced", task: t.n, text: `review: skip overridden for task ${t.n}: ${text}` });
+  }
   t.held = true;
-  return advance(ctx);
+  return out.concat(advance(ctx));
 }
 
 // The tasks a review job's verdict speaks for: a re-review covers its one task, a first review every held task.
@@ -215,7 +229,7 @@ function onJobDone(ctx, d, job) {
   if (kind === "self_apply") { // never a failure: green is a green check, red starts the implement job with the reason
     const t = ctx.tasks.get(task);
     if (!t) return [];
-    if (d.applied === true) return afterGreen(ctx, t);
+    if (d.applied === true) return afterGreen(ctx, t, d.changed);
     t.fresh = true;
     return [startJob({ kind: "implement", task: t.n, tier: t.tier, patch_failed: { stage: d.stage, reason: d.reason, log: d.log } })];
   }
@@ -257,7 +271,7 @@ function onCheck(ctx, d) {
   if (!t) return [];
   if (d.ok) {
     t.reds = 0;
-    return afterGreen(ctx, t);
+    return afterGreen(ctx, t, d.changed);
   }
   t.reds += 1;
   t.lastRed = d.text === undefined || d.text === null ? "" : String(d.text);
