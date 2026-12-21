@@ -3,7 +3,7 @@
 Rules (spec 2026-10-28-overseer-design.md): an event fires once when its condition first appears, not again while it
 holds, again after it clears and comes back; at most one event of a kind per project every RATE_S seconds; the first
 overview, and a project's first appearance, only seed the latch (nothing "appears" at startup). TC_NOTIFY=0 turns
-banners off only; the events list and the sinks (the discord feed, TC_DISCORD_ALERTS=0 turns it off) still run. The osascript call goes through an injected runner. Pure except for the runner and the clock.
+banners off only; the events list and the sinks (the discord feed, TC_DISCORD_ALERTS=0 turns it off) still run. weekly_pace is latched by usage instead (PACE_STEP). The osascript call goes through an injected runner. Pure except for the runner and the clock.
 """
 import os
 import subprocess
@@ -18,6 +18,7 @@ IDLE_S = 900      # a lead idle this long with open tasks is event 4
 USAGE_KINDS = ("burn", "total", "day_total")
 SILENT_S = 1800   # a teammate at its prompt this long with its task in progress (night watch, queue mode only)
 PACE_MARGIN = 15  # weekly usage this many points above the elapsed share of the week (night watch, queue mode only)
+PACE_STEP = 15    # after a weekly_pace ping at usage U, none again until usage reaches U + PACE_STEP or the week resets
 
 
 def conditions(ov, queue_before=frozenset()):
@@ -127,21 +128,37 @@ class Notifier:
         self._projects = None       # projects seen in the last overview; None before the first
         self._queue = frozenset()   # projects in queue mode in the last overview (awake_dropped grace)
         self._last = {}             # (project, kind) -> ts of the last event emitted
+        self._pace = {}             # project -> {used, elapsed} of the last weekly_pace ping (or the startup seed); memory only
         self._seq = 0
 
     def observe(self, ov):
         """Compare one overview with the previous; return the events emitted (also appended to .events)."""
         now = self.now()
         cur = {(c["project"], c["kind"], c["key"]): c for c in conditions(ov, self._queue)}
+        paces = {p["project"]: p.get("pace") for p in ov.get("projects") or []}
+        for name, at in list(self._pace.items()):
+            pace = paces.get(name)
+            if pace and (pace["used"] < at["used"] or pace["elapsed"] < at["elapsed"]):
+                del self._pace[name]   # the 7-day window rolled over: a new week clears the latch
         events = []
-        for k in sorted(set(cur) - self._active):
+        fresh = set(cur) - self._active
+        for k in sorted(cur):
             c = cur[k]
+            pace = c["kind"] == "weekly_pace"
+            if k not in fresh and not pace:
+                continue   # still true since the last overview: fires once (weekly_pace is latched by usage instead)
             if self._projects is None or c["project"] not in self._projects:
+                if pace:
+                    self._pace[c["project"]] = dict(paces[c["project"]])
                 continue   # first overview, or a project that just appeared: seed only
+            if pace and not self._pace_due(c["project"], paces[c["project"]]):
+                continue
             last = self._last.get((c["project"], c["kind"]))
             if last is not None and now - last < self.rate_s:
                 continue
             self._last[(c["project"], c["kind"])] = now
+            if pace:
+                self._pace[c["project"]] = dict(paces[c["project"]])
             self._seq += 1
             events.append({"id": self._seq, "ts": now, **c})
         self._active = set(cur)
@@ -157,6 +174,11 @@ class Notifier:
                 except Exception as e:   # noqa: BLE001 - one failing sink never blocks the next or the banner
                     print(f"notify: sink failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         return events
+
+    def _pace_due(self, project, pace):
+        """True when a weekly_pace ping may fire: no latch yet, or usage reached the latch's usage + PACE_STEP."""
+        at = self._pace.get(project)
+        return at is None or pace["used"] >= at["used"] + PACE_STEP
 
     def banner(self, ev):
         try:
