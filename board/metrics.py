@@ -1822,6 +1822,10 @@ def compare_data(repo, config):
     inc_c = [r for r in chal if _exclusion(r) is None]
     inc_b = [r for r in base if _exclusion(r) is None]
     veto, veto_lines = quality_veto(chal, base, defects)
+    if metrics_k2.is_k2(conf):
+        d = metrics_k2.evaluate(chal, base, conf, defects)
+        d.update(config=config, conf=conf, overhead=_k2_overhead(lines, chal))
+        return d
     out = {"config": config, "conf": conf, "base": base, "chal": chal, "inc_c": inc_c, "inc_b": inc_b,
            "veto": veto, "veto_lines": veto_lines, "targets": []}
     for t in conf.get("targets") or []:
@@ -1881,8 +1885,21 @@ def compare_data(repo, config):
     return out
 
 
+def _k2_overhead(lines, chal):
+    """Sum of the last k2_overhead line of each challenger batch."""
+    last = {d["batch"]: d for d in lines if d.get("kind") == "k2_overhead"}
+    tot = {}
+    for b in {r.get("batch") for r in chal}:
+        for k, v in (last.get(b) or {}).items():
+            if isinstance(v, int) and not isinstance(v, bool):
+                tot[k] = tot.get(k, 0) + v
+    return tot
+
+
 def compare_text(repo, config):
     d = compare_data(repo, config)
+    if metrics_k2.is_k2(d["conf"]):
+        return metrics_k2.render(config, d, d["overhead"])
     cache = {}
     bases = sorted({r.get("config") for r in d["base"]})
     out = [f"compare {config} (baseline: {', '.join(str(b) for b in bases)})", f"Verdict: {d['verdict']}", LIMIT_SENTENCE, ""]
