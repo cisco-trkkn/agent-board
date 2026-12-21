@@ -116,12 +116,13 @@ test("engine status prints `waiting for the test lock (<spec>)` on the line of a
   const list = run();
   assert.equal(list.status, 0, list.stderr);
   assert.deepEqual(list.stdout.trim().split("\n"), [
-    "spec-a  integrating  -  merge",
-    "spec-b  integrating  -  merge  waiting for the test lock (spec-a)",
+    "spec-a  integrating  -  merge  attempts 0/60 · tokens 0/5000000",
+    "spec-b  integrating  -  merge  attempts 0/60 · tokens 0/5000000  waiting for the test lock (spec-a)",
   ]);
   const one = run("spec-b");
   assert.equal(one.status, 0, one.stderr);
   assert.equal(one.stdout.split("\n")[0], "spec-b  integrating  -  waiting for the test lock (spec-a)");
   locks.release(db, "suite", "spec-a");
-  assert.deepEqual(run().stdout.trim().split("\n"), ["spec-a  integrating  -  merge", "spec-b  integrating  -  merge"]);
+  assert.deepEqual(run().stdout.trim().split("\n"),
+    ["spec-a  integrating  -  merge  attempts 0/60 · tokens 0/5000000", "spec-b  integrating  -  merge  attempts 0/60 · tokens 0/5000000"]);
 });
