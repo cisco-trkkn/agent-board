@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I does not add the script dir
+import metrics_k2  # noqa: E402
 import metrics_lead  # noqa: E402
 import metrics_tasks  # noqa: E402
 import tc_env  # noqa: E402
@@ -1021,7 +1022,71 @@ def build_record(repo, spec, batch, outcome, now, branch=None, conn=None, projec
     if rec["questions"] is None:
         missing.append("questions")
     rec["handoffs"] = count_handoffs(project or Path(root).name, (lo, hi))
+    rec.update(_k2_part(repo, rec, lines, batch_line, root, lo, hi, now, missing))
     return rec
+
+
+# ---- K2: attention, difficulty, post-merge fixes (board/metrics_k2.py has the logic) -----------------------------
+
+K2_NULLS = {"files_new": None, "files_modified": None, "difficulty": None, "user_turns": None, "interventions": None,
+            "approved_at": None, "k2_overhead": None}
+
+
+def engine_db(root):
+    return Path(os.environ.get("TC_ENGINE_DIR") or Path.home() / ".local/state/agent-board/engine") / f"{Path(root).name}.sqlite"
+
+
+def baseline_transcripts():
+    return Path(os.environ.get("TC_STATE") or Path.home() / ".local/state/agent-board") / "metrics/baseline-transcripts"
+
+
+def _batch_windows(lines, batch, spec, lo, hi, now):
+    """{spec: (lo, hi)}: this spec, the batch's other recorded specs (started_at..ended_at) and its started, unrecorded ones (to now)."""
+    out = {}
+    for (b, sp), run in last_runs(lines).items():
+        if b == batch and sp != spec and run.get("started_at") and run.get("ended_at"):
+            out[sp] = (_epoch(run["started_at"]), _epoch(run["ended_at"]))
+    for d in lines:
+        if d.get("kind") == "start" and d.get("batch") == batch and d.get("spec") not in (spec, *out):
+            out[d["spec"]] = (_epoch(d["at"]), now)
+    out[spec] = (lo, hi)
+    return out
+
+
+def _k2_part(repo, rec, lines, batch_line, root, lo, hi, now, missing):
+    """The K2 fields of one run line (difficulty, user_turns, interventions, approved_at, k2_overhead); a failure gives
+    nulls, every name in `missing` and one stderr line."""
+    try:
+        spec = rec["spec"]
+        out = dict(K2_NULLS)
+        plan_text = _read(repo, rec.get("head"), rec["plan"]) if rec.get("plan") else None
+        if rec.get("tiers") is not None:
+            out.update(metrics_k2.difficulty(rec["tiers"], plan_text, rec.get("declared_list")))
+        db = engine_db(root)
+        inbox, engine = metrics_k2.read_inbox(db), spec in metrics_k2.read_specs(db)
+        enq = [r["at"] for r in inbox if r["spec"] == spec and r["source"] == "user" and r["kind"] == "enqueue"]
+        out["approved_at"] = utc(min(enq)) if enq else (batch_line or {}).get("at")
+        d = Path(usage.root()) / slug_of(root)
+        floor = _epoch(batch_line["at"]) if batch_line else lo
+        windows = _batch_windows(lines, rec["batch"], spec, lo, hi, now)
+        if d.is_dir():
+            turns = [x for x in metrics_k2.read_turns([d], since=min(w[0] for w in windows.values())) if x[0] >= floor]
+            rows = [r for r in inbox if r["at"] >= floor]
+            per, over = metrics_k2.score_attention(windows, turns, rows, metrics_k2.read_waits(db), engine=engine)
+            out["interventions"], out["user_turns"], out["k2_overhead"] = per[spec], per[spec]["user_turns"], over
+        for k in ("difficulty", "user_turns", "interventions"):
+            if out[k] is None:
+                missing.append(k)
+        return out
+    except Exception as e:
+        print(f"metrics: record: K2 fields skipped: {type(e).__name__}", file=sys.stderr)
+        missing.extend(k for k in ("difficulty", "user_turns", "interventions") if k not in missing)
+        return dict(K2_NULLS)
+
+
+def _k2_overhead_line(rec):
+    over = rec.pop("k2_overhead", None)
+    return {"kind": "k2_overhead", "batch": rec["batch"], "at": rec["at"], **over} if over else None
 
 
 def _commit_time(repo):
@@ -1114,7 +1179,10 @@ def cmd_record(repo, args):
             ingest_project(conn, main_root(repo))
         rec = build_record(repo, args.spec, args.batch, args.outcome, time.time(), branch=args.branch, conn=conn, project=args.project,
                            engine_jobs=engine_jobs, budget_spec=budget_spec)
+        over = _k2_overhead_line(rec)
         append(repo, rec)
+        if over:
+            append(repo, over)
         try:   # the task half never fails the run record
             for t in task_lines_for_run(repo, rec, conn):
                 append_task(repo, t)
@@ -2095,6 +2163,7 @@ def backfill_runs(repo, since, until, conn, project=None, now=None):
         rec = build_record(repo, spec, "backfill", "merged", now, conn=conn, project=project,
                            window=(start_ts if start_ts is not None else m["ct"], m["ct"], "derived"),
                            plan=(plan_path, "", m["second"]), merge=m, batch_base=m["first"], backfilled=True)
+        _k2_overhead_line(rec)   # drops the transient key: a backfilled run has no batch overhead
         append(repo, rec)
         have.add(spec)
         written.append(rec)
