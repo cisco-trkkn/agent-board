@@ -26,6 +26,15 @@ check "zsh suite pass summary"    test "${r#*|}" = "ALL PASS"
 r="$(rec "printf '### a.zsh\nFAIL - x\n3 FAILED\n'")"
 check "zsh suite fail summary"    test "${r#*|}" = "3 FAILED"
 
+# the record names the caller's pane and kind, and holds redacted command text on every line
+r="$(rec 'echo GITHUB_TOKEN=x')"
+check "run record: caller's pane"           test "$(last .pane)" = "$TMUX_PANE"
+check "run record: kind run"                test "$(last .kind)" = "run"
+check "run record: command redacted"        test "$(last .cmd)" = "echo GITHUB_TOKEN=***"
+check "run record: no line holds the value" test "$(grep -c 'GITHUB_TOKEN=x' "$(runs)")" = 0
+env -u TMUX_PANE TC_SESSION=tt $C run -t 60 -C "$TT_DIR" tests 'true' >/dev/null 2>&1
+check "run record: no TMUX_PANE -> empty pane" test "$(last '.pane | tojson')" = '""'
+
 # cap: pad to 501 records, one more run must leave exactly 500, newest kept
 f="$(runs)"
 for i in {1..501}; do print -r -- "{\"id\":\"old-$i\",\"exit\":0,\"summary\":\"\"}"; done > "$TT_DIR/pad"

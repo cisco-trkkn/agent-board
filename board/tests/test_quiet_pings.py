@@ -39,7 +39,7 @@ class TierTest(unittest.TestCase):
                 self.assertFalse(o["text"].startswith("❌"), (kind, o["text"]))
 
     def test_silent_kinds_go_to_the_running_thread(self):
-        for kind in ("test_failed", "failing", "stuck", "teammate_gone"):
+        for kind in ("test_failed", "failing", "stuck", "limit_hold"):
             ops = df.ops_for_events([ev(kind, {"thread_key": "7"})], {"running_thread_key": "7"})
             self.assertEqual([(o["op"], o.get("thread_key"), o["mention_user"]) for o in ops], [("post", "7", False)], kind)
 

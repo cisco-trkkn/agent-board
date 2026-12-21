@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # PreToolUse(Agent): in a dev lead, deny an Agent call that has no name, or a fork, so every agent the lead starts opens
 # in its own ✦ window where the user can watch it. The lead marker AGENT_BOARD_LEAD=1 is exported only by
-# bin/claude-orchestrator into the lead's own process (never the tmux session environment), so teammates, tmux-ctl agent
-# workers and the overseer are never checked. Kill switch: AGENT_NAME_GUARD=0. --scoped (the plugin registration) is
+# bin/claude-orchestrator into the lead's own process (never the tmux session environment), so teammates and tmux-ctl agent
+# workers are never checked. Kill switch: AGENT_NAME_GUARD=0. --scoped (the plugin registration) is
 # accepted and changes nothing. Fail-open on any parse or runtime error.
 [[ "$AGENT_NAME_GUARD" == 0 || "$AGENT_BOARD_LEAD" != 1 ]] && { cat >/dev/null; exit 0; }
 input=$(cat) || exit 0

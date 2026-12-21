@@ -44,6 +44,8 @@ class Resume(Base):
         self.sh = EngineSh()
         self.proj_b = self.root / "beta"
         self.proj_b.mkdir()
+        for d in (self.proj_a, self.proj_b):   # an engine is started only in a folder that is its own git toplevel
+            subprocess.run(["git", "init", "-q", str(d)], check=True)
 
     def snap(self, *projects, **kw):
         d = {"boot": 1, "saved_at": 1.0, "restored": False, "awake": None, "projects": list(projects)}
@@ -56,6 +58,7 @@ class Resume(Base):
         dev = self.sh.find("/dev")
         self.assertEqual(len(dev), 1)
         self.assertEqual(dev[0][1].get("DEV_NO_LEAD"), "1")
+        self.assertEqual(dev[0][1].get("DEV_NO_ENGINE"), "1")   # restore starts the engine itself, to report it
         self.assertNotIn("DEV_CLAUDE_CMD", dev[0][1])
         starts = self.sh.find("engine start")
         self.assertEqual([c for c, _, _ in starts], [["/ctl", "engine", "start", "--session", "alpha"]])
@@ -64,13 +67,30 @@ class Resume(Base):
         self.assertEqual(res["alpha"]["engine"], "resumed")
         self.assertIn("alpha: engine start ok", self.log())
 
-    # Mutation: "start the engine without the --unfinished check" -> an engine start call for beta.
-    def test_finished_queue_starts_no_engine(self):
-        self.sh.unfinished["alpha"] = 0
-        res = self.run_restore(self.snap(self.project(lead=False), self.project("beta", self.proj_b, lead=False)))
+    # Mutation: "put up in ENGINE_UP" -> an awake on call.
+    def test_finished_queue_starts_the_engine_without_awake(self):
+        res = self.run_restore(self.snap(self.project("beta", self.proj_b, lead=False)))
         self.assertEqual(len(self.sh.find("engine status --unfinished --project beta")), 1)
-        self.assertEqual([c[-1] for c, _, _ in self.sh.find("engine start")], ["alpha"])
-        self.assertNotIn("engine", res["beta"])
+        self.assertEqual([c for c, _, _ in self.sh.find("engine start")], [["/ctl", "engine", "start", "--session", "beta"]])
+        self.assertEqual(res["beta"]["engine"], "up")
+        self.assertEqual(self.sh.find("awake on"), [])
+
+    # Mutation: "start the engine for any folder" -> an engine start call that records the outer repo (a git $HOME).
+    def test_folder_that_is_not_its_git_toplevel_starts_no_engine(self):
+        outer = self.root / "outer"
+        plain = outer / "plain"
+        plain.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(outer)], check=True)
+        loose = self.root / "loose"
+        loose.mkdir()
+        self.sh.unfinished.update({"plain": 0, "loose": 0})
+        res = self.run_restore(self.snap(self.project("plain", plain, lead=False), self.project("loose", loose, lead=False)))
+        self.assertEqual([res[n]["status"] for n in ("plain", "loose")], ["restored", "restored"])
+        self.assertEqual(self.sh.find("engine start"), [])
+        self.assertEqual(self.sh.find("awake on"), [])
+        for n in ("plain", "loose"):
+            self.assertNotIn("engine", res[n])
+            self.assertNotIn("error", res[n])
 
     def test_failing_engine_start_is_one_failure_and_others_restore(self):
         self.sh.unfinished.update({"alpha": 0, "beta": 0})
@@ -131,7 +151,7 @@ class Resume(Base):
 
     def test_project_name_is_the_feed_key_not_the_folder(self):
         other = self.root / "folder-name"
-        other.mkdir()
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
         self.sh.unfinished["grp"] = 0
         self.sh.dev_makes = lambda path: "grp"
         self.run_restore(self.snap(self.project("grp", other, lead=False)))
@@ -172,7 +192,7 @@ class RealSnapshot(unittest.TestCase):
 
         def sh(cmd, env=None, cwd=None):
             calls.append((list(cmd), cwd))
-            return 1, ""
+            return (1 if "status" in cmd else 0), ""   # no queue unfinished; the start is recorded only
         projects = snap.get("projects") or []
         existing = [p for p in projects if p.get("path") and os.path.isdir(p["path"])]
         cfg = restore.Cfg(sh=sh, ctl=["/ctl"])
@@ -181,16 +201,22 @@ class RealSnapshot(unittest.TestCase):
             opened[p["name"]] = p["name"]
             restore._resume_engine("/nonexistent", cfg, p, p["name"], p["path"], {}, [], opened)
         status = [c for c, _ in calls if "status" in c]
-        print("real snapshot: %d projects, %d with a folder, %d status calls" % (len(projects), len(existing), len(status)))
-        self.assertEqual(len(status), len(existing))
-        self.assertEqual([c for c, _ in calls if "start" in c], [])
+
+        def toplevel(path):
+            r = subprocess.run(["git", "-C", path, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+            return r.returncode == 0 and os.path.samefile(r.stdout.strip(), path)
+        repos = [p for p in existing if toplevel(p["path"])]
+        print("real snapshot: %d projects, %d with a folder, %d git toplevels, %d status calls" % (len(projects), len(existing), len(repos), len(status)))
+        self.assertEqual(len(status), len(repos))
+        self.assertEqual(len([c for c, _ in calls if "start" in c]), len(repos))
 
 
-@unittest.skipUnless(sys.platform == "darwin" and shutil.which("tmux") and shutil.which("git"), "needs tmux and git")
+@unittest.skipUnless(shutil.which("tmux") and shutil.which("git"), "needs tmux and git")
 class Scratch(unittest.TestCase):
     """The real bin/tmux-ctl on a scratch tmux server with a stub node on PATH."""
 
-    def run_case(self, unfinished):
+    def run_case(self, unfinished, real_dev=False):
+        """real_dev: the real bin/dev opens the project and starts the tmux server; else both sessions exist already."""
         root = tempfile.mkdtemp(prefix="re", dir="/tmp")
         self.addCleanup(shutil.rmtree, root, True)
         sock = "re%d" % os.getpid()
@@ -203,22 +229,24 @@ class Scratch(unittest.TestCase):
         if unfinished:
             Path(answer).write_text("1")
         node = Path(stubs) / "node"
-        node.write_text('#!/bin/sh\necho "$@" >> "%s"\ncase "$*" in *"status --unfinished"*) [ -e "%s" ]; exit $?;; esac\nsleep 30\n' % (log, answer))
+        node.write_text('#!/bin/sh\necho "$@" >> "%s"\ncase "$*" in *"status --unfinished"*) [ -e "%s" ]; exit $?;; *--preflight*) exit 0;; esac\nsleep 30\n' % (log, answer))
         node.chmod(0o755)
         state = os.path.join(root, "state")
         os.makedirs(os.path.join(state, "restore"))
         tmuxbin = shutil.which("tmux")
         env = {"PATH": stubs + ":" + os.environ["PATH"], "HOME": root, "TC_STATE": state, "TC_ENGINE_DIR": os.path.join(root, "eng"),
-               "TMUX_TMPDIR": os.environ.get("TMUX_TMPDIR", "/tmp"), "TMUX_DASH_TMUX_ARGS": "-L " + sock, "TC_LAYOUT": "/usr/bin/true"}
+               "TMUX_TMPDIR": os.environ.get("TMUX_TMPDIR", "/tmp"), "TMUX_DASH_TMUX_ARGS": "-L %s -f /dev/null" % sock, "TC_LAYOUT": "/usr/bin/true"}
         tm = [tmuxbin, "-L", sock, "-f", "/dev/null"]
         self.addCleanup(lambda: subprocess.run(tm + ["kill-server"], capture_output=True, env={**os.environ, **env}))
         full = {**os.environ, **env}
         full.pop("TMUX", None)
-        subprocess.run(tm + ["new-session", "-d", "-s", "proj", "-c", proj], check=True, env=full)
-        subprocess.run(tm + ["new-session", "-d", "-s", "proj-bg", "-c", proj], check=True, env=full)
-        subprocess.run(tm + ["set-option", "-t", "=proj-bg:", "@tc_bg", "1"], env=full)
-        cfg = restore.Cfg(tmux=tm[:3], ctl=[str(REPO / "bin" / "tmux-ctl")], dash_ctl=["/usr/bin/true"], orch="/usr/bin/true",
-                          dev="/usr/bin/true", home=root)
+        full.pop("DEV_NO_ENGINE", None)
+        if not real_dev:
+            subprocess.run(tm + ["new-session", "-d", "-s", "proj", "-c", proj], check=True, env=full)
+            subprocess.run(tm + ["new-session", "-d", "-s", "proj-bg", "-c", proj], check=True, env=full)
+            subprocess.run(tm + ["set-option", "-t", "=proj-bg:", "@tc_bg", "1"], env=full)
+        cfg = restore.Cfg(tmux=tm[:3], ctl=[str(REPO / "bin" / "tmux-ctl")], dash_ctl=["/usr/bin/true"],
+                          dev=str(REPO / "bin" / "dev") if real_dev else "/usr/bin/true", home=root)
         old = dict(os.environ)
         os.environ.clear()
         os.environ.update(full)
@@ -229,7 +257,8 @@ class Scratch(unittest.TestCase):
                 "projects": [{"name": "proj", "path": proj, "lead": None, "bridge": False}]}
         res = restore.do_restore(d, snap, cfg)
         wins = subprocess.run(tm + ["list-windows", "-a", "-F", "#{session_name}:#{window_name}"], capture_output=True, text=True, env=full).stdout.split()
-        print("scratch run (unfinished=%s): looked at %d windows: %s" % (unfinished, len(wins), wins))
+        print("scratch run (unfinished=%s, real_dev=%s): looked at %d windows: %s" % (unfinished, real_dev, len(wins), wins))
+        self.server_env = subprocess.run(tm + ["show-environment", "-g"], capture_output=True, text=True, env=full).stdout.splitlines()
         return res, wins, log
 
     def test_unfinished_gives_an_engine_window_and_no_claude_window(self):
@@ -238,11 +267,20 @@ class Scratch(unittest.TestCase):
         self.assertIn("proj-bg:engine", wins)
         self.assertFalse([w for w in wins if w.endswith(":claude")], wins)
 
-    def test_finished_gives_no_engine_window(self):
+    def test_finished_gives_an_engine_window_that_is_up(self):
         res, wins, log = self.run_case(False)
-        self.assertNotIn("engine", res["proj"])
-        self.assertNotIn("proj-bg:engine", wins)
-        self.assertGreater(len(wins), 0)
+        self.assertEqual(res["proj"].get("engine"), "up", res)
+        self.assertIn("proj-bg:engine", wins)
+        self.assertFalse([w for w in wins if w.endswith(":claude")], wins)
+
+    # Mutation: "restore lets dev start the engine" -> "already running". "dev keeps DEV_NO_ENGINE for the server" -> in its env.
+    def test_real_dev_leaves_the_engine_start_to_restore(self):
+        res, wins, log = self.run_case(True, real_dev=True)
+        self.assertEqual(res["proj"]["status"], "restored", res)
+        self.assertEqual(res["proj"].get("engine"), "resumed", res)
+        self.assertIn("proj-bg:engine", wins)
+        self.assertGreater(len(self.server_env), 0)
+        self.assertEqual([v for v in self.server_env if v.startswith("DEV_NO_ENGINE")], [])
 
 
 if __name__ == "__main__":

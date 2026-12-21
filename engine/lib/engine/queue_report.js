@@ -12,6 +12,7 @@ const db_ = require("./db");
 const integrate = require("./integrate");
 const inbox = require("./inbox");
 const improve = require("../improve");
+const { redact } = require("./redact");
 
 const REPORT_DIR = "docs/superpowers/reports";
 const METRICS_FILES = ["docs/superpowers/metrics/runs.jsonl", "docs/superpowers/metrics/tasks.jsonl"];
@@ -78,7 +79,8 @@ function killsPath(env) {
 }
 
 // The Seen section: this project's kills from the queue's first spec_added on, one line each; `raw` is the file's lines
-// (null: no file). A line that is not a kill record is skipped and counted.
+// (null: no file). A line that is not a kill record is skipped and counted. A kill's command is redacted (redact.js), as
+// is every command this report prints (S1 goal 4): a question can quote the held command.
 function seenLines(raw, project, since) {
   if (!Array.isArray(raw)) return ["none"];
   const out = [];
@@ -89,7 +91,7 @@ function seenLines(raw, project, since) {
     try { k = JSON.parse(l); } catch (_) { bad++; continue; }
     if (!k || typeof k !== "object" || typeof k.at !== "string" || Number.isNaN(Date.parse(k.at))) { bad++; continue; }
     if (k.project !== project || since === null || Date.parse(k.at) / 1000 < Math.floor(since)) continue;
-    out.push(`${k.at} ${k.project} ${k.window}: killed ${k.cmd} after ${Math.floor(Number(k.elapsed_s) / 60)} min (cap ${Math.floor(Number(k.cap_s) / 60)} min)`);
+    out.push(`${k.at} ${k.project} ${k.window}: killed ${redact(k.cmd)} after ${Math.floor(Number(k.elapsed_s) / 60)} min (cap ${Math.floor(Number(k.cap_s) / 60)} min)`);
   }
   if (!out.length) out.push("none");
   if (bad) out.push(`(${bad} unreadable lines)`);
@@ -104,7 +106,7 @@ function render({ db, project, outputs = {}, now }) {
   const out = [`# Queue report ${dateOf(q, now)}`, "", `Written by the engine (${project}).`, "", "## Specs", ""];
   const evs = (spec, kind) => db.prepare("SELECT * FROM events WHERE spec=? AND kind=? ORDER BY seq").all(spec, kind).map((e) => ({ ...e, d: parse(e.detail) }));
   for (const s of q.specs) {
-    out.push(`### ${s.id}`, "", `- Outcome: ${s.outcome || s.state}`, `- Runner: ${s.runner}`, `- Branch: ${s.branch || "-"}`);
+    out.push(`### ${s.id}`, "", `- Outcome: ${redact(s.outcome || s.state)}`, `- Runner: ${s.runner}`, `- Branch: ${s.branch || "-"}`);
     const merged = evs(s.id, "integrated").filter((e) => e.d.merge).pop();
     if (merged) out.push(`- Merge commit: ${merged.d.merge}`);
     for (const f of evs(s.id, "flake")) out.push(`- flaky: ${(f.d.jobs || []).join(", ")}`);
@@ -118,14 +120,19 @@ function render({ db, project, outputs = {}, now }) {
     else {
       const r = evs(s.id, "ruling");
       if (!r.length) out.push("- Rulings: none");
-      else { out.push("- Rulings:"); for (const e of r) out.push(`  - ${e.d.text} — cost if wrong: ${e.d.cost_if_wrong}`); }
+      else { out.push("- Rulings:"); for (const e of r) out.push(`  - ${redact(e.d.text)} — cost if wrong: ${redact(e.d.cost_if_wrong)}`); }
     }
     const win = [...new Set(evs(s.id, "needs_you").map((e) => (/permission prompt in (.+)$/.exec(e.d.text || "") || [])[1] || e.job).filter(Boolean))];
     out.push(win.length ? `- Permission prompts seen: ${win.join(", ")}` : "- Permission prompts seen: none");
     out.push(`- Agent calls denied: ${evs(s.id, "agent_denied").length}`);
     const gates = db.prepare("SELECT question FROM waits WHERE spec=? AND kind='user_gate' AND answered_at IS NULL ORDER BY asked_at").all(s.id);
     if (!gates.length) out.push("- User gates waiting: none");
-    else { out.push("- User gates waiting:"); for (const g of gates) out.push(`  - ${g.question}`); }
+    else { out.push("- User gates waiting:"); for (const g of gates) out.push(`  - ${redact(g.question)}`); }
+    const lead = evs(s.id, "lead_tasks").pop();
+    if (lead) {
+      out.push("- Lead tasks to run:");
+      for (const t of lead.d.tasks || []) out.push(`  - Task ${t.n}: ${redact(String(t.subject).replace(/^Task \d+:\s*/, ""))}`);
+    }
     out.push("");
   }
   out.push("## Awaiting you", "");
@@ -134,8 +141,8 @@ function render({ db, project, outputs = {}, now }) {
   for (const w of waits) {
     const rec = parse(w.recommendation);
     out.push(`### ${w.spec}`, "");
-    if (rec.option) out.push(`- I recommend: ${rec.option} (${rec.confidence}): ${rec.why}`);
-    out.push(`- Question: ${w.question}`, `- Answer with: tmux-ctl engine signal ${w.spec} ${w.options}`, "");
+    if (rec.option) out.push(`- I recommend: ${rec.option} (${rec.confidence}): ${redact(rec.why)}`);
+    out.push(`- Question: ${redact(w.question)}`, `- Answer with: tmux-ctl engine signal ${w.spec} ${w.options}`, "");
   }
   out.push("## Metrics", "");
   const batches = Object.keys(o.batches);

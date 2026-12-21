@@ -44,14 +44,16 @@ echo proj" > "${w%%:*}"; chmod +x "${w%%:*}"
   check "$scr (copied away): ~/.local/bin/tmux beats the PATH one" test "$(cat "$SCR/which-$scr" 2>/dev/null)" = local
 done
 
-# --- finding 1: dev types the lead's launcher by absolute path
+# --- finding 1: dev starts the lead's launcher by absolute path (through tmux-ctl _launch: this PATH has no node, so no engine)
 STUBD="$SCR/stub"; mkdir -p "$STUBD"
 print -r -- '#!/bin/sh
 echo "$@" > "$FP_MARK"' > "$BREW/claude"; chmod +x "$BREW/claude"
 export FP_MARK="$SCR/claude-ran"
 proj="$SCR/proj"; mkdir -p "$proj"; git -C "$proj" init -q
-fresh env AGENT_BOARD_TMUX_SOCKET="$SOCK" DEV_NO_ATTACH=1 TC_LAYOUT=/usr/bin/true "$R/bin/dev" "$proj" >/dev/null 2>&1
+# TC_STATE: _launch writes the lead's launch file under the state dir, never the live one
+fresh env AGENT_BOARD_TMUX_SOCKET="$SOCK" TC_STATE="$SCR/state" DEV_NO_ATTACH=1 TC_LAYOUT=/usr/bin/true "$R/bin/dev" "$proj" >/dev/null 2>&1
 check "dev: the lead window started claude-orchestrator (claude stub ran)" tt_wait 30 test -s "$FP_MARK"
-# the typed word is not on PATH, so it must be an absolute path
+# the launcher is not on PATH, so the launch line must name it by absolute path
+check "dev: the launch line names claude-orchestrator by absolute path" grep -qF -- " $R/bin/claude-orchestrator" "$SCR/state/agents/proj-claude.zsh"
 "$REALTMUX" -L "$SOCK" kill-server 2>/dev/null
 tt_done

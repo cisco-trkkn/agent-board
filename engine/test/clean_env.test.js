@@ -8,7 +8,6 @@ const path = require("node:path");
 const dbm = require("../lib/engine/db");
 const schedule = require("../lib/engine/schedule");
 const claudeTmux = require("../lib/engine/backend/claude_tmux");
-const leadTmux = require("../lib/desk/lead_tmux");
 
 // Written out here, not imported: the test's own copy of the list is what the code is checked against.
 const LEAKED = ["CLAUDECODE", "CLAUDE_CODE_X", "CLAUDE_PID", "CLAUDE_EFFORT", "AI_AGENT", "AGENT_BOARD_LEAD"];
@@ -91,17 +90,4 @@ test("a scheduled run's tmux calls get no leaked variable", (t) => {
     assert.deepEqual(c.leaks, [], c.args[4]);
     assert.deepEqual(c.pick, { AGENT_BOARD_REPO: "r", TMUX: "" }, c.args[4]);
   }
-});
-
-// mutation: give create() {...process.env} again -> every leaked name reaches tmux
-test("the desk lead's tmux calls get no leaked variable", (t) => {
-  const { dir, set } = leaky(t);
-  const tmux = recorder(dir, "tmux");
-  set("TC_TMUX_BIN", tmux.bin);
-  const lead = leadTmux.create({ session: "s", tmuxArgs: ["-L", "cleanenv"], repo: dir, project: "demo" });
-  assert.deepEqual(lead.occupied(), { busy: false, what: null });
-  const [call] = tmux.calls();
-  assert.ok(call.args.includes("list-panes"));
-  assert.deepEqual(call.leaks, []);
-  assert.equal(call.pick.AGENT_BOARD_REPO, "r");
 });

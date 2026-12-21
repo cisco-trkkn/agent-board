@@ -734,9 +734,7 @@ def tick(project, record, root, now, lead_tasks=None, list_id="", live=None, lim
 # weekly_pace (latched per 15 points in notify.Notifier) ping; every other kind is a silent progress line or card-only.
 NOTIFY_TIERS = {"needs_you": "decision", "weekly_pace": "critical",
                 "test_failed": "progress", "failing": "progress", "stuck": "progress", "plan_done": "progress",
-                "teammate_gone": "progress", "teammate_silent": "progress", "awake_dropped": "progress",
-                "watch": "progress", "run_overdue": "progress", "stall": "progress", "standstill": "progress",
-                "limit_hold": "progress", "lead_idle": "routine", "context": "routine", "usage": "routine"}
+                "limit_hold": "progress", "context": "routine", "usage": "routine"}
 
 
 def channel_of(project):

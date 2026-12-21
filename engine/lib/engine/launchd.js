@@ -1,7 +1,7 @@
 "use strict";
 // The wake heartbeat LaunchAgent (`engine wake install|status|uninstall`) and `engine schedule migrate` (spec 14).
 // Seams, as board/scout_schedule.py: HOME (plists under $HOME/Library/LaunchAgents), AS_LAUNCHCTL (split on spaces),
-// AS_PLUTIL (default plutil), AS_BIN_DIR (fallback tmux-ctl directory). Off macOS every command prints `macOS only`, exit 2.
+// AS_PLUTIL (default plutil), AS_BIN_DIR (fallback tmux-ctl directory).
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -19,7 +19,6 @@ const MIGRATE = [
   ["com.user.agent-board-scout-weekly-retry", "scout-weekly-retry"],
 ];
 const DIGEST_LINE = "ops digest: no launchd job (runs in the bridge's tick): nothing to migrate";
-const MAC_ONLY = "macOS only";
 
 const home = () => process.env.HOME || os.homedir();
 const plistPath = (label) => path.join(home(), "Library", "LaunchAgents", `${label}.plist`);
@@ -66,7 +65,7 @@ function tmuxCtlPath() {
   return path.join(process.env.AS_BIN_DIR || path.join(checkoutRoot(), "bin"), "tmux-ctl");
 }
 
-function wakePlist() {
+function launchEnv() {
   // C1: the node that ran `wake install` leads the PATH (tmux-ctl engine needs node), once
   const nodeDir = path.dirname(process.execPath);
   const dirs = [nodeDir, `${home()}/.local/bin`, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
@@ -75,18 +74,30 @@ function wakePlist() {
   if (process.env.TC_STATE) env.TC_STATE = process.env.TC_STATE;
   else if (process.env.TMPDIR) env.TMPDIR = process.env.TMPDIR;
   if (process.env.TC_ENGINE_DIR) env.TC_ENGINE_DIR = process.env.TC_ENGINE_DIR;
+  return env;
+}
+
+function wakePlist() {
+  const env = launchEnv();
   return {
     Label: WAKE_LABEL, ProgramArguments: [tmuxCtlPath(), "engine", "wake"], StartInterval: 900, RunAtLoad: true,
     WorkingDirectory: checkoutRoot(), EnvironmentVariables: env,
   };
 }
 
-const macOnly = (io) => { io.err(`${MAC_ONLY}\n`); return 2; };
-const isMac = () => process.platform === "darwin";
+// The keep-alive: one job per project, every 60 s `engine start --keepalive` (a no-op while an engine runs).
+const keepAliveLabel = (project) => `com.user.agent-board-engine.${project}`;
+function keepAlivePlist(project, session, repo) {
+  return {
+    Label: keepAliveLabel(project), ProgramArguments: [tmuxCtlPath(), "engine", "start", "--session", session, "--keepalive"],
+    StartInterval: 60, RunAtLoad: true, WorkingDirectory: repo, EnvironmentVariables: launchEnv(),
+  };
+}
 
-function install(io) {
-  if (!isMac()) return macOnly(io);
-  const file = plistPath(WAKE_LABEL);
+function install(io) { return installPlist(io, WAKE_LABEL, wakePlist); }
+
+function installPlist(io, label, build) {
+  const file = plistPath(label);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   if (fs.existsSync(file)) {
     const d = new Date();
@@ -95,10 +106,10 @@ function install(io) {
     fs.copyFileSync(file, bak);
     io.out(`backed up the old plist to ${bak}`);
   }
-  fs.writeFileSync(file, plistXml(wakePlist()));
-  launchctl(["bootout", `gui/${uid()}/${WAKE_LABEL}`]); // not loaded yet is fine
+  fs.writeFileSync(file, plistXml(build()));
+  launchctl(["bootout", `gui/${uid()}/${label}`]); // not loaded yet is fine
   const r = launchctl(["bootstrap", `gui/${uid()}`, file]);
-  if (r.status !== 0) { io.err(`launchctl bootstrap failed for ${WAKE_LABEL}: ${(r.stderr || r.stdout).trim()}\n`); return 1; }
+  if (r.status !== 0) { io.err(`launchctl bootstrap failed for ${label}: ${(r.stderr || r.stdout).trim()}\n`); return 1; }
   io.out(`installed ${file}`);
   return 0;
 }
@@ -121,7 +132,6 @@ function beatSinceInstall() {
 
 const pad = (n) => String(n).padStart(2, "0");
 function status(io) {
-  if (!isMac()) return macOnly(io);
   io.out(labelLoaded(WAKE_LABEL) ? "loaded" : "not loaded");
   const paths = require("./paths");
   const dbm = require("./db");
@@ -146,15 +156,24 @@ function status(io) {
   return 0;
 }
 
-function uninstall(io) {
-  if (!isMac()) return macOnly(io);
-  const file = plistPath(WAKE_LABEL);
+function uninstall(io) { return uninstallPlist(io, WAKE_LABEL); }
+
+function uninstallPlist(io, label) {
+  const file = plistPath(label);
   if (!fs.existsSync(file)) { io.out("not installed"); return 0; }
-  launchctl(["bootout", `gui/${uid()}/${WAKE_LABEL}`]);
+  launchctl(["bootout", `gui/${uid()}/${label}`]);
   fs.rmSync(file, { force: true });
   io.out(`removed ${file}`);
   return 0;
 }
+
+// opts: {project, session, repo}
+const keepAliveInstall = (io, o) => installPlist(io, keepAliveLabel(o.project), () => keepAlivePlist(o.project, o.session || o.project, o.repo));
+function keepAliveStatus(io, o) {
+  io.out(labelLoaded(keepAliveLabel(o.project)) ? "loaded" : "not loaded");
+  return 0;
+}
+const keepAliveUninstall = (io, o) => uninstallPlist(io, keepAliveLabel(o.project));
 
 // ---- migrate ---------------------------------------------------------------------------------------------------
 
@@ -191,7 +210,6 @@ function rerunPlistRemove(db, row) {
 }
 
 async function migrate({ dryRun, project, io }) {
-  if (!isMac()) return macOnly(io);
   const pre = dryRun ? "would " : "";
   const say = (s) => io.out(pre + s);
   let db = null;
@@ -246,4 +264,4 @@ async function migrate({ dryRun, project, io }) {
   } finally { if (db) db.close(); }
 }
 
-module.exports = { WAKE_LABEL, plistXml, readPlist, launchctl, labelLoaded, install, status, uninstall, migrate, rerunPlistRemove, ruleOf };
+module.exports = { WAKE_LABEL, keepAliveLabel, keepAlivePlist, keepAliveInstall, keepAliveStatus, keepAliveUninstall, plistXml, readPlist, launchctl, labelLoaded, install, status, uninstall, migrate, rerunPlistRemove, ruleOf };

@@ -16,8 +16,9 @@ tt_setup() {   # tt_setup [windows...]  (default: claude shell tests)
   TT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/tctest.XXXXXX")"
   TT_DIR="${TT_DIR:A}"
   export TC_STATE="$TT_DIR/state"; mkdir -p "$TC_STATE"
+  export TC_ENGINE_DIR="$TT_DIR/engine"   # `tmux-ctl agent` records its pane in the engine's db: never the one under ~/.local/state
   export CLAUDE_CONFIG_DIR="$TT_DIR/claude-config"   # claude-orchestrator heals the discord plugin's .mcp.json under the config dir: never the real one
-  export TC_OVERSEER=0   # the dev layout would start a real overseer Claude on the scratch server; test_overseer.zsh turns it on with a seam command
+  export DEV_NO_ENGINE=1   # scratch sessions start no engine; test_dev_engine.zsh turns it on
   export TC_TASKS_WINDOW=0   # the dev layout would open the tasks window (a python watch loop) in every scratch session; test_tasks_window.zsh turns it on
   export TC_DESK=0   # today's path (a lead with the Discord plugin, no desk cards): test_desk_e2e.zsh and test_claude_orchestrator_dc.zsh turn it on
   export TC_LINEAGE="$TC_STATE/lineage"   # handoff lineage lives outside the state dir in production; tests keep it in the temp dir
@@ -63,5 +64,5 @@ fail()  { print -r -- "FAIL - $1"; (( TT_FAILS++ )) }
 check() { local name="$1"; shift; if "$@"; then ok "$name"; else fail "$name"; fi }
 tt_done() { if (( TT_FAILS == 0 )); then print "ALL PASS"; else print "$TT_FAILS FAILED"; exit 1; fi }
 
-# mode <path>: octal permission bits, GNU stat first (Linux), BSD stat (macOS) as the fallback
-mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null }
+# mode <path>: octal permission bits
+mode() { stat -f %Lp "$1" 2>/dev/null }

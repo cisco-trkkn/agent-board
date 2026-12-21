@@ -101,25 +101,25 @@ class FeedTickWiringTest(Base):
         super().setUp()
         server._discord_checked.clear()
 
-    def test_payload_runs_keeper_then_tick_after_overseer(self):
+    def test_payload_runs_keeper_then_tick(self):
         order = []
         ov = {"generated": 1.0, "projects": [rec("p"), rec("nochan")]}
         self.configure("p")
         with mock.patch.object(server, "build_overview", return_value=ov), \
-             mock.patch.object(server, "ensure_overseer", side_effect=lambda: order.append("overseer")), \
              mock.patch.object(server, "ensure_discord_bridges", side_effect=lambda r: order.append("bridges")), \
              mock.patch.object(server.discord_feed, "tick", side_effect=lambda *a, **k: order.append(("tick", a[0]))), \
              mock.patch.object(server.discord_controls, "step", side_effect=lambda *a, **k: order.append(("step", a[0]))), \
              mock.patch.object(server.planview, "lead_entry", return_value=("", 0, 0)):
             server._overview_cache.update(at=0.0, value=None)
-            server.overview_payload()
-        self.assertEqual(order, ["overseer", "bridges", ("tick", "p"), ("step", "p")])
+            value = server.overview_payload()
+        self.assertEqual(order, ["bridges", ("tick", "p"), ("step", "p")])
+        self.assertEqual(set(value), {"generated", "projects", "events"})
 
     def test_feed_exception_never_breaks_overview(self):
         ov = {"generated": 1.0, "projects": [rec("p")]}
         self.configure("p")
         with mock.patch.object(server, "build_overview", return_value=ov), \
-             mock.patch.object(server, "ensure_overseer"), mock.patch.object(server, "ensure_discord_bridges"), \
+             mock.patch.object(server, "ensure_discord_bridges"), \
              mock.patch.object(server.discord_feed, "tick", side_effect=RuntimeError("feed broke")), \
              mock.patch.object(server.discord_controls, "step"), \
              mock.patch.object(server.planview, "lead_entry", return_value=("", 0, 0)), \
@@ -164,7 +164,7 @@ class FeedTickWiringTest(Base):
         idx = mock.Mock()
         idx.snapshot.return_value = [{"session_id": "x"}]
         with mock.patch.object(server, "build_overview", return_value=ov), mock.patch.object(server, "INDEXER", idx), \
-             mock.patch.object(server, "ensure_overseer"), mock.patch.object(server, "ensure_discord_bridges"), \
+             mock.patch.object(server, "ensure_discord_bridges"), \
              mock.patch.object(server, "read_limits", return_value={"five_hour": 1}) as rl, mock.patch.object(server, "feed_tick") as ft:
             server._overview_cache.update(at=0.0, value=None)
             server.overview_payload()
@@ -204,7 +204,7 @@ class FeedStepWiringTest(Base):
         self.configure("a")
         self.configure("b")
         order, seen = [], {}
-        sessions = [{"name": "a", "windows": []}, {"name": "overseer", "windows": []}]
+        sessions = [{"name": "a", "windows": []}, {"name": "b", "windows": []}]
 
         def scan(sess, now, run):
             order.append("scan")
@@ -307,8 +307,8 @@ class FeedStepWiringTest(Base):
             self.assertEqual(rs.call_args[1]["extra_env"], {"TC_SESSION": "p"})
             self.assertEqual(rs.call_args[1]["timeout"], 20)
             rs.reset_mock()
-            captured["lead_run"](["/bin/x", "lead-restart"])   # the same 120 s runner the ops consumer gets
-            self.assertEqual((rs.call_args[0][0], rs.call_args[1]["timeout"]), (["/bin/x", "lead-restart"], 120))
+            captured["lead_run"](["/bin/x", "engine", "pane", "restart"])   # the same 120 s runner the ops consumer gets
+            self.assertEqual((rs.call_args[0][0], rs.call_args[1]["timeout"]), (["/bin/x", "engine", "pane", "restart"], 120))
 
     def test_discord_controls_bin_is_server_bin(self):
         self.assertEqual(server.discord_controls.BIN, server.BIN)
@@ -484,7 +484,7 @@ class OpsTickWiringTest(OpsBase):
         self.mt.side_effect = RuntimeError("x"); self.mc.side_effect = RuntimeError("y")
         ov = {"generated": 1.0, "projects": [rec("p")]}
         with mock.patch.object(server, "build_overview", return_value=ov), \
-             mock.patch.object(server, "ensure_overseer"), mock.patch.object(server, "ensure_discord_bridges"), \
+             mock.patch.object(server, "ensure_discord_bridges"), \
              mock.patch.object(server.planview, "lead_entry", return_value=("", 0, 0)), \
              mock.patch.object(server.planview, "raw_live_list", return_value=("", [])), \
              mock.patch("sys.stderr"):
@@ -543,7 +543,7 @@ class LeadInfosTest(Base):
                 mock.patch.object(server, "capture_panes", lambda ids: {i: ["row"] for i in ids}), \
                 mock.patch.object(server, "classify", lambda cmd, rows, bell, mod: ("claude", status)), \
                 mock.patch.object(server, "mod_states", lambda: {}), \
-                mock.patch.object(server.relay, "session_root", lambda t, p: Path("/root/p")):
+                mock.patch.object(server.sessions, "session_root", lambda t, p: Path("/root/p")):
             return server.lead_infos(["p"], {"p": "sid-1"}, {"p": 99}), seen
 
     def test_state_mapping_and_fields(self):
