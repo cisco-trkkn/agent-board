@@ -52,10 +52,11 @@ check "dirty zsh pane: the worker sees no leak name (found: $(leaknames))" test 
 
 # hook honours the opt-out: exit 0, no output, even on a long session
 tr="$TT_DIR/long.jsonl"; for i in {1..60}; do print -r -- '{"type": "tool_use"}'; done > "$tr"
+print -r -- "claude --dangerously-skip-permissions" > "$TT_DIR/lead.args"   # the lead's args: no --agent-name (S4 c: the nudge is lead-only)
 payload="{\"session_id\":\"envtest\",\"transcript_path\":\"$tr\"}"
-out="$(print -r -- "$payload" | HOME="$TT_DIR/home" CLAUDE_MD_REVISE_HOOK=0 python3 "$hook")"; rc=$?
+out="$(print -r -- "$payload" | HOME="$TT_DIR/home" CLAUDE_MD_REVISE_HOOK=0 AGENT_BOARD_LEAD=1 TC_TEAMMATE_ARGS_FILE="$TT_DIR/lead.args" python3 "$hook" --scoped)"; rc=$?
 check "hook opt-out: exit 0"        test $rc -eq 0
 check "hook opt-out: no output"     test -z "$out"
-out="$(print -r -- "$payload" | HOME="$TT_DIR/home" python3 "$hook")"
+out="$(print -r -- "$payload" | HOME="$TT_DIR/home" CLAUDE_MD_REVISE_HOOK=1 AGENT_BOARD_LEAD=1 TC_TEAMMATE_ARGS_FILE="$TT_DIR/lead.args" python3 "$hook" --scoped)"
 check "hook control: blocks without opt-out" grep -q '"block"' <<<"$out"
 tt_done

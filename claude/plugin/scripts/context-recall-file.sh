@@ -5,7 +5,7 @@
 # (Grep, Glob), resolved against cwd, repo-relative. An entry matches when it cites that path, or (for a file) a directory above it.
 # Once per (session, path): <state dir>/context-recall/<session_id>.paths holds `path<TAB><rel>` and `entry<TAB><sha1>` lines, under flock;
 # an entry already injected in this session is skipped. Output: at most 4096 bytes of whole entry lines, newest own date first.
-# Same project resolution, kill switch (TC_CONTEXT=0) and silent failure as context-recall.sh. --scoped (the plugin registration) changes nothing.
+# Same project resolution, kill switch (TC_CONTEXT=0) and silent failure as the retired prompt hook context-recall.sh (deleted). --scoped (the plugin registration) changes nothing.
 [[ "$TC_CONTEXT" == 0 ]] && { cat >/dev/null; exit 0; }
 payload=$(cat)
 [[ -n "$TMUX" && -n "$TMUX_PANE" ]] || exit 0

@@ -300,7 +300,7 @@ class ModelStepTest(DreamBase):
         self.assertEqual(Path(c["cwd"]).resolve(), (self.D / "dream/p" / rid).resolve())
         today = time.strftime("%Y-%m-%d", time.localtime(self.now))
         self.assertEqual(c["stdin"], (REPO_OF_DREAM / "claude/dream.md").read_text()
-                         + f"\n\nProject: p\nToday: {today}\nCore cap: 8192 bytes\n")
+                         + f"\n\nProject: p\nToday: {today}\nCore cap: 3500 bytes\n")
 
     def test_env_is_scrubbed(self):
         with mock.patch.dict(os.environ, {k: "x" for k in SCRUBBED}):
@@ -343,7 +343,7 @@ class GoodRunTest(DreamBase):
         self.assertEqual((self.D / f"backups/p.md.{rid}").read_bytes(), old)
         self.assertTrue((self.D / f"backups/p.archive.md.{rid}").exists())
         new_core, new_arch = self.core.read_text(), (self.D / "p.archive.md").read_text()
-        self.assertLessEqual(len(new_core.encode()), 8192)
+        self.assertLessEqual(len(new_core.encode()), 3500)
         self.assertIn("archived", new_arch)
         counts = dream_check.counts(old.decode(), "", new_core, new_arch, json.loads((rd / "out/report.json").read_text()))
         self.assertEqual(out, f"dream: p ok — merged {counts['merged']}, archived {counts['archived']}, stale {counts['stale']}, "
@@ -393,7 +393,7 @@ class FailTest(DreamBase):
         return top, sorted(p.name for p in (self.D / "backups").glob("*")) if (self.D / "backups").exists() else []
 
     def test_failed_run_changes_nothing(self):
-        cases = {"overcap": "core over 8192 bytes (", "lost": "entry lost: ", "badreport": "report invalid: ",
+        cases = {"overcap": "core over 3500 bytes (", "lost": "entry lost: ", "badreport": "report invalid: ",
                  "noreport": "report missing", "exit1": "model exit 1", "errorjson": "model error", "hang": "model timeout"}
         for mode, text in cases.items():
             with self.subTest(mode), mock.patch.object(dream, "TIMEOUT", 1):
@@ -502,7 +502,7 @@ class DryRunTest(DreamBase):
         before = listing(self.D)
         rc, out = self.run_dream("--dry-run", mode="overcap")
         self.assertEqual(rc, 1)
-        self.assertIn("dream: p failed — core over 8192 bytes (", out)
+        self.assertIn("dream: p failed — core over 3500 bytes (", out)
         self.assertEqual(listing(self.D), before)
 
 
