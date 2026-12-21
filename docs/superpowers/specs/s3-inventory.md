@@ -251,7 +251,7 @@ Pending (written by the measurement task).
 |---|---|---|---|
 | claude/plugin/skills/resume-lead/SKILL.md:6 | Title: starting from a handoff is lead-only rules | 6bba1fe1 refactor(orchestrator): handoff-start rules into resume-lead, Not now into handoff | obsolete because its blocks are homed row by row below |
 | claude/plugin/skills/resume-lead/SKILL.md:8 | Lead only: these rules left the lead prompt so a lead that does not start from a handoff does not pay for them | 6bba1fe1 refactor(orchestrator): handoff-start rules into resume-lead, Not now into handoff | obsolete because the lead prompt is replaced by claude/thinker.md and the engine owns queue running |
-| claude/plugin/skills/resume-lead/SKILL.md:11 | Resume: re-check branch state with merge-base (lessons); respawn Team = open (S3 b reopen); skill loads and awake on stay in engine-queue and queue-mode | 6bba1fe1 refactor(orchestrator): handoff-start rules into resume-lead, Not now into handoff | lessons § Plans and reviews |
+| claude/plugin/skills/resume-lead/SKILL.md:11 | Re-check branch (lessons); respawn obsolete: S3 b reopen; load queue-mode § Queue mode or engine-queue § The engine runs the queue; awake on stays there | 6bba1fe1 refactor(orchestrator): handoff-start rules into resume-lead, Not now into handoff | lessons § Plans and reviews |
 | claude/plugin/skills/resume-lead/SKILL.md:19 | Resume lean: act on the handoff doc's next step, read no ledger, plan, spec or source, short status commands only, brief teammates with paths | 6bba1fe1 refactor(orchestrator): handoff-start rules into resume-lead, Not now into handoff | thinker § Park and reopen |
 
 ## claude/plugin/skills/engine-queue/SKILL.md
