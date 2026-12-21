@@ -1,7 +1,7 @@
 # S4 d2: one pinned board per project
 
 Date: 2026-12-20
-Status: draft (design settled with the user on Discord 2026-12-20; not yet approved as a document)
+Status: approved by the user 2026-12-20 on Discord (after builder check)
 Parent: `docs/superpowers/specs/2026-12-01-agent-board-refactor-program-design.md` §6 S4. Builds on S4 b
 (`2026-12-15-s4-b-one-question-table-design.md`, approved, queued, not built). Planned after S4 b merges, and after quiet
 pings (`2026-12-16-quiet-discord-pings-design.md`); it does not reopen either.
