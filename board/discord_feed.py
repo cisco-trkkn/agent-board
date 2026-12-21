@@ -595,6 +595,7 @@ def _fit_text(text, kind="info"):
 def ops_for_events(events, state, detail_dir=None):
     """Outbox ops by tier: progress -> post in the spec thread (home for a report or when no spec runs); critical and
     decision -> home post with mention_user and a link to the running spec's thread; routine -> nothing (card only).
+    A silent line with no thread is dropped while state["engine_busy"] (the engine has the queue); report_written is kept.
     Every post text is shaped by discord_shape.format; a detail goes to a file under `detail_dir` (deleted after the send)."""
     running = (state or {}).get("running_thread_key") or ""
     ops = []
@@ -605,6 +606,8 @@ def ops_for_events(events, state, detail_dir=None):
             tier = "critical"
         if tier == "routine":
             continue
+        if tier not in ("critical", "decision") and not thread and kind != "report_written" and (state or {}).get("engine_busy"):
+            continue   # the engine runs a spec the board has no thread for: a silent line stays out of the home channel
         if kind == "spec_started" and refs.get("thread_key"):
             ops.append({"op": "thread", "key": refs["thread_key"], "title": ev.get("spec") or refs["thread_key"]})
         ev["text"]   # a malformed event (no text) raises here and is skipped by tick, as before
@@ -683,6 +686,8 @@ def tick(project, record, root, now, lead_tasks=None, list_id="", live=None, lim
             append_event(project, ev)
         flow, st["feed_offset"] = read_events(project, st["feed_offset"])
         st = note_engine_specs(st, flow)
+        import engine_pause
+        st["engine_busy"] = engine_pause.busy(project)
         ops = []
         for ev in flow:   # one malformed foreign event is logged and skipped; the offset still moves past it
             try:
