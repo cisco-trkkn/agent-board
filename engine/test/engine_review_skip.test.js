@@ -29,7 +29,8 @@ const scriptFor = (n) => {
   return s;
 };
 
-// defs[i]: {flag = true, commits: [[file,...], ...]} one commit per inner list, made when the task's implement job starts
+// defs[i]: {flag = true, commits: [[file,...], ...], moves: [[from, to], ...]} one commit per inner list, then one per
+// move (`git mv`), made when the task's implement job ends. o.files: files of the branch before the spec starts.
 function mk(t, defs, o = {}) {
   const env = tmpEnv();
   const repo = gitRepo();
@@ -42,6 +43,7 @@ function mk(t, defs, o = {}) {
   })) }));
   w(SPEC, "# Demo\n\n## Decisions\n\n- D1: keep it small.\n\n## Design\n\nbody\n");
   if (o.config) w("docs/superpowers/engine.json", JSON.stringify(o.config));
+  (o.files || []).forEach((f) => w(f, `// ${f}\nconst a = 1;\nconst b = 2;\nmodule.exports = { a, b };\n`));
   repo.git("add", "-A");
   repo.git("commit", "-q", "-m", "spec and plan");
   const ctl = path.join(env.root, "tmux-ctl");
@@ -63,6 +65,11 @@ function mk(t, defs, o = {}) {
         files.forEach((f) => w(f, `${job.task}.${k}\n`));
         repo.git("add", "-A");
         repo.git("commit", "-q", "-m", `work ${job.task}.${k}`);
+      });
+      (defs[job.task - 1].moves || []).forEach(([from, to], k) => {
+        fs.mkdirSync(path.dirname(path.join(repo.dir, to)), { recursive: true });
+        repo.git("mv", from, to);
+        repo.git("commit", "-q", "-m", `move ${job.task}.${k}`);
       });
     }
     return evs;
@@ -126,6 +133,21 @@ test("the same task whose worker also changed engine/lib/x.js gets a review job"
   const logs = h.of("log").filter((e) => /engine\/lib\/x\.js/.test(e.detail.text || ""));
   assert.equal(logs.length, 1);
   assert.equal(logs[0].detail.log_kind, "review_forced");
+});
+
+// git's rename detection lists a moved file by its new name alone: a code file that left the branch would pass as a doc
+// mutation: changed = git diff --name-only <base>..HEAD (renames detected) -> changed is ["docs/x.md"], no review job
+test("a flagged task whose worker moved a code file under docs/ still gets a review job", async (t) => {
+  const h = mk(t, [{ moves: [["engine/lib/x.js", "docs/x.md"]] }], { files: ["engine/lib/x.js"] });
+  h.add();
+  await h.finished();
+  const green = h.of("check_result").filter((e) => e.detail.ok);
+  assert.deepEqual(green.map((e) => e.detail.changed), [["docs/x.md", "engine/lib/x.js"]]);
+  assert.equal(h.jobs("review").length, 1);
+  assert.equal(h.of("review_skipped").length, 0);
+  const forced = h.of("log").filter((e) => e.detail.log_kind === "review_forced");
+  assert.equal(forced.length, 1);
+  assert.match(forced[0].detail.text, /engine\/lib\/x\.js/);
 });
 
 test("a skipped review's events", async (t) => {

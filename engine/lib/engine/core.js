@@ -190,12 +190,13 @@ function contextTokens(job, root) {
 }
 
 const git = (dir, args) => cp.spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", timeout: 60000 });
-// The files a flagged task changed: `git diff --name-only <base>..HEAD`, base the first self_apply or implement job's.
-// Null when there is no such base or git fails (the strategy then reads the diff as unknown).
+// The files a flagged task changed: `git diff --name-only --no-renames <base>..HEAD`, base the first self_apply or
+// implement job's. --no-renames: a moved file is listed by its old path too (with rename detection a code file moved
+// under docs/ would read as a doc). Null when there is no such base or git fails (the strategy then reads the diff as unknown).
 function changedFiles(db, specId, dir, n) {
   const first = db.prepare("SELECT base FROM jobs WHERE spec=? AND kind IN ('self_apply','implement') AND task=? ORDER BY rowid LIMIT 1").get(specId, n);
   if (!first || !first.base) return null;
-  const r = git(dir, ["diff", "--name-only", `${first.base}..HEAD`]);
+  const r = git(dir, ["diff", "--name-only", "--no-renames", `${first.base}..HEAD`]);
   return r.error || r.status !== 0 ? null : r.stdout.split("\n").filter(Boolean);
 }
 function gitHead(dir) {
@@ -1831,7 +1832,8 @@ function start(opts) {
   // Only the patch's own paths inside the spec's worktree are ever named, with reset -q, checkout -- and a file removal.
   const selfApplyRun = opts.selfApply || ((o) => selfApply.run(o));
   const selfApplyScratch = (wt, job) => path.join(paths.workspace(wt), "self-apply", `${fileName(job.id)}.patch`);
-  // The patch's paths, as git parses them; none for text that is no patch (self_apply.run then says why).
+  // The patch's paths, as git parses them (the old path of a rename or a copy too); none for text that is no patch
+  // (self_apply.run then says why).
   const patchPathsIn = (wt, task) => (planPatch.patchPaths(task.patch || "").paths || [])
     .filter((p) => path.resolve(wt, p).startsWith(path.resolve(wt) + path.sep));
 
@@ -1855,7 +1857,7 @@ function start(opts) {
     const parent = git(wt, ["rev-parse", "--verify", "-q", "HEAD^"]);
     const subject = git(wt, ["log", "-1", "--format=%s"]);
     if (job.base && head && parent.status === 0 && parent.stdout.trim() === job.base && subject.status === 0 && subject.stdout.replace(/\r?\n$/, "") === task.commit) {
-      const names = git(wt, ["diff", "--name-only", "-z", job.base, head]);
+      const names = git(wt, ["diff", "--name-only", "--no-renames", "-z", job.base, head]); // both paths of a rename, as self_apply.run reports them
       endSelfApply(job, { applied: true, sha: head, base: job.base, changed: names.status === 0 ? names.stdout.split("\0").filter(Boolean) : [] });
       return true;
     }

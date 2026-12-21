@@ -53,13 +53,21 @@ function commitSubject(planText, n) {
 }
 
 // The paths a patch touches, as git itself parses it: {paths} or {error} (the first line git printed).
+// `git apply --numstat` names one path per file, the new one of a rename or a copy; the same patch read in reverse
+// (-R) names the old one. Both are the patch's paths: a rename removes its old path.
 function patchPaths(patch) {
-  // cwd: outside any repo, since `git apply` inside a subdirectory drops the paths outside it (silently, exit 0).
-  const r = cp.spawnSync("git", ["apply", "--numstat", "-z", "-"], { input: String(patch), encoding: "utf8", timeout: 20000, cwd: os.tmpdir() });
-  if (r.error || r.status !== 0) {
-    return { error: String((r.stderr || (r.error && r.error.message) || "git apply failed")).split("\n")[0].trim() };
+  const paths = [];
+  for (const flags of [[], ["-R"]]) {
+    // cwd: outside any repo, since `git apply` inside a subdirectory drops the paths outside it (silently, exit 0).
+    const r = cp.spawnSync("git", ["apply", ...flags, "--numstat", "-z", "-"], { input: String(patch), encoding: "utf8", timeout: 20000, cwd: os.tmpdir() });
+    if (r.error || r.status !== 0) {
+      return { error: String((r.stderr || (r.error && r.error.message) || "git apply failed")).split("\n")[0].trim() };
+    }
+    for (const rec of r.stdout.split("\0").filter(Boolean)) {
+      const p = rec.split("\t").slice(2).join("\t");
+      if (!paths.includes(p)) paths.push(p);
+    }
   }
-  const paths = r.stdout.split("\0").filter(Boolean).map((rec) => rec.split("\t").slice(2).join("\t"));
   return paths.length ? { paths } : { error: "no file in the patch" };
 }
 

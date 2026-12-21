@@ -59,6 +59,17 @@ test("commitSubject: the git commit -m of the section, else a backticked subject
 test("patchPaths lists the files git parses from the patch", () => {
   assert.deepEqual(pp.patchPaths(DIFF + "\n"), { paths: ["src/a.js"] });
 });
+// `git apply --numstat` names only the new path of a rename or a copy: the old one is a path of the patch too
+test("patchPaths lists both sides of a rename and of a copy", () => {
+  const moved = [
+    "diff --git a/keep.txt b/copy.txt", "similarity index 100%", "copy from keep.txt", "copy to copy.txt",
+    "diff --git a/old.txt b/new.txt", "similarity index 73%", "rename from old.txt", "rename to new.txt", "index f384549..c6a1cb7 100644",
+    "--- a/old.txt", "+++ b/new.txt", "@@ -1,4 +1,4 @@", " one", " two", " three", "-four", "+FOUR", "",
+  ].join("\n");
+  const r = pp.patchPaths(moved);
+  assert.deepEqual([...r.paths].sort(), ["copy.txt", "keep.txt", "new.txt", "old.txt"]);
+  assert.equal(new Set(r.paths).size, r.paths.length, "each path once");
+});
 test("patchPaths reports text that is not a diff", () => {
   const r = pp.patchPaths("just words\nno diff here\n");
   assert.equal(r.paths, undefined);

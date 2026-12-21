@@ -41,6 +41,25 @@ test("a patch path outside the task's files draws one warning per path", () => {
   const w = planWarnings(sec(1, patchBlock(p)), tasks([{ files: ["c.txt"] }]));
   assert.deepStrictEqual(w, ["warn: Task 1: Patch names a file outside the task's files: a.txt", "warn: Task 1: Patch names a file outside the task's files: b.txt"]);
 });
+// a real rename patch made by git: old.txt moved to new.txt
+function renamePatch() {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "pw-"));
+  const g = (...a) => cp.execFileSync("git", ["-C", d, "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" });
+  g("init", "-q");
+  fs.writeFileSync(path.join(d, "old.txt"), "one\ntwo\nthree\n");
+  g("add", "old.txt");
+  g("commit", "-q", "-m", "base");
+  g("mv", "old.txt", "new.txt");
+  const out = g("diff", "--cached", "-M", "--no-color");
+  fs.rmSync(d, { recursive: true, force: true });
+  return out;
+}
+test("the old path of a rename is a file the patch names", () => {
+  const p = renamePatch();
+  assert.match(p, /^rename from old\.txt$/m);
+  assert.deepStrictEqual(planWarnings(sec(1, patchBlock(p)), tasks([{ files: ["new.txt"] }])), ["warn: Task 1: Patch names a file outside the task's files: old.txt"]);
+  assert.deepStrictEqual(planWarnings(sec(1, patchBlock(p)), tasks([{ files: ["new.txt", "old.txt"] }])), []);
+});
 test("review: skip beside a non-test, non-doc file draws one warning naming every such file", () => {
   const w = planWarnings("", tasks([{ review: "skip", files: ["lib/a.js", "lib/b.js", "test/a.test.js", "docs/x.md"] }]));
   assert.strictEqual(w.length, 1);
