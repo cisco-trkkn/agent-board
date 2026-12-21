@@ -20,6 +20,7 @@ const dbm = require("../lib/engine/db");
 const rebuild = require("../lib/engine/rebuild");
 const ledger = require("../lib/engine/ledger");
 const cli = require("../lib/engine/cli");
+const selfApplyLib = require("../lib/engine/self_apply");
 
 const PROJECT = "sademo";
 const ENGINE = path.resolve(__dirname, "../bin/engine.js");
@@ -40,8 +41,9 @@ function scriptFor(n) {
 
 // A repository whose plan has one task per def. Task n's patch is real `git diff` output: the last line of f<n>.txt
 // upper-cased (under an empty context line), plus a new file when the def names one in `creates`.
-// def: {tier = "mechanical", verify = "true", patch = true, stale = false, creates}; `stale` changes f<n>.txt after its
-// patch was made, so the patch no longer applies.
+// def: {tier = "mechanical", verify = "true", patch = true, stale = false, creates, rename}; `stale` changes f<n>.txt
+// after its patch was made, so the patch no longer applies; `rename` makes the patch a rename of f<n>.txt to that path
+// (`git diff -M` output), with no edit.
 function build(defs, o = {}) {
   const name = o.name || "demo";
   const repo = gitRepo();
@@ -52,6 +54,15 @@ function build(defs, o = {}) {
   repo.git("commit", "-q", "-m", "files");
   const patches = defs.map((d, i) => {
     if (d.patch === false) return null;
+    if (d.rename) {
+      repo.git("mv", `f${i + 1}.txt`, d.rename);
+      const moved = repo.git("diff", "--cached", "-M");
+      repo.git("reset", "-q");
+      repo.git("checkout", "--", `f${i + 1}.txt`);
+      fs.rmSync(path.join(repo.dir, d.rename));
+      assert.match(moved, /^rename from /m, "the fixture is a rename patch");
+      return moved;
+    }
     w(`f${i + 1}.txt`, "one\n\ntwo\nTHREE\n");
     if (d.creates) { w(d.creates, "new\n"); repo.git("add", "-N", d.creates); }
     const patch = repo.git("diff");
@@ -403,6 +414,56 @@ test("a restart puts a half-applied patch back at once, pause or not, and runs i
   assert.deepEqual(h.wt.subjects(h.p.base), ["feat(demo): task 1"]);
   assert.equal(h.wt.status(), "");
   assert.equal(h.of("self_apply_started").length, 1);
+});
+
+// mutation: take the patch's paths from `git apply --numstat` alone -> `D  f1.txt` stays staged after the restart
+test("a restart puts a half-applied rename patch back: the old file is there again and nothing is staged", async (t) => {
+  const half = (o) => {
+    fs.mkdirSync(path.dirname(o.scratch), { recursive: true });
+    fs.writeFileSync(o.scratch, o.patch);
+    cp.execFileSync("git", ["-C", o.wt, "apply", "--3way", "--index", o.scratch]);
+    throw new Error("killed here");
+  };
+  const h = mk(t, [{ rename: "g1.txt" }], { selfApply: half });
+  h.add();
+  await h.until(() => h.eng.halted);
+  assert.match(h.wt.status(), /^R  f1\.txt -> g1\.txt$/m, "the rename is applied and staged");
+  inbox.insert(h.db, { source: "user", source_id: "pause:1", kind: "pause", payload: {} }, h.clock.t);
+  await h.restart();
+  assert.deepEqual([h.wt.status(), h.wt.head()], ["", h.p.base], "put back by the restart itself");
+  assert.equal(h.wt.read("f1.txt"), "one\n\ntwo\nthree\n");
+  assert.equal(fs.existsSync(path.join(h.wt.dir, "g1.txt")), false);
+});
+
+// The kill of an engine between the commit and the event, in-process: the real self-apply commits, then the run throws.
+// mutation: read the landed commit's files with rename detection on -> changed is ["g1.txt"], the old path is missing
+test("a cut-short self-apply whose rename commit landed ends green with both of its paths as changed", async (t) => {
+  const h = mk(t, [{ rename: "g1.txt" }], { selfApply: (o) => { assert.equal(selfApplyLib.run(o).applied, true); throw new Error("killed here"); } });
+  h.add();
+  await h.until(() => h.eng.halted);
+  assert.deepEqual(h.wt.subjects(h.p.base), ["feat(demo): task 1"], "the commit landed");
+  await h.restart();
+  await h.until(() => h.job(JOB).state === "done");
+  assert.equal(h.result().applied, true);
+  assert.deepEqual([...h.result().changed].sort(), ["f1.txt", "g1.txt"]);
+  assert.deepEqual(h.wt.subjects(h.p.base), ["feat(demo): task 1"], "one commit");
+});
+
+// ---- a held path ---------------------------------------------------------------------------------------------------------
+
+// mutation: drop self_apply.run's hold check -> the patch is committed by the engine and no implement job starts
+test("a patch that names a held path is not applied: the task falls back to an implement job, with the reason in its brief", async (t) => {
+  const h = mk(t, [{}], { config: { holds: [{ tool: "Write|Edit|MultiEdit|NotebookEdit", pattern: "^f1\\.txt$" }] } });
+  h.add();
+  await h.until(() => h.seen.some((s) => s.kind === "implement"));
+  const at = h.seen.find((s) => s.kind === "implement");
+  assert.deepEqual([at.status, at.head], ["", h.p.base], "when the implement job is dispatched");
+  const r = h.result();
+  assert.deepEqual([r.applied, r.stage, r.reason], [false, "precheck", "the patch names a held path: f1.txt (hold rule config:0)"]);
+  assert.equal(h.of("self_applied").length, 0);
+  assert.equal(h.jobs("implement").length, 1);
+  const brief = fs.readFileSync(h.jobs("implement")[0].brief, "utf8");
+  assert.ok(brief.includes("The plan's patch was not applied: the patch names a held path: f1.txt (hold rule config:0)"), brief);
 });
 
 // A project for `engine run` as a child process: the main repository, the spec's worktree on its own branch, a stub

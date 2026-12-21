@@ -196,6 +196,116 @@ test("the reason is one line of at most 200 characters", withFix((f) => {
   assert.equal(r.log, f.scratch.replace(/\.patch$/, ".log"));
 }));
 
+// ---- a patch that renames a file (git diff's default output for a moved file) -------------------------------------
+
+// The fixture's repo with a second patch made by real git: b.txt moved to moved/b2.txt.
+function renameFixture() {
+  const f = fixture();
+  fs.mkdirSync(path.join(f.dir, "moved"));
+  f.git("mv", "b.txt", "moved/b2.txt");
+  const rename = f.git("diff", "--cached", "-M");
+  f.git("reset", "-q");
+  f.git("checkout", "--", "b.txt");
+  fs.rmSync(path.join(f.dir, "moved"), { recursive: true });
+  assert.match(rename, /^rename from b\.txt$/m, "the fixture is a rename patch");
+  assert.equal(f.status(), "");
+  return { ...f, rename };
+}
+function withRename(fn) { return async () => { const f = renameFixture(); try { await fn(f); } finally { f.cleanup(); } }; }
+
+// mutation: take the patch's paths from `git apply --numstat` alone -> `D  b.txt` stays staged and b.txt is gone
+test("a failed rename patch leaves the old file in place and nothing staged", withRename((f) => {
+  const r = f.go({ patch: f.rename, verifyCommand: "false" });
+  assert.deepEqual([r.applied, r.stage], [false, "verify"]);
+  assert.equal(f.status(), "");
+  assert.equal(f.read("b.txt"), "bee\n");
+  assert.ok(!fs.existsSync(path.join(f.dir, "moved")), "the new path and its directory are gone");
+  assert.equal(head(f), f.base);
+}));
+
+test("an uncommitted edit of a rename's old path is a red precheck and survives", withRename((f) => {
+  f.w("b.txt", "my own edit\n");
+  const r = f.go({ patch: f.rename });
+  assert.deepEqual([r.applied, r.stage], [false, "precheck"]);
+  assert.equal(f.read("b.txt"), "my own edit\n");
+  assert.equal(f.status(), " M b.txt\n");
+}));
+
+test("a green rename patch reports both of its paths as changed", withRename((f) => {
+  const r = f.go({ patch: f.rename });
+  assert.equal(r.applied, true, JSON.stringify(r));
+  assert.deepEqual([...r.changed].sort(), ["b.txt", "moved/b2.txt"]);
+  assert.equal(f.status(), "");
+  assert.ok(!fs.existsSync(path.join(f.dir, "b.txt")));
+}));
+
+// ---- a patch that names a held path (the approval hold of a worker's file tools) ----------------------------------
+
+const PROTECTED = "docs/superpowers/improve/protected.txt";
+function commitFile(f, rel, text) {
+  fs.mkdirSync(path.dirname(path.join(f.dir, rel)), { recursive: true });
+  f.w(rel, text);
+  f.git("add", rel);
+  f.git("commit", "-q", "-m", `add ${rel}`);
+}
+const untouched = (f, r, at) => {
+  assert.deepEqual([r.applied, r.stage], [false, "precheck"], JSON.stringify(r));
+  assert.equal(f.status(), "");
+  assert.equal(head(f), at);
+  assert.equal(f.read("a.txt"), "one\n\ntwo\nthree\n");
+  assert.ok(!fs.existsSync(path.join(f.dir, "c.txt")));
+  assert.ok(!fs.existsSync(f.scratch), "the mark of a begun apply is not written");
+};
+
+// mutation: drop the hold check -> applied is true and c.txt is committed with no question to the user
+test("a patch that names a path of the protected set is red at stage precheck and touches nothing", withFix((f) => {
+  commitFile(f, PROTECTED, "# the protected set\nc.txt\n");
+  const r = f.go();
+  untouched(f, r, head(f));
+  assert.match(r.reason, /^the patch names a held path: c\.txt \(hold rule improve_protected:0\)$/);
+}));
+
+test("a patch whose rename moves a protected file away is red at stage precheck", withRename((f) => {
+  commitFile(f, PROTECTED, "b.txt\n");
+  const r = f.go({ patch: f.rename });
+  assert.deepEqual([r.applied, r.stage], [false, "precheck"]);
+  assert.match(r.reason, /held path: b\.txt /);
+  assert.equal(f.read("b.txt"), "bee\n");
+  assert.equal(f.status(), "");
+}));
+
+// a rule for one file tool only still holds the path: a worker could reach it with that tool
+test("a patch that names a path an engine.json hold rule matches is red at stage precheck", withFix((f) => {
+  commitFile(f, "docs/superpowers/engine.json", JSON.stringify({ holds: [{ tool: "Edit", pattern: "(^|/)a\\.txt$" }] }));
+  const r = f.go();
+  untouched(f, r, head(f));
+  assert.match(r.reason, /^the patch names a held path: a\.txt \(hold rule config:0\)$/);
+}));
+
+test("hold rules that cannot be read are a red precheck, never an apply", withFix((f) => {
+  commitFile(f, "docs/superpowers/engine.json", JSON.stringify({ holds: [{ tool: "Edit", pattern: "(" }] }));
+  const r = f.go();
+  untouched(f, r, head(f));
+  assert.match(r.reason, /^the hold rules cannot be read: /);
+}));
+
+// the hook reads the rules of the main checkout, whatever the worktree's branch holds: so does the self-apply
+test("in a linked worktree the main checkout's protected set decides", withFix((f) => {
+  const wt = fs.mkdtempSync(path.join(os.tmpdir(), "sa-wt-"));
+  fs.rmSync(wt, { recursive: true });
+  f.git("worktree", "add", "-q", "-b", "spec-x", wt);
+  try {
+    fs.mkdirSync(path.dirname(path.join(f.dir, PROTECTED)), { recursive: true });
+    f.w(PROTECTED, "c.txt\n"); // in the main checkout only, uncommitted
+    const r = f.go({ wt });
+    assert.deepEqual([r.applied, r.stage], [false, "precheck"], JSON.stringify(r));
+    assert.match(r.reason, /held path: c\.txt /);
+    assert.ok(!fs.existsSync(path.join(wt, "c.txt")));
+    fs.rmSync(path.join(f.dir, PROTECTED));
+    assert.equal(f.go({ wt }).applied, true, "without the protected line the same patch applies there");
+  } finally { f.git("worktree", "remove", "--force", wt); }
+}));
+
 test("the module's source names no forbidden git command", () => {
   const src = fs.readFileSync(path.join(__dirname, "../lib/engine/self_apply.js"), "utf8");
   for (const bad of ["reset --hard", "clean", "stash", "checkout -b"]) assert.ok(!src.includes(bad), bad);

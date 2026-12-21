@@ -1,12 +1,20 @@
 "use strict";
 // Self-apply (S2): apply a plan task's patch in a worktree, run its Verify, commit on green. On any failure from the
 // apply on, the worktree is left exactly as it was found (only the patch's own paths are ever touched).
+// The patch's paths are both sides of a rename or a copy (plan_patch.patchPaths).
 // The git commands used: apply --3way --index, diff --cached --quiet, status --porcelain -- <paths>, rev-parse,
 // cat-file -e, reset -q -- <paths>, checkout -- <paths>, commit -q -m, and log/show to read.
+//
+// The approval hold. A worker's Write, Edit, MultiEdit and NotebookEdit calls pass a PreToolUse hook (hold.js) that
+// asks the user before a write to a held path: the protected set of the improvement loop and the engine.json holds.
+// This module writes in the engine's own process, where no hook runs, so it never applies a patch that names such a
+// path: the result is red at stage precheck, and the task's implement job, a worker, meets the hold as before.
 const cp = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { patchPaths } = require("../plan_patch");
+const hold = require("./hold");
+const policy = require("./policy");
 
 const DEFAULT_TIMEOUT_MS = 600000;
 
@@ -15,6 +23,34 @@ function oneLine(prefix, output) {
   const lines = String(output || "").split(/\r?\n/).map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
   const last = lines.length ? lines[lines.length - 1] : "";
   return `${prefix}${last ? `: ${last}` : ""}`.slice(0, 200);
+}
+
+const FILE_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
+
+// The first of `paths` that a file tool of a worker in `wt` would be held on, as {path, rule}; null when none is;
+// {error} when the rules cannot be read. The rules are read as the hook reads them (hold.js decide): the engine.json
+// and the protected set of the worktree's main checkout.
+function heldPath(wt, paths) {
+  let rules;
+  let config;
+  let repo;
+  try {
+    const common = cp.spawnSync("git", ["-C", wt, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", timeout: 60000 });
+    if (common.error || common.status !== 0) throw new Error("no main checkout found");
+    repo = path.dirname(common.stdout.trim());
+    config = policy.loadConfig(repo);
+    rules = hold.rulesFor(config, repo);
+  } catch (e) {
+    return { error: String((e && e.message) || e).split("\n")[0] };
+  }
+  const allow = () => hold.allowRoots(config, repo, wt);
+  for (const p of paths) {
+    for (const tool of FILE_TOOLS) {
+      const rule = hold.match(rules, { tool_name: tool, tool_input: { file_path: path.join(wt, p) }, cwd: wt }, wt, allow);
+      if (rule) return { path: p, rule: rule.id };
+    }
+  }
+  return null;
 }
 
 function run({ wt, patch, verifyCommand, subject, scratch, env, timeoutMs }) {
@@ -51,6 +87,10 @@ function run({ wt, patch, verifyCommand, subject, scratch, env, timeoutMs }) {
   const pp = patchPaths(patch);
   if (pp.error) return red("apply", pp.error);
   const paths = pp.paths;
+
+  const held = heldPath(wt, paths);
+  if (held && held.error) return red("precheck", `the hold rules cannot be read: ${held.error}`);
+  if (held) return red("precheck", `the patch names a held path: ${held.path} (hold rule ${held.rule})`);
 
   if (git("diff", "--cached", "--quiet").status !== 0) return red("precheck", "the index has staged changes");
   const st = git("status", "--porcelain", "--", ...paths);
