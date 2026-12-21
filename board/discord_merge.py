@@ -31,6 +31,7 @@ FINDING_MAX = 200
 DIFF_NOTE = "\n… too long, see board"
 GIT_TIMEOUT = 60
 EVIDENCE_MAX = 1500   # CLIP.evidence in engine/lib/questions/store.js
+TIP_MOVED = "branch changed since this was posted"
 
 
 def _ref(v, what):
@@ -115,8 +116,16 @@ def _evidence_path(project, task):
     return tc_env.ops_dir() / "evidence" / f"{project}-{task}.json"
 
 
+def _stored_sha(project, task):
+    """The sha of the task's last stored request, or None."""
+    try:
+        return json.loads(_evidence_path(project, task).read_text(encoding="utf-8"))["sha"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def request(project, repo, task, spec, branch, target, tests, verdict, findings, now, run=None):
-    """Compute the evidence, then: desk on, store it and open the `merge` question ("question": its id in the result); desk off,
+    """Compute the evidence, then: desk on, withdraw the older question of a moved tip, store it and open the `merge` question ("question": its id in the result); desk off,
     store it (ops configured) and append the merge_approval feed event.
     Returns {"spec", "ops": bool, "sha", "src_key"}. RuntimeError when the question cannot be opened. ValueError on a bad value, before anything is written."""
     if not isinstance(project, str) or not PROJECT_RE.match(project):
@@ -130,17 +139,22 @@ def request(project, repo, task, spec, branch, target, tests, verdict, findings,
     text = post_text(spec, branch, target, ev, tests, verdict, findings)
     ops = _ops_configured()
     desk = tc_env.desk_on(project)
+    refs = {"task": task, "sha": ev["sha"], "branch": branch}
+    src_key = discord_feed.merge_key(refs)
+    run = run or questions.default_run
+    if desk:
+        old = _stored_sha(project, task)
+        if old and old != ev["sha"]:   # before the store: a failed withdraw leaves the old sha for the retry
+            questions.withdraw(run, project, TIP_MOVED, key=discord_feed.merge_key({"task": task, "sha": old}))
     path = ""
     if ops or desk:   # the answer is checked against the stored sha, so a question needs it too
         path = str(_evidence_path(project, task))
         _write_json(Path(path), {"project": project, "task": task, "spec": spec, "branch": branch, "target": target, "repo": str(repo),
                                  "tests": tests, "verdict": verdict, "findings": findings, "ts": now, "sha": ev["sha"],
                                  "files": ev["files"], "diffs": ev["diffs"], "text": text})
-    refs = {"task": task, "sha": ev["sha"], "branch": branch}
-    src_key = discord_feed.merge_key(refs)
     res = {"spec": spec, "ops": ops, "sha": ev["sha"], "src_key": src_key}
     if desk:
-        res["question"] = questions.open_q(run or questions.default_run, project, "merge", spec, src_key, f"merge {branch} into {target}?",
+        res["question"] = questions.open_q(run, project, "merge", spec, src_key, f"merge {branch} into {target}?",
                                            ["merge", "keep"], evidence=text[:EVIDENCE_MAX], ref=dict(refs))
         return res
     if path:
@@ -156,7 +170,7 @@ def on_merge(project, src_key, rec, add_line, now):
     branch -> nothing is sent, and a moved one gets a fresh request. Returns {"result", "text"} for discord_ops, which edits
     both copies; never touches the ops state (its lock is held)."""
     m = SRC_RE.match(str(src_key))
-    stale = {"result": "stale", "text": "branch changed since this was posted"}
+    stale = {"result": "stale", "text": TIP_MOVED}
     if not m or not PROJECT_RE.match(str(project)):
         return {"result": "stale", "text": "this approval cannot be checked; ask the lead to post it again"}
     task, sha8 = m.group(1), m.group(2)

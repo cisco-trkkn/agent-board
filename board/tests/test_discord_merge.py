@@ -318,14 +318,18 @@ class Questions(Base):
 
     def setUp(self):
         super().setUp()
-        self.asked = []
+        self.asked, self.withdrawn = [], []
         self.run_fn = lambda argv: self.fail(f"unexpected command {argv}")
 
         def fake_open(run, project, source, subject, key, question, options, **kw):
             self.asked.append((run, project, source, subject, key, question, options, kw))
             return f"q{len(self.asked)}"
+
+        def fake_withdraw(run, project, reason, qid=None, key=None):
+            self.withdrawn.append((run, project, reason, qid, key, len(self.asked)))
+            return "withdrawn q1"
         self.desk = mock.patch.object(tc_env, "desk_on", return_value=True)
-        for p in (self.desk, mock.patch.object(questions, "open_q", fake_open)):
+        for p in (self.desk, mock.patch.object(questions, "open_q", fake_open), mock.patch.object(questions, "withdraw", fake_withdraw)):
             p.start()
             self.addCleanup(p.stop)
         self.commit_files({"a.txt": "1\n"})
@@ -345,6 +349,28 @@ class Questions(Base):
         self.assertEqual(kw["evidence"], self.evfile()["text"])   # ops not configured: stored all the same
         self.assertEqual((r["question"], r["src_key"], r["ops"]), ("q1", key, False))
         self.assertEqual(self.feed(), [])
+
+    def test_a_rerequest_for_a_moved_tip_withdraws_the_older_row_first(self):
+        old = dm.request("proj", str(self.repo), "7", "spec-x", "feat", "main", "ok", "OK", [], NOW, run=self.run_fn)["src_key"]
+        self.commit_files({"b.txt": "2\n"}, "more")
+        dm.request("proj", str(self.repo), "7", "spec-x", "feat", "main", "ok", "OK", [], NOW, run=self.run_fn)
+        # the last field: how many questions were open_q'd before the withdraw (mutation: withdraw after the open)
+        self.assertEqual(self.withdrawn, [(self.run_fn, "proj", "branch changed since this was posted", None, old, 1)])
+
+    def test_a_first_or_same_tip_request_withdraws_nothing(self):
+        self.request()
+        self.request()
+        self.request(task="8")
+        self.assertEqual(self.withdrawn, [])
+
+    def test_a_failed_withdraw_asks_nothing_and_a_retry_withdraws_again(self):
+        old = self.request()["src_key"]
+        self.commit_files({"b.txt": "2\n"}, "more")
+        with mock.patch.object(questions, "withdraw", side_effect=RuntimeError("boom")), self.assertRaises(RuntimeError):
+            self.request()
+        self.assertEqual(len(self.asked), 1)
+        self.request()
+        self.assertEqual([w[4] for w in self.withdrawn], [old])
 
     def test_evidence_text_is_cut_at_1500(self):
         self.request(findings=["z" * 200] * 20)
@@ -375,6 +401,7 @@ class Questions(Base):
         self.assertEqual(self.lines, [])
         self.assertEqual(len(self.asked), 2)
         self.assertEqual(self.asked[1][4], f"merge:7:{git(self.repo, 'rev-parse', 'feat')[:8]}")
+        self.assertEqual([w[4] for w in self.withdrawn], [row["key"]])
         self.assertEqual(self.feed(), [])
 
     def test_apply_keep_tells_the_lead(self):
