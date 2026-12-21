@@ -174,3 +174,9 @@ test("architect.build's answer contract shows recommend and says park needs it",
   assert.ok(text.includes('"recommend": {"option": "approve" | "deny" | "fail", "why": "<one line>", "confidence": "low" | "medium" | "high"}'));
   assert.match(text, /`recommend` is required for `park`/);
 });
+
+test("compile: review: skip is carried, any other value is dropped", () => {
+  const mk = (v) => JSON.stringify({ tasks: [{ subject: "t", description: "```json:metadata\n" + JSON.stringify({ verifyCommand: "true", review: v }) + "\n```" }] });
+  assert.equal(compile.compile(mk("skip")).tasks[0].review, "skip");
+  for (const v of ["Skip", true, "no"]) assert.equal("review" in compile.compile(mk(v)).tasks[0], false);
+});

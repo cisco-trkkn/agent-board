@@ -17,6 +17,7 @@ const inbox = require("../lib/engine/inbox");
 const queue = require("../lib/engine/queue");
 
 const PROJECT = "status-answered-test";
+const SPEND = "  attempts 0/60 · tokens 0/5000000";
 const PLAN = "docs/superpowers/plans/2026-01-01-demo.md";
 const A = "docs/superpowers/specs/2026-01-01-demo-design.md";
 const B = "docs/superpowers/specs/2026-01-02-other-design.md";
@@ -85,7 +86,7 @@ test("the list shows a held answer as answered with the holder", async (t) => {
   const h = await arrange(t);
   h.signal(A, "approve");
   await h.step();
-  assert.equal(await h.line(A), `${A}  answered (approve), waits for ${L}  -  keep`);
+  assert.equal(await h.line(A), `${A}  answered (approve), waits for ${L}  -  keep${SPEND}`);
 });
 
 test("the spec view shows it too", async (t) => {
@@ -109,7 +110,7 @@ test("an open wait still shows awaiting_you", async (t) => {
   const h = await arrange(t, [A, B]);
   h.signal(A, "approve");
   await h.step();
-  assert.equal(await h.line(B), `${B}  awaiting_you  -  keep`);
+  assert.equal(await h.line(B), `${B}  awaiting_you  -  keep${SPEND}`);
   assert.equal((await h.status(B))[0], `${B}  awaiting_you  -`);
   const waiting = await h.status("--waiting");
   assert.deepEqual(waiting.slice(0, 3), [A, `  answered: approve, waits for ${L}`, B]);
@@ -130,7 +131,7 @@ test("an integrate-only spec that integrates is not the one waited for", async (
   h.signal(B, "approve");
   await h.step();
   assert.equal(h.answeredText(B), `[Engine] answered: ${B}: approve; resumes after ${L}`);
-  assert.equal(await h.line(B), `${B}  answered (approve), waits for ${L}  -  keep`);
+  assert.equal(await h.line(B), `${B}  answered (approve), waits for ${L}  -  keep${SPEND}`);
   assert.equal((await h.status(B))[0], `${B}  answered (approve), waits for ${L}  -`);
   assert.deepEqual(await h.status("--waiting"), [B, `  answered: approve, waits for ${L}`]);
 });
@@ -141,7 +142,7 @@ test("with no holder the held answer names none", async (t) => {
   h.signal(A, "approve", "go");
   await h.step();
   h.eng.db.prepare("UPDATE specs SET state='done', outcome='merged abc1234' WHERE id=?").run(L);
-  assert.equal(await h.line(A), `${A}  answered (approve)  -  keep`);
+  assert.equal(await h.line(A), `${A}  answered (approve)  -  keep${SPEND}`);
   assert.equal((await h.status(A))[0], `${A}  answered (approve)  -`);
   assert.deepEqual(await h.status("--waiting"), [A, "  answered: approve (go)"]);
 });
@@ -154,7 +155,7 @@ test("an applied answer is no longer shown as answered", async (t) => {
   assert.equal(queue.done(h.eng.db, L, "merged abc1234", h.clock.t).rc, 0);
   for (let i = 0; i < 400 && h.spec(A).state === "awaiting_you"; i++) await h.step();
   h.eng.db.prepare("UPDATE specs SET state='awaiting_you' WHERE id=?").run(A);
-  assert.equal(await h.line(A), `${A}  awaiting_you  -  keep`);
+  assert.equal(await h.line(A), `${A}  awaiting_you  -  keep  attempts 1/60 · tokens 0/5000000`);
   assert.deepEqual(await h.status("--waiting"), ["nothing is waiting"]);
 });
 

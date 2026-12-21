@@ -36,4 +36,12 @@ function specSlug(spec) {
   return s;
 }
 
-module.exports = { engineDir, dbPath, lockPath, stateDir, statusDir, feedPath, deskOn, workspace, specSlug };
+// The rule file of each job kind, in claude/jobs of the engine's own checkout (never the spec's worktree).
+const JOB_RULES = {
+  implement: "implement.md", fix: "implement.md", fix_wave: "implement.md", refresh: "implement.md",
+  review: "review.md", re_review: "review.md", final_review: "review.md",
+  architect: "diagnose.md", ci_fix: "diagnose.md",
+};
+const jobRulesDir = () => path.resolve(__dirname, "../../../claude/jobs");
+
+module.exports = { JOB_RULES, jobRulesDir, engineDir, dbPath, lockPath, stateDir, statusDir, feedPath, deskOn, workspace, specSlug };

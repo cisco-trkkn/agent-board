@@ -20,6 +20,9 @@
 //   (`drop_accepted`, which closes the spec's question), and that event is pumped like an input. Its one command reverts
 //   a red merge that is still on main, finalizes and ends the spec, so a tick, or a restarted engine, completes it.
 // - A worker's latest status (heartbeat, tool, turn times) is memory only: it is re-read from the backend.
+// - A `self_apply` job (S2) is run by the engine itself, from `dispatch`: its row gets `base` and `started_at` before the
+//   worktree is touched and its one `job_done` comes with the row's end, so a restarted engine reads git to finish it or
+//   to put its patch's paths back and run it again (`settleSelfApply`).
 // - An approval hold (spec 13) is an `approval` inbox row written by the worker's PreToolUse hook (hold.js). Its drain
 //   marks the job held and parks the spec; the answer is a `signal` like any other, and its commands (the pass row, the
 //   resume job) are pumped like any other, so a crash between them applies only the missing one.
@@ -33,6 +36,8 @@ const paths = require("./paths");
 const policy = require("./policy");
 const evidence = require("./evidence");
 const { compile } = require("./compile");
+const planPatch = require("../plan_patch");
+const selfApply = require("./self_apply");
 const report = require("./report");
 const bounce = require("./bounce");
 const inbox = require("./inbox");
@@ -143,7 +148,6 @@ function ciFixBrief(f) {
   return [`# ci_fix job ${f.job}`, "",
     `Spec: ${f.spec}`, `Plan: ${f.plan}`, `Worktree: ${f.worktree}`, `Branch: ${f.branch}`, `PR: ${f.url}`, `CI-fix job: ${f.round}`,
     ...(named ? [`Red checks: ${named}`] : []), "",
-    "You are an engine worker: claude/worker.md applies. Commit your work on this branch; do not push, merge or delete branches.",
     "The engine pushes your commits and watches the PR's checks again.", "",
     ...mode(f), "",
     reportSection(f.reportPath, false)].join("\n");
@@ -186,6 +190,15 @@ function contextTokens(job, root) {
 }
 
 const git = (dir, args) => cp.spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", timeout: 60000 });
+// The files a flagged task changed: `git diff --name-only --no-renames <base>..HEAD`, base the first self_apply or
+// implement job's. --no-renames: a moved file is listed by its old path too (with rename detection a code file moved
+// under docs/ would read as a doc). Null when there is no such base or git fails (the strategy then reads the diff as unknown).
+function changedFiles(db, specId, dir, n) {
+  const first = db.prepare("SELECT base FROM jobs WHERE spec=? AND kind IN ('self_apply','implement') AND task=? ORDER BY rowid LIMIT 1").get(specId, n);
+  if (!first || !first.base) return null;
+  const r = git(dir, ["diff", "--name-only", "--no-renames", `${first.base}..HEAD`]);
+  return r.error || r.status !== 0 ? null : r.stdout.split("\n").filter(Boolean);
+}
 function gitHead(dir) {
   const r = git(dir, ["rev-parse", "HEAD"]);
   return r.error || r.status !== 0 ? null : r.stdout.trim();
@@ -248,6 +261,16 @@ function start(opts) {
   const tmuxCtl = opts.tmuxCtl || process.env.TC_TMUX_CTL || path.join(repo, "bin/tmux-ctl");
   const env = { ...process.env, ...(opts.env || {}) };
   const engineRouting = parse(readOr(path.join(repo, "docs/superpowers/model-routing.json"), "null")) || {};
+  // the rule files of the job kinds, read once from the engine's own checkout
+  const rulesDir = opts.jobRulesDir || paths.jobRulesDir();
+  const jobRules = {};
+  for (const f of new Set(Object.values(paths.JOB_RULES))) {
+    const file = path.join(rulesDir, f);
+    let text = "";
+    try { text = fs.readFileSync(file, "utf8").replace(/\n+$/, ""); } catch (_) { /* reported below */ }
+    if (!text) { fs.rmSync(lockFile, { force: true }); db.close(); throw new Error(`engine: job rule file missing: ${file}`); }
+    jobRules[f] = text;
+  }
   const tell = opts.tell || ((handle, text) => { cp.spawnSync(tmuxCtl, ["tell", handle.window, text], { env, encoding: "utf8" }); });
   const notify = opts.notify || ((text) => process.stderr.write(`${text}\n`));
   const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -360,7 +383,9 @@ function start(opts) {
     if (c.error) throw new Error(`${spec.id}: ${c.error}`);
     const doc = JSON.parse(text);
     const raw = Array.isArray(doc) ? doc : doc.tasks;
-    const tasks = c.tasks.map((t, i) => ({ ...t, description: String((raw[i] || {}).description || ""),
+    const planText = readOr(path.resolve(wtOf(spec), String(spec.plan)), null); // read once: the plans cache keeps the result
+    const tasks = c.tasks.map((t, i) => ({ ...t, patch: planText === null ? null : planPatch.patchOf(planText, t.n),
+      commit: planPatch.commitSubject(planText === null ? "" : planText, t.n), description: String((raw[i] || {}).description || ""),
       gate: /"userGate"\s*:\s*true/.test(String((raw[i] || {}).description || "")) }));
     const p = { tasks, byN: new Map(tasks.map((t) => [t.n, t])) };
     plans.set(spec.id, p);
@@ -444,7 +469,8 @@ function start(opts) {
     const routing = improve.routing(variantsOf(spec.id), engineRouting); // a routing trial patches the map of this spec's jobs only
     return {
       id: `${slugOf(spec)}:${c.kind}${task === null ? "" : task}:${n + 1}`, spec: spec.id, kind: c.kind, task, tier,
-      model: c.model || (typeof routing[tier] === "string" && routing[tier]) || DEFAULT_MODELS[tier] || "sonnet",
+      // a self_apply job is the engine's own work: no model runs it
+      model: c.kind === "self_apply" ? "none" : c.model || (typeof routing[tier] === "string" && routing[tier]) || DEFAULT_MODELS[tier] || "sonnet",
       effort: (routing.effort && routing.effort[tier] !== "inherit" && routing.effort[tier]) || DEFAULT_EFFORT[tier] || "medium",
       state: c.state || "pending", attempt: n + 1, brief: null, report: null, window: null, pane: null, session_id: null,
       base: null, head: null, tools: "all", mcp: "all", started_at: null, ended_at: null, needs_you_since: null,
@@ -1237,6 +1263,10 @@ function start(opts) {
       if (String(d.step).startsWith("core:")) return out.concat(coreSignal(d));
     }
     if (ev.kind === "check_result" && d.ok) out.push({ type: "ledger", kind: "green_check", task: d.task, sha: short(d.sha), rc: 0 });
+    if (ev.kind === "job_done" && d.kind === "self_apply") { // its Verify ran inside the self-apply: a green one is the task's green check
+      if (d.applied === true) out.push({ type: "ledger", kind: "self_applied", task: d.task, sha: short(d.sha) }, { type: "ledger", kind: "green_check", task: d.task, sha: short(d.sha), rc: 0 });
+      else out.push({ type: "ledger", kind: "self_apply_failed", task: d.task, stage: d.stage, reason: d.reason });
+    }
     const job = ev.job ? get("jobs", ev.job) : null;
     if (ev.kind === "job_done" && job && job.kind === "review") {
       const tasks = detailOf(job).tasks || [job.task];
@@ -1245,7 +1275,7 @@ function start(opts) {
         const mine = blocking.filter((f) => f.task === n || (!tasks.includes(f.task) && n === tasks[0]));
         out.push({ type: "ledger", kind: "review", task: n, findings: mine.length, text: mine.length ? mine[0].text : undefined });
         if (!mine.length) {
-          const first = db.prepare("SELECT base FROM jobs WHERE spec=? AND kind='implement' AND task=? ORDER BY rowid LIMIT 1").get(spec.id, n);
+          const first = db.prepare("SELECT base FROM jobs WHERE spec=? AND kind IN ('self_apply','implement') AND task=? ORDER BY rowid LIMIT 1").get(spec.id, n);
           out.push({ type: "ledger", kind: "task_complete", task: n, first: short(first && first.base), last: short(job.head) });
         }
       }
@@ -1255,6 +1285,9 @@ function start(opts) {
       const next = cmds[i + 1];
       if (c.type === "start_job" && c.kind === "implement" && (p.byN.get(c.task) || {}).gate) {
         out.push({ type: "park", question: `user gate: task ${c.task} ${p.byN.get(c.task).subject}`, step: `core:gate:${c.task}`, stored: c, kind: "user_gate" });
+      } else if (c.type === "ledger" && c.kind === "review_skipped") {
+        const first = db.prepare("SELECT base FROM jobs WHERE spec=? AND kind IN ('self_apply','implement') AND task=? ORDER BY rowid LIMIT 1").get(spec.id, c.task);
+        out.push(c, { type: "ledger", kind: "task_complete", task: c.task, first: short(first && first.base), last: short(d.sha), review: "skipped" });
       } else if (c.type === "start_job" && c.kind === "fix" && c.round) {
         out.push({ type: "ledger", kind: "fix_round", task: c.task, round: c.round }, c);
       } else if (c.type === "start_job" && c.kind === "fix_wave") {
@@ -1328,7 +1361,7 @@ function start(opts) {
     const base = { spec: spec.id, ...tag };
     if (c.type === "start_job") {
       const job = newJob(spec, c, { try: 1, findings: c.findings, resume_of: c.resume_of, bounce: c.bounce, round: c.round, tasks: c.tasks,
-        mode: c.mode, logs: c.logs, url: c.url, checks: c.checks }); // the last four: a ci_fix job's
+        mode: c.mode, logs: c.logs, url: c.url, checks: c.checks, patch_failed: c.patch_failed }); // checks and before: a ci_fix job's; patch_failed: why the self-apply before an implement job failed
       emit("job_created", { ...base, job: job.id, rows: [["jobs", job]], task: c.task, tier: job.tier });
     } else if (c.type === "run_check") {
       const stale = c.check === "stale";
@@ -1572,7 +1605,8 @@ function start(opts) {
       fs.writeFileSync(log, output);
       if (ok) {
         const sha = gitHead(wt);
-        emit("check_result", { spec: spec.id, rows: [finished({ task: n, ok: true })], task: n, ok: true, sha, rc: 0 });
+        const changed = task.review === "skip" ? changedFiles(db, spec.id, wt, n) : undefined;
+        emit("check_result", { spec: spec.id, rows: [finished({ task: n, ok: true })], task: n, ok: true, sha, rc: 0, ...(changed ? { changed } : {}) });
       } else {
         const b = bounce.text(output, log);
         emit("check_result", { spec: spec.id, rows: [finished({ task: n, ok: false })], task: n, ok: false, text: b.text, bounce_bytes: b.bytes,
@@ -1668,24 +1702,39 @@ function start(opts) {
     return [`## Task ${task.n}: ${task.subject}`, "", task.description, "", `Files: ${task.files.join(", ") || "-"}`, `Verify: \`${task.verifyCommand}\``, ""].join("\n");
   }
 
+  const withRules = (kind, body) => `${jobRules[paths.JOB_RULES[kind]]}\n\n---\n\n${body}`;
+
+  // The one line an implement job carries after a failed self-apply (S2 Global Constraints "Fallback brief line").
+  function patchFailedLine(f) {
+    const log = f.log ? ` (log: ${f.log})` : "";
+    if (f.stage === "apply") return `The plan's patch did not apply cleanly: ${f.reason}${log}`;
+    if (f.stage === "verify") return `The plan's patch applied but Verify was red: ${f.reason}${log}`;
+    return `The plan's patch was not applied: ${f.reason}`;
+  }
+
   function briefFor(spec, job, reportPath) {
     const d = detailOf(job);
-    if (job.kind === "architect") return architectBrief(spec, job, d, reportPath);
+    if (job.kind === "architect") return withRules(job.kind, architectBrief(spec, job, d, reportPath));
     if (job.kind === "ci_fix") {
-      return ciFixBrief({ job: job.id, spec: spec.id, plan: spec.plan, worktree: wtOf(spec), branch: spec.branch, url: d.url, mode: d.mode,
-        round: d.round, checks: d.checks, logs: d.logs, today: new Date(now() * 1000).toISOString().slice(0, 10), reportPath });
+      return withRules(job.kind, ciFixBrief({ job: job.id, spec: spec.id, plan: spec.plan, worktree: wtOf(spec), branch: spec.branch, url: d.url, mode: d.mode,
+        round: d.round, checks: d.checks, logs: d.logs, today: new Date(now() * 1000).toISOString().slice(0, 10), reportPath }));
     }
     const reviewer = ["review", "re_review", "final_review"].includes(job.kind);
     const tasks = d.tasks || (job.task === null ? [] : [job.task]);
     const out = [`# ${job.kind} job ${job.id}`, "",
       `Spec: ${spec.id}`, `Plan: ${spec.plan}`, `Worktree: ${wtOf(spec)}`, `Branch: ${spec.branch}`, ""];
     if (reviewer) {
-      out.push("You are a reviewer. Review the work against the task text and the spec; change no file but your report.", "");
-      const scope = tasks.length ? all("SELECT * FROM jobs WHERE spec=? ORDER BY rowid", spec.id).filter((j) => tasks.includes(j.task) && WORKER_KINDS.includes(j.kind))
-        : all("SELECT * FROM jobs WHERE spec=? ORDER BY rowid", spec.id).filter((j) => WORKER_KINDS.includes(j.kind));
+      // a self_apply job is a task's first job as an implement job is: its base starts the range. It has no brief and no
+      // report, only its commit; a red one left nothing to review.
+      const worked = (j) => WORKER_KINDS.includes(j.kind) || j.kind === "self_apply";
+      const scope = tasks.length ? all("SELECT * FROM jobs WHERE spec=? ORDER BY rowid", spec.id).filter((j) => tasks.includes(j.task) && worked(j))
+        : all("SELECT * FROM jobs WHERE spec=? ORDER BY rowid", spec.id).filter(worked);
       const first = scope.find((j) => j.base);
       out.push("## Review package", "", `Commit range: ${first ? first.base : spec.base || "(branch start)"}..${gitHead(wtOf(spec)) || "HEAD"}`, "");
-      for (const j of scope) out.push(`- ${j.id}: brief ${j.brief}, report ${j.report}`);
+      for (const j of scope) {
+        if (j.kind !== "self_apply") out.push(`- ${j.id}: brief ${j.brief}, report ${j.report}`);
+        else if (j.head) out.push(`- ${j.id}: self-applied from the plan's patch, commit ${j.head}`);
+      }
       if (job.kind !== "review") {
         const parked = all("SELECT * FROM events WHERE spec=? AND kind IN ('minor','awaiting_you') ORDER BY seq", spec.id).map((e) => `- ${architect.eventLine(e)}`);
         out.push("", "## Deferred and parked so far", "", parked.join("\n") || "(none)");
@@ -1693,11 +1742,10 @@ function start(opts) {
         if (lead) out.push("", "## Left to the lead", "", `${lead} are lead-only (run after integration): their work is not on this branch, and its absence is no finding.`);
       }
       out.push("");
-    } else {
-      out.push("You are an engine worker: claude/worker.md applies. Commit your work on this branch; do not push, merge or delete branches.", "");
     }
     const trial = improve.overlay(variantsOf(spec.id)); // worker and reviewer briefs only, never the architect's (A13)
     if (trial) out.push(trial);
+    if (job.kind === "implement" && d.patch_failed) out.push(patchFailedLine(d.patch_failed), "");
     for (const n of tasks) out.push(taskText(spec, n));
     if (d.findings !== undefined && d.findings !== null) {
       out.push(d.bounce ? `## The verify command is red (bounce ${d.bounce})` : "## Findings to fix", "",
@@ -1715,7 +1763,7 @@ function start(opts) {
         `Answer: ${d.hold_answer === "approve" ? "approved: retry the held call exactly as before" : d.resume_text}`, "");
     }
     out.push(reportSection(reportPath, reviewer));
-    return out.join("\n");
+    return withRules(job.kind, out.join("\n"));
   }
 
   function architectBrief(spec, job, d, reportPath) {
@@ -1771,6 +1819,92 @@ function start(opts) {
     return { resume: session && small, note };
   }
 
+  // ---- self-apply (S2 C6): a job the engine runs itself, with no backend, no model and no budget attempt ----
+  //
+  // The restart rule. The job's row gets `base` and `started_at` (self_apply_started) before the worktree is touched,
+  // and its one job_done is written with the row's end. A row found started and not ended was cut short (a kill, or an
+  // error that stopped the engine), and git says how far it got:
+  // - HEAD^ is `base` and HEAD's subject is the task's commit subject: the commit landed, and the job ends green.
+  // - else, when the job's patch file is there, the apply had begun: self_apply.run writes that file after its own
+  //   prechecks (a clean index, clean patch paths) and right before `git apply`. The patch's paths are put back as its
+  //   cleanup does, and the self-apply runs again. Without the file nothing was touched, so nothing is put back: an
+  //   uncommitted edit that the precheck is there to protect survives a restart too.
+  // Only the patch's own paths inside the spec's worktree are ever named, with reset -q, checkout -- and a file removal.
+  const selfApplyRun = opts.selfApply || ((o) => selfApply.run(o));
+  const selfApplyScratch = (wt, job) => path.join(paths.workspace(wt), "self-apply", `${fileName(job.id)}.patch`);
+  // The patch's paths, as git parses them (the old path of a rename or a copy too); none for text that is no patch
+  // (self_apply.run then says why).
+  const patchPathsIn = (wt, task) => (planPatch.patchPaths(task.patch || "").paths || [])
+    .filter((p) => path.resolve(wt, p).startsWith(path.resolve(wt) + path.sep));
+
+  // The job's end and its result, in one transaction. Never a job_failed: the strategy answers a red result itself.
+  function endSelfApply(job, res) {
+    const green = res.applied === true;
+    const done = { ...job, state: "done", ended_at: now(), tokens: 0, ...(green ? { base: res.base || job.base, head: res.sha } : {}) };
+    const fields = green ? { applied: true, sha: res.sha, base: done.base, changed: res.changed || [] }
+      : { applied: false, stage: res.stage, reason: String(res.reason === undefined ? "" : res.reason).split("\n")[0].slice(0, 200), log: res.log === undefined ? null : res.log };
+    emit("job_done", { spec: job.spec, job: job.id, rows: [["jobs", done]], kind: "self_apply", task: job.task, ...fields });
+  }
+
+  // A self-apply that was cut short: ends it green when its commit is on the branch (-> true), else puts back what a
+  // begun apply left (-> false: it runs again from dispatch, when its spec may run a job).
+  function settleSelfApply(job) {
+    const spec = get("specs", job.spec);
+    if (!spec || !spec.worktree || !fs.existsSync(spec.worktree)) return false;
+    const wt = spec.worktree;
+    const task = plan(spec).byN.get(job.task) || {};
+    const head = gitHead(wt);
+    const parent = git(wt, ["rev-parse", "--verify", "-q", "HEAD^"]);
+    const subject = git(wt, ["log", "-1", "--format=%s"]);
+    if (job.base && head && parent.status === 0 && parent.stdout.trim() === job.base && subject.status === 0 && subject.stdout.replace(/\r?\n$/, "") === task.commit) {
+      const names = git(wt, ["diff", "--name-only", "--no-renames", "-z", job.base, head]); // both paths of a rename, as self_apply.run reports them
+      endSelfApply(job, { applied: true, sha: head, base: job.base, changed: names.status === 0 ? names.stdout.split("\0").filter(Boolean) : [] });
+      return true;
+    }
+    const scratch = selfApplyScratch(wt, job);
+    if (!fs.existsSync(scratch)) return false;
+    const touched = patchPathsIn(wt, task);
+    if (touched.length) {
+      const onDisk = detailOf(job).on_disk || []; // the patch paths that were files before the job started
+      const inHead = touched.filter((p) => git(wt, ["cat-file", "-e", `HEAD:${p}`]).status === 0);
+      git(wt, ["reset", "-q", "--", ...touched]); // before the checkout: a conflicted path refuses it
+      if (inHead.length) git(wt, ["checkout", "--", ...inHead]);
+      for (const p of touched) {
+        if (inHead.includes(p) || onDisk.includes(p)) continue;
+        const abs = path.join(wt, p);
+        fs.rmSync(abs, { force: true });
+        for (let dir = path.dirname(abs); dir !== wt && dir.startsWith(wt + path.sep); dir = path.dirname(dir)) { // a directory the patch made
+          try { fs.rmdirSync(dir); } catch (_) { break; }
+        }
+      }
+    }
+    fs.rmSync(scratch, { force: true });
+    return false;
+  }
+
+  // Runs the pending self_apply job dispatch picked: the task's patch, Verify and commit subject from the plan, in the
+  // spec's own worktree. Synchronous, like the check step, and under its timeout.
+  function runSelfApply(job0) {
+    let job = job0;
+    const spec = get("specs", job.spec);
+    // never the main checkout wtOf falls back to
+    if (!spec.worktree || !fs.existsSync(spec.worktree)) return endSelfApply(job, { applied: false, stage: "precheck", reason: "the spec's worktree is gone" });
+    const wt = spec.worktree;
+    const task = plan(spec).byN.get(job.task) || {};
+    const scratch = selfApplyScratch(wt, job);
+    if (job.started_at !== null) {
+      if (settleSelfApply(job)) return undefined;
+    } else {
+      fs.rmSync(scratch, { force: true }); // the mark of a begun apply is this run's own, never an older file's
+      const onDisk = patchPathsIn(wt, task).filter((p) => fs.existsSync(path.join(wt, p)));
+      emit("self_apply_started", { spec: spec.id, job: job.id, task: job.task,
+        rows: [["jobs", withDetail({ ...job, base: gitHead(wt), started_at: now() }, { ...detailOf(job), on_disk: onDisk })]] });
+      job = get("jobs", job.id);
+    }
+    const res = selfApplyRun({ wt, patch: task.patch || "", verifyCommand: task.verifyCommand, subject: task.commit, scratch, env, timeoutMs: CHECK_TIMEOUT_MS });
+    return endSelfApply(job, res || { applied: false, stage: "apply", reason: "no result" });
+  }
+
   async function dispatch() {
     // concurrency 1 for the spec that holds the turn; a parked spec's worker still at its prompt does not block the next spec (A3)
     if (db.prepare("SELECT 1 FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='running' AND s.state!='awaiting_you' LIMIT 1").get()) return;
@@ -1781,6 +1915,7 @@ function start(opts) {
     const job = all(`SELECT j.* FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='pending' AND s.state NOT IN ('queued','done','awaiting_you') AND ${NOT_LEAD.replace("runner", "s.runner")} ORDER BY j.rowid`)
       .find((j) => !skipPending(j.spec) && !(giving && j.spec === giving.id));
     if (!job) return;
+    if (job.kind === "self_apply") { runSelfApply(job); return; } // the engine's own work: no usage limit holds it, and it reserves no attempt
     if (!usagePaused()) { // the status-line tap reads 100%: pause before spending a start
       const until = tapReset(now());
       if (until) {
@@ -2284,6 +2419,8 @@ function start(opts) {
           emit("dispatched", { spec: job.spec, job: job.id, rows: deadlineRows(running, detailOf(job), t + HEARTBEAT_S).rows, task: job.task === null ? "-" : job.task,
             window: res.window, tier: job.tier, model: job.model, how: "adopted" });
         }
+        // a self-apply a kill cut short: ended green from its commit, or its half-applied patch put back (the restart rule)
+        for (const job of all("SELECT * FROM jobs WHERE kind='self_apply' AND state='pending' AND started_at IS NOT NULL ORDER BY rowid")) settleSelfApply(job);
         let watched = 0;
         for (const job of all("SELECT * FROM jobs WHERE state='running' ORDER BY rowid")) {
           const spec = get("specs", job.spec);
