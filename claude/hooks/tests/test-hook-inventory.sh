@@ -89,13 +89,15 @@ WANT = sorted([
     ("PostToolUse", "*", ROUTER % ("PostToolUse", "async"), 20, True),
     ("PostToolUseFailure", "*", ROUTER % ("PostToolUseFailure", "async"), 5, True),
     ("Stop", "*", ROUTER % ("Stop", "sync"), 40, False),
+    # the Discord reply tool's matcher is not "*", so main's direct registration stays outside the router
+    ("PreToolUse", "mcp__plugin_discord_discord__reply", '"${CLAUDE_PLUGIN_ROOT}/scripts/remote-ask-guard.sh" --scoped', 10, False),
 ])
 hj = json.load(open(os.path.join(P, "hooks/hooks.json")))["hooks"]
 got = sorted((ev, e.get("matcher") or "*", h["command"], h.get("timeout"), bool(h.get("async")))
              for ev, v in hj.items() for e in v for h in e["hooks"])
-check("hooks.json: exactly the 7 router registrations", got == WANT)
+check("hooks.json: exactly the 7 router registrations and the Discord reply guard", got == WANT)
 # each router registration's timeout covers its rows' timeouts run one after another (the worst case)
-for ev, _m, cmd, t, a in WANT:
+for ev, _m, cmd, t, a in [w for w in WANT if "hook-router.py" in w[2]]:
     total = sum(r[3] for r in rows if r[0] == ev and r[1] == ("async" if a else "sync"))
     check("%s %s: router timeout %d >= sum of row timeouts %d" % (ev, "async" if a else "sync", t, total), t >= total)
 stub = os.path.join(R, "claude/hooks/superpowers-hook.sh")
