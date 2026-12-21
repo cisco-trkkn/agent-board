@@ -33,6 +33,7 @@ const paths = require("./paths");
 const policy = require("./policy");
 const evidence = require("./evidence");
 const { compile } = require("./compile");
+const planPatch = require("../plan_patch");
 const report = require("./report");
 const bounce = require("./bounce");
 const inbox = require("./inbox");
@@ -369,7 +370,9 @@ function start(opts) {
     if (c.error) throw new Error(`${spec.id}: ${c.error}`);
     const doc = JSON.parse(text);
     const raw = Array.isArray(doc) ? doc : doc.tasks;
-    const tasks = c.tasks.map((t, i) => ({ ...t, description: String((raw[i] || {}).description || ""),
+    const planText = readOr(path.resolve(wtOf(spec), String(spec.plan)), null); // read once: the plans cache keeps the result
+    const tasks = c.tasks.map((t, i) => ({ ...t, patch: planText === null ? null : planPatch.patchOf(planText, t.n),
+      commit: planPatch.commitSubject(planText === null ? "" : planText, t.n), description: String((raw[i] || {}).description || ""),
       gate: /"userGate"\s*:\s*true/.test(String((raw[i] || {}).description || "")) }));
     const p = { tasks, byN: new Map(tasks.map((t) => [t.n, t])) };
     plans.set(spec.id, p);
