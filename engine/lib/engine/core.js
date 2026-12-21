@@ -143,7 +143,6 @@ function ciFixBrief(f) {
   return [`# ci_fix job ${f.job}`, "",
     `Spec: ${f.spec}`, `Plan: ${f.plan}`, `Worktree: ${f.worktree}`, `Branch: ${f.branch}`, `PR: ${f.url}`, `CI-fix job: ${f.round}`,
     ...(named ? [`Red checks: ${named}`] : []), "",
-    "You are an engine worker: claude/worker.md applies. Commit your work on this branch; do not push, merge or delete branches.",
     "The engine pushes your commits and watches the PR's checks again.", "",
     ...mode(f), "",
     reportSection(f.reportPath, false)].join("\n");
@@ -248,6 +247,16 @@ function start(opts) {
   const tmuxCtl = opts.tmuxCtl || process.env.TC_TMUX_CTL || path.join(repo, "bin/tmux-ctl");
   const env = { ...process.env, ...(opts.env || {}) };
   const engineRouting = parse(readOr(path.join(repo, "docs/superpowers/model-routing.json"), "null")) || {};
+  // the rule files of the job kinds, read once from the engine's own checkout
+  const rulesDir = opts.jobRulesDir || paths.jobRulesDir();
+  const jobRules = {};
+  for (const f of new Set(Object.values(paths.JOB_RULES))) {
+    const file = path.join(rulesDir, f);
+    let text = "";
+    try { text = fs.readFileSync(file, "utf8").replace(/\n+$/, ""); } catch (_) { /* reported below */ }
+    if (!text) { fs.rmSync(lockFile, { force: true }); db.close(); throw new Error(`engine: job rule file missing: ${file}`); }
+    jobRules[f] = text;
+  }
   const tell = opts.tell || ((handle, text) => { cp.spawnSync(tmuxCtl, ["tell", handle.window, text], { env, encoding: "utf8" }); });
   const notify = opts.notify || ((text) => process.stderr.write(`${text}\n`));
   const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -1668,19 +1677,20 @@ function start(opts) {
     return [`## Task ${task.n}: ${task.subject}`, "", task.description, "", `Files: ${task.files.join(", ") || "-"}`, `Verify: \`${task.verifyCommand}\``, ""].join("\n");
   }
 
+  const withRules = (kind, body) => `${jobRules[paths.JOB_RULES[kind]]}\n\n---\n\n${body}`;
+
   function briefFor(spec, job, reportPath) {
     const d = detailOf(job);
-    if (job.kind === "architect") return architectBrief(spec, job, d, reportPath);
+    if (job.kind === "architect") return withRules(job.kind, architectBrief(spec, job, d, reportPath));
     if (job.kind === "ci_fix") {
-      return ciFixBrief({ job: job.id, spec: spec.id, plan: spec.plan, worktree: wtOf(spec), branch: spec.branch, url: d.url, mode: d.mode,
-        round: d.round, checks: d.checks, logs: d.logs, today: new Date(now() * 1000).toISOString().slice(0, 10), reportPath });
+      return withRules(job.kind, ciFixBrief({ job: job.id, spec: spec.id, plan: spec.plan, worktree: wtOf(spec), branch: spec.branch, url: d.url, mode: d.mode,
+        round: d.round, checks: d.checks, logs: d.logs, today: new Date(now() * 1000).toISOString().slice(0, 10), reportPath }));
     }
     const reviewer = ["review", "re_review", "final_review"].includes(job.kind);
     const tasks = d.tasks || (job.task === null ? [] : [job.task]);
     const out = [`# ${job.kind} job ${job.id}`, "",
       `Spec: ${spec.id}`, `Plan: ${spec.plan}`, `Worktree: ${wtOf(spec)}`, `Branch: ${spec.branch}`, ""];
     if (reviewer) {
-      out.push("You are a reviewer. Review the work against the task text and the spec; change no file but your report.", "");
       const scope = tasks.length ? all("SELECT * FROM jobs WHERE spec=? ORDER BY rowid", spec.id).filter((j) => tasks.includes(j.task) && WORKER_KINDS.includes(j.kind))
         : all("SELECT * FROM jobs WHERE spec=? ORDER BY rowid", spec.id).filter((j) => WORKER_KINDS.includes(j.kind));
       const first = scope.find((j) => j.base);
@@ -1693,8 +1703,6 @@ function start(opts) {
         if (lead) out.push("", "## Left to the lead", "", `${lead} are lead-only (run after integration): their work is not on this branch, and its absence is no finding.`);
       }
       out.push("");
-    } else {
-      out.push("You are an engine worker: claude/worker.md applies. Commit your work on this branch; do not push, merge or delete branches.", "");
     }
     const trial = improve.overlay(variantsOf(spec.id)); // worker and reviewer briefs only, never the architect's (A13)
     if (trial) out.push(trial);
@@ -1715,7 +1723,7 @@ function start(opts) {
         `Answer: ${d.hold_answer === "approve" ? "approved: retry the held call exactly as before" : d.resume_text}`, "");
     }
     out.push(reportSection(reportPath, reviewer));
-    return out.join("\n");
+    return withRules(job.kind, out.join("\n"));
   }
 
   function architectBrief(spec, job, d, reportPath) {
