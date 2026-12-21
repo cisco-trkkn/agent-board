@@ -190,6 +190,14 @@ function contextTokens(job, root) {
 }
 
 const git = (dir, args) => cp.spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", timeout: 60000 });
+// The files a flagged task changed: `git diff --name-only <base>..HEAD`, base the first self_apply or implement job's.
+// Null when there is no such base or git fails (the strategy then reads the diff as unknown).
+function changedFiles(db, specId, dir, n) {
+  const first = db.prepare("SELECT base FROM jobs WHERE spec=? AND kind IN ('self_apply','implement') AND task=? ORDER BY rowid LIMIT 1").get(specId, n);
+  if (!first || !first.base) return null;
+  const r = git(dir, ["diff", "--name-only", `${first.base}..HEAD`]);
+  return r.error || r.status !== 0 ? null : r.stdout.split("\n").filter(Boolean);
+}
 function gitHead(dir) {
   const r = git(dir, ["rev-parse", "HEAD"]);
   return r.error || r.status !== 0 ? null : r.stdout.trim();
@@ -1276,6 +1284,9 @@ function start(opts) {
       const next = cmds[i + 1];
       if (c.type === "start_job" && c.kind === "implement" && (p.byN.get(c.task) || {}).gate) {
         out.push({ type: "park", question: `user gate: task ${c.task} ${p.byN.get(c.task).subject}`, step: `core:gate:${c.task}`, stored: c, kind: "user_gate" });
+      } else if (c.type === "ledger" && c.kind === "review_skipped") {
+        const first = db.prepare("SELECT base FROM jobs WHERE spec=? AND kind IN ('self_apply','implement') AND task=? ORDER BY rowid LIMIT 1").get(spec.id, c.task);
+        out.push(c, { type: "ledger", kind: "task_complete", task: c.task, first: short(first && first.base), last: short(d.sha), review: "skipped" });
       } else if (c.type === "start_job" && c.kind === "fix" && c.round) {
         out.push({ type: "ledger", kind: "fix_round", task: c.task, round: c.round }, c);
       } else if (c.type === "start_job" && c.kind === "fix_wave") {
@@ -1593,7 +1604,8 @@ function start(opts) {
       fs.writeFileSync(log, output);
       if (ok) {
         const sha = gitHead(wt);
-        emit("check_result", { spec: spec.id, rows: [finished({ task: n, ok: true })], task: n, ok: true, sha, rc: 0 });
+        const changed = task.review === "skip" ? changedFiles(db, spec.id, wt, n) : undefined;
+        emit("check_result", { spec: spec.id, rows: [finished({ task: n, ok: true })], task: n, ok: true, sha, rc: 0, ...(changed ? { changed } : {}) });
       } else {
         const b = bounce.text(output, log);
         emit("check_result", { spec: spec.id, rows: [finished({ task: n, ok: false })], task: n, ok: false, text: b.text, bounce_bytes: b.bytes,

@@ -14,6 +14,7 @@ const LINES = {
   self_apply_failed: (e) => `Task ${e.task}: self-apply failed (${e.stage}): ${e.reason}`,
   green_check: (e) => `Task ${e.task}: green check ok (verify rc ${e.rc === undefined ? 0 : e.rc}) — ${e.sha}`,
   review: (e) => (e.findings ? `Task ${e.task}: review ❌ ${e.findings} finding(s)${e.text ? `: ${e.text}` : ""}` : `Task ${e.task}: review ✅ clean`),
+  review_skipped: (e) => `Task ${e.task}: review skipped (${e.files} file(s), declared tests and docs only)`,
   fix_round: (e) => `Task ${e.task}: fix round ${e.round}`,
   minor: (e) => `Task ${e.task}: minor (deferred): ${e.text}`,
   ruling: (e) => `Ruling: ${e.text} — ${e.cost || e.cost_if_wrong}`,
@@ -25,7 +26,7 @@ const LINES = {
     const n = ((e.status && e.status.findings) || []).filter((x) => x && (x.severity === "critical" || x.severity === "important")).length;
     return `Final review: ${n} critical/important finding(s)`;
   },
-  task_complete: (e) => `Task ${e.task}: complete (commits ${e.first}..${e.last}, review clean)`,
+  task_complete: (e) => `Task ${e.task}: complete (commits ${e.first}..${e.last}, ${e.review === "skipped" ? "review skipped" : "review clean"})`,
 };
 
 function render(events) {
