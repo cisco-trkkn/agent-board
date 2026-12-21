@@ -21,6 +21,7 @@ SOURCES = [
 # Last source line to check, per source: a block that starts at or before it needs a row. Each inventory task raises
 # its source's number (one `DONE["<path>"] = <line>` line under `DONE = {}`); COMPLETE flips to True in the last task, when every source must be covered to its end.
 DONE = {}
+DONE["claude/orchestrator.md"] = 178
 COMPLETE = False
 DESTS = {
     "thinker": "claude/thinker.md",
