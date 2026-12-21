@@ -94,15 +94,15 @@ class CapTest(unittest.TestCase):
         return core
 
     def test_over_cap_rejected(self):
-        core = self.core_of(8192)
+        core = self.core_of(3500)
         self.assertIsNone(dc.check(core, EMPTY, core, EMPTY, REPORT))
-        self.assertEqual(dc.check(EMPTY, EMPTY, self.core_of(8193), EMPTY, REPORT),
-                         "core over 8192 bytes (8193)")
+        self.assertEqual(dc.check(EMPTY, EMPTY, self.core_of(3501), EMPTY, REPORT),
+                         "core over 3500 bytes (3501)")
 
     def test_cap_is_bytes_not_chars(self):
-        core = doc(map=[e("é" * 4100)])
-        self.assertLess(len(core), 8192)
-        self.assertTrue(dc.check(EMPTY, EMPTY, core, EMPTY, REPORT).startswith("core over 8192 bytes"))
+        core = doc(map=[e("é" * 1800)])
+        self.assertLess(len(core), 3500)
+        self.assertTrue(dc.check(EMPTY, EMPTY, core, EMPTY, REPORT).startswith("core over 3500 bytes"))
 
 
 class CheckTest(unittest.TestCase):

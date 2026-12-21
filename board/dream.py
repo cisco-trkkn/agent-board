@@ -349,7 +349,7 @@ def commit(project, snapshot, new_core, new_archive, run, run_dir, records=()):
         out.mkdir(parents=True, exist_ok=True)
         (out / "core.after.md").write_text(new_core)
         size = len(new_core.encode())
-        notice = f"context: core over 8 KB ({size}), the nightly run will condense it" if size > context.CAP else None
+        notice = f"context: core over 3500 bytes ({size}), the nightly run will condense it" if size > context.CAP else None
         return None, new_core, notice
     finally:
         lock.__exit__(None, None, None)

@@ -152,7 +152,7 @@ The job runs `agent-board restore tick` at load and every 60 s; its output goes 
 
 ### Nightly memory consolidation (optional)
 
-A LaunchAgent runs `tmux-ctl context dream --all` every night at 03:30 local time: it condenses each project's shared agent context to at most 8 KB, moves the rest to the archive and posts the result to Discord. It does not run at load, so a Mac that is asleep at 03:30 runs it at the next wake.
+A LaunchAgent runs `tmux-ctl context dream --all` every night at 03:30 local time: it condenses each project's shared agent context to at most 3500 bytes (what the startup hook injects), moves the rest to the archive and posts the result to Discord. It does not run at load, so a Mac that is asleep at 03:30 runs it at the next wake.
 
 ```zsh
 tmux-ctl context dream-schedule install      # writes ~/Library/LaunchAgents/com.user.agent-board-dream.plist and loads it

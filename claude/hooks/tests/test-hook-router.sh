@@ -100,12 +100,13 @@ check "timeout: slow script's output dropped" "$(printf '%s' "$out" | grep -c 't
 check "timeout: logged" "$(grep -c 'UserPromptSubmit slow.sh timeout after 1s' "$T/router.log")" 1
 
 # the matching scripts start together, as Claude Code starts one event's hooks today: two 1 s scripts take about 1 s
-# mutation: join each thread right after starting it (one at a time) -> "parallel: two 1 s rows within 1.8 s" fails
-stub nap1.sh 'cat >/dev/null; sleep 1; echo "{\"systemMessage\":\"n1\"}"'
-stub nap2.sh 'cat >/dev/null; sleep 1; echo "{\"systemMessage\":\"n2\"}"'
+# mutation: join each thread right after starting it (one at a time) -> "parallel: two 1 s rows overlap" fails
+# each stub stamps its start and end; the rows overlap when each starts before the other ends (no wall-clock bound)
+stub nap1.sh 'cat >/dev/null; python3 -c "import time; print(time.time())" > "$T/nap1.start"; sleep 1; python3 -c "import time; print(time.time())" > "$T/nap1.end"; echo "{\"systemMessage\":\"n1\"}"'
+stub nap2.sh 'cat >/dev/null; python3 -c "import time; print(time.time())" > "$T/nap2.start"; sleep 1; python3 -c "import time; print(time.time())" > "$T/nap2.end"; echo "{\"systemMessage\":\"n2\"}"'
 route "Stop sync * 5 nap1.sh" "Stop sync * 5 nap2.sh"
-t0=$(python3 -c 'import time; print(time.time())'); go Stop sync ""; t1=$(python3 -c 'import time; print(time.time())')
-check "parallel: two 1 s rows within 1.8 s" "$(python3 -c 'import sys; print("fast" if float(sys.argv[2]) - float(sys.argv[1]) < 1.8 else "slow")' "$t0" "$t1")" fast
+export T; go Stop sync ""
+check "parallel: two 1 s rows overlap (stamps written by the stubs)" "$(python3 -c 'import sys; t=sys.argv[1]; f=lambda n: float(open(t+"/"+n).read()); print("overlap" if f("nap1.start") < f("nap2.end") and f("nap2.start") < f("nap1.end") else "serial")' "$T")" overlap
 check "parallel: results still in table order" "$(j 'd["systemMessage"]')" "n1
 n2"
 

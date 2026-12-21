@@ -8,7 +8,7 @@ when you stop.
 
 A software project keeps a file of things its coding agents learned the hard way: where things live, how to run
 them, traps, decisions. Every agent that starts work in the project is given that file at session start, but only
-its first 8 KB. The file has grown far past that, so most of what was learned never reaches anyone.
+its first 3500 bytes. The file has grown far past that, so most of what was learned never reaches anyone.
 
 Your job tonight is to turn it into two files:
 
