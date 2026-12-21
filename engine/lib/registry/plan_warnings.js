@@ -31,14 +31,14 @@ function planWarnings(planText, tasksJsonText) {
       const r = pp.patchPaths(patch);
       if (r.error) bad(r.error);
       else for (const p of r.paths) {
-        if (!files.includes(p)) out.push(`warn: Task ${n}: patch path outside the task's files: ${p}`);
+        if (!files.includes(p)) out.push(`warn: Task ${n}: Patch names a file outside the task's files: ${p}`);
       }
     } else if (pp.section(planText, n).some((l) => l.trim() === "**Patch:**")) {
       bad("no closed diff fence after **Patch:**");
     }
     if (meta.review === "skip") {
       const bads = pp.unskippable(files);
-      if (bads.length) out.push(`warn: Task ${n}: review: skip beside non-test, non-doc files: ${bads.join(", ")}`);
+      if (bads.length) out.push(`warn: Task ${n}: review: skip on a task with non-test, non-doc files: ${bads.join(", ")}`);
     }
   });
   return out;

@@ -39,12 +39,12 @@ test("a Patch line with no closed diff fence draws the same warning", () => {
 test("a patch path outside the task's files draws one warning per path", () => {
   const p = goodPatch("a.txt") + goodPatch("b.txt");
   const w = planWarnings(sec(1, patchBlock(p)), tasks([{ files: ["c.txt"] }]));
-  assert.deepStrictEqual(w, ["warn: Task 1: patch path outside the task's files: a.txt", "warn: Task 1: patch path outside the task's files: b.txt"]);
+  assert.deepStrictEqual(w, ["warn: Task 1: Patch names a file outside the task's files: a.txt", "warn: Task 1: Patch names a file outside the task's files: b.txt"]);
 });
 test("review: skip beside a non-test, non-doc file draws one warning naming every such file", () => {
   const w = planWarnings("", tasks([{ review: "skip", files: ["lib/a.js", "lib/b.js", "test/a.test.js", "docs/x.md"] }]));
   assert.strictEqual(w.length, 1);
-  assert.match(w[0], /Task 1: review: skip .*lib\/a\.js, lib\/b\.js$/);
+  assert.match(w[0], /Task 1: review: skip on a task with non-test, non-doc files: lib\/a\.js, lib\/b\.js$/);
   assert.deepStrictEqual(planWarnings("", tasks([{ review: "skip", files: ["test/a.test.js", "docs/x.md"] }])), []);
 });
 test("a plan with neither draws nothing", () => {
