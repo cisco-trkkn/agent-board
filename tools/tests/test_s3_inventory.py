@@ -22,6 +22,7 @@ SOURCES = [
 # its source's number (one `DONE["<path>"] = <line>` line under `DONE = {}`); COMPLETE flips to True in the last task, when every source must be covered to its end.
 DONE = {}
 DONE["claude/orchestrator.md"] = 178
+DONE["claude/worker.md"] = 129
 COMPLETE = False
 DESTS = {
     "thinker": "claude/thinker.md",
