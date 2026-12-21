@@ -25,6 +25,8 @@ DONE["claude/orchestrator.md"] = 178
 DONE["claude/worker.md"] = 129
 DONE["claude/plugin/skills/handoff/SKILL.md"] = 138
 DONE["claude/plugin/skills/queue-mode/SKILL.md"] = 71
+DONE["claude/plugin/skills/resume-lead/SKILL.md"] = 19
+DONE["claude/plugin/skills/engine-queue/SKILL.md"] = 44
 COMPLETE = False
 DESTS = {
     "thinker": "claude/thinker.md",
