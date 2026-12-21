@@ -10,6 +10,8 @@ const flat = (e) => ({ ...e, ...parse(e.detail) });
 
 const LINES = {
   dispatched: (e) => `Task ${e.task}: dispatched ${e.window} (${e.tier}, ${e.model})`,
+  self_applied: (e) => `Task ${e.task}: self-applied from the plan's patch (${e.sha})`,
+  self_apply_failed: (e) => `Task ${e.task}: self-apply failed (${e.stage}): ${e.reason}`,
   green_check: (e) => `Task ${e.task}: green check ok (verify rc ${e.rc === undefined ? 0 : e.rc}) — ${e.sha}`,
   review: (e) => (e.findings ? `Task ${e.task}: review ❌ ${e.findings} finding(s)${e.text ? `: ${e.text}` : ""}` : `Task ${e.task}: review ✅ clean`),
   fix_round: (e) => `Task ${e.task}: fix round ${e.round}`,
