@@ -96,6 +96,12 @@ function isSmall(s) {
     s.tests_removed <= SMALL_FIX.tests_removed;
 }
 
+// A mechanical task with a plan patch and a Verify command is applied by the engine itself, with no model.
+function selfApplies(task) {
+  return !!task && task.tier === "mechanical" && typeof task.patch === "string" && task.patch.length > 0 &&
+    typeof task.verifyCommand === "string" && task.verifyCommand.trim() !== "" && task.gate !== true;
+}
+
 // ---- the graph -----------------------------------------------------------------------------------------------------
 
 // Nothing is in flight: pick the next job. Open findings first (lowest task), then the held batch, then the
@@ -117,6 +123,7 @@ function advance(ctx) {
   if (next) {
     next.started = true;
     next.fresh = true;
+    if (selfApplies(next.plan)) return [startJob({ kind: "self_apply", task: next.n, tier: "mechanical" })];
     return [startJob({ kind: "implement", task: next.n, tier: next.tier })];
   }
   if (tasks.every((t) => t.passed)) {
@@ -205,6 +212,13 @@ function onJobDone(ctx, d, job) {
   }
   delete ctx.failures[keyOf(kind, task)];
   if (VERDICTS.includes(kind)) return afterVerdict(ctx, kind, task, status);
+  if (kind === "self_apply") { // never a failure: green is a green check, red starts the implement job with the reason
+    const t = ctx.tasks.get(task);
+    if (!t) return [];
+    if (d.applied === true) return afterGreen(ctx, t);
+    t.fresh = true;
+    return [startJob({ kind: "implement", task: t.n, tier: t.tier, patch_failed: { stage: d.stage, reason: d.reason, log: d.log } })];
+  }
   if (!WORKERS.includes(kind)) return [];
   const t = ctx.tasks.get(task);
   if (t && (kind === "implement" || kind === "fix")) {
@@ -430,4 +444,4 @@ function decide(state, event) {
   return step(ctx, cur);
 }
 
-module.exports = { decide, batchable, BOUNCE_MAX_LINES, BATCH_MAX, BATCH_EXCLUDE, RESUME_FIX_ROUNDS, SMALL_FIX, TIERS, CASES };
+module.exports = { decide, batchable, selfApplies, BOUNCE_MAX_LINES, BATCH_MAX, BATCH_EXCLUDE, RESUME_FIX_ROUNDS, SMALL_FIX, TIERS, CASES };
