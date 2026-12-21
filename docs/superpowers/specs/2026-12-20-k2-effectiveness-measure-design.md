@@ -1,7 +1,8 @@
 # K2 effectiveness measure: judge the engine by the user's attention, not by tokens per task
 
-Status: draft for review. Decided with the user on 2026-12-20 (the user picked the lead's recommendation); the lead's
-answers are folded in. Source: the K2 gate (`docs/superpowers/metrics/gates/K2.md`,
+Status: approved by the user 2026-12-20 (Discord), after the builder check.
+
+Source: the K2 gate (`docs/superpowers/metrics/gates/K2.md`,
 `{"id":"K2","compare":"engine-c1"}`) and the decision rule in `docs/superpowers/specs/2026-11-10-queue-metrics-design.md`
 section 5 (lines 140-168).
 
