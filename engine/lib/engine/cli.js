@@ -359,6 +359,8 @@ function cmdStatus(args, io) {
     io.out(`${s.id}  ${shownState(d, s)}  ${s.outcome || "-"}${lockWait(d, s)}${dropRefused(d, s)}`);
     io.out(`  integration ${s.integration}${s.push ? " +push" : ""}  batch ${s.batch || "-"}  branch ${s.branch || "-"}  worktree ${s.worktree || "-"}`);
     io.out(`  ${spendText(d, s, configOf(io))}`);
+    const n = (kind) => d.prepare("SELECT COUNT(*) AS n FROM events WHERE spec=? AND kind=?").get(s.id, kind).n;
+    io.out(`  self-applied ${n("self_applied")} · self-apply failed ${n("self_apply_failed")} · reviews skipped ${n("review_skipped")}`);
     io.out("jobs:");
     for (const j of d.prepare("SELECT * FROM jobs WHERE spec=? ORDER BY rowid").all(s.id)) {
       io.out(`  ${j.id}  ${j.state}  ${j.model}/${j.effort}  attempt ${j.attempt}${j.window ? "  " + j.window : ""}`);
