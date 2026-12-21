@@ -4,6 +4,7 @@ const path = require("node:path");
 const { git, existsAt } = require("./git.js");
 const { parseManifest, taskFiles } = require("./manifest.js");
 const { splitLines } = require("./split.js");
+const { planWarnings } = require("./plan_warnings.js");
 
 // validate <plan>: one stdout line per defect, then the split warn/note lines; 0 when no defect, else 1.
 function main(args, ctx) {
@@ -39,6 +40,7 @@ function main(args, ctx) {
   }
   for (const d of defects) ctx.out(d);
   if (tasksText !== null) for (const l of splitLines(tasksText)) ctx.out(l);
+  if (tasksText !== null) for (const l of planWarnings(fs.readFileSync(planPath, "utf8"), tasksText)) ctx.out(l);
   return defects.length ? 1 : 0;
 }
 
