@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-20-k2-effectiveness-measure-design.md`
 
-**Runner:** the engine (`runner: engine`), integration `mr`, push true. It is queued after the S2 lean engine jobs. Task 1 is LEAD-RUN: the lead runs it by hand right away, because the transcripts it copies are pruned within about a month. Task 1 has no repo files, so an engine job that meets it only reports the count.
+**Runner:** the engine (`runner: engine`), integration `mr`, push true. It is queued after the S2 lean engine jobs. Task 1 (copy the transcripts) was run by the lead on 2026-12-21 and is not in `.tasks.json`.
 
 **Base:** `main` at `036ef04bd86305099cc0aae24a8fc30348b82420` when this plan was written (2026-12-20).
 
@@ -38,7 +38,7 @@
 
 ## Choices this plan makes where the spec leaves them open
 
-1. **The window is not reduced by parked time.** The spec says "minus parked time", but a user's reply to a park arrives during the park: removing that time would send the very answers B counts to the overhead. Rows that name a spec are counted for that spec whatever the window; the window only places transcript turns and null-spec rows. (Lead to confirm.)
+1. **The window is not reduced by parked time.** The spec says "minus parked time", but a user's reply to a park arrives during the park: removing that time would send the very answers B counts to the overhead. Rows that name a spec are counted for that spec whatever the window; the window only places transcript turns and null-spec rows. (The lead confirmed this on 2026-12-21: it is the lead's call.)
 2. **Only the main-checkout transcript directory is read** (`~/.claude/projects/-Users-francisco-ruiz-agent-board`), as `_lead_part` does; worktree directories hold worker and engine-job sessions whose first prompt is a string turn that is not the user's.
 3. **An engine spec is one that has a row in the engine database `specs` table**; everything else is scored as baseline (turns only). The database is `$TC_ENGINE_DIR` (default `~/.local/state/agent-board/engine`) `/<repo directory name>.sqlite`, opened read-only.
 4. **Baseline back-scoring needs a whole window inside the copies.** The oldest transcript of the main directory starts 2026-11-20T23:59Z (the spec's 2026-11-18 was the oldest across worktree directories too), so of the 42 baseline specs only 9 have a window that starts after it (2026-11-21 03:40Z onward); of the 20 that ended on or after 2026-11-18, 10 overlap a copied transcript and 9 of those have their whole window inside the copies. `backfill-k2` leaves the others null instead of writing a low count. The design assumed 21; this is the honest number and the lead should expect the headline to rest on about 9 baseline specs. (Lead to confirm, or to widen the window rule.)
@@ -140,6 +140,8 @@
 | Live check, `compare` and `gate` before/after, filter check | 6, 7 |
 
 ### Task 1: copy the surviving baseline lead transcripts [LEAD-RUN]
+
+> **DONE by the lead 2026-12-21.** All 258 files are in `~/.local/state/agent-board/metrics/baseline-transcripts/`, 0 size mismatches. Task 1 is not in `.tasks.json`: the engine ignores `leadOnly` and status, so it would run it again. Task numbers 2-7 are unchanged. Nothing to run; the text below is the record.
 
 **Goal:** Copy the 258 lead transcripts that overlap the baseline specs ended on or after 2026-11-18 into `~/.local/state/agent-board/metrics/baseline-transcripts/`, before they are pruned. LEAD-RUN: the lead runs this task by hand, right away, ahead of every other task; nothing else depends on its timing except Task 7.
 
