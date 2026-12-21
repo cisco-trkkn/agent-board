@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Runner: the engine (`runner: engine`), integration `mr`, push true. Each task's description in the tasks file is its job's brief.
+- Runner: the lead (`runner: lead`, the metrics draw), integration `mr`, push true. Each task's description in the tasks file is its brief.
 - Run every command from the worktree root. Suites that take more than 2 minutes go through `tmux-ctl run -t 600 tests "(cd <worktree> && <cmd>); echo rc=$?"` (macOS has no `timeout`; `tmux-ctl run` returns its own exit code, so read the `rc=` line).
 - Tests use temp dirs and `TC_STATE`; never write under `~/.local/state/agent-board`. The one real-state check (Task 10) is read-only and asserts it.
 - Commit only the task's files, path-scoped (`git add <paths>`, then `git commit -m … -- <paths>`); end the message with the attribution trailer your harness specifies.
