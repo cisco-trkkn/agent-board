@@ -67,7 +67,7 @@ function mkq(t, o = {}) {
     integrate: o.integrate || (async (s) => ({ outcome: `kept ${s.branch}` })), revert: async () => {}, finalize: async (s, outcome) => { finals.push([s.id, outcome]); },
     tell: () => {}, notify: () => {}, transcriptRoot: path.join(env.root, "transcripts"), sleep: async () => { clock.t += 5; },
     // a test that turns the desk on never reaches the real model or tmux
-    desk: o.desk, deskModel: { call: () => ({ error: "no model in this test" }) }, deskLead: { occupied: () => ({ busy: true }) },
+    desk: o.desk,
   });
   let eng = start();
   const h = {
@@ -158,7 +158,7 @@ test("a desk skip of a held spec whose final review ended runs none of its pendi
   const lastCard = () => readLines(path.join(h.env.state, "feed", "demo.jsonl")).filter((l) => l.kind === "card").map((l) => l.card).at(-1);
   inbox.insert(h.eng.db, { source: "user", source_id: "m1", kind: "message", payload: { text: "skip one", message_id: "1", author_id: "1", reply_card: null } }, h.clock.t);
   await h.step();
-  assert.equal(lastCard().text, "Confirm: skip one: it ends failed — skipped by the user; its branch is kept");
+  assert.equal(lastCard().text, "⏸ Confirm: skip one: it ends failed — skipped by the user; its branch is kept\n**Confirm or Cancel below**");
   inbox.insert(h.eng.db, { source: "button", source_id: "b1", kind: "tap", payload: { custom_id: lastCard().buttons[0].custom_id, message_id: "m", author_id: "1" } }, h.clock.t);
   const from = h.events().at(-1).seq;
   await h.step(2);
@@ -462,12 +462,20 @@ function project(t, o = {}) {
       children.push(child);
       return { child, out: () => out.split("\n").slice(-12).join("\n"), exit: new Promise((r) => child.once("exit", (code) => r(code))) };
     },
+    // the engine no longer ends with its queue: once queue_finished is written, `engine stop` (retried until this engine
+    // holds the lock and accepts it) and the start's exit code
+    async stopAfter(s) {
+      await p.until(() => p.kinds().includes("queue_finished"), "queue_finished");
+      let r = null;
+      await p.until(() => { r = p.run(["stop"]); return r.code === 0; }, "engine stop accepted");
+      return await s.exit;
+    },
     resume: (opts) => p.run(["resume", "--backend", "fake", "--script", scriptFile], opts),
     // `engine resume` without blocking: with a spec still parked it idles, as `engine start` does
     resumeA: () => p.runA(["resume", "--backend", "fake", "--script", scriptFile]),
     state: (id) => (p.peek((d) => d.prepare("SELECT state FROM specs WHERE id=?").get(id)) || {}).state,
     ctlLog: () => (fs.existsSync(path.join(env.root, "ctl.log")) ? fs.readFileSync(path.join(env.root, "ctl.log"), "utf8").split("\n").filter(Boolean) : []),
-    lines: () => readLines(path.join(env.engineDir, "demo.lead.jsonl")).map((l) => l.text),
+    lines: () => readLines(path.join(env.engineDir, "demo.lead.jsonl")).map((l) => l.text).filter((x) => x !== "[Engine] stopped: by the user"), // the stop that ends the always-on engine
     // several projects live in this process at once (the kill matrix): each read names its own engine dir
     read(fn) { process.env.TC_ENGINE_DIR = env.engineDir; const d = db.open("demo"); try { return fn(d); } finally { d.close(); } },
     peek(fn) { try { return fs.existsSync(path.join(env.engineDir, "demo.sqlite")) ? p.read(fn) : null; } catch (_) { return null; } },
@@ -519,7 +527,7 @@ test("no answer: engine start stays up with the first spec awaiting you and noth
   assert.match(waiting.out, new RegExp(`answer: {3}tmux-ctl engine signal ${S1} approve`), "the parked spec is listed with its signal command");
 
   assert.equal(p.run(["signal", S1, "approve"]).code, 0);
-  assert.equal(await s.exit, 0, s.out());
+  assert.equal(await p.stopAfter(s), 0, s.out());
   assert.deepEqual([p.spec(S1).state, p.spec(S1).outcome], ["done", "kept spec-demo"]);
   assert.equal(records().length, 1);
   assert.ok(records()[0].startsWith(`metrics record ${S1} --batch b1 --outcome kept spec-demo --budget `), records()[0]);
@@ -527,7 +535,7 @@ test("no answer: engine start stays up with the first spec awaiting you and noth
   assert.deepEqual(p.lines(), [`[Engine] awaiting you: ${S1}: ${gate}`,
     `[Engine] queue finished: docs/superpowers/reports/${new Date(p.events("spec_added")[0].ts * 1000).toISOString().slice(0, 10)}-queue.md`]);
   assert.equal(p.run(["status", "--unfinished"]).code, 1, "queue_finished closed the queue");
-  assert.equal(p.run(["start", "--preflight"]).code, 1);
+  assert.equal(p.run(["start", "--preflight"]).code, 0, "an always-on engine starts with nothing queued");
   assert.equal(p.run(["rebuild", "--check"]).code, 0);
 });
 
@@ -609,7 +617,9 @@ async function parkingRun(p, kill) {
   p.last = s;
   let code = null;
   s.exit.then((c) => { code = c; });
-  await p.until(() => { answer(); return code !== null; }, "engine start to exit", 120000);
+  await p.until(() => { answer(); return code !== null || p.kinds().includes("queue_finished"); }, "the queue to finish", 120000);
+  if (code === null) await p.stopAfter(s);
+  await p.until(() => code !== null, "engine start to exit", 20000);
   const sig = await signalled;
   assert.equal(sig && sig.code, 0, `engine signal: ${sig && sig.err}`);
   return code;
@@ -640,7 +650,7 @@ test("kill at each distinct event kind of the three-spec parking run, then engin
   };
   // R18, on the finished reference: nothing is waiting
   assert.equal(ref.run(["signal", S1, "approve"]).code, 2);
-  const killPoints = [...new Set(ref.kinds())];
+  const killPoints = [...new Set(ref.kinds().filter((k) => k !== "engine_stopped"))];
   assert.ok(killPoints.includes("answer_held") && killPoints.includes("queue_finished") && killPoints.length >= 15, killPoints.join(","));
 
   const tally = [];
@@ -690,7 +700,7 @@ test("a held answer: a second engine signal exits 0 and replaces it, and status 
   const w = p.run(["status", "--waiting"]);
   assert.equal(w.code, 0);
   assert.match(w.out, new RegExp(`^${S1}\\n {2}answered: approve \\(go on\\), waits for ${S2}$`, "m"), w.out);
-  assert.equal(await s.exit, 0);
+  assert.equal(await p.stopAfter(s), 0);
   assert.equal(p.spec(S1).outcome, "kept spec-demo");
   assert.deepEqual(p.events("signal").filter((e) => e.spec === S1).length, 1);
   assert.equal(p.lines().filter((l) => l.startsWith(`[Engine] answered: ${S1}: approve; resumes after ${S2}`)).length, 2);

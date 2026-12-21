@@ -43,7 +43,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I does not add the script dir
 import context_sources  # noqa: E402
 
-CAP = 8192   # bytes; the core above this is condensed by the nightly run
+CAP = 3500   # bytes; the core above this is condensed by the nightly run
 SECTIONS = ("Map", "How to run", "Gotchas", "Decisions")
 DATE_PAT = r" · \d{4}-\d{2}-\d{2}"
 SRC_GROUP = r" · src:[a-z2-7]{6}(?:,[a-z2-7]{6})*"
@@ -298,7 +298,7 @@ def main(argv=None):
             print(f"added under ## {args.section}: {line}")
             size = context_path(args.project).stat().st_size
             if size > CAP:
-                print(f"context: core over 8 KB ({size}), the nightly run will condense it")
+                print(f"context: core over 3500 bytes ({size}), the nightly run will condense it")
         return 0
     except ValueError as e:
         print(f"context: {e}", file=sys.stderr)

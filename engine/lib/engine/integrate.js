@@ -185,8 +185,8 @@ async function logged(ctx, cwd, spec, phase, cmds, okCodes) {
   return result(true);
 }
 
-// The project test command, else every task's verifyCommand in order.
-const testCommands = (ctx, cfg) => (cfg.test ? [cfg.test] : (ctx.tasks || []).map((t) => t.verifyCommand).filter(Boolean));
+// The project test command, else every task's verifyCommand in order; a lead-only task's work is not on the branch.
+const testCommands = (ctx, cfg) => (cfg.test ? [cfg.test] : (ctx.tasks || []).filter((t) => !t.leadOnly).map((t) => t.verifyCommand).filter(Boolean));
 
 // One run of the project tests. It holds the suite lock for `spec` (at most one project suite at a time, engine-wide).
 function runTests(ctx, cwd, spec, phase = "before") {

@@ -10,7 +10,7 @@ const paths = require("./paths");
 const feed = require("./feed");
 const { compile } = require("./compile");
 const { findPlan, mainRoot } = require("../registry/git");
-const { loadConfig, integrationRefusal } = require("./policy");
+const { loadConfig, integrationRefusal, DEFAULT_BUDGET } = require("./policy");
 const pause = require("./pause");
 
 // node:sqlite prints an experimental warning on load: these load only when a subcommand needs the database, so a
@@ -26,9 +26,10 @@ const locks = lazy("./locks");
 const repoStore = lazy("./repo");
 const desk = lazy("../desk");
 const deskLead = lazy("../desk/lead");
+const watchWaits = lazy("./watchdog/waits");
 
 const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "set-integration", "schedule", "wake", "merge-branch",
-  "repo", "inbox-add", "ask", "question", "say", "note", "pause", "unpause", "stop"];
+  "repo", "inbox-add", "ask", "question", "say", "pane", "keepalive", "note", "pause", "unpause", "stop"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
 const ANSWERS = ["approve", "deny", "fail"];
 const OK_OUTCOME = /^(merged|mr|kept)/;
@@ -38,16 +39,17 @@ const QUIET = /^(deadline|timer_fired|inbox_.*|job_session|step_intent|step_done
 const TICK_MS_FAKE = 100;
 
 const VALUE_FLAGS = new Set(["--integration", "--batch", "--project", "--backend", "--note", "--script", "--budget-attempts", "--budget-tokens",
-  "--runner", "--gate", "--worktree", "--outcome", "--rule", "--skip-if-weekly-usage", "--key", "--proposal", "--branch",
+  "--runner", "--gate", "--worktree", "--outcome", "--rule", "--skip-if-weekly-usage", "--key", "--proposal", "--session", "--branch",
   "--until", "--for", "--at", "--window"]);
-const BOOL_FLAGS = new Set(["--push", "--waiting", "--check", "--apply", "--preflight", "--here", "--unfinished", "--dry-run", "--lead"]);
+const BOOL_FLAGS = new Set(["--push", "--waiting", "--check", "--apply", "--preflight", "--here", "--unfinished", "--dry-run", "--lead", "--keepalive"]);
 
-function parseArgs(argv) {
+// `extra`: value flags only this subcommand takes.
+function parseArgs(argv, extra) {
   const pos = [];
   const flags = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (VALUE_FLAGS.has(a)) {
+    if (VALUE_FLAGS.has(a) || (extra && extra.has(a))) {
       if (i + 1 >= argv.length || argv[i + 1].startsWith("--")) return { error: `${a} needs a value` };
       flags[a.slice(2)] = argv[++i];
     } else if (BOOL_FLAGS.has(a)) {
@@ -135,8 +137,9 @@ function startCore(ctx, flags, backendKind, extra = {}) {
   const tmuxCtl = tmuxCtlPath();
   const session = process.env.TC_SESSION || "";
   const { backend, tickMs, tmuxArgs } = makeBackend(backendKind, flags, session, tmuxCtl, ctx.project);
+  // the watchdog watches panes: a fake backend (tests, scripts) has none, and its engine reads no snapshot
   const eng = core.start({
-    project: ctx.project, repo: ctx.repo, backend, tmuxCtl, session, tmuxArgs, tickMs, backendKind, ...queue.reportHooks, ...extra,
+    project: ctx.project, repo: ctx.repo, backend, tmuxCtl, session, tmuxArgs, tickMs, backendKind, watchdog: backendKind !== "fake", ...queue.reportHooks, ...extra,
     notify: notifier(ctx.project, ctx.out),
     onEvent: (e) => { if (!QUIET.test(e.kind)) ctx.out(eventLine(e)); },
   });
@@ -274,10 +277,31 @@ function waitsFor(d) {
   return h ? `, waits for ${h.id}` : "";
 }
 
-// The state `engine status` prints: a parked spec with a held answer reads as answered.
+// `holding the queue: moves on in N min` for a parked spec in its grace (engine-hold-grace-wait), else "".
+function graceLine(d, s) {
+  const g = queue.graceOf(d, s);
+  return g ? queue.graceText(g, Date.now() / 1000) : "";
+}
+
+// The state `engine status` prints: a parked spec with a held answer reads as answered, one in its grace says how long.
 function shownState(d, s) {
   const w = heldAnswer(d, s);
-  return w ? `answered (${w.answer})${waitsFor(d)}` : s.state;
+  if (w) return `answered (${w.answer})${waitsFor(d)}`;
+  const g = graceLine(d, s);
+  return g ? `${s.state}, ${g}` : s.state;
+}
+
+// "attempts <spent>/<cap> · tokens <spent>/<cap>" of a spec row; a row without its own cap shows the configured one.
+function spendText(d, s, cfg) {
+  const b = (cfg && cfg.budget) || DEFAULT_BUDGET;
+  const a = s.budget_attempts == null ? b.attempts : s.budget_attempts;
+  const t = s.budget_tokens == null ? b.tokens : s.budget_tokens;
+  const lower = d.prepare("SELECT 1 FROM jobs WHERE spec=? AND ended_at IS NOT NULL AND started_at IS NOT NULL AND tokens IS NULL LIMIT 1").get(s.id);
+  return `attempts ${s.spent_attempts || 0}/${a} · tokens ${s.spent_tokens || 0}/${t}${lower ? " (lower bound)" : ""}`;
+}
+
+function configOf(io) {
+  try { return loadConfig(mainRoot(git(io.cwd, ["rev-parse", "--show-toplevel"]) || io.cwd)); } catch (_) { return {}; }
 }
 
 function cmdStatus(args, io) {
@@ -314,6 +338,8 @@ function cmdStatus(args, io) {
         io.out(`  question: ${w.question}`);
         io.out(`  options:  ${w.options}`);
         io.out(`  asked at: ${iso(w.asked_at)}`);
+        const g = graceLine(d, d.prepare("SELECT * FROM specs WHERE id=?").get(w.spec));
+        if (g) io.out(`  ${g}`);
         io.out(`  answer:   tmux-ctl engine signal ${w.spec} ${w.options}`);
       }
       return 0;
@@ -321,20 +347,20 @@ function cmdStatus(args, io) {
     if (p.pos.length === 0) {
       const f = pause.readFile(project);
       if (f && f.stopped_by_user && !engineRunning(project)) io.out("stopped: by the user");
-      let cfg = {};
-      try { cfg = loadConfig(mainRoot(git(io.cwd, ["rev-parse", "--show-toplevel"]) || io.cwd)); } catch (_) { cfg = {}; }
+      const cfg = configOf(io);
       for (const l of pause.describe(d, Date.now() / 1000, cfg)) io.out(l);
       const specs = d.prepare("SELECT * FROM specs ORDER BY position, created_at").all();
       if (!specs.length) { io.out("no specs"); return 0; }
-      for (const s of specs) io.out(`${s.id}  ${shownState(d, s)}  ${s.outcome || "-"}  ${s.integration}${s.push ? "+push" : ""}${lockWait(d, s)}${dropRefused(d, s)}`);
+      for (const s of specs) io.out(`${s.id}  ${shownState(d, s)}  ${s.outcome || "-"}  ${s.integration}${s.push ? "+push" : ""}  ${spendText(d, s, cfg)}${lockWait(d, s)}${dropRefused(d, s)}`);
       return 0;
     }
     const s = d.prepare("SELECT * FROM specs WHERE id=?").get(p.pos[0]);
     if (!s) { io.err(`engine: status: no such spec ${p.pos[0]}\n`); return 1; }
     io.out(`${s.id}  ${shownState(d, s)}  ${s.outcome || "-"}${lockWait(d, s)}${dropRefused(d, s)}`);
     io.out(`  integration ${s.integration}${s.push ? " +push" : ""}  batch ${s.batch || "-"}  branch ${s.branch || "-"}  worktree ${s.worktree || "-"}`);
-    const lower = d.prepare("SELECT 1 FROM jobs WHERE spec=? AND ended_at IS NOT NULL AND started_at IS NOT NULL AND tokens IS NULL LIMIT 1").get(s.id);
-    io.out(`  attempts ${s.spent_attempts || 0}/${s.budget_attempts == null ? "-" : s.budget_attempts} · tokens ${s.spent_tokens || 0}/${s.budget_tokens == null ? "-" : s.budget_tokens}${lower ? " (lower bound)" : ""}`);
+    io.out(`  ${spendText(d, s, configOf(io))}`);
+    const n = (kind) => d.prepare("SELECT COUNT(*) AS n FROM events WHERE spec=? AND kind=?").get(s.id, kind).n;
+    io.out(`  self-applied ${n("self_applied")} · self-apply failed ${n("self_apply_failed")} · reviews skipped ${n("review_skipped")}`);
     io.out("jobs:");
     for (const j of d.prepare("SELECT * FROM jobs WHERE spec=? ORDER BY rowid").all(s.id)) {
       io.out(`  ${j.id}  ${j.state}  ${j.model}/${j.effort}  attempt ${j.attempt}${j.window ? "  " + j.window : ""}`);
@@ -366,14 +392,14 @@ function cmdEvents(args, io) {
 // The foreground loop of `engine start` and `engine resume`: resume (spec section 9), then tick until nothing is
 // runnable and no spec waits on the user (while one does, the engine idles: queue.run). The lead lines are published
 // after every tick. Resolves to queue.run's code.
-async function runLoop(eng, project) {
+async function runLoop(eng, project, opts = {}) {
   const stop = () => { eng.stop(); process.exit(130); };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   try {
     lead.begin(project, eng.db); // before resume and the first drain: nothing older than this start becomes a lead line
     await eng.resume();
-    return await queue.run(eng, { project });
+    return await queue.run(eng, { project, ...opts });
   } finally {
     process.removeListener("SIGINT", stop);
     process.removeListener("SIGTERM", stop);
@@ -424,10 +450,33 @@ async function cmdResume(args, io) {
   }
 }
 
+const SIGNAL_USAGE = "usage: engine signal <spec> approve|deny|fail [--note <text>] | engine signal pane:<id> <option>";
+
+// `engine signal pane:<id> <option>`: the answer to a watchdog question (S1 settled point 5). <id> is the pane (or the
+// item, or the wait's own id) its card names; the option is one of that question's. The answer is stored at once and
+// the engine's next watchdog tick acts on it. Exit 2: no open question for the id, or not one of its options.
+function cmdSignalPane(p, io) {
+  const [target, option] = p.pos;
+  const key = target.slice("pane:".length);
+  if (!key || p.flags.note !== undefined) { io.err(`engine: signal: ${SIGNAL_USAGE}\n`); return 2; }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  if (!dbExists(project)) { io.err(`engine: signal: no open watchdog question for ${target}\n`); return 2; }
+  const d = db.open(project);
+  try {
+    const r = watchWaits.answer(d, key, option, Date.now() / 1000);
+    if (r.rc !== 0) { io.err(`engine: signal: ${r.msg}\n`); return r.rc; }
+  } finally { d.close(); }
+  io.out(`signalled ${target}: ${option}`);
+  if (!engineRunning(project)) io.out("no engine is running: the answer is acted on when one runs (tmux-ctl engine start)");
+  return 0;
+}
+
 function cmdSignal(args, io) {
   const p = parseArgs(args);
+  if (!p.error && p.pos.length === 2 && p.pos[0].startsWith("pane:")) return cmdSignalPane(p, io);
   if (p.error || p.pos.length !== 2 || !ANSWERS.includes(p.pos[1])) {
-    io.err(`engine: signal: ${p.error || "usage: engine signal <spec> approve|deny|fail [--note <text>]"}\n`);
+    io.err(`engine: signal: ${p.error || SIGNAL_USAGE}\n`);
     return 2;
   }
   const project = resolveProject(p.flags, io);
@@ -521,8 +570,8 @@ function cmdEnqueue(args, io) {
   return 0;
 }
 
-// --preflight: 0 when the lock is free and there is something to run (R12: the --unfinished predicate, or a new enqueue
-// row); 4 when an engine already runs (R5: for the caller that is as good as started); 1 with nothing to do.
+// --preflight: 0 when the lock is free (an always-on engine needs nothing queued); 2 on a repo refusal; 4 when an engine
+// already runs (R5: for the caller that is as good as started).
 function startRefusal(project, repoDir, save) {
   if (!dbExists(project) && !save) return null;
   const d = db.open(project);
@@ -532,26 +581,35 @@ function startRefusal(project, repoDir, save) {
   } finally { d.close(); }
 }
 
-function preflight(project, io, repoDir) {
+// The keep-alive leaves an engine the user stopped alone: the newest user `engine_stopped` is newer than the newest
+// `engine_started` (written by `engine start` itself).
+function stoppedByUser(project) {
+  if (!dbExists(project)) return false;
+  const d = db.open(project);
+  try {
+    const at = (sql) => d.prepare(sql).get().m;
+    const stop = at("SELECT max(ts) m FROM events WHERE kind='engine_stopped' AND json_extract(detail,'$.by')='user'");
+    if (stop === null || stop === undefined) return false;
+    const started = at("SELECT max(ts) m FROM events WHERE kind='engine_started'");
+    return started === null || started === undefined || stop > started;
+  } finally { d.close(); }
+}
+
+function preflight(project, io, repoDir, keepalive) {
   const refusal = startRefusal(project, repoDir, false);
   if (refusal) { io.err(`engine: start: ${refusal}\n`); return 2; }
   if (engineRunning(project)) { io.err(`engine: start: an engine is already running for ${project}\n`); return START_RUNNING; }
-  let todo = false;
-  if (dbExists(project)) {
-    const d = db.open(project);
-    try { todo = queue.pendingEnqueue(d) > 0 || queue.unfinished(d).length > 0 || (paths.deskOn(project) && (desk.pendingRows(d) > 0 || desk.busy(d, Date.now() / 1000))); } finally { d.close(); }
-  }
-  if (!todo) { io.err("engine: start: nothing queued and no unfinished spec\n"); return 1; }
-  return 0;
+  if (keepalive && stoppedByUser(project)) { io.err("engine: start: stopped by the user: the keep-alive leaves it\n"); return 0; }
+  return 0; // the engine stays up with nothing queued: the watchdog and the inbox run every tick
 }
 
 async function cmdStart(args, io) {
   const p = parseArgs(args);
-  if (p.error || p.pos.length) { io.err(`engine: start: ${p.error || "usage: engine start [--preflight] [--here] [--project P] [--backend claude-tmux|fake] [--script F]"}\n`); return 2; }
+  if (p.error || p.pos.length) { io.err(`engine: start: ${p.error || "usage: engine start [--preflight] [--here] [--keepalive] [--project P] [--backend claude-tmux|fake] [--script F]"}\n`); return 2; }
   const project = resolveProject(p.flags, io);
   if (!project) return 2;
   const repo = mainRoot(git(io.cwd, ["rev-parse", "--show-toplevel"]) || io.cwd);
-  if (p.flags.preflight) return preflight(project, io, repo);
+  if (p.flags.preflight) return preflight(project, io, repo, !!p.flags.keepalive);
   const running = () => { io.err(`engine: start: an engine is already running for ${project}\n`); return START_RUNNING; };
   if (engineRunning(project)) return running();
   const refusal = startRefusal(project, repo, true);
@@ -562,8 +620,9 @@ async function cmdStart(args, io) {
     throw e;
   }
   try {
-    const rc = await runLoop(eng, project);
-    io.out(rc === 0 ? "queue finished" : "engine stopped: tmux-ctl engine start continues it");
+    db.event(eng.db, { kind: "engine_started", ts: Date.now() / 1000, text: "engine started" });
+    const rc = await runLoop(eng, project, { alwaysOn: true, onFinished: () => io.out("queue finished") });
+    if (rc === 1) io.out("engine stopped: tmux-ctl engine start continues it");
     return rc;
   } finally {
     eng.stop();
@@ -840,6 +899,21 @@ async function cmdWake(args, io) {
   return require("./launchd")[sub](io);
 }
 
+function cmdKeepalive(args, io) {
+  const p = parseArgs(args);
+  const verb = p.pos[0];
+  if (p.error || p.pos.length !== 1 || !["install", "status", "uninstall"].includes(verb)) {
+    io.err(`engine: keepalive: ${p.error || "usage: engine keepalive install|status|uninstall [--project P] [--session S]"}\n`);
+    return 2;
+  }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  const repo = mainRoot(git(io.cwd, ["rev-parse", "--show-toplevel"]) || io.cwd);
+  const o = { project, session: p.flags.session || project, repo };
+  const ld = require("./launchd");
+  return verb === "install" ? ld.keepAliveInstall(io, o) : verb === "status" ? ld.keepAliveStatus(io, o) : ld.keepAliveUninstall(io, o);
+}
+
 function cmdRebuild(args, io) {
   const p = parseArgs(args);
   if (p.error || p.pos.length || !!p.flags.check === !!p.flags.apply) {
@@ -1022,6 +1096,113 @@ function cmdNote(args, io) {
   return 0;
 }
 
+// ---- pane -------------------------------------------------------------------------------------------------------
+
+const PANE_USAGE = "usage: engine pane close|health <pane> [--project P] | pane restart <pane> [--reason \"context <N>K|rule 5|rule 6\"] [--project P] | " +
+  "pane swap <pane> [--doc <doc>] [--require-engine] [--project P] | " +
+  "pane start --role lead|worker|job --window <w> [--session <s>] [--dir <worktree>] [--brief <file>] [--name <n>] [--resume <sid>] [--model <m>] [--effort <e>] [--env K=V]… [--trust] [--project P]";
+const PANE_FLAGS = new Set(["--role", "--window", "--session", "--dir", "--brief", "--name", "--resume", "--model", "--effort", "--reason", "--doc"]);
+const PANE_OWN = { "--reason": "restart", "--doc": "swap" };   // the one verb, besides none, that takes the flag
+const PANE_ROLES = ["lead", "worker", "job"];
+
+// io.paneCtx (tests) replaces the seams; health opens the database only when the project has one.
+async function cmdPane(args, io) {
+  const usage = (why) => { io.err(`engine: pane: ${why ? why + ": " : ""}${PANE_USAGE}\n`); return 2; };
+  // --env repeats: one K=V for the agent's process each time
+  const envs = []; const rest = [];
+  let trust = false;   // no value either, and pane start's alone
+  let needEngine = false;   // swap's alone: record nothing when no engine would act on it
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--trust") { trust = true; continue; }
+    if (args[i] === "--require-engine") { needEngine = true; continue; }
+    if (args[i] !== "--env") { rest.push(args[i]); continue; }
+    if (!/^[A-Z][A-Z0-9_]*=/.test(args[i + 1] || "")) return usage("--env needs NAME=value");
+    envs.push(args[++i]);
+  }
+  const p = parseArgs(rest, PANE_FLAGS);
+  if (p.error) return usage(p.error);
+  const [verb, pane] = p.pos;
+  const f = p.flags;
+  if (verb === "start") {
+    if (p.pos.length !== 1 || !PANE_ROLES.includes(f.role) || (!f.window && f.role !== "lead") || f.reason || f.doc) return usage();
+  } else if (!["close", "health", "restart", "swap"].includes(verb) || p.pos.length !== 2 || envs.length || trust
+    || [...PANE_FLAGS].some((k) => f[k.slice(2)] !== undefined && PANE_OWN[k] !== verb)) return usage();
+  if (f.doc !== undefined && !f.doc.trim()) return usage("--doc needs a path");
+  if (needEngine && verb !== "swap") return usage();
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  const panes = require("./panes");
+  const caps = require("./watch_caps");
+  const top = git(io.cwd, ["rev-parse", "--show-toplevel"]) || io.cwd;
+  const d = verb !== "health" || dbExists(project) ? db.open(project) : null;
+  try {
+    const run = (argv) => require("./snapshot").defaultRun(argv, project);   // --project's panes, whoever calls
+    const ctx = { db: d, project, caps: caps.load(caps.capsFile(mainRoot(top))), run, ...(io.paneCtx || {}) };
+    const now = Date.now() / 1000;
+    if (verb === "health") {
+      const h = panes.health(ctx, pane);
+      if (!h.snapshot && !h.table) { io.err(`engine: pane: unknown pane ${pane}\n`); return 2; }
+      io.out(JSON.stringify(h, null, 2));
+      return 0;
+    }
+    if (verb === "start") {
+      const at = (x) => (x ? path.resolve(io.cwd, x) : undefined);
+      const r = panes.start(ctx, { role: f.role, window: f.window, session: f.session || process.env.TC_SESSION || undefined, dir: at(f.dir), brief: at(f.brief),
+        name: f.name, resume: f.resume, model: f.model, effort: f.effort, env: envs, trust }, now);
+      // what _launch said besides its `launched` line (the trust lines, a warning), each on the stream it used
+      for (const l of r.printed.out.split("\n")) if (l && !l.startsWith("launched ")) io.out(l);
+      if (r.printed.err) io.err(r.printed.err);
+      io.out(`started ${r.pane} in ${r.window}`);
+      return 0;
+    }
+    if (verb === "restart") {
+      let r;
+      try { r = await panes.restart(ctx, pane, now, { reason: f.reason }); } catch (e) {
+        if (e.code === "unknown_pane") { io.err(`engine: pane: unknown pane ${pane}\n`); return 2; }
+        if (e.code === "job_pane") { io.err(`engine: pane: restart: ${e.message}\n`); return 2; }   // refused: nothing was closed
+        throw e;
+      }
+      if ("asked" in r) {   // a teammate: its lead replaces it
+        if (!r.asked) { io.err(`engine: pane: restart: ${r.held}: its lead was not asked\n`); return 1; }
+        io.out(`asked lead to replace ${r.asked}`);
+        return 0;
+      }
+      if (!r.verified) { io.err(`engine: pane: restart: the close of ${pane} was not verified (${r.outcome}): nothing started\n`); return 1; }
+      io.out(`restarted ${r.old} -> ${r.pane} (${r.outcome}, resume ${r.resume || "none"})`);
+      return 0;
+    }
+    if (verb === "swap") {
+      // the swap is recorded and this returns at once: the caller may be the pane itself (the relay alias), whose turn
+      // must end before it is closed. The running engine's ticks do the rest.
+      const doc = f.doc ? path.resolve(io.cwd, f.doc) : undefined;
+      if (needEngine && !engineRunning(project)) {
+        io.err(`engine: pane: swap: no engine is running for ${project}: nothing queued (tmux-ctl engine start)\n`);
+        return 1;
+      }
+      let r;
+      try { r = panes.swap(ctx, pane, ctx.clock ? ctx.clock.now() : now, { doc }); } catch (e) {
+        if (!["unknown_pane", "no_doc", "job_pane", "gone_pane"].includes(e.code)) throw e;
+        io.err(`engine: pane: ${e.code === "unknown_pane" ? "" : "swap: "}${e.message}\n`);
+        return 2;
+      }
+      if ("asked" in r) {   // a teammate: its lead replaces it
+        if (!r.asked) { io.err(`engine: pane: swap: ${r.held}: its lead was not asked\n`); return 1; }
+        io.out(`asked lead to replace ${r.asked}`);
+        return 0;
+      }
+      if (r.already) io.out(`swap of ${pane} already in progress (step ${r.step})`);
+      else if (r.doc) io.out(`swap of ${pane} queued from ${r.doc}: it is swapped when its turn ends`);
+      else if (r.typed) io.out(`swap of ${pane} started: asked for its handoff doc`);
+      else io.out(`swap of ${pane} queued: the swap line is typed at its next prompt`);
+      if (!engineRunning(project)) io.err(`engine: pane: swap: no engine is running for ${project}: the swap goes on when one runs\n`);
+      return 0;
+    }
+    const r = await panes.close(ctx, pane, now);
+    io.out(`closed ${pane}: ${r.outcome}${r.verified ? "" : " (not verified)"}`);
+    return r.verified ? 0 : 1;
+  } finally { if (d) d.close(); }
+}
+
 // ---- entry -----------------------------------------------------------------------------------------------------
 
 async function main(argv, io0) {
@@ -1055,7 +1236,9 @@ async function main(argv, io0) {
         tick: (project, out) => require("../questions/tick").cli(project, out, engineRunning) });
       case "say": return cmdSay(rest, io);
       case "note": return cmdNote(rest, io);
+      case "pane": return await cmdPane(rest, io);
       case "repo": return cmdRepo(rest, io);
+      case "keepalive": return cmdKeepalive(rest, io);
       case "pause": return cmdPause(rest, io);
       case "unpause": return cmdUnpause(rest, io);
       case "stop": return cmdStop(rest, io);
@@ -1067,4 +1250,4 @@ async function main(argv, io0) {
   }
 }
 
-module.exports = { main, eventLine, QUIET, USAGE };
+module.exports = { main, eventLine, QUIET, USAGE, startCore };

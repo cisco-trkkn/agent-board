@@ -33,9 +33,9 @@ import dream_sessions  # noqa: E402
 import metrics  # noqa: E402
 import metrics_lead  # noqa: E402
 import paneclass  # noqa: E402
+import sessions  # noqa: E402
 import planview  # noqa: E402
 import redact  # noqa: E402
-import relay  # noqa: E402
 import tc_env  # noqa: E402,F401
 import usage  # noqa: E402
 
@@ -77,7 +77,7 @@ def live_session_root(project):
         name, group, path, bg = f[:4]
         if bg or name.startswith("_web-") or (group or name) != project or not path:
             continue
-        r = relay.root_for(path)
+        r = sessions.root_for(path)
         if r and (Path(r) / ".git").exists():
             return str(Path(r).resolve())
     return None
@@ -403,7 +403,7 @@ def commit(project, snapshot, new_core, new_archive, run, run_dir, records=()):
         out.mkdir(parents=True, exist_ok=True)
         (out / "core.after.md").write_text(new_core)
         size = len(new_core.encode())
-        notice = f"context: core over 8 KB ({size}), the nightly run will condense it" if size > context.CAP else None
+        notice = f"context: core over 3500 bytes ({size}), the nightly run will condense it" if size > context.CAP else None
         return None, new_core, notice
     finally:
         lock.__exit__(None, None, None)

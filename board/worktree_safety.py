@@ -3,6 +3,7 @@
 classify() reads state and changes nothing. It fails closed: a check that cannot run makes that
 worktree `kept` with the reason.
 """
+import filecmp
 import hashlib
 import json
 import os
@@ -24,10 +25,14 @@ TIMEOUT = 20          # seconds, for every subprocess
 STALE_DAYS = 7        # unmerged and clean, last commit this old: stale
 AGENT_DIR = "/.claude/worktrees/"
 DARWIN_USER_TEMP_DIR = 65537   # _CS_DARWIN_USER_TEMP_DIR in <unistd.h>
-# git-ignored paths that are only caches: removing the worktree may delete these. Anything else ignored (SDD
-# workspaces in .superpowers/, .agent-ci/, venvs) is work state, so the worktree is kept.
+# git-ignored paths that are only caches: removing the worktree may delete these. Anything else ignored
+# (.agent-ci/, venvs) is work state, so the worktree is kept, except the REMOVABLE paths below.
 CACHE_NAMES = {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", "node_modules", ".DS_Store"}
 STATES = ("safe", "stale", "in_use", "dirty", "kept")
+NOTES_DIR = ".superpowers"   # a worktree's own notes (SDD ledgers, engine briefs, reports, logs)
+# ignored paths a worktree may take with it: its notes (remove() archives them first) and the two Claude Code generates
+# when it loads this repo's plugin mods
+REMOVABLE = (NOTES_DIR, "claude/plugin/.claude-plugin/types", "claude/plugin/tsconfig.json")
 
 
 class NotARepo(Exception):
@@ -138,6 +143,11 @@ def _inside(pane, wt):
     return any(p == w or p.startswith(w + "/") for p in panes for w in wts)
 
 
+def _removable(rel):
+    """True when the ignored path `rel` is one of REMOVABLE or inside one."""
+    return any(rel == r or rel.startswith(r + "/") for r in REMOVABLE)
+
+
 def _holds_non_cache(root):
     """True when the directory `root` holds a file that is not a cache (git collapses a wholly ignored directory
     to `dir/`, which can hide `dir/sub/__pycache__/`). Cache directories are not entered."""
@@ -185,7 +195,7 @@ def _ignored_files(wt):
         full = os.path.join(wt, p)
         if code != "!!" or os.path.islink(full):   # a link holds no data
             continue
-        if p.endswith(".pyc") or CACHE_NAMES & set(p.split("/")):
+        if p.endswith(".pyc") or CACHE_NAMES & set(p.split("/")) or _removable(p):
             continue
         isdir = os.path.isdir(full)
         if isdir and not _holds_non_cache(full):
@@ -384,6 +394,50 @@ def classify(repo, fetch=True, now=None, only=None, skip_fetch=False):
     return {"repo": main, "base": base, "current": current, "items": items}
 
 
+# ---- notes archive ----
+
+def _walk_error(e):
+    raise e
+
+
+def _note_files(wt):
+    """The files to archive, relative to `wt`/.superpowers: every file in it, generated ones included (a sdd/.gitignore,
+    a log). Links are skipped (they hold no data). Raises OSError when a directory can't be read, so nothing is silently
+    left behind."""
+    top = os.path.join(wt, NOTES_DIR)
+    if os.path.islink(top) or not os.path.isdir(top):
+        return []
+    out = []
+    for here, _, files in os.walk(top, onerror=_walk_error):
+        for f in sorted(files):
+            full = os.path.join(here, f)
+            if not os.path.islink(full):
+                out.append(os.path.relpath(full, top))
+    return out
+
+
+def archive_notes(main, wt, name):
+    """Copy the notes of the worktree at `wt` to <state dir>/archive/<project>/<name>/. Never overwrites: where a
+    different file already sits (an earlier worktree of this name), the copy goes beside it as `<stem>~2<suffix>`; an
+    identical one is left alone. Returns (files newly written, destination). Raises OSError on any failure."""
+    dest = state_dir() / "archive" / Path(os.path.realpath(main)).name / name
+    copied = 0
+    for rel in _note_files(wt):
+        src = Path(wt) / NOTES_DIR / rel
+        target, n = dest / rel, 1
+        while target.exists() and not filecmp.cmp(src, target, shallow=False):
+            n += 1
+            target = (dest / rel).with_name(f"{Path(rel).stem}~{n}{Path(rel).suffix}")
+        if target.exists():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part = target.with_name(target.name + ".part")   # a half-written copy never takes the real name
+        shutil.copy2(src, part)
+        os.replace(part, target)
+        copied += 1
+    return copied, dest
+
+
 # ---- remove ----
 
 def remove(repo, path, force_branch=False, proc_args_fn=None):
@@ -417,6 +471,15 @@ def remove(repo, path, force_branch=False, proc_args_fn=None):
         if reason:
             _git(main, "worktree", "lock", "--reason", reason, wpath)
 
+    try:   # before anything is removed: a failed copy keeps the worktree
+        copied, dest = archive_notes(main, wpath, name)
+    except OSError as e:
+        relock()
+        raise RuntimeError(f"archive failed, worktree kept: {e}")
+    if copied:
+        _log(main, "archived", name, f"{copied} files to {dest}")
+        note += f"archived {copied} notes to {dest}; "
+
     for _, rel in links:   # disposable links would make git refuse; unlink the link itself, never its target
         p = os.path.join(wpath, rel)
         if not os.path.islink(p):   # re-check: the status snapshot is older than the lock check above
@@ -435,6 +498,7 @@ def remove(repo, path, force_branch=False, proc_args_fn=None):
     if branch:
         d = _git(main, "branch", "-D" if force_branch else "-d", branch)
         msg += f"; deleted branch {branch}" if d.returncode == 0 else f"; kept branch {branch} (not merged)"
+    _log(main, "removed", name)   # every removal, however it was asked for: a later worktree of this name is new
     return msg
 
 
@@ -498,33 +562,68 @@ def _take_lock(lockdir):
     return False
 
 
+def _clean(text):
+    """One log field: no tabs, no newlines."""
+    return str(text).replace("\t", " ").replace("\n", " ")
+
+
+def _last_logged(main):
+    """{worktree name: (action, reason)} of each one's latest row for the repo `main`; `archived` rows don't count.
+    The log is the sweep's only memory: no log, or an unreadable one, logs everything again."""
+    last = {}
+    try:
+        with open(state_dir() / "worktree-sweep.log", errors="replace") as f:
+            for line in f:
+                row = line.rstrip("\n").split("\t")
+                if len(row) == 5 and row[1] == main and row[2] != "archived":
+                    last[row[3]] = (row[2], row[4])
+    except OSError:
+        pass
+    return last
+
+
 def _log(main, action, name, reason=""):
     """Append `<ISO time>\t<repo>\t<action>\t<name>\t<reason>` to the sweep log. A failure only warns."""
     try:
         state_dir().mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().astimezone().isoformat(timespec="seconds")
-        clean = lambda t: str(t).replace("\t", " ").replace("\n", " ")
         with open(state_dir() / "worktree-sweep.log", "a") as f:
-            f.write("\t".join([stamp, main, action, clean(name), clean(reason)]) + "\n")
+            f.write("\t".join([stamp, main, action, _clean(name), _clean(reason)]) + "\n")
     except OSError as e:
         print(f"agent-worktrees: can't write the sweep log: {e}", file=sys.stderr)
 
 
 def sweep(repo, only=None, dry_run=False, now=None):
-    """Remove the safe agent worktrees of the repo. Returns report lines (also appended to the sweep log):
-    `removed X` / `would-remove X` / `kept X (reason)` / `stale X (Nd)`. Each removal re-checks that one worktree first."""
+    """Remove the safe agent worktrees of the repo. Returns report lines:
+    `removed X` / `would-remove X` / `kept X (reason)` / `stale X (Nd)`. The log gets changes only: every removal, and a
+    `kept` or `stale` row when it differs from the worktree's last one. A dry run writes no log. Each removal re-checks
+    that one worktree first."""
     main, _ = _worktrees(repo)
     lockdir = sweep_lockdir(main)
     if not _take_lock(lockdir):
         return ["sweep already running"]
     try:
         lines = []
+        seen = _last_logged(main)
 
         def note(action, name, reason="", shown=None):
             lines.append(shown or f"{action} {name}")
+            if dry_run:
+                return
+            if action == "removed":   # remove() logged it already
+                seen[_clean(name)] = (action, "")
+                return
+            key, row = _clean(name), (action, _clean(reason))
+            was = seen.get(key)
+            # a stale row's reason is its age in days, which changes daily: the action alone is the change
+            same = was is not None and was[0] == action and (action == "stale" or was == row)
+            if action in ("kept", "stale") and same:
+                return
+            seen[key] = row
             _log(main, action, name, reason)
 
-        for item in classify(main, fetch=True, now=now, only=only)["items"]:
+        items = classify(main, fetch=True, now=now, only=only)["items"]
+        for item in items:
             name, state = item["name"], item["state"]
             if state == "safe":
                 if dry_run:
@@ -545,6 +644,12 @@ def sweep(repo, only=None, dry_run=False, now=None):
                 note("stale", name, f"{item['age_days']}d", f"stale {name} ({item['age_days']}d)")
             else:
                 note("kept", name, item["reason"], f"kept {name} ({item['reason']})")
+        if only is None and not dry_run:   # a remembered worktree that is gone: a later one of its name is new
+            present = {_clean(i["name"]) for i in items}
+            for key, (action, _) in list(seen.items()):
+                if key not in present and action in ("kept", "stale"):
+                    seen[key] = ("gone", "")
+                    _log(main, "gone", key)
         return lines
     finally:
         shutil.rmtree(lockdir, ignore_errors=True)

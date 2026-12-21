@@ -106,6 +106,8 @@ Send each teammate a `shutdown_request`. End its `reason` with: "To approve: fir
 
 **Self-started** means the user did not type `/handoff` in the message that started this turn (you chose to hand off, for example after a context-guard warning). A spec boundary is self-started too: a `Plan & run:` spec finished in queue mode, with another pending. Self-started: skip the question, print `Handing off to a fresh orchestrator: <doc>` and take step 5's **On Yes** path. A Not yet earlier in this session makes every later handoff user-started: ask.
 
+An engine swap is self-started: a turn that starts with the line [Engine] context swap: run agent-board:handoff (engine swap, no confirm) never asks.
+
 **User-started:** ask with AskUserQuestion: "Switch to a fresh orchestrator now?"
 
 - **Yes**: "This window restarts as a new orchestrator that starts from the doc and respawns the team. This session stays resumable."
@@ -115,6 +117,7 @@ When the user started the handoff, never run the relay without a Yes from this q
 
 ## 5. Relay
 
+- **Engine swap:** skip the relay. After step 3, print Handoff doc ready: <doc> and end the turn; the engine closes this session and starts the fresh one from the doc. If a question to the user is open, put it in the doc under Open question, and the fresh agent asks it first.
 - Relay is lead-only: `tmux-ctl relay` refuses from any window but the session's `claude` window (workers, teammates, lanes, shell) and prints the manual start command. If you are not the lead, give the user that printed command instead of relaying.
 - **On Yes:** run `tmux-ctl relay <doc> --old-session <id>`. Then end your turn with:
 

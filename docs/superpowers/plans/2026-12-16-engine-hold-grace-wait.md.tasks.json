@@ -1,0 +1,57 @@
+{
+ "planPath": "docs/superpowers/plans/2026-12-16-engine-hold-grace-wait.md",
+ "tasks": [
+  {
+   "id": 0,
+   "subject": "Task 1: A timed pause replaces the manual one",
+   "status": "pending",
+   "description": "**Goal:** `pause 2h` or `pause until 07:00` under an indefinite pause clears it, so the engine resumes at that time.\n\n**Files:**\n- Modify: `engine/lib/engine/pause.js`\n- Modify: `engine/test/engine_pause.test.js`\n- Modify: `engine/test/desk_pause_words.test.js`\n- Modify: `engine/test/engine_pause_core.test.js`\n\n**Acceptance Criteria:**\n- [ ] `pauseNow` with an end time while `paused` is `1` returns `[Engine] paused: by you until HH:MM; it replaces the pause without an end` and sets `paused` to `0` in the same `engine_paused` event.\n- [ ] At the end time no pause is active (`pause.active` is empty).\n- [ ] A timed pause with no manual pause, and a manual pause, read as before.\n\n**Verify:** `cd engine && node --test --test-reporter=tap --test-timeout=540000 test/engine_pause.test.js test/desk_pause_words.test.js test/engine_cli_pause.test.js test/engine_pause_core.test.js`\n\nFull steps: docs/superpowers/plans/2026-12-16-engine-hold-grace-wait.md, Task 1.\n\n```json:metadata\n{\"files\": [\"engine/lib/engine/pause.js\", \"engine/test/engine_pause.test.js\", \"engine/test/desk_pause_words.test.js\", \"engine/test/engine_pause_core.test.js\"], \"verifyCommand\": \"cd engine && node --test --test-reporter=tap --test-timeout=540000 test/engine_pause.test.js test/desk_pause_words.test.js test/engine_cli_pause.test.js test/engine_pause_core.test.js\", \"acceptanceCriteria\": [\"`pauseNow` with an end time while `paused` is `1` returns `[Engine] paused: by you until HH:MM; it replaces the pause without an end` and sets `paused` to `0` in the same `engine_paused` event.\", \"At the end time no pause is active (`pause.active` is empty).\", \"A timed pause with no manual pause, and a manual pause, read as before.\"], \"modelTier\": \"mechanical\"}\n```"
+  },
+  {
+   "id": 1,
+   "subject": "Task 2: engine.json hold_grace_min, default 30",
+   "status": "pending",
+   "description": "**Goal:** `loadConfig` gives `hold_grace_min`: 30 without the key, 0 turns the wait off.\n\n**Files:**\n- Create: `engine/test/engine_grace_config.test.js`\n- Modify: `engine/lib/engine/policy.js`\n- Modify: `engine/test/engine_db.test.js`\n\n**Acceptance Criteria:**\n- [ ] `loadConfig(repo).hold_grace_min` is 30 with no engine.json and with `{}`, 0 and 5 as given.\n- [ ] `-1`, `1.5`, `\"30\"` and `null` throw an error naming `hold_grace_min`.\n\n**Verify:** `cd engine && node --test --test-reporter=tap --test-timeout=540000 test/engine_grace_config.test.js test/engine_db.test.js test/engine_policy_answer.test.js`\n\nFull steps: docs/superpowers/plans/2026-12-16-engine-hold-grace-wait.md, Task 2.\n\n```json:metadata\n{\"files\": [\"engine/test/engine_grace_config.test.js\", \"engine/lib/engine/policy.js\", \"engine/test/engine_db.test.js\"], \"verifyCommand\": \"cd engine && node --test --test-reporter=tap --test-timeout=540000 test/engine_grace_config.test.js test/engine_db.test.js test/engine_policy_answer.test.js\", \"acceptanceCriteria\": [\"`loadConfig(repo).hold_grace_min` is 30 with no engine.json and with `{}`, 0 and 5 as given.\", \"`-1`, `1.5`, `\\\"30\\\"` and `null` throw an error naming `hold_grace_min`.\"], \"modelTier\": \"mechanical\"}\n```",
+   "blockedBy": [
+    0
+   ]
+  },
+  {
+   "id": 2,
+   "subject": "Task 3: A parked spec keeps the turn for the grace",
+   "status": "pending",
+   "description": "**Goal:** A running spec that parks on the user keeps the turn for `hold_grace_min` minutes; then the queue moves on.\n\n**Files:**\n- Create: `engine/test/engine_grace.test.js`\n- Modify: `engine/lib/engine/queue.js`\n- Modify: `engine/lib/engine/core.js`\n- Modify: `engine/test/engine_helpers.js`\n\n**Acceptance Criteria:**\n- [ ] While a spec's grace runs no queued spec starts and no held answer of another spec is applied; its own answer is applied at once, with no `answer_held`.\n- [ ] At the deadline one `grace_ended` event is written and the next spec starts; a later answer is an answered park.\n- [ ] The deadline is stored in `desk_state` `turn_hold:<spec>`: it holds across an engine restart and a pause does not stop it.\n- [ ] A `signal` row not yet drained when the deadline has passed is applied before the queue moves on.\n- [ ] A lead-run spec, a park at `core:integrate` or `core:revert`, a spec with a `pr_watch` step and `hold_grace_min` 0 get no grace; a drop ends it.\n- [ ] Each park writes its own deadline; approval holds and permission-prompt parks get one too.\n\n**Verify:** `cd engine && node --test --test-reporter=tap --test-timeout=540000 test/engine_grace.test.js test/engine_parks_first.test.js test/engine_queue_parking.test.js test/engine_pause_core.test.js test/engine_holds_core.test.js test/engine_core.test.js`\n\nFull steps: docs/superpowers/plans/2026-12-16-engine-hold-grace-wait.md, Task 3.\n\n```json:metadata\n{\"files\": [\"engine/test/engine_grace.test.js\", \"engine/lib/engine/queue.js\", \"engine/lib/engine/core.js\", \"engine/test/engine_helpers.js\"], \"verifyCommand\": \"cd engine && node --test --test-reporter=tap --test-timeout=540000 test/engine_grace.test.js test/engine_parks_first.test.js test/engine_queue_parking.test.js test/engine_pause_core.test.js test/engine_holds_core.test.js test/engine_core.test.js\", \"acceptanceCriteria\": [\"While a spec's grace runs no queued spec starts and no held answer of another spec is applied; its own answer is applied at once, with no `answer_held`.\", \"At the deadline one `grace_ended` event is written and the next spec starts; a later answer is an answered park.\", \"The deadline is stored in `desk_state` `turn_hold:<spec>`: it holds across an engine restart and a pause does not stop it.\", \"A `signal` row not yet drained when the deadline has passed is applied before the queue moves on.\", \"A lead-run spec, a park at `core:integrate` or `core:revert`, a spec with a `pr_watch` step and `hold_grace_min` 0 get no grace; a drop ends it.\", \"Each park writes its own deadline; approval holds and permission-prompt parks get one too.\"], \"modelTier\": \"mechanical\"}\n```",
+   "blockedBy": [
+    1
+   ]
+  },
+  {
+   "id": 3,
+   "subject": "Task 4: engine status says how long a spec holds",
+   "status": "pending",
+   "description": "**Goal:** `engine status`, `status --waiting` and the desk's status reply say `holding the queue: moves on in N min` for a spec in its grace.\n\n**Files:**\n- Modify: `engine/lib/engine/cli.js`\n- Modify: `engine/lib/desk/actions.js`\n- Modify: `engine/test/engine_grace.test.js`\n\n**Acceptance Criteria:**\n- [ ] `engine status` shows `awaiting_you, holding the queue: moves on in N min` for the spec in its grace and for no other line.\n- [ ] `status --waiting` has an indented `holding the queue: moves on in N min` line under that wait.\n- [ ] The desk's `status` reply carries the same text; after the answer none of them does.\n\n**Verify:** `cd engine && node --test --test-reporter=tap --test-timeout=540000 test/engine_grace.test.js test/engine_status_answered.test.js test/desk_cli.test.js test/engine_cli.test.js test/engine_stop.test.js`\n\nFull steps: docs/superpowers/plans/2026-12-16-engine-hold-grace-wait.md, Task 4.\n\n```json:metadata\n{\"files\": [\"engine/lib/engine/cli.js\", \"engine/lib/desk/actions.js\", \"engine/test/engine_grace.test.js\"], \"verifyCommand\": \"cd engine && node --test --test-reporter=tap --test-timeout=540000 test/engine_grace.test.js test/engine_status_answered.test.js test/desk_cli.test.js test/engine_cli.test.js test/engine_stop.test.js\", \"acceptanceCriteria\": [\"`engine status` shows `awaiting_you, holding the queue: moves on in N min` for the spec in its grace and for no other line.\", \"`status --waiting` has an indented `holding the queue: moves on in N min` line under that wait.\", \"The desk's `status` reply carries the same text; after the answer none of them does.\"], \"modelTier\": \"mechanical\"}\n```",
+   "blockedBy": [
+    2
+   ]
+  },
+  {
+   "id": 4,
+   "subject": "Task 5: The question card shows the minutes left",
+   "status": "pending",
+   "description": "**Goal:** The desk's question card of a spec in its grace ends with `Waiting on you, holding the queue: moves on in N min.`\n\n**Files:**\n- Modify: `engine/lib/desk/cards.js`\n- Modify: `engine/lib/desk/index.js`\n- Modify: `engine/test/engine_grace.test.js`\n\n**Acceptance Criteria:**\n- [ ] The card of a wait whose spec is in its grace ends with that line.\n- [ ] A card of any other wait is unchanged.\n\n**Verify:** `cd engine && node --test --test-reporter=tap --test-timeout=540000 test/engine_grace.test.js test/desk_hold.test.js test/desk_hold_answered.test.js test/desk_core.test.js`\n\nFull steps: docs/superpowers/plans/2026-12-16-engine-hold-grace-wait.md, Task 5.\n\n```json:metadata\n{\"files\": [\"engine/lib/desk/cards.js\", \"engine/lib/desk/index.js\", \"engine/test/engine_grace.test.js\"], \"verifyCommand\": \"cd engine && node --test --test-reporter=tap --test-timeout=540000 test/engine_grace.test.js test/desk_hold.test.js test/desk_hold_answered.test.js test/desk_core.test.js\", \"acceptanceCriteria\": [\"The card of a wait whose spec is in its grace ends with that line.\", \"A card of any other wait is unchanged.\"], \"modelTier\": \"mechanical\"}\n```",
+   "blockedBy": [
+    3
+   ]
+  },
+  {
+   "id": 5,
+   "subject": "Task 6: ARCHITECTURE describes the hold grace",
+   "status": "pending",
+   "description": "**Goal:** docs/ARCHITECTURE.md describes the grace and lists `hold_grace_min`.\n\n**Files:**\n- Modify: `docs/ARCHITECTURE.md`\n\n**Acceptance Criteria:**\n- [ ] The turn paragraph no longer says a parked spec never stops the queue; it states the grace, its default 30, 0 as off, and what gets none.\n- [ ] `hold_grace_min` is listed with the engine.json keys.\n\n**Verify:** `test \"$(grep -c hold_grace_min docs/ARCHITECTURE.md)\" -ge 2 && ! grep -q \"does not stop the queue\" docs/ARCHITECTURE.md`\n\nFull steps: docs/superpowers/plans/2026-12-16-engine-hold-grace-wait.md, Task 6.\n\n```json:metadata\n{\"files\": [\"docs/ARCHITECTURE.md\"], \"verifyCommand\": \"test \\\"$(grep -c hold_grace_min docs/ARCHITECTURE.md)\\\" -ge 2 && ! grep -q \\\"does not stop the queue\\\" docs/ARCHITECTURE.md\", \"acceptanceCriteria\": [\"The turn paragraph no longer says a parked spec never stops the queue; it states the grace, its default 30, 0 as off, and what gets none.\", \"`hold_grace_min` is listed with the engine.json keys.\"], \"modelTier\": \"mechanical\"}\n```",
+   "blockedBy": [
+    4
+   ]
+  }
+ ],
+ "lastUpdated": "2026-12-16T02:33:43.710669+00:00"
+}

@@ -17,6 +17,7 @@ import analytics_post
 import discord_dialogs
 import discord_feed
 import discord_ideas
+import discord_shape
 import discover_post
 import dream_discord
 import improve_discord
@@ -45,8 +46,19 @@ class NoLead(RuntimeError):
 def refuse(project, line):
     """The reply for a line that is not passed on, in the project's home channel. A failed post is logged, never raised."""
     try:
-        discord_feed.outbox_write(tc_env.discord_dir(project), {"op": "post", "tier": "progress", "mention_user": False,
-                                                              "text": f"no lead is running; not passed on: {line}"[:2000]})
+        d = tc_env.discord_dir(project)
+        r = discord_shape.fit(f"no lead is running; not passed on: {line}", "info")
+        op = {"op": "post", "tier": "progress", "mention_user": False, "text": r["body"]}
+        if r["files"]:
+            tmp = Path(d) / "tmp"
+            tmp.mkdir(parents=True, exist_ok=True)
+            op["files"] = []
+            for f in r["files"]:
+                fp = tmp / f"{int(time.time() * 1000)}-{os.getpid()}-{f['name']}"
+                fp.write_text(f["text"], encoding="utf-8")
+                op["files"].append(str(fp))
+            op["delete_files"] = True
+        discord_feed.outbox_write(d, op)
     except Exception as e:  # noqa: BLE001
         print(f"discord_controls: refusal post failed ({project}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
 

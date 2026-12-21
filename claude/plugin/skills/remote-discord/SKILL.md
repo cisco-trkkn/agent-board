@@ -12,8 +12,19 @@ A lead started with a project bot token has the Discord channel on. The user is 
 
 While remote:
 
-- The conversation lives in the project's home channel. Answer with the Discord plugin's `reply` tool (pass the message's `chat_id`) in two cases: when you answer what the user wrote, and when you need a decision from the user. Keep it short: outcome first, then what you need. The plugin splits a reply
-  over 2000 characters into several messages (`textChunkLimit`), so keep each reply well under that.
+- The conversation lives in the project's home channel. Answer with the Discord plugin's `reply` tool (pass the message's `chat_id`) in two cases: when you answer what the user wrote, and when you need a decision from the user. Use one shape. Line 1 is an icon (`⏸` needs you, `✅` done, `❌` failed, `ℹ️` info) plus the subject and the outcome; the outcome goes on line 1, never a bare "Update". Line 2 is the ask in bold, or nothing. Use at most 6 bullets. Put detail in a `.md` file attached with `files`, and end the reply with the attachment line shown in the example below. One single-line command may sit in a code block.
+  A short reply is exempt: at most 2 lines and 200 characters ("queue paused", "1", the re-auth post below).
+  A hook refuses a reply out of this shape with a note saying what to fix; reshape it and resend once. The plugin splits a reply over 2000 characters, so keep each reply well under that.
+
+Example of a long reply (the shape, not text to copy):
+
+```
+⏸ S1 b needs you: budget reached (35/35 attempts)
+**Recommend: approve.** It is progressing (6 tasks done, on Task 7 of 10)
+• Approve: +17 attempts
+• Fail: stop, keep the branch
+details attached ↓ (detail.md)
+```
 - When the project's bridge is configured (`tmux-ctl discord status` shows a channel and `bridge: running`), the bridge posts the status card, the spec threads, task and deliverable completions and the alerts that an agent waits on the user: do not post those yourself. When no bridge is running, post them yourself as before.
 - When the user asks for a file, a report, a log or a picture of the board from Discord, use `tmux-ctl discord send` or `snap`.
 - AskUserQuestion is not relayed. Ask in Discord as a numbered list and take the reply's number. Use

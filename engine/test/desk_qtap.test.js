@@ -27,7 +27,8 @@ function mk() {
   });
   const dctx = { db, now: () => clock.t, emit, atomic, project: "p", effects: [] };
   const events = () => db.prepare("SELECT detail FROM events WHERE kind='desk' ORDER BY seq").all().map((x) => JSON.parse(x.detail));
-  const replies = () => events().map((d) => d.card).filter((c) => c && c.type === "reply").map((c) => c.text);
+  // cards.reply puts every reply in the message shape (the info icon); the assertions below read the words
+  const replies = () => events().map((d) => d.card).filter((c) => c && c.type === "reply").map((c) => { assert.ok(c.text.startsWith("ℹ️ "), c.text); return c.text.slice("ℹ️ ".length); });
   const wait = (w) => emit("test_seed", { rows: [["waits", { step: "core:park:1", kind: "needs_you", options: "approve|deny|fail",
     recommendation: JSON.stringify({ option: "approve", why: "w", confidence: "low" }), asked_at: clock.t, answered_at: null, answer: null, note: null, ...w }]] });
   const card = (id, w, o = {}) => emit("test_seed", { rows: [["desk_cards", { id, type: "question", src_row: null, action: null, args: null, hash: null,

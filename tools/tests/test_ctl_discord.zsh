@@ -151,9 +151,9 @@ check "status fresh: ack reaction off"    test -n "$(grep -x 'ack reaction: off'
 check "status fresh: held by nobody"      test -n "$(grep -x 'held by: nobody' $S/out.$N)"
 check "status fresh: plugin missing"      test -n "$(grep -x 'plugin: missing' $S/out.$N)"
 check "status fresh: launcher drift"      test -n "$(grep -x 'launcher: drift' $S/out.$N)"
-check "status fresh: watch not loaded"    test -n "$(grep -x 'watch: not loaded' $S/out.$N)"
+check "status fresh: no watch line"       test -z "$(grep '^watch:' $S/out.$N)"
 run "" $C discord status
-check "status: lines in order"            test "$(sed 's/:.*//' $S/out.$N | tr '\n' ,)" = "token,paired,policy,ack reaction,held by,plugin,launcher,watch,channel,bridge,outbox,"
+check "status: lines in order"            test "$(sed 's/:.*//' $S/out.$N | tr '\n' ,)" = "token,paired,policy,ack reaction,held by,plugin,launcher,channel,bridge,outbox,"
 run "$TOK" $C discord token
 print -r -- '{"dmPolicy":"allowlist","allowFrom":["1","2"],"ackReaction":"👀"}' > $A
 mkdir -p $S/cfg/plugins; print -r -- '{"version":2,"plugins":{"discord@claude-plugins-official":[{"version":"0.0.4"}]}}' > $S/cfg/plugins/installed_plugins.json
@@ -167,7 +167,7 @@ check "status: policy allowlist"          test -n "$(grep -x 'policy: allowlist'
 check "status: ack reaction"              test -n "$(grep -x 'ack reaction: 👀' $S/out.$N)"
 check "status: plugin ok"                 test -n "$(grep -x 'plugin: ok' $S/out.$N)"
 check "status: launcher ok"               test -n "$(grep -x 'launcher: ok' $S/out.$N)"
-check "status: watch loaded"              test -n "$(grep -x 'watch: loaded' $S/out.$N)"
+check "status: legacy watch job named"    test -n "$(grep -x 'watch: legacy job loaded, run tmux-ctl discord uninstall-watch' $S/out.$N)"
 print -r -- '{"mcpServers":{"discord":{"command":"bun","args":[]}}}' > $PV/0.0.5/.mcp.json
 run "" $C discord status
 check "status: one drifted version -> drift" test -n "$(grep -x 'launcher: drift' $S/out.$N)"
@@ -177,20 +177,18 @@ mkdir -p "$HOME/.claude/channels/discord"; print -r -- "DISCORD_BOT_TOKEN=$TOK" 
 run "" $C discord status
 check "status: default-dir warning"       test -n "$(grep -Fx 'discord: a token in ~/.claude/channels/discord/.env makes every session connect that bot; run tmux-ctl discord token for a project and delete that file' $S/out.$N)"
 
-# --- watch: no project, no tmux; the watchdog runs through the fake launchctl and a scratch TC_STATE
+# --- uninstall-watch: no project, no tmux; the fake launchctl says the job is not loaded
 rm -f $S/watch.loaded
+run "" env -u TMUX -u TMUX_PANE $C discord uninstall-watch
+check "uninstall-watch (nothing installed): exit 0, both lines"  test $rc -eq 0 -a "$out" = $'discord watch: not loaded\ndiscord watch: no plist'
 run "" env -u TMUX -u TMUX_PANE $C discord watch status
-check "watch status (not installed): exit 0, line from the watchdog"  test $rc -eq 0 -a "$out" = "not installed"
-run "" env -u TMUX -u TMUX_PANE TC_DISCORD_WATCH=0 $C discord watch --once
-check "watch --once with TC_DISCORD_WATCH=0: exit 0, silent"  test $rc -eq 0 -a -z "$out"
-run "" env -u TMUX -u TMUX_PANE $C discord watch bogus
-check "watch bogus: usage, exit 2"  test $rc -eq 2 -a -n "$(grep -i usage $S/out.$N)"
+check "watch subcommand is gone: usage, exit 2"  test $rc -eq 2 -a -n "$(grep -i usage $S/out.$N)"
 check "leak: no LaunchAgent written to the scratch HOME"  test -z "$(ls $HOME/Library/LaunchAgents 2>/dev/null)"
 
 # --- help
 h="$($C help)"
 check "help: discord token line"          test -n "$(print -r -- "$h" | grep 'tmux-ctl discord token|pair|deny|policy|allow|remove|forget|status')"
-check "help: discord watch line"          test -n "$(print -r -- "$h" | grep 'tmux-ctl discord watch --once|install|status|uninstall')"
+check "help: discord uninstall-watch line" test -n "$(print -r -- "$h" | grep 'tmux-ctl discord uninstall-watch')"
 check "help: ends at the header's last line" test "$(print -r -- "$h" | tail -1)" = "  tmux-ctl metrics <sub> …                run-log metrics (board/metrics.py)"
 
 # --- the token never appears in any output

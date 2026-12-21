@@ -1,0 +1,138 @@
+{
+  "planPath": "docs/superpowers/plans/2026-12-15-s4-c-fewer-hooks.md",
+  "tasks": [
+    {
+      "id": 1,
+      "subject": "Task 1: The router, its table and its test",
+      "status": "pending",
+      "description": "**Goal:** `claude/plugin/scripts/hook-router.py` and `hook-routes.tsv` (today's 20 plugin hooks as rows) exist with a test of block, deny, allow, additionalContext join, per-script timeout, crash, matcher and async handling; `hooks.json` does not use them yet.\n\n**Files:**\n- Create: `claude/plugin/scripts/hook-router.py` (executable)\n- Create: `claude/plugin/scripts/hook-routes.tsv`\n- Create: `claude/hooks/tests/test-hook-router.sh` (executable; not in the fast tier: it sleeps about 3 s by design)\n\n**Acceptance Criteria:**\n- [ ] `bash claude/hooks/tests/test-hook-router.sh` prints `hook-router: 46 passed, 0 failed` and exits 0.\n- [ ] Each mutation named in the test's comments makes at least one check fail (run them in the RED step).\n- [ ] `hook-routes.tsv` holds exactly the 20 rows of today's `hooks.json` (before/after table rows 1-20).\n\n**Verify:** `bash claude/hooks/tests/test-hook-router.sh` → last line `hook-router: 46 passed, 0 failed`, exit 0\n\n```json:metadata\n{\"files\": [\"claude/plugin/scripts/hook-router.py\", \"claude/plugin/scripts/hook-routes.tsv\", \"claude/hooks/tests/test-hook-router.sh\"], \"verifyCommand\": \"bash claude/hooks/tests/test-hook-router.sh\", \"acceptanceCriteria\": [\"test-hook-router.sh prints hook-router: 46 passed, 0 failed and exits 0\", \"each named mutation makes a check fail\", \"hook-routes.tsv holds exactly today's 20 plugin hooks as rows\"], \"modelTier\": \"mechanical\"}\n```"
+    },
+    {
+      "id": 2,
+      "subject": "Task 2: Plugin tests accept a routed registration",
+      "status": "pending",
+      "description": "**Goal:** `tools/tests/test_plugin.zsh` checks each hook's event, matcher, timeout and kind whether it is registered directly in `hooks.json` or through the router (never both), and `tools/tests/test_hook_gate.zsh` accepts router commands; both pass before and after the switch.\n\n**Files:**\n- Modify: `tools/tests/test_plugin.zsh:19-107`\n- Modify: `tools/tests/test_hook_gate.zsh:56`\n\n**Acceptance Criteria:**\n- [ ] `zsh tools/tests/test_plugin.zsh` and `zsh tools/tests/test_hook_gate.zsh` each end `ALL PASS` with today's `hooks.json`.\n- [ ] A hook registered both directly and through the router fails its `registered` check (the helper asserts exactly one registration).\n- [ ] The check \"settings.json no longer registers hooks (no double run)\" and lines that pin agent-board sessions not loading `claude/settings.json` are unchanged.\n\n**Verify:** `zsh tools/tests/test_plugin.zsh && zsh tools/tests/test_hook_gate.zsh` → two `ALL PASS` lines, exit 0\n\n```json:metadata\n{\"files\": [\"tools/tests/test_plugin.zsh\", \"tools/tests/test_hook_gate.zsh\"], \"verifyCommand\": \"zsh tools/tests/test_plugin.zsh && zsh tools/tests/test_hook_gate.zsh\", \"acceptanceCriteria\": [\"test_plugin.zsh and test_hook_gate.zsh end ALL PASS with today's hooks.json\", \"a hook registered both directly and through the router fails its registered check\", \"the settings.json no-hooks check and the claude/settings.json not-loaded lines are unchanged\"], \"modelTier\": \"mechanical\"}\n```",
+      "blockedBy": [
+        1
+      ]
+    },
+    {
+      "id": 3,
+      "subject": "Task 3: PROTECTED FILE: route SessionStart and UserPromptSubmit",
+      "status": "pending",
+      "description": "**Goal:** `hooks.json` registers `hook-router.py SessionStart sync` (timeout 10) and `hook-router.py UserPromptSubmit sync` (timeout 15) instead of context-inject, discord-env-scrub and context-recall.\n\n**Files:**\n- Modify: `claude/plugin/hooks/hooks.json` (protected file: the edit raises an approval hold the user answers; the job proceeds once approved)\n\n**Acceptance Criteria:**\n- [ ] `test_plugin.zsh` and `test_hook_gate.zsh` end `ALL PASS`; context-inject, discord-env-scrub and context-recall pass their `registered` checks through the router.\n- [ ] Real state: the router on a SessionStart payload, run in this worktree from the lead's tmux pane, injects the user's real context file (output contains `Shared project context`).\n\n**Verify:** `zsh tools/tests/test_plugin.zsh && zsh tools/tests/test_hook_gate.zsh && printf '{\"session_id\":\"s4c-probe\",\"hook_event_name\":\"SessionStart\",\"source\":\"startup\"}' | claude/plugin/scripts/hook-router.py SessionStart sync | grep -c 'Shared project context'` → two `ALL PASS` lines then `1`\n\n```json:metadata\n{\"files\": [\"claude/plugin/hooks/hooks.json\"], \"verifyCommand\": \"zsh tools/tests/test_plugin.zsh && zsh tools/tests/test_hook_gate.zsh && printf '{\\\"session_id\\\":\\\"s4c-probe\\\",\\\"hook_event_name\\\":\\\"SessionStart\\\",\\\"source\\\":\\\"startup\\\"}' | claude/plugin/scripts/hook-router.py SessionStart sync | grep -c 'Shared project context'\", \"acceptanceCriteria\": [\"test_plugin.zsh and test_hook_gate.zsh end ALL PASS with the three hooks routed\", \"real state: the router on SessionStart injects the user's context file (Shared project context)\"], \"modelTier\": \"mechanical\", \"leadOnly\": true, \"oneDeliverable\": \"one hooks.json edit, two events that each have one router line\"}\n```",
+      "blockedBy": [
+        2
+      ]
+    },
+    {
+      "id": 4,
+      "subject": "Task 4: PROTECTED FILE: route PreToolUse",
+      "status": "pending",
+      "description": "**Goal:** `hooks.json` registers `hook-router.py PreToolUse sync` (matcher `*`, timeout 50) instead of engine-hold, kill-guard, agent-name-guard, plan-handoff-guard and remote-ask-guard.\n\n**Files:**\n- Modify: `claude/plugin/hooks/hooks.json` (protected file: the edit raises an approval hold the user answers; the job proceeds once approved)\n\n**Acceptance Criteria:**\n- [ ] `test_plugin.zsh` and `test_hook_gate.zsh` end `ALL PASS`; \"engine-hold runs first on PreToolUse\" passes through the table.\n- [ ] Real run: kill-guard's exit-2 deny passes through the router: a `pkill -f claude` payload exits 2 with kill-guard's `BLOCKED:` text on stderr (the hook only reads the payload; nothing is killed).\n\n**Verify:** `zsh tools/tests/test_plugin.zsh && zsh tools/tests/test_hook_gate.zsh && printf '{\"session_id\":\"s4c-probe\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"pkill -f claude\"}}' | claude/plugin/scripts/hook-router.py PreToolUse sync 2>&1 | grep -c '^BLOCKED:'` → two `ALL PASS` lines then `1`\n\n```json:metadata\n{\"files\": [\"claude/plugin/hooks/hooks.json\"], \"verifyCommand\": \"zsh tools/tests/test_plugin.zsh && zsh tools/tests/test_hook_gate.zsh && printf '{\\\"session_id\\\":\\\"s4c-probe\\\",\\\"hook_event_name\\\":\\\"PreToolUse\\\",\\\"tool_name\\\":\\\"Bash\\\",\\\"tool_input\\\":{\\\"command\\\":\\\"pkill -f claude\\\"}}' | claude/plugin/scripts/hook-router.py PreToolUse sync 2>&1 | grep -c '^BLOCKED:'\", \"acceptanceCriteria\": [\"test_plugin.zsh and test_hook_gate.zsh end ALL PASS with PreToolUse routed\", \"real run: kill-guard's exit-2 BLOCKED text passes through the router\"], \"modelTier\": \"mechanical\", \"leadOnly\": true}\n```",
+      "blockedBy": [
+        3
+      ]
+    },
+    {
+      "id": 5,
+      "subject": "Task 5: PROTECTED FILE: route PostToolUse and its Failure",
+      "status": "pending",
+      "description": "**Goal:** `hooks.json` registers `hook-router.py PostToolUse sync` (timeout 35), `hook-router.py PostToolUse async` (timeout 20, `\"async\": true`) and `hook-router.py PostToolUseFailure async` (timeout 5, async), all with matcher `*`, instead of the ten direct PostToolUse/PostToolUseFailure entries.\n\n**Files:**\n- Modify: `claude/plugin/hooks/hooks.json` (protected file: the edit raises an approval hold the user answers; the job proceeds once approved)\n\n**Acceptance Criteria:**\n- [ ] `test_plugin.zsh` and `test_hook_gate.zsh` end `ALL PASS`; bash-mirror, worktree-sweep and artifact-register pass their `registered … async` checks through the router.\n- [ ] Real run: the sync router on a PostToolUse `Glob` payload exits 0.\n\n**Verify:** `zsh tools/tests/test_plugin.zsh && zsh tools/tests/test_hook_gate.zsh && printf '{\"session_id\":\"s4c-probe\",\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Glob\",\"tool_input\":{\"pattern\":\"x\"},\"cwd\":\"/nonexistent\"}' | claude/plugin/scripts/hook-router.py PostToolUse sync; echo rc=$?` → two `ALL PASS` lines then `rc=0`\n\n```json:metadata\n{\"files\": [\"claude/plugin/hooks/hooks.json\"], \"verifyCommand\": \"zsh tools/tests/test_plugin.zsh && zsh tools/tests/test_hook_gate.zsh && printf '{\\\"session_id\\\":\\\"s4c-probe\\\",\\\"hook_event_name\\\":\\\"PostToolUse\\\",\\\"tool_name\\\":\\\"Glob\\\",\\\"tool_input\\\":{\\\"pattern\\\":\\\"x\\\"},\\\"cwd\\\":\\\"/nonexistent\\\"}' | claude/plugin/scripts/hook-router.py PostToolUse sync; echo rc=$?\", \"acceptanceCriteria\": [\"test_plugin.zsh and test_hook_gate.zsh end ALL PASS with PostToolUse and PostToolUseFailure routed\", \"real run: the sync router on a PostToolUse Glob payload exits 0\"], \"modelTier\": \"mechanical\", \"leadOnly\": true, \"oneDeliverable\": \"one hooks.json edit; PostToolUseFailure carries one of PostToolUse's hooks\"}\n```",
+      "blockedBy": [
+        4
+      ]
+    },
+    {
+      "id": 6,
+      "subject": "Task 6: PROTECTED FILE: route Stop",
+      "status": "pending",
+      "description": "**Goal:** `hooks.json` registers `hook-router.py Stop sync` (timeout 40) instead of lead-stop-guard, teammate-stop and teammate-remind; `hooks.json` now holds the 7 router registrations only.\n\n**Files:**\n- Modify: `claude/plugin/hooks/hooks.json` (protected file: the edit raises an approval hold the user answers; the job proceeds once approved)\n\n**Acceptance Criteria:**\n- [ ] `test_plugin.zsh` and `test_hook_gate.zsh` end `ALL PASS`.\n- [ ] Every command in `hooks.json` is a `hook-router.py` command (7 of them).\n\n**Verify:** `zsh tools/tests/test_plugin.zsh && zsh tools/tests/test_hook_gate.zsh && grep -c 'hook-router.py' claude/plugin/hooks/hooks.json && ! grep -q -- '--scoped' claude/plugin/hooks/hooks.json && echo no-scoped` → two `ALL PASS` lines, then `7`, then `no-scoped`\n\n```json:metadata\n{\"files\": [\"claude/plugin/hooks/hooks.json\"], \"verifyCommand\": \"zsh tools/tests/test_plugin.zsh && zsh tools/tests/test_hook_gate.zsh && grep -c 'hook-router.py' claude/plugin/hooks/hooks.json && ! grep -q -- '--scoped' claude/plugin/hooks/hooks.json && echo no-scoped\", \"acceptanceCriteria\": [\"test_plugin.zsh and test_hook_gate.zsh end ALL PASS with Stop routed\", \"hooks.json holds 7 hook-router.py commands and no --scoped command\"], \"modelTier\": \"mechanical\", \"leadOnly\": true}\n```",
+      "blockedBy": [
+        5
+      ]
+    },
+    {
+      "id": 7,
+      "subject": "Task 7: Move context-size-guard into the plugin",
+      "status": "pending",
+      "description": "**Goal:** `context-size-guard.sh` lives in `claude/plugin/scripts/` with three router rows (UserPromptSubmit `*`, PostToolUse `SendMessage|Agent`, Stop `*`, timeout 10, sync); `claude/hooks/context-size-guard.sh` is a symlink to it; run without `--scoped` in an agent-board session it exits at once.\n\n**Files:**\n- Modify: `claude/hooks/context-size-guard.sh` (becomes a symlink `../plugin/scripts/context-size-guard.sh`)\n- Create: `claude/plugin/scripts/context-size-guard.sh` (moved, executable)\n- Modify: `claude/plugin/scripts/hook-routes.tsv`, `claude/hooks/tests/test-context-size-guard.sh`, `tools/tests/test_plugin.zsh`\n\n**Acceptance Criteria:**\n- [ ] `bash claude/hooks/tests/test-context-size-guard.sh` ends `pass=20 fail=0`.\n- [ ] Without `CLAUDE_CTXSIZE_PY`, the moved script finds `board/ctxsize.py` (`../../../board/` from `claude/plugin/scripts/`): \"real reader: warns at 342K\" passes.\n- [ ] Unscoped with `AGENT_BOARD=1`: no output; unscoped with `AGENT_BOARD` empty: warns.\n- [ ] `test_plugin.zsh` ends `ALL PASS` with the three `registered` checks and the symlink check for context-size-guard.\n\n**Verify:** `bash claude/hooks/tests/test-context-size-guard.sh && zsh tools/tests/test_plugin.zsh` → `pass=20 fail=0` then `ALL PASS`\n\n```json:metadata\n{\"files\": [\"claude/hooks/context-size-guard.sh\", \"claude/plugin/scripts/context-size-guard.sh\", \"claude/plugin/scripts/hook-routes.tsv\", \"claude/hooks/tests/test-context-size-guard.sh\", \"tools/tests/test_plugin.zsh\"], \"verifyCommand\": \"bash claude/hooks/tests/test-context-size-guard.sh && zsh tools/tests/test_plugin.zsh\", \"acceptanceCriteria\": [\"test-context-size-guard.sh ends pass=20 fail=0\", \"real reader: warns at 342K passes without CLAUDE_CTXSIZE_PY\", \"unscoped with AGENT_BOARD=1 is silent, unscoped in a plain session warns\", \"test_plugin.zsh ALL PASS with three registered checks and the symlink check\"], \"modelTier\": \"mechanical\"}\n```",
+      "blockedBy": [
+        6
+      ]
+    },
+    {
+      "id": 8,
+      "subject": "Task 8: Move spawn-record and the nudge into the plugin",
+      "status": "pending",
+      "description": "**Goal:** `spawn-record.sh` (PostToolUse `Agent`, async, 5) and `revise-claude-md-nudge.py` (Stop `*`, sync, 10) live in `claude/plugin/scripts/` as router rows, with `claude/hooks/<name>` symlinks; each exits at once when run without `--scoped` in an agent-board session.\n\n**Files:**\n- Modify: `claude/hooks/spawn-record.sh`, `claude/hooks/revise-claude-md-nudge.py` (become symlinks)\n- Create: `claude/plugin/scripts/spawn-record.sh`, `claude/plugin/scripts/revise-claude-md-nudge.py` (moved, executable)\n- Create: `claude/hooks/tests/test-personal-hooks.sh`\n- Modify: `claude/plugin/scripts/hook-routes.tsv`, `tools/tests/test_plugin.zsh`, `tools/tests/test_agent_env.zsh`\n\n**Acceptance Criteria:**\n- [ ] `bash claude/hooks/tests/test-personal-hooks.sh` ends `personal-hooks: 6 passed, 0 failed`.\n- [ ] `test_plugin.zsh` ends `ALL PASS` (spawn-record and nudge `registered`, nudge executable and linked).\n- [ ] `test_agent_env.zsh` ends `ALL PASS` (its nudge calls pass `--scoped` and the lead's environment).\n\n**Verify:** `bash claude/hooks/tests/test-personal-hooks.sh && zsh tools/tests/test_plugin.zsh && zsh tools/tests/test_agent_env.zsh` → `personal-hooks: 6 passed, 0 failed`, then two `ALL PASS`\n\n```json:metadata\n{\"files\": [\"claude/hooks/spawn-record.sh\", \"claude/hooks/revise-claude-md-nudge.py\", \"claude/plugin/scripts/spawn-record.sh\", \"claude/plugin/scripts/revise-claude-md-nudge.py\", \"claude/hooks/tests/test-personal-hooks.sh\", \"claude/plugin/scripts/hook-routes.tsv\", \"tools/tests/test_plugin.zsh\", \"tools/tests/test_agent_env.zsh\"], \"verifyCommand\": \"bash claude/hooks/tests/test-personal-hooks.sh && zsh tools/tests/test_plugin.zsh && zsh tools/tests/test_agent_env.zsh\", \"acceptanceCriteria\": [\"test-personal-hooks.sh ends personal-hooks: 6 passed, 0 failed\", \"test_plugin.zsh ALL PASS with spawn-record and nudge registered, nudge executable and linked\", \"test_agent_env.zsh ALL PASS\"], \"modelTier\": \"mechanical\"}\n```",
+      "blockedBy": [
+        7
+      ]
+    },
+    {
+      "id": 9,
+      "subject": "Task 9: Delete the dead hooks",
+      "status": "pending",
+      "description": "**Goal:** context-recall (script, row, tests), `task-observer-session-start.sh`, and the superpowers example hooks' wrapper tests are gone; `claude/hooks/superpowers-hook.sh` is a no-op stub until the user's global settings stop calling it.\n\n**Files:**\n- Delete: `claude/plugin/scripts/context-recall.sh`, `claude/hooks/task-observer-session-start.sh`, `claude/hooks/tests/test-superpowers-hook.sh`, `claude/hooks/tests/fixtures/gate-taskcreate-line.jsonl`, `claude/hooks/tests/fixtures/skill-listing-line.jsonl`, `claude/hooks/tests/fixtures/stop-input.json`, `tools/tests/test_superpowers_hook.zsh`\n- Modify: `claude/hooks/superpowers-hook.sh` (stub), `claude/plugin/scripts/hook-routes.tsv`, `tools/tests/test_plugin.zsh`, `tools/tests/test_context_inject.zsh`, `claude/plugin/.claude-plugin/plugin.json`, `claude/plugin/scripts/context-recall-file.sh` (comment)\n\n**Acceptance Criteria:**\n- [ ] The seven files are gone; `grep -rn 'context-recall\\.sh' claude tools --include='*.sh' --include='*.zsh' --include='*.tsv' --include='*.json'` prints only comment lines that say \"retired\" and the test_plugin absence check.\n- [ ] `printf '{}' | bash claude/hooks/superpowers-hook.sh stop-wait-guard.sh; echo rc=$?` prints only `rc=0`.\n- [ ] `test_plugin.zsh` (\"context-recall is gone\") and `test_context_inject.zsh` (recall-file check kept) end `ALL PASS`.\n\n**Verify:** `zsh tools/tests/test_plugin.zsh && zsh tools/tests/test_context_inject.zsh && printf '{}' | bash claude/hooks/superpowers-hook.sh stop-wait-guard.sh; echo rc=$?` → two `ALL PASS` lines then `rc=0`\n\n```json:metadata\n{\"files\": [\"claude/plugin/scripts/context-recall.sh\", \"claude/hooks/task-observer-session-start.sh\", \"claude/hooks/tests/test-superpowers-hook.sh\", \"claude/hooks/tests/fixtures/gate-taskcreate-line.jsonl\", \"claude/hooks/tests/fixtures/skill-listing-line.jsonl\", \"claude/hooks/tests/fixtures/stop-input.json\", \"tools/tests/test_superpowers_hook.zsh\", \"claude/hooks/superpowers-hook.sh\", \"claude/plugin/scripts/hook-routes.tsv\", \"tools/tests/test_plugin.zsh\", \"tools/tests/test_context_inject.zsh\", \"claude/plugin/.claude-plugin/plugin.json\", \"claude/plugin/scripts/context-recall-file.sh\"], \"verifyCommand\": \"zsh tools/tests/test_plugin.zsh && zsh tools/tests/test_context_inject.zsh && printf '{}' | bash claude/hooks/superpowers-hook.sh stop-wait-guard.sh; echo rc=$?\", \"acceptanceCriteria\": [\"the seven files are gone\", \"superpowers-hook.sh prints nothing and exits 0\", \"test_plugin.zsh and test_context_inject.zsh end ALL PASS\"], \"modelTier\": \"mechanical\"}\n```",
+      "blockedBy": [
+        8
+      ]
+    },
+    {
+      "id": 10,
+      "subject": "Task 10: teammate-remind skips a stop that is only a wait",
+      "status": "pending",
+      "description": "**Goal:** `teammate-stop.sh` records `\"waiting\": true` when the teammate's transcript holds a background Bash id with no later `<task-notification>` naming it, or its last tool result says `still running after` (tmux-ctl run's timeout text, `bin/tmux-ctl:469`); `teammate-remind.sh` marks such a stop reminded without blocking the lead. Any other unmessaged stop still blocks once.\n\n**Files:**\n- Modify: `claude/plugin/scripts/teammate-stop.sh`, `claude/plugin/scripts/teammate-remind.sh`\n- Create: `claude/hooks/tests/test-teammate-wait.sh`\n\n**Acceptance Criteria:**\n- [ ] `bash claude/hooks/tests/test-teammate-wait.sh` ends `teammate-wait: 12 passed, 0 failed`.\n- [ ] Mutations: delete the `if st.get(\"waiting\") is True:` block in teammate-remind.sh → \"bg run: lead not blocked\" FAILs; drop `or \"still running after\" in last_result` in teammate-stop.sh → \"tmux-ctl run: stop recorded as waiting\" FAILs.\n- [ ] The markers match real transcripts: `Command running in background with ID: <id>` (a tool result) and `<task-id><id></task-id>` (a `<task-notification>` line), both seen in `~/.claude/projects/-Users-francisco-ruiz-agent-board/*.jsonl` on 2026-12-15.\n\n**Verify:** `bash claude/hooks/tests/test-teammate-wait.sh` → last line `teammate-wait: 12 passed, 0 failed`, exit 0\n\n```json:metadata\n{\"files\": [\"claude/plugin/scripts/teammate-stop.sh\", \"claude/plugin/scripts/teammate-remind.sh\", \"claude/hooks/tests/test-teammate-wait.sh\"], \"verifyCommand\": \"bash claude/hooks/tests/test-teammate-wait.sh\", \"acceptanceCriteria\": [\"test-teammate-wait.sh ends teammate-wait: 12 passed, 0 failed\", \"the two named mutations each fail a check\", \"markers match real transcript text\"], \"modelTier\": \"mechanical\"}\n```",
+      "blockedBy": [
+        9
+      ]
+    },
+    {
+      "id": 11,
+      "subject": "Task 11: The CLAUDE.md nudge fires for the lead only",
+      "status": "pending",
+      "description": "**Goal:** `revise-claude-md-nudge.py` acts only when `AGENT_BOARD_LEAD=1` and the Claude process args (`TC_TEAMMATE_ARGS_FILE`, else `ps -o args= -p $CLAUDE_PID`) hold no `--agent-name`: never in a teammate, worker or plain session.\n\n**Files:**\n- Modify: `claude/plugin/scripts/revise-claude-md-nudge.py`, `claude/hooks/tests/test-personal-hooks.sh`\n\n**Acceptance Criteria:**\n- [ ] `bash claude/hooks/tests/test-personal-hooks.sh` ends `personal-hooks: 9 passed, 0 failed`.\n- [ ] Mutation: make `is_lead()` return True at its first line → the three new \"silent\" checks FAIL.\n- [ ] `zsh tools/tests/test_agent_env.zsh` still ends `ALL PASS` (its control call runs as the lead).\n\n**Verify:** `bash claude/hooks/tests/test-personal-hooks.sh && zsh tools/tests/test_agent_env.zsh` → `personal-hooks: 9 passed, 0 failed` then `ALL PASS`\n\n```json:metadata\n{\"files\": [\"claude/plugin/scripts/revise-claude-md-nudge.py\", \"claude/hooks/tests/test-personal-hooks.sh\"], \"verifyCommand\": \"bash claude/hooks/tests/test-personal-hooks.sh && zsh tools/tests/test_agent_env.zsh\", \"acceptanceCriteria\": [\"test-personal-hooks.sh ends personal-hooks: 9 passed, 0 failed\", \"is_lead() returning True fails the three silent checks\", \"test_agent_env.zsh ALL PASS\"], \"modelTier\": \"mechanical\"}\n```",
+      "blockedBy": [
+        10
+      ]
+    },
+    {
+      "id": 12,
+      "subject": "Task 12: The startup context costs at most 1K tokens",
+      "status": "pending",
+      "description": "**Goal:** `context-inject.sh` caps the file part at 3500 bytes (whole injection at most 4000 chars = 1K tokens, chars/4), and its truncation note names `tmux-ctl context search <words>` for the rest.\n\n**Files:**\n- Modify: `claude/plugin/scripts/context-inject.sh`, `tools/tests/test_context_inject.zsh`\n\n**Acceptance Criteria:**\n- [ ] `zsh tools/tests/test_context_inject.zsh` ends `ALL PASS`, including the cut-at-entry-boundary check at the new cap.\n- [ ] Real state (read-only): a copy of `~/.local/state/agent-board/context/agent-board.md` injects at most 4000 chars (3724 on 2026-12-15, from 8337 before).\n- [ ] Mutation: `CAP = 8192` → the cap check and the real-state check FAIL.\n\n**Verify:** `zsh tools/tests/test_context_inject.zsh` → `ok   - real context file: injection is at most 4000 chars (got <n>)` and last line `ALL PASS`\n\n```json:metadata\n{\"files\": [\"claude/plugin/scripts/context-inject.sh\", \"tools/tests/test_context_inject.zsh\"], \"verifyCommand\": \"zsh tools/tests/test_context_inject.zsh\", \"acceptanceCriteria\": [\"test_context_inject.zsh ends ALL PASS at the 3500-byte cap\", \"real state: the user's context file injects at most 4000 chars\", \"CAP = 8192 fails the cap and real-state checks\"], \"modelTier\": \"mechanical\"}\n```",
+      "blockedBy": [
+        11
+      ]
+    },
+    {
+      "id": 13,
+      "subject": "Task 13: Docs: the router in ARCHITECTURE and INSTALL",
+      "status": "pending",
+      "description": "**Goal:** `docs/ARCHITECTURE.md`'s Hooks section describes the router, its table and every routed hook; the context cap reads 3500 bytes there and in `docs/INSTALL.md`, which also names the three moved hooks.\n\n**Files:**\n- Modify: `docs/ARCHITECTURE.md` (the `## Hooks` section and the Shared project context paragraph), `docs/INSTALL.md:23`\n\n**Acceptance Criteria:**\n- [ ] The Hooks table has one row per table script (19 rows, the AskUserQuestion pair sharing one).\n- [ ] Neither doc says `capped at 8 KB` any more.\n\n**Verify:** `grep -c 'hook-router.py' docs/ARCHITECTURE.md docs/INSTALL.md && ! grep -q 'capped at 8 KB' docs/ARCHITECTURE.md docs/INSTALL.md && echo no-8kb` → `docs/ARCHITECTURE.md:1`, `docs/INSTALL.md:1`, then `no-8kb`\n\n```json:metadata\n{\"files\": [\"docs/ARCHITECTURE.md\", \"docs/INSTALL.md\"], \"verifyCommand\": \"grep -c 'hook-router.py' docs/ARCHITECTURE.md docs/INSTALL.md && ! grep -q 'capped at 8 KB' docs/ARCHITECTURE.md docs/INSTALL.md && echo no-8kb\", \"acceptanceCriteria\": [\"the Hooks table has one row per routed script\", \"no capped at 8 KB left in either doc\"], \"modelTier\": \"mechanical\"}\n```",
+      "blockedBy": [
+        12
+      ]
+    },
+    {
+      "id": 14,
+      "subject": "Task 14: The before/after inventory test",
+      "status": "pending",
+      "description": "**Goal:** `claude/hooks/tests/test-hook-inventory.sh` checks the Before/after table: each of the 33 registrations is one table row with the same event, kind, matcher and timeout, or a listed deletion or duplicate; `hooks.json` holds exactly the 7 router registrations, each with a timeout at least the sum of its rows'; deleted files are gone; every row's script exists and is executable.\n\n**Files:**\n- Create: `claude/hooks/tests/test-hook-inventory.sh` (executable, `# tier: fast`)\n\n**Acceptance Criteria:**\n- [ ] `bash claude/hooks/tests/test-hook-inventory.sh` ends `hook-inventory: 0 failed` and exits 0.\n- [ ] Mutation: delete the `spawn-record.sh` row from `hook-routes.tsv` → \"kept: PostToolUse async Agent 5 spawn-record.sh is one table row\" FAILs.\n\n**Verify:** `bash claude/hooks/tests/test-hook-inventory.sh` → last line `hook-inventory: 0 failed`, exit 0\n\n```json:metadata\n{\"files\": [\"claude/hooks/tests/test-hook-inventory.sh\"], \"verifyCommand\": \"bash claude/hooks/tests/test-hook-inventory.sh\", \"acceptanceCriteria\": [\"test-hook-inventory.sh ends hook-inventory: 0 failed\", \"deleting the spawn-record row fails its kept check\"], \"modelTier\": \"mechanical\"}\n```",
+      "blockedBy": [
+        13
+      ]
+    },
+    {
+      "id": 15,
+      "subject": "Task 15: PROTECTED FILE: the router and its table are protected",
+      "status": "pending",
+      "description": "**Goal:** `docs/superpowers/improve/protected.txt` lists `claude/plugin/scripts/hook-router.py` and `claude/plugin/scripts/hook-routes.tsv` (they now decide whether engine-hold runs), and `board/tests/test_improve_class.py` pins the new count, 27.\n\n**Files:**\n- Modify: `docs/superpowers/improve/protected.txt` (protected file: the edit raises an approval hold the user answers; the job proceeds once approved), `board/tests/test_improve_class.py`\n\n**Acceptance Criteria:**\n- [ ] `python3 -m unittest board.tests.test_improve_class` ends `OK`; the last glob is still `bin/tmux-ctl#improve`.\n- [ ] `cd engine && node --test test/improve_holds.test.js test/improve_merge.test.js` passes.\n\n**Verify:** `python3 -m unittest board.tests.test_improve_class && (cd engine && node --test test/improve_holds.test.js test/improve_merge.test.js)` → `OK`, then node's `# fail 0`\n\n```json:metadata\n{\"files\": [\"docs/superpowers/improve/protected.txt\", \"board/tests/test_improve_class.py\"], \"verifyCommand\": \"python3 -m unittest board.tests.test_improve_class && (cd engine && node --test test/improve_holds.test.js test/improve_merge.test.js)\", \"acceptanceCriteria\": [\"test_improve_class OK with 27 globs, last still bin/tmux-ctl#improve\", \"engine improve_holds and improve_merge tests pass\"], \"modelTier\": \"mechanical\", \"leadOnly\": true}\n```",
+      "blockedBy": [
+        14
+      ]
+    }
+  ],
+  "lastUpdated": "2026-12-15T19:30:00Z"
+}

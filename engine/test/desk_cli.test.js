@@ -32,7 +32,7 @@ const withDesk = (fn) => {
 const ASKED = "asked: the answer comes to this window as [Desk] answer: <option>";
 const OPEN = "engine: ask: a question is already open; wait for its answer\n";
 const askArgv = (question) => ["ask", "--lead", question, "--option", "yes", "--option", "no", "--project", "p"];
-// One lead_asks row in the given state, as the desk's lifecycle would leave it.
+// One lead_asks row in the given state, as an on-demand lead's ask.
 const seedAsk = (id, state) => { const d = dbm.open("p"); try { dbm.put(d, "lead_asks", { id, ask: "write the spec", state, created_at: 1 }); } finally { d.close(); } };
 
 test("inbox-add writes one user row per Discord message id and says when no engine runs", async () => {
@@ -144,7 +144,7 @@ test("ask --lead is refused while the lead's question is open, and taken once it
     const r = await run(askArgv("delete branch B?"));
     assert.deepEqual([r.rc, r.out, r.err], [1, [], OPEN]);
     assert.equal(rows().length, 1);
-    withDesk((dctx, d) => deskLead.answer(dctx, inbox.openWaitFor(d, "lead:L1"), "yes", null));
+    withDesk((dctx, d) => deskLead.answer(dctx, inbox.openWaitFor(d, "lead:L1"), "yes"));
     const after = await run(askArgv("delete branch B?"));
     assert.deepEqual([after.rc, after.out.at(-1)], [0, ASKED]);
     assert.equal(rows().length, 2);
@@ -230,46 +230,43 @@ test("inbox-add reads the payload from a real stdin pipe", async () => {
   } finally { e.restore(); }
 });
 
-// mutation: drop the desk term from preflight's todo -> this test fails (rc 1)
-test("start --preflight counts a new desk row as work", async () => {
+// an always-on engine starts with or without work
+test("start --preflight is 0 with and without a new desk row", async () => {
   const e = tmpEnv();
   homeChannel("p");
   try {
-    assert.equal((await run(["start", "--preflight", "--project", "p"])).rc, 1);
+    assert.equal((await run(["start", "--preflight", "--project", "p"])).rc, 0);
     await run(["inbox-add", "--project", "p", "--source", "user", "--source-id", "1200000009"], JSON.stringify({ text: "status", message_id: "1", author_id: "1" }));
     assert.equal((await run(["start", "--preflight", "--project", "p"])).rc, 0);
   } finally { e.restore(); }
 });
 
-test("start --preflight counts desk work as work, and with TC_DESK=0 neither rows nor work", async () => {
+test("start --preflight is 0 with queued desk work, with TC_DESK=0 too", async () => {
   const e = tmpEnv();
   homeChannel("p");
-  const leads = process.env.TC_DESK_LEADS;
-  process.env.TC_DESK_LEADS = "1"; // a queued lead ask is work only with on-demand leads on
   try {
     seedAsk("L1", "queued");
     assert.equal((await run(["start", "--preflight", "--project", "p"])).rc, 0);
     await run(["inbox-add", "--project", "p", "--source", "user", "--source-id", "1200000010"], JSON.stringify({ text: "status", message_id: "1", author_id: "1" }));
     process.env.TC_DESK = "0";
-    assert.equal((await run(["start", "--preflight", "--project", "p"])).rc, 1);
+    assert.equal((await run(["start", "--preflight", "--project", "p"])).rc, 0);
   } finally {
     process.env.TC_DESK = "1";
-    if (leads === undefined) delete process.env.TC_DESK_LEADS; else process.env.TC_DESK_LEADS = leads;
     e.restore();
   }
 });
 
 // final review I6: TC_DESK not 0 is not enough; the project's bridge.json must name a home channel
-test("without a home channel the desk is off: preflight counts no desk work, awaiting_you stays a decision", async () => {
+test("without a home channel the desk is off: preflight is 0 all the same, awaiting_you stays a decision", async () => {
   const e = tmpEnv();
   try {
     await run(["inbox-add", "--project", "p", "--source", "user", "--source-id", "1200000011"], JSON.stringify({ text: "status", message_id: "1", author_id: "1" }));
     const tier = () => require("../lib/engine/feed").line("p", { ts: 1, kind: "awaiting_you", spec: "s", detail: "{}" }).tier;
-    assert.equal((await run(["start", "--preflight", "--project", "p"])).rc, 1);
+    assert.equal((await run(["start", "--preflight", "--project", "p"])).rc, 0);
     assert.equal(tier(), "decision");
     fs.mkdirSync(path.join(e.state, "discord", "p"), { recursive: true });
     fs.writeFileSync(path.join(e.state, "discord", "p", "bridge.json"), JSON.stringify({ user: "1" })); // a DM-only setup
-    assert.equal((await run(["start", "--preflight", "--project", "p"])).rc, 1);
+    assert.equal((await run(["start", "--preflight", "--project", "p"])).rc, 0);
     homeChannel("p");
     assert.equal((await run(["start", "--preflight", "--project", "p"])).rc, 0);
     assert.equal(tier(), "routine");

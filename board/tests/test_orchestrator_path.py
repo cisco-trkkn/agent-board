@@ -11,10 +11,10 @@ from unittest import mock
 os.environ.setdefault("TMUX_DASH_TOKEN", "test-token")
 BOARD = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BOARD))
-import relay  # noqa: E402
+import sessions  # noqa: E402
 
 REPO = BOARD.parent
-CD_WORDS = 4  # words in the "cd -- <root> &&" prefix of relay.launch_line
+CD_WORDS = 4  # words in the "cd -- <root> &&" prefix of sessions.launch_line
 
 
 class Rec:
@@ -35,8 +35,8 @@ class OrchestratorPathTest(unittest.TestCase):
         rec = Rec()
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("AGENT_BOARD_REPO", None)
-            relay.respawn(rec, "%1", "/r", "Read /d.md")
-            self.assertEqual(typed(rec), relay.launch_line("/r", "Read /d.md"))
+            sessions.respawn(rec, "%1", "/r", "Read /d.md")
+            self.assertEqual(typed(rec), sessions.launch_line("/r", "Read /d.md"))
         words = shlex.split(typed(rec))[CD_WORDS:]
         self.assertEqual(words[0], str(REPO / "bin" / "claude-orchestrator"))
         self.assertTrue(os.access(words[0], os.X_OK))
@@ -46,32 +46,23 @@ class OrchestratorPathTest(unittest.TestCase):
         rec = Rec()
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("AGENT_BOARD_REPO", None)
-            relay.respawn(rec, "%1", "/r")
-            self.assertEqual(typed(rec), relay.launch_line("/r", None))
+            sessions.respawn(rec, "%1", "/r")
+            self.assertEqual(typed(rec), sessions.launch_line("/r", None))
         self.assertEqual(shlex.split(typed(rec))[CD_WORDS:], [str(REPO / "bin" / "claude-orchestrator")])
 
     def test_agent_board_repo_wins(self):
         rec = Rec()
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"AGENT_BOARD_REPO": d}):
-            relay.respawn(rec, "%1", "/r")
-            self.assertEqual(typed(rec), relay.launch_line("/r", None))
+            sessions.respawn(rec, "%1", "/r")
+            self.assertEqual(typed(rec), sessions.launch_line("/r", None))
         self.assertEqual(shlex.split(typed(rec))[CD_WORDS:], [os.path.join(d, "bin", "claude-orchestrator")])
 
     def test_launcher_with_a_space_in_the_repo_path_is_quoted(self):
         rec = Rec()
         with mock.patch.dict(os.environ, {"AGENT_BOARD_REPO": "/a b/repo"}):
-            relay.respawn(rec, "%1", "/r", "p")
-            self.assertEqual(typed(rec), relay.launch_line("/r", "p"))
+            sessions.respawn(rec, "%1", "/r", "p")
+            self.assertEqual(typed(rec), sessions.launch_line("/r", "p"))
         self.assertEqual(shlex.split(typed(rec))[CD_WORDS:], ["/a b/repo/bin/claude-orchestrator", "p"])
-
-    def test_manual_hint_names_the_absolute_launcher(self):
-        import io
-        from contextlib import redirect_stderr
-        err = io.StringIO()
-        with redirect_stderr(err), mock.patch.object(relay, "relay", side_effect=RuntimeError("x")):
-            os.environ.pop("AGENT_BOARD_REPO", None)
-            relay.main(["--session", "s", "--doc", "/d.md"])
-        self.assertIn(str(REPO / "bin" / "claude-orchestrator"), err.getvalue())
 
 
 if __name__ == "__main__":

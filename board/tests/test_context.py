@@ -220,7 +220,7 @@ class ArchiveAndSearchTest(unittest.TestCase):
                               timeout=timeout)
 
     def test_cap_and_archive_path(self):
-        self.assertEqual(context.CAP, 8192)
+        self.assertEqual(context.CAP, 3500)
         self.assertEqual(context.archive_path("p"), Path(self.tmp.name) / "p.archive.md")
         with self.assertRaises(ValueError):
             context.archive_path("a/b")
@@ -254,30 +254,30 @@ class ArchiveAndSearchTest(unittest.TestCase):
     def test_over_cap_notice(self):
         # Mutation: len(text) instead of the byte size -> a '·'-heavy core between the two counts gets no notice.
         context.add("p", "Map", "seed", now=T0)
-        pad = "- " + "·" * 4040 + "\n"          # 4040 chars, 8080 bytes
+        pad = "- " + "·" * 1800 + "\n"          # 1800 chars, 3600 bytes
         with open(self.p, "a") as f:
             f.write(pad)
         r = self.cli("add", "--project", "p", "--section", "Map", "--internal", "--", "more words to cross")
         n = self.p.stat().st_size
-        self.assertGreater(n, 8192)
-        self.assertLessEqual(len(self.p.read_text()), 8192)
+        self.assertGreater(n, 3500)
+        self.assertLessEqual(len(self.p.read_text()), 3500)
         lines = r.stdout.splitlines()
-        self.assertEqual(lines[1], f"context: core over 8 KB ({n}), the nightly run will condense it")
+        self.assertEqual(lines[1], f"context: core over 3500 bytes ({n}), the nightly run will condense it")
 
     def test_no_notice_at_cap(self):
-        # Mutation: >= instead of > -> a core of exactly 8192 bytes prints the notice.
+        # Mutation: >= instead of > -> a core of exactly 3500 bytes prints the notice.
         context.add("p", "Map", "seed", now=T0)
         context.add("q", "Map", "seed", now=T0)
         q = Path(self.tmp.name) / "q.md"
         before = q.stat().st_size
         context.add("q", "Map", "last words", now=T0)
         growth = q.stat().st_size - before
-        pad = 8192 - growth - self.p.stat().st_size
+        pad = 3500 - growth - self.p.stat().st_size
         with open(self.p, "a") as f:
             f.write("- " + "x" * (pad - 3) + "\n")
-        self.assertEqual(self.p.stat().st_size, 8192 - growth)
+        self.assertEqual(self.p.stat().st_size, 3500 - growth)
         r = self.cli("add", "--project", "p", "--section", "Map", "--internal", "--", "last words")
-        self.assertEqual(self.p.stat().st_size, 8192)
+        self.assertEqual(self.p.stat().st_size, 3500)
         self.assertEqual(len(r.stdout.splitlines()), 1)
 
     def test_search_all_words_both_files(self):

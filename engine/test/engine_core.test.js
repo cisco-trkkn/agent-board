@@ -457,7 +457,7 @@ for (const [kase, run] of Object.entries(CASE_RUNS)) {
     assert.equal(arch[0].tier, "frontier");
     assert.equal(arch[0].model, "fable");
     const file = fs.readFileSync(arch[0].brief, "utf8");
-    assert.ok(file.startsWith(`# Architect case: ${kase}`));
+    assert.ok(file.split("\n\n---\n\n")[1].startsWith(`# Architect case: ${kase}`)); // after the rule file
     for (const head of ["## Task or finding", "## Report", "## Review", "## Spec decisions", "## Events so far", "## Your answer"]) assert.ok(file.includes(head), head);
     assert.ok(file.includes("D1: keep it small."));
     assert.ok(/\d+ spec_started/.test(file));
@@ -1661,18 +1661,19 @@ test("two integrate-only specs approved together: the second waits for the test 
     .map((e) => [e.spec, JSON.parse(e.detail).text]);
   await r.until(() => lines().length === 1 && waits().length === 1);
   assert.deepEqual(waits(), [[SPEC_B, `waiting for the test lock (${SPEC})`]]);
+  const SP = "  attempts 3/60 · tokens 0/5000000";
   const status = () => {
     const out = cp.spawnSync(process.execPath, [path.resolve(__dirname, "../bin/engine.js"), "status", "--project", "demo"], { encoding: "utf8" });
     assert.equal(out.status, 0, out.stderr);
     return out.stdout.trim().split("\n");
   };
-  assert.deepEqual(status(), [`${SPEC}  integrating  -  keep`, `${SPEC_B}  integrating  -  keep  waiting for the test lock (${SPEC})`]);
+  assert.deepEqual(status(), [`${SPEC}  integrating  -  keep${SP}`, `${SPEC_B}  integrating  -  keep${SP}  waiting for the test lock (${SPEC})`]);
   assert.deepEqual(lines(), ["S wt"], "the second suite has not started while the first runs");
 
   fs.writeFileSync(path.join(gate, "go-wt"), "");
   await r.until(() => lines().length === 3);
   assert.deepEqual(lines(), ["S wt", "E wt", "S wt2"]);
-  assert.equal(status().find((l) => l.startsWith(SPEC_B)), `${SPEC_B}  integrating  -  keep`, "the wait is over");
+  assert.equal(status().find((l) => l.startsWith(SPEC_B)), `${SPEC_B}  integrating  -  keep${SP}`, "the wait is over");
   fs.writeFileSync(path.join(gate, "go-wt2"), "");
   await r.until(() => [SPEC, SPEC_B].every((id) => specOf(id).state === "done"));
   assert.deepEqual(lines(), ["S wt", "E wt", "S wt2", "E wt2"], "one suite at a time");
@@ -2005,6 +2006,7 @@ test("a red PR: the ci_red result starts one ci_fix job with the mode and the lo
   assert.deepEqual([d.round, d.mode, d.logs, d.url, d.checks], [1, "quarantine", red.logs, red.url, ["test"]]);
   const brief = fs.readFileSync(jobs[0].brief, "utf8");
   assert.ok(brief.includes(red.logs) && brief.includes(red.url), brief);
-  assert.ok(Buffer.byteLength(brief) <= 2048, `${Buffer.byteLength(brief)} bytes`);
+  const own = brief.slice(brief.indexOf("\n\n---\n\n") + 7); // the job's own part: the rule file prefix is not counted
+  assert.ok(Buffer.byteLength(own) <= 2048, `${Buffer.byteLength(own)} bytes`);
   assert.equal(h.spec().spent_attempts, 4, "the ci_fix job reserves an attempt like any job");
 });

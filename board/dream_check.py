@@ -9,7 +9,7 @@ import re
 import sys
 from pathlib import Path
 
-CAP = 8192   # context.CAP; test_cap_matches_context keeps them equal
+CAP = 3500   # context.CAP; test_cap_matches_context keeps them equal
 SECTIONS = ("Map", "How to run", "Gotchas", "Decisions")
 # context.ENTRY_RE's grammar: only the src: group and the archive suffixes may follow the entry's date
 ENTRY_RE = re.compile(r"^- .+ · (\d{4}-\d{2}-\d{2})( · src:[a-z2-7]{6}(?:,[a-z2-7]{6})*)?"

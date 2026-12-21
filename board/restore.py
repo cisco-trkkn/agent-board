@@ -21,6 +21,7 @@ import tc_env  # noqa: E402
 DISCORD_PLUGIN = "plugin:discord@claude-plugins-official"
 BOOT_RE = re.compile(r"\bsec\s*=\s*(\d+)")
 BRIDGE_RE = re.compile(r"(?:^|\s)node\s+\S*discord-bridge/bridge\.js\b")
+# old resurrect snapshots still name the deleted overseer session: never restore it
 SKIP_NAMES = {"overseer"}
 SYSCTL, ROUTE = "/usr/sbin/sysctl", "/sbin/route"   # not on the LaunchAgent PATH (~/.local/bin:/opt/homebrew/bin:~/.bun/bin:/usr/bin:/bin)
 
@@ -53,7 +54,6 @@ def tmux_server_cwd(run=_run, tmux=None):
         if rc != 0:
             return None
         cwd = next((l[1:] for l in (out or "").splitlines() if l.startswith("n")), "")
-        cwd = cwd.removesuffix(" (deleted)")   # Linux lsof marks a removed cwd that way; macOS prints the bare path
         return CWD_GONE.format(cwd=cwd, sock=sock) if cwd and not os.path.isdir(cwd) else None
     except Exception:   # noqa: BLE001 -- detection only: a failure is no warning
         return None
@@ -298,6 +298,9 @@ RESUME_PROMPT = ("The Mac was rebooted (forced macOS update) and every teammate 
                  "status and git worktree list; respawn the team for unfinished tasks and continue the plan. If a Plan & "
                  "run task carries metadata.queue, queue mode is on: the keep-awake hold has already been restored, "
                  "check it with tmux-ctl awake status.")
+# the --model values `tmux-ctl _launch` accepts (tools/lib/tc-env.zsh TC_MODELS; pinned by test_restore_tick): a lead recorded
+# with another one starts on the orchestrator's default, where passing it on would refuse the whole start
+LEAD_MODELS = ("haiku", "sonnet", "opus", "fable")
 NET_WAIT, NET_POLL = 300, 5
 PID_WAIT, PID_POLL = 60, 2
 BRIDGE_WAIT, BRIDGE_POLL = 120, 2
@@ -315,12 +318,11 @@ def _sh(cmd, env=None, cwd=None):
 @dataclass
 class Cfg:
     """Every external seam of tick/restore. sh(cmd, env, cwd) -> (rc, out); ctl/dash_ctl are command-word lists
-    (tmux-ctl, agent-board); orch/dev are paths; sleep(s), clock() -> seconds, now() -> epoch for the log and marks."""
+    (tmux-ctl, agent-board); dev is a path; sleep(s), clock() -> seconds, now() -> epoch for the log and marks."""
     sh: Callable = _sh
     tmux: list = None
     ctl: list = None
     dash_ctl: list = None
-    orch: str = ""
     dev: str = ""
     sleep: Callable = time.sleep
     clock: Callable = time.monotonic
@@ -330,12 +332,11 @@ class Cfg:
 
 
 def default_cfg():
-    """The live Cfg: TC_RESTORE_CTL / TC_RESTORE_ORCH / TC_RESTORE_DEV replace the repo's bin/ files (tests)."""
+    """The live Cfg: TC_RESTORE_CTL / TC_RESTORE_DEV replace the repo's bin/ files (tests)."""
     ctl_env = os.environ.get("TC_RESTORE_CTL")
     return Cfg(tmux=paneclass.tmux_cmd(),
                ctl=shlex.split(ctl_env) if ctl_env else [str(REPO / "bin" / "tmux-ctl")],
                dash_ctl=shlex.split(ctl_env) if ctl_env else [str(REPO / "bin" / "agent-board")],
-               orch=os.environ.get("TC_RESTORE_ORCH") or str(REPO / "bin" / "claude-orchestrator"),
                dev=os.environ.get("TC_RESTORE_DEV") or str(REPO / "bin" / "dev"),
                home=os.environ.get("HOME") or str(Path.home()))
 
@@ -366,14 +367,36 @@ def _lead_pid(cfg, session):
     return None
 
 
-def _lead_cmd(cfg, lead):
-    parts = [cfg.orch]
-    if lead.get("model"):
-        parts += ["--model", lead["model"]]
-    if lead.get("discord"):
-        parts += ["--channels", DISCORD_PLUGIN]
-    parts += ["--resume", lead["session_id"]] if lead.get("session_id") else ["--continue"]
-    return " ".join(shlex.quote(p) for p in parts + [RESUME_PROMPT])
+def _start_lead(dir, cfg, name, path, session, lead, fails):
+    """The restored lead, through `engine pane start --role lead`: the engine records the pane (a row, a pane_start event)
+    and starts claude-orchestrator in the session's claude window; nothing is typed into a pane. The lead resumes its
+    recorded session with RESUME_PROMPT as its first message; one without a recorded session id starts new with the prompt
+    alone (`pane start` has no --continue). The prompt goes in as a brief file that is kept: the pane's row names it.
+    The orchestrator adds the Discord channel itself for a project with a saved token, so no --channels is passed.
+    The call runs outside tmux and names the session's server by its socket, as bin/dev does for its own lead;
+    --project is the feed key, which is the snapshot's name. --dir is the snapshot's path, the session's own folder that
+    dev was just given: without it `_launch` starts a lead in the main checkout, and a lead that ran in a linked
+    worktree would be resumed in a folder where claude has no such session."""
+    brief = Path(dir) / "resume-prompt.md"
+    try:
+        Path(dir).mkdir(parents=True, exist_ok=True)
+        brief.write_text(RESUME_PROMPT)
+    except OSError as e:
+        fails.append(("lead start", f"cannot write {brief}: {e}"))
+        _log(dir, cfg, f"{name}: lead start failed: cannot write {brief}: {e}")
+        return
+    args = ["engine", "pane", "start", "--role", "lead", "--session", session, "--project", name, "--dir", path]
+    if lead.get("model") in LEAD_MODELS:
+        args += ["--model", lead["model"]]
+    if lead.get("session_id"):
+        args += ["--resume", lead["session_id"]]
+    args += ["--brief", str(brief)]
+    env = {k: v for k, v in os.environ.items() if k not in _SCRUB}
+    rc, out = _safe(cfg.sh, list(cfg.tmux) + ["display", "-p", "-t", f"={session}:", "#{socket_path}"])
+    sock = (out or "").strip() if rc == 0 else ""
+    if sock:
+        env["TMUX_DASH_TMUX_ARGS"] = "-S " + shlex.quote(sock)
+    _step(dir, cfg, name, "lead start", fails, _safe(cfg.sh, list(cfg.ctl) + args, env=env, cwd=path))
 
 
 def _poll(cfg, wait, every, probe):
@@ -454,6 +477,10 @@ def _safe(sh, cmd, env=None, cwd=None):
         return 1, str(e)
 
 
+# what a child of the restore must not inherit: the pane it may have been run from, another lead's Discord state dir, dev's own switches
+_SCRUB = ("TMUX", "TMUX_PANE", "DISCORD_STATE_DIR", "DEV_NO_LEAD", "DEV_CLAUDE_CMD", "DEV_NO_ATTACH")
+
+
 def _restore_project(dir, cfg, p, name, path, res, fails, opened):
     if not path or not os.path.isdir(path):
         fails.append(("open", f"folder {path} is gone"))
@@ -465,14 +492,10 @@ def _restore_project(dir, cfg, p, name, path, res, fails, opened):
         opened[name] = session
         _log(dir, cfg, f"{name}: already open")
         return
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("TMUX", "TMUX_PANE", "DISCORD_STATE_DIR", "DEV_NO_LEAD", "DEV_CLAUDE_CMD", "DEV_NO_ATTACH")}
+    env = {k: v for k, v in os.environ.items() if k not in _SCRUB}
     env["DEV_NO_ATTACH"] = "1"
-    lead = p.get("lead")
-    if lead:
-        env["DEV_CLAUDE_CMD"] = _lead_cmd(cfg, lead)
-    else:
-        env["DEV_NO_LEAD"] = "1"
+    env["DEV_NO_ENGINE"] = "1"   # _resume_engine starts it: started by dev, it would be reported as already running
+    env["DEV_NO_LEAD"] = "1"     # _start_lead starts it, resumed: dev would start a new one
     _step(dir, cfg, name, "open", fails, _safe(cfg.sh, [cfg.dev, path], env=env, cwd=cfg.home))
     if fails:
         return
@@ -482,6 +505,8 @@ def _restore_project(dir, cfg, p, name, path, res, fails, opened):
         return
     res["status"] = "restored"
     opened[name] = session
+    if p.get("lead"):
+        _start_lead(dir, cfg, name, path, session, p["lead"], fails)
     if p.get("bridge"):
         _step(dir, cfg, name, "bridge start", fails,
               _safe(cfg.sh, list(cfg.ctl) + ["discord", "bridge", "start", "--project", name], cwd=cfg.home))
@@ -490,20 +515,28 @@ def _restore_project(dir, cfg, p, name, path, res, fails, opened):
 ENGINE_UP = ("resumed", "already running")
 
 
+def _is_toplevel(path):
+    """True when path is its own git toplevel. A plain folder under a git $HOME is not: its engine would start in $HOME."""
+    rc, out = _sh(["git", "-C", path, "rev-parse", "--show-toplevel"])
+    try:
+        return rc == 0 and os.path.samefile(out.strip(), path)
+    except OSError:
+        return False
+
+
 def _resume_engine(dir, cfg, p, name, path, res, fails, opened):
-    """A project whose engine database has an unfinished queue gets its engine back (spec section 11), never a lead.
+    """Every restored project in a git toplevel gets its engine started (spec B4); one whose engine database has an unfinished queue is `resumed`, never a lead.
     `engine status --unfinished` exits 0 for an unfinished queue; `engine start` exits 4 when one already runs.
     --project is the feed key, which is the snapshot's name (the session group, else the session)."""
     session = opened.get(name)
-    if not session or not path or not os.path.isdir(path):
+    if not session or not path or not os.path.isdir(path) or not _is_toplevel(path):
         return
     rc, _ = _safe(cfg.sh, list(cfg.ctl) + ["engine", "status", "--unfinished", "--project", name], cwd=path)
-    if rc != 0:
-        return
+    unfinished = rc == 0   # only an unfinished queue takes the keep-awake hold (ENGINE_UP); every other project just gets its engine
     rc, out = _safe(cfg.sh, list(cfg.ctl) + ["engine", "start", "--session", session], cwd=path)
     _step(dir, cfg, name, "engine start", fails, (0 if rc in (0, 4) else rc, out))
     if rc in (0, 4):
-        res["engine"] = "resumed" if rc == 0 else "already running"
+        res["engine"] = ("resumed" if rc == 0 else "already running") if unfinished else "up"
 
 
 def _restore_awake(dir, cfg, awake, snap, opened, shared):
@@ -540,7 +573,7 @@ def _report(dir, cfg, snap, p, res, shared):
     awake = snap.get("awake") or {}
     mode = "none" if awake.get("project") != name and not awake.get("queue") else ("lid" if awake.get("lid") else "plain")
     parts = ["lead resumed (" + lead["session_id"][:8] + ")" if lead and lead.get("session_id")
-             else "lead continued" if lead else "no lead"]
+             else "lead started new (no session id)" if lead else "no lead"]
     if res.get("engine") == "resumed":
         parts.append("engine resumed")
     parts += ["bridge", f"keep-awake {mode}"]

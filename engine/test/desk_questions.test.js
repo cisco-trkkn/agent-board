@@ -145,7 +145,7 @@ test("an answered row's card is edited with its closing line; a withdrawal after
     questions.tick(h.dctx);
     const added = h.cards().slice(n);
     assert.equal(added.length, 2);
-    assert.ok(added.some((c) => c.type === "reply" && c.text === "q1 demo · w1: withdrawn: the prompt changed"));
+    assert.ok(added.some((c) => c.type === "reply" && c.text === "ℹ️ q1 demo · w1: withdrawn: the prompt changed"));
     assert.ok(added.some((c) => c.edit && c.id === id && c.text.endsWith("withdrawn: the prompt changed")));
     questions.tick(h.dctx);
     assert.equal(h.cards().length, n + 2);

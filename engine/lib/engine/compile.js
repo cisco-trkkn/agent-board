@@ -32,6 +32,8 @@ function compile(tasksJsonText) {
       tier: meta.modelTier,
       files: Array.isArray(meta.files) ? meta.files : [],
       verifyCommand,
+      ...(meta.review === "skip" ? { review: "skip" } : {}),
+      ...(meta.leadOnly === true ? { leadOnly: true } : {}), // the lead's task: no job
     });
   }
   return { tasks };

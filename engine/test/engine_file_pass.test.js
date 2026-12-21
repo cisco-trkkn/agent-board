@@ -138,6 +138,9 @@ async function stopWorker(h, jobId, id) {
   h.backend.push({ handle: { job: j.id, window: j.window, pane: j.pane }, type: "status", state: "ready", updatedAt: h.clock.t,
     tool: null, lastToolAt: null, turnStartedAt: h.clock.t });
   await h.step();
+  // inside the grace neither ends the held job: it hands over once the grace has passed
+  h.clock.t += core.HOLD_KEEP_TURN_S;
+  await h.step(2);
 }
 
 // A running implement job whose worker made `callOf(h)`: the hook denied it and the core parked the spec.

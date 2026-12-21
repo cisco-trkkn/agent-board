@@ -20,9 +20,14 @@
 //   (`drop_accepted`, which closes the spec's question), and that event is pumped like an input. Its one command reverts
 //   a red merge that is still on main, finalizes and ends the spec, so a tick, or a restarted engine, completes it.
 // - A worker's latest status (heartbeat, tool, turn times) is memory only: it is re-read from the backend.
+// - A `self_apply` job (S2) is run by the engine itself, from `dispatch`: its row gets `base` and `started_at` before the
+//   worktree is touched and its one `job_done` comes with the row's end, so a restarted engine reads git to finish it or
+//   to put its patch's paths back and run it again (`settleSelfApply`).
 // - An approval hold (spec 13) is an `approval` inbox row written by the worker's PreToolUse hook (hold.js). Its drain
 //   marks the job held and parks the spec; the answer is a `signal` like any other, and its commands (the pass row, the
 //   resume job) are pumped like any other, so a crash between them applies only the missing one.
+// - A hold park keeps the spec's turn for HOLD_KEEP_TURN_S: the held job stays `running` with `keep` and `held_at` in its
+//   detail and one `hold_keep` timer row. An answer in that time is typed into the same window; else the job ends.
 const fs = require("node:fs");
 const path = require("node:path");
 const cp = require("node:child_process");
@@ -31,6 +36,8 @@ const paths = require("./paths");
 const policy = require("./policy");
 const evidence = require("./evidence");
 const { compile } = require("./compile");
+const planPatch = require("../plan_patch");
+const selfApply = require("./self_apply");
 const report = require("./report");
 const bounce = require("./bounce");
 const inbox = require("./inbox");
@@ -48,6 +55,10 @@ const improve = require("../improve");
 const desk = require("../desk");
 const pause = require("./pause");
 const { stopLine, stopLineDue } = require("../desk/actions");
+const { cleanEnv } = require("./env");
+const watchCaps = require("./watch_caps");
+const watchdog = require("./watchdog");
+const watchWaits = require("./watchdog/waits");
 
 const TICK_S = 5;
 const HEARTBEAT_S = 120; // no status for this long fails the attempt
@@ -56,6 +67,7 @@ const NUDGE_GRACE_S = 300; // still no progress this long after the nudge: the a
 const TOOL_LIMIT_S = { Bash: 900 }; // a tool's own limit plus 5 minutes
 const TOOL_LIMIT_DEFAULT_S = 900;
 const NEEDS_YOU_PARK_S = 600;
+const HOLD_KEEP_TURN_S = 600;
 const REPORT_GRACE_S = 300; // told the report path and still idle without one
 const USAGE_FALLBACK_S = 3600;
 const CHECK_TIMEOUT_MS = 30 * 60 * 1000;
@@ -136,7 +148,6 @@ function ciFixBrief(f) {
   return [`# ci_fix job ${f.job}`, "",
     `Spec: ${f.spec}`, `Plan: ${f.plan}`, `Worktree: ${f.worktree}`, `Branch: ${f.branch}`, `PR: ${f.url}`, `CI-fix job: ${f.round}`,
     ...(named ? [`Red checks: ${named}`] : []), "",
-    "You are an engine worker: claude/worker.md applies. Commit your work on this branch; do not push, merge or delete branches.",
     "The engine pushes your commits and watches the PR's checks again.", "",
     ...mode(f), "",
     reportSection(f.reportPath, false)].join("\n");
@@ -179,6 +190,15 @@ function contextTokens(job, root) {
 }
 
 const git = (dir, args) => cp.spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", timeout: 60000 });
+// The files a flagged task changed: `git diff --name-only --no-renames <base>..HEAD`, base the first self_apply or
+// implement job's. --no-renames: a moved file is listed by its old path too (with rename detection a code file moved
+// under docs/ would read as a doc). Null when there is no such base or git fails (the strategy then reads the diff as unknown).
+function changedFiles(db, specId, dir, n) {
+  const first = db.prepare("SELECT base FROM jobs WHERE spec=? AND kind IN ('self_apply','implement') AND task=? ORDER BY rowid LIMIT 1").get(specId, n);
+  if (!first || !first.base) return null;
+  const r = git(dir, ["diff", "--name-only", "--no-renames", `${first.base}..HEAD`]);
+  return r.error || r.status !== 0 ? null : r.stdout.split("\n").filter(Boolean);
+}
 function gitHead(dir) {
   const r = git(dir, ["rev-parse", "HEAD"]);
   return r.error || r.status !== 0 ? null : r.stdout.trim();
@@ -241,6 +261,16 @@ function start(opts) {
   const tmuxCtl = opts.tmuxCtl || process.env.TC_TMUX_CTL || path.join(repo, "bin/tmux-ctl");
   const env = { ...process.env, ...(opts.env || {}) };
   const engineRouting = parse(readOr(path.join(repo, "docs/superpowers/model-routing.json"), "null")) || {};
+  // the rule files of the job kinds, read once from the engine's own checkout
+  const rulesDir = opts.jobRulesDir || paths.jobRulesDir();
+  const jobRules = {};
+  for (const f of new Set(Object.values(paths.JOB_RULES))) {
+    const file = path.join(rulesDir, f);
+    let text = "";
+    try { text = fs.readFileSync(file, "utf8").replace(/\n+$/, ""); } catch (_) { /* reported below */ }
+    if (!text) { fs.rmSync(lockFile, { force: true }); db.close(); throw new Error(`engine: job rule file missing: ${file}`); }
+    jobRules[f] = text;
+  }
   const tell = opts.tell || ((handle, text) => { cp.spawnSync(tmuxCtl, ["tell", handle.window, text], { env, encoding: "utf8" }); });
   const notify = opts.notify || ((text) => process.stderr.write(`${text}\n`));
   const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -309,10 +339,31 @@ function start(opts) {
     return e ? { ...e, detail: parse(e.detail) || {} } : null;
   };
 
-  // Several emits outside the drain in one transaction (the desk's readings and lead steps); inside the drain, its own.
+  // Several emits outside the drain in one transaction (the desk's cards and the watchdog's writes); inside the drain, its own.
   const atomic = (fn) => (inTx ? fn() : tx(db, () => { inTx = true; try { return fn(); } finally { inTx = false; } }));
   const dctx = deskOn ? desk.context({ db, now, emit, atomic, get, all, project, repo, tmuxCtl, env, effects, session: opts.session,
-    tmuxArgs: opts.tmuxArgs, routing: engineRouting, model: opts.deskModel, lead: opts.deskLead, config }) : null;
+    tmuxArgs: opts.tmuxArgs, config }) : null;
+
+  // The watchdog (S1 goal 2): on when opts.watchdog is given (`engine start`, `run` and `resume` give it for a backend
+  // with panes; a caller of core.start that passes none runs none, and reads no snapshot). An object replaces its
+  // seams (tests): panes.js's, the snapshot's `run`, `rules`, `caps`. Its context outlives the ticks: the snapshot's
+  // cache and the watchdog's own pace are kept on it. A question's card goes through the desk's card writer.
+  const wctx = !opts.watchdog ? null : {
+    db, project, repo, caps: watchCaps.load(watchCaps.capsFile(repo)),
+    clock: { now, sleep: (s) => new Promise((r) => setTimeout(r, s * 1000)) },
+    run: (argv) => {
+      const r = cp.spawnSync(tmuxCtl, argv.slice(1), { env: cleanEnv({ ...env, ...(opts.session ? { TC_SESSION: opts.session } : {}) }), encoding: "utf8", timeout: 30000, maxBuffer: 64 * 1024 * 1024 });
+      return { status: r.error ? -1 : r.status, stdout: r.stdout || "" };
+    },
+    ctl: (argv) => {
+      const r = cp.spawnSync(tmuxCtl, argv, { env: cleanEnv(env), encoding: "utf8", timeout: 60000 });
+      return { status: r.error ? -1 : r.status, stdout: r.stdout || "", stderr: r.stderr || (r.error ? r.error.message : "") };
+    },
+    card: deskOn ? (wait) => watchWaits.card(dctx, wait) : null,
+    carded: (wait) => watchWaits.hasCard(db, wait),
+    rules: require("./watchdog/rules"),
+    ...(typeof opts.watchdog === "object" ? opts.watchdog : {}),
+  };
 
   function flush() {
     for (const e of all("SELECT * FROM events WHERE seq>? ORDER BY seq", publishedSeq)) {
@@ -332,12 +383,15 @@ function start(opts) {
     if (c.error) throw new Error(`${spec.id}: ${c.error}`);
     const doc = JSON.parse(text);
     const raw = Array.isArray(doc) ? doc : doc.tasks;
-    const tasks = c.tasks.map((t, i) => ({ ...t, description: String((raw[i] || {}).description || ""),
+    const planText = readOr(path.resolve(wtOf(spec), String(spec.plan)), null); // read once: the plans cache keeps the result
+    const tasks = c.tasks.map((t, i) => ({ ...t, patch: planText === null ? null : planPatch.patchOf(planText, t.n),
+      commit: planPatch.commitSubject(planText === null ? "" : planText, t.n), description: String((raw[i] || {}).description || ""),
       gate: /"userGate"\s*:\s*true/.test(String((raw[i] || {}).description || "")) }));
     const p = { tasks, byN: new Map(tasks.map((t) => [t.n, t])) };
     plans.set(spec.id, p);
     return p;
   }
+  const leadTasks = (spec) => plan(spec).tasks.filter((t) => t.leadOnly);
   const retryRow = (kind) => policy.retryFor(config, policy.DEFAULT_RETRY[kind] || (config.retry || {})[kind] ? kind : RETRY_ALIAS[kind] || kind);
   const retryTable = () => {
     const out = {};
@@ -368,13 +422,42 @@ function start(opts) {
     const n = db.prepare("SELECT COUNT(*) AS n FROM waits WHERE spec=?").get(spec.id).n;
     const wait = { id: `${spec.id}@${t}#${n + 1}`, spec: spec.id, step, question, options,
       asked_at: t, answered_at: null, answer: null, note: null, kind, recommendation: JSON.stringify(rec) };
+    const grace = graceRows(spec, wait, step, t);
     const command = `tmux-ctl engine signal ${spec.id} ${options}`;
     // the text says the recommendation once: a question with evidence (evidence.question) already ends with it
     const lead = question.includes(`I recommend ${rec.option} (${rec.confidence}): `) ? "" : `I recommend: ${rec.option} (${rec.confidence}): ${rec.why} — `;
-    emit("awaiting_you", { spec: spec.id, rows: [["waits", wait], ["specs", { ...spec, state: "awaiting_you", updated_at: t }]],
+    emit("awaiting_you", { spec: spec.id, rows: [["waits", wait], ["specs", { ...spec, state: "awaiting_you", updated_at: t }], ...grace],
       question, step, prev_state: spec.state, command, kind, recommendation: rec,
       text: `${lead}${question} — answer with: ${command}`, ...rest });
     return true;
+  }
+
+  // The turn a running spec keeps while it waits on the user (engine-hold-grace-wait): the row that says until when.
+  // None for a lead-run spec, for a park that needs no turn (the merge and its revert), for a spec that was not at the
+  // turn, or with the grace set to 0.
+  function graceRows(spec, wait, step, t) {
+    const min = graceMin();
+    if (!(min > 0) || spec.runner === "lead" || !["running", "final_review"].includes(spec.state) || step === "core:revert" || step === "core:integrate"
+      || db.prepare("SELECT 1 FROM steps WHERE spec=? AND kind='pr_watch' LIMIT 1").get(spec.id) || queue.atTurn(db, spec.id)) return [];
+    return [["desk_state", { key: queue.HOLD_KEY + spec.id, value: JSON.stringify({ wait: wait.id, until: t + min * 60 }), updated_at: t }]];
+  }
+  // TC_HOLD_GRACE_MIN outranks engine.json: the tests set it to 0 (engine_helpers.tmpEnv).
+  function graceMin() {
+    const v = process.env.TC_HOLD_GRACE_MIN;
+    return v === undefined || v === "" ? config.hold_grace_min || 0 : Number(v) || 0;
+  }
+  // A grace past its end: the row goes, and startQueued moves on in this same tick. Wall-clock, pause or not. A signal
+  // not drained yet (the engine was down) is applied first, so an answer given in time resumes its spec.
+  function graceTick() {
+    const t = now();
+    for (const r of all("SELECT key, value FROM desk_state WHERE key LIKE 'turn_hold:%' AND value IS NOT NULL")) {
+      const id = r.key.slice(queue.HOLD_KEY.length);
+      const spec = get("specs", id);
+      const g = queue.graceOf(db, spec);
+      if (!g || g.until > t || db.prepare("SELECT 1 FROM inbox WHERE state='new' AND spec=? AND kind='signal' LIMIT 1").get(id)) continue;
+      emit("grace_ended", { spec: id, rows: [["desk_state", { key: r.key, value: null, updated_at: t }]], wait: g.wait,
+        text: `${id} still awaits you: the queue moves on` });
+    }
   }
 
   // ---- jobs ----
@@ -386,7 +469,8 @@ function start(opts) {
     const routing = improve.routing(variantsOf(spec.id), engineRouting); // a routing trial patches the map of this spec's jobs only
     return {
       id: `${slugOf(spec)}:${c.kind}${task === null ? "" : task}:${n + 1}`, spec: spec.id, kind: c.kind, task, tier,
-      model: c.model || (typeof routing[tier] === "string" && routing[tier]) || DEFAULT_MODELS[tier] || "sonnet",
+      // a self_apply job is the engine's own work: no model runs it
+      model: c.kind === "self_apply" ? "none" : c.model || (typeof routing[tier] === "string" && routing[tier]) || DEFAULT_MODELS[tier] || "sonnet",
       effort: (routing.effort && routing.effort[tier] !== "inherit" && routing.effort[tier]) || DEFAULT_EFFORT[tier] || "medium",
       state: c.state || "pending", attempt: n + 1, brief: null, report: null, window: null, pane: null, session_id: null,
       base: null, head: null, tools: "all", mcp: "all", started_at: null, ended_at: null, needs_you_since: null,
@@ -620,6 +704,13 @@ function start(opts) {
     } catch (_) { /* best effort: the board then nags */ }
   }
 
+  // A held job whose hold still keeps the spec's turn (the grace), and the spec it keeps it for, or null.
+  const keeping = (job) => !!job && job.state === "running" && !!detailOf(job).keep;
+  const keptSpec = () => {
+    const j = all("SELECT j.* FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='running' AND s.state!='done'").find(keeping);
+    return j ? get("specs", j.spec) : null;
+  };
+
   // Every end of a held job (A5: a valid report, ready, its window gone, any timeout): it is `escalated`, with no
   // retry, no architect case and no input for the strategy. The answer to its hold starts the job that goes on.
   function endHeld(job, how) {
@@ -633,9 +724,10 @@ function start(opts) {
     status.delete(job.id);
   }
   // A held worker is told to write its report and stop: its window is closed once the report is there, ready or not.
+  // Inside the grace neither ends it.
   function endHeldWithReport() {
     for (const j of all("SELECT * FROM jobs WHERE state='running' ORDER BY rowid")) {
-      if (detailOf(j).held && validReport(j)) endHeld(j, "report");
+      if (detailOf(j).held && !keeping(j) && validReport(j)) endHeld(j, "report");
     }
   }
 
@@ -671,7 +763,17 @@ function start(opts) {
     emit("job_done", { spec: spec.id, job: job.id, rows, task: job.task === null ? undefined : job.task, status: st,
       text: `${label(job)} ${st.status || st.verdict}`, ...extra, ...ctx });
   }
-  const validReport = (job) => (job.report ? report.parse(readOr(job.report, null), job.kind) : null);
+  // A hold answered in place may reach a worker still busy, which then writes the "awaiting approval <id>" report the
+  // deny reason asked for. That report is stale until the worker has been told its answer again.
+  const staleHoldReport = (job, st) => {
+    const a = detailOf(job).answered;
+    return !!a && !a.retold && !!st && st.status === "blocked" && st.concerns.some((c) => c.includes(`awaiting approval ${a.hold}`));
+  };
+  const writtenReport = (job) => (job.report ? report.parse(readOr(job.report, null), job.kind) : null);
+  const validReport = (job) => {
+    const st = writtenReport(job);
+    return staleHoldReport(job, st) ? null : st;
+  };
 
   // ---- inbox handlers (each runs inside the drain's transaction for its row) ----
 
@@ -695,6 +797,7 @@ function start(opts) {
       failAttempt(job, "trust_dialog");
       return undefined;
     }
+    if (keeping(job)) return undefined; // it waits at its prompt for the answer: no status of it ends or times it
     let cur = job;
     if (p.state === "needs-you") {
       if (cur.needs_you_since === null) {
@@ -720,6 +823,17 @@ function start(opts) {
     }
     if (p.state !== "ready") return undefined;
     if (detailOf(cur).held) { endHeld(cur, validReport(cur) ? "report" : "ready"); return undefined; }
+    // a stop from before an in-place answer, drained after it: the answer's own turn has not ended yet
+    if (detailOf(cur).answered && p.updatedAt <= detailOf(cur).answered.at) return undefined;
+    if (staleHoldReport(cur, writtenReport(cur))) { // it stopped as the deny reason said: say the answer again
+      const d = detailOf(cur);
+      fs.rmSync(cur.report, { force: true });
+      emit("hold_answer_retold", { spec: cur.spec, job: cur.id, hold: d.answered.hold,
+        rows: [["jobs", withDetail(cur, { ...d, answered: { ...d.answered, retold: true } })]], text: `told again: ${cur.id}` });
+      const handle = handleOf(cur);
+      effects.push(() => tell(handle, d.answered.text));
+      return undefined;
+    }
     const st = validReport(cur);
     if (st) { finishJob(cur, st); return undefined; }
     const d = detailOf(cur);
@@ -754,6 +868,16 @@ function start(opts) {
       evaluate(job, t);
       return undefined;
     }
+    if (row.kind === "hold_keep") {
+      const job = row.job ? get("jobs", row.job) : null;
+      if (!keeping(job) || String(row.source_id).split("@")[0] !== detailOf(job).keep) return { drop: "hold already answered or ended" };
+      const hold_id = detailOf(job).held;
+      const g = queue.graceOf(db, get("specs", job.spec)); // the turn's own grace (engine-hold-grace-wait) may run on
+      const after = g && g.until > t ? `the spec keeps its turn for ${Math.ceil((g.until - t) / 60)} more min` : "the queue moves on";
+      emit("hold_grace_expired", { spec: job.spec, job: job.id, hold: hold_id, text: `no answer in ${HOLD_KEEP_TURN_S / 60} min: worker released, ${after}` });
+      endHeld(job, "grace_expired");
+      return undefined;
+    }
     return { drop: `no handler for timer kind ${row.kind}` };
   }
 
@@ -766,9 +890,18 @@ function start(opts) {
   // Who is at work and who holds the turn: queue.js, so that `engine status` names the same spec.
   const integrateOnly = (spec) => queue.integrateOnly(db, spec);
   const active = () => queue.active(db);
-  const holder = (but) => queue.atTurn(db, but);
-  // Whether a parked spec may go on now: no other spec holds the turn and no other answered spec is ahead of it.
-  const turnFreeFor = (specId) => !holder(specId) && !heldSpecs().some((h) => h.spec.id !== specId);
+  // a hold inside its grace holds the turn too, though its spec is parked: the held job's (keptSpec, its worker is still
+  // at its prompt) and the parked spec's own (queue.graceOf, inside queue.atTurn)
+  const holder = (but) => {
+    const s = queue.atTurn(db, but);
+    if (s) return s;
+    const kept = keptSpec();
+    return kept && kept.id !== but ? kept : null;
+  };
+  // Whether a parked spec may go on now: no other spec holds the turn and no other answered spec is ahead of it. The spec
+  // whose turn a hold or a grace keeps goes on whatever answer waits behind it.
+  const turnFreeFor = (specId) => (keptSpec() || {}).id === specId
+    || (!holder(specId) && (!!queue.graceOf(db, get("specs", specId)) || !heldSpecs().some((h) => h.spec.id !== specId)));
   // The spec at the turn when it is about to give it to an answered park: the oldest held answer, the one the turn
   // goes to, is one it yields to (queue.yields). startQueued takes the turn at the next tick, once no job of that spec
   // runs: no job of its starts meanwhile, or it would keep the turn after all.
@@ -902,9 +1035,8 @@ function start(opts) {
   // `engine drop`: the user closes a spec that runs no job. The wait it is parked on, open or answered, is answered
   // `dropped` and that answer is never applied (heldSpecs, onSignal and startQueued leave a spec with a pending drop alone;
   // skipEnded stops an input not pumped yet). A revert that waits for the main lock is not cancelled: it ends the spec.
-  // An open question of the spec's on-demand lead (`lead:<ask>`) is moot and closed too: left open, it keeps the desk
-  // from wrapping that lead up, and no other lead starts. The desk closes one asked later (desk/lifecycle.js). A lead at
-  // work on the spec only learns of the drop from a lead line, as with the desk's skip.
+  // An open question of the spec's on-demand lead (`lead:<ask>`) is moot and closed too: nobody is left to hear its
+  // answer. A lead at work on the spec only learns of the drop from a lead line, as with the desk's skip.
   // A queued spec and a lead-run spec end here. An engine-run spec that is parked has started: its end is finalized, after
   // the revert of a red merge, and neither can run inside the drain's transaction. The drain accepts that drop, and pump
   // answers `drop_accepted` with the one command that ends the spec (engine git safety).
@@ -979,8 +1111,19 @@ function start(opts) {
     }
     emit("held", { spec: spec.id, job: job.id, rows: [["jobs", withDetail({ ...job, session_id: p.session_id || job.session_id }, { ...d, held: id })]],
       hold: id, tool: p.tool, rule: p.rule, path: filePath(p), call_hash: p.call_hash, text: question });
-    park(spec, question, `core:hold:${id}`, { kind: "stop_class", options: "approve|deny|fail", job: job.id, hold: id,
+    const parked = park(spec, question, `core:hold:${id}`, { kind: "stop_class", options: "approve|deny|fail", job: job.id, hold: id,
       stored: { job: job.id, tool: p.tool, input: p.input === undefined ? null : p.input, call_hash: p.call_hash, rule: nn(p.rule), path: filePath(p) } });
+    if (!parked) return undefined;
+    // the park is out (card, lead line); the turn stays with this spec for the grace. No deadline while it waits.
+    const t = now();
+    const cur = get("jobs", job.id);
+    const keep = `keep:${id}`;
+    const until = t + HOLD_KEEP_TURN_S;
+    const g = queue.graceOf(db, get("specs", spec.id));
+    const wait = Math.round((Math.max(until, g ? g.until : 0) - t) / 60); // the two timers stack: the queue waits for the later
+    emit("hold_kept_turn", { spec: spec.id, job: job.id, hold: id, until, text: `keeping the worker ${HOLD_KEEP_TURN_S / 60} min; the queue waits up to ${wait} min`,
+      rows: [["jobs", withDetail(cur, { ...detailOf(cur), keep, held_at: t, deadline: undefined })], ...cancelTimers(job.id),
+        ["timers", { id: keep, spec: spec.id, job: job.id, kind: "hold_keep", due_at: until, payload: null, fired_at: null }]] });
     return undefined;
   }
 
@@ -991,6 +1134,7 @@ function start(opts) {
     if (row.source === "worker") return onWorker(row);
     if (row.source === "timer") return onTimer(row);
     if (row.source === "button" || row.source === "lead" || (row.source === "user" && row.kind === "message")) {
+      if (deskOn && wctx && watchWaits.deskRow(dctx, row)) return undefined; // a watchdog question's card: its tap, or its option word
       return deskOn ? desk.handle(dctx, row) : { drop: process.env.TC_DESK === "0" ? "desk off (TC_DESK=0)" : "desk off (no home channel)" };
     }
     if (row.source === "user") {
@@ -1119,6 +1263,10 @@ function start(opts) {
       if (String(d.step).startsWith("core:")) return out.concat(coreSignal(d));
     }
     if (ev.kind === "check_result" && d.ok) out.push({ type: "ledger", kind: "green_check", task: d.task, sha: short(d.sha), rc: 0 });
+    if (ev.kind === "job_done" && d.kind === "self_apply") { // its Verify ran inside the self-apply: a green one is the task's green check
+      if (d.applied === true) out.push({ type: "ledger", kind: "self_applied", task: d.task, sha: short(d.sha) }, { type: "ledger", kind: "green_check", task: d.task, sha: short(d.sha), rc: 0 });
+      else out.push({ type: "ledger", kind: "self_apply_failed", task: d.task, stage: d.stage, reason: d.reason });
+    }
     const job = ev.job ? get("jobs", ev.job) : null;
     if (ev.kind === "job_done" && job && job.kind === "review") {
       const tasks = detailOf(job).tasks || [job.task];
@@ -1127,7 +1275,7 @@ function start(opts) {
         const mine = blocking.filter((f) => f.task === n || (!tasks.includes(f.task) && n === tasks[0]));
         out.push({ type: "ledger", kind: "review", task: n, findings: mine.length, text: mine.length ? mine[0].text : undefined });
         if (!mine.length) {
-          const first = db.prepare("SELECT base FROM jobs WHERE spec=? AND kind='implement' AND task=? ORDER BY rowid LIMIT 1").get(spec.id, n);
+          const first = db.prepare("SELECT base FROM jobs WHERE spec=? AND kind IN ('self_apply','implement') AND task=? ORDER BY rowid LIMIT 1").get(spec.id, n);
           out.push({ type: "ledger", kind: "task_complete", task: n, first: short(first && first.base), last: short(job.head) });
         }
       }
@@ -1137,6 +1285,9 @@ function start(opts) {
       const next = cmds[i + 1];
       if (c.type === "start_job" && c.kind === "implement" && (p.byN.get(c.task) || {}).gate) {
         out.push({ type: "park", question: `user gate: task ${c.task} ${p.byN.get(c.task).subject}`, step: `core:gate:${c.task}`, stored: c, kind: "user_gate" });
+      } else if (c.type === "ledger" && c.kind === "review_skipped") {
+        const first = db.prepare("SELECT base FROM jobs WHERE spec=? AND kind IN ('self_apply','implement') AND task=? ORDER BY rowid LIMIT 1").get(spec.id, c.task);
+        out.push(c, { type: "ledger", kind: "task_complete", task: c.task, first: short(first && first.base), last: short(d.sha), review: "skipped" });
       } else if (c.type === "start_job" && c.kind === "fix" && c.round) {
         out.push({ type: "ledger", kind: "fix_round", task: c.task, round: c.round }, c);
       } else if (c.type === "start_job" && c.kind === "fix_wave") {
@@ -1210,7 +1361,7 @@ function start(opts) {
     const base = { spec: spec.id, ...tag };
     if (c.type === "start_job") {
       const job = newJob(spec, c, { try: 1, findings: c.findings, resume_of: c.resume_of, bounce: c.bounce, round: c.round, tasks: c.tasks,
-        mode: c.mode, logs: c.logs, url: c.url, checks: c.checks }); // the last four: a ci_fix job's
+        mode: c.mode, logs: c.logs, url: c.url, checks: c.checks, patch_failed: c.patch_failed }); // checks and before: a ci_fix job's; patch_failed: why the self-apply before an implement job failed
       emit("job_created", { ...base, job: job.id, rows: [["jobs", job]], task: c.task, tier: job.tier });
     } else if (c.type === "run_check") {
       const stale = c.check === "stale";
@@ -1247,6 +1398,8 @@ function start(opts) {
           return undefined;
         }
       }
+      // the lead-only tasks of a spec that ends well go to the lead (read before finalize, which may remove the worktree)
+      const lead = c.dropped || realIntegrate.isFailure(c.outcome) ? [] : leadTasks(spec);
       // every terminal outcome, failed and denied included, gets its ledger archive and metrics record. This runs before
       // the event commits; finalize's steps are keyed per spec, so a replay after a crash runs none of them twice.
       // A dropped spec's ledger stays on its branch and its worktree stays, whatever its outcome says (`dropped`).
@@ -1255,8 +1408,16 @@ function start(opts) {
       const rows = [["specs", { ...spec, state: "done", outcome: c.outcome === undefined ? null : c.outcome, updated_at: t }]];
       const wait = inbox.openWaitFor(db, spec.id);
       if (wait) rows.push(["waits", { ...wait, answered_at: t, answer: "closed", note: "the spec ended" }]);
-      if (c.dropped) emit("spec_dropped", { ...base, rows, outcome: c.outcome, by: "user", text: String(c.outcome) });
-      else emit(realIntegrate.isFailure(c.outcome) ? "fail_spec" : "spec_done", { ...base, rows, outcome: c.outcome, text: String(c.outcome) });
+      // one transaction: a kill can neither end the spec without the hand-over nor hand over twice
+      atomic(() => {
+        if (c.dropped) emit("spec_dropped", { ...base, rows, outcome: c.outcome, by: "user", text: String(c.outcome) });
+        else emit(realIntegrate.isFailure(c.outcome) ? "fail_spec" : "spec_done", { ...base, rows, outcome: c.outcome, text: String(c.outcome) });
+        // no `cause`: pump counts the events that carry it as applied commands
+        if (lead.length) {
+          emit("lead_tasks", { spec: spec.id, tasks: lead.map((x) => ({ n: x.n, subject: x.subject })),
+            text: `[Engine] lead tasks: ${spec.id}: ${lead.map((x) => `Task ${x.n}`).join(", ")}` });
+        }
+      });
     } else if (c.type === "set_state") {
       emit("spec_state", { ...base, rows: [["specs", { ...spec, state: c.state, updated_at: t }]], state: c.state });
     } else if (c.type === "log") {
@@ -1301,12 +1462,25 @@ function start(opts) {
       if (!old) {
         emit("hold_resume_skipped", { ...base, hold: c.hold, text: `no held job for approval ${c.hold}` });
       } else {
+        const inPlace = keeping(old) && detailOf(old).held === c.hold;
         const note = c.note === null || c.note === undefined || String(c.note).trim() === "" ? "no reason given" : c.note;
         const text = c.answer === "approve" ? `approval ${c.hold} granted: retry the held call exactly as before`
           : `denied: ${note}. Continue without it, or report blocked.`;
+        if (inPlace) { // inside the grace: the held worker is still at its prompt and goes on there
+          // a report it wrote on being held would finish the job at its next `ready`
+          if (old.report) fs.rmSync(old.report, { force: true });
+          const d = detailOf(old);
+          const nd = { ...d, held: undefined, keep: undefined, held_at: undefined, resumed_at: t, nudged_at: undefined, told_at: undefined,
+            answered: { hold: c.hold, text, at: t } };
+          // held time is not job time; the new deadline cancels the hold_keep timer
+          const r = deadlineRows({ ...old, needs_you_total: (old.needs_you_total || 0) + (t - d.held_at) }, nd, t + HEARTBEAT_S);
+          emit("hold_resumed_in_place", { ...base, job: old.id, rows: r.rows, hold: c.hold, hold_answer: c.answer, text: `${c.answer}: ${old.id} goes on` });
+          tell(handleOf(old), text);
+          return undefined;
+        }
         const job = newJob(spec, { kind: old.kind, task: old.task === null ? undefined : old.task, tier: old.tier, model: old.model },
           { ...detailOf(old), try: 1, deadline: undefined, dl: undefined, nudged_at: undefined, told_at: undefined, reserved: undefined, parked: undefined,
-            resumed_at: undefined, held: undefined, resume_of: old.id, hold: c.hold, hold_answer: c.answer, resume_text: text });
+            resumed_at: undefined, held: undefined, keep: undefined, held_at: undefined, resume_of: old.id, hold: c.hold, hold_answer: c.answer, resume_text: text });
         emit("job_created", { ...base, job: job.id, rows: [["jobs", job]], task: old.task === null ? undefined : old.task, tier: job.tier,
           resume_of: old.id, hold: c.hold, hold_answer: c.answer });
       }
@@ -1431,7 +1605,8 @@ function start(opts) {
       fs.writeFileSync(log, output);
       if (ok) {
         const sha = gitHead(wt);
-        emit("check_result", { spec: spec.id, rows: [finished({ task: n, ok: true })], task: n, ok: true, sha, rc: 0 });
+        const changed = task.review === "skip" ? changedFiles(db, spec.id, wt, n) : undefined;
+        emit("check_result", { spec: spec.id, rows: [finished({ task: n, ok: true })], task: n, ok: true, sha, rc: 0, ...(changed ? { changed } : {}) });
       } else {
         const b = bounce.text(output, log);
         emit("check_result", { spec: spec.id, rows: [finished({ task: n, ok: false })], task: n, ok: false, text: b.text, bounce_bytes: b.bytes,
@@ -1527,34 +1702,50 @@ function start(opts) {
     return [`## Task ${task.n}: ${task.subject}`, "", task.description, "", `Files: ${task.files.join(", ") || "-"}`, `Verify: \`${task.verifyCommand}\``, ""].join("\n");
   }
 
+  const withRules = (kind, body) => `${jobRules[paths.JOB_RULES[kind]]}\n\n---\n\n${body}`;
+
+  // The one line an implement job carries after a failed self-apply (S2 Global Constraints "Fallback brief line").
+  function patchFailedLine(f) {
+    const log = f.log ? ` (log: ${f.log})` : "";
+    if (f.stage === "apply") return `The plan's patch did not apply cleanly: ${f.reason}${log}`;
+    if (f.stage === "verify") return `The plan's patch applied but Verify was red: ${f.reason}${log}`;
+    return `The plan's patch was not applied: ${f.reason}`;
+  }
+
   function briefFor(spec, job, reportPath) {
     const d = detailOf(job);
-    if (job.kind === "architect") return architectBrief(spec, job, d, reportPath);
+    if (job.kind === "architect") return withRules(job.kind, architectBrief(spec, job, d, reportPath));
     if (job.kind === "ci_fix") {
-      return ciFixBrief({ job: job.id, spec: spec.id, plan: spec.plan, worktree: wtOf(spec), branch: spec.branch, url: d.url, mode: d.mode,
-        round: d.round, checks: d.checks, logs: d.logs, today: new Date(now() * 1000).toISOString().slice(0, 10), reportPath });
+      return withRules(job.kind, ciFixBrief({ job: job.id, spec: spec.id, plan: spec.plan, worktree: wtOf(spec), branch: spec.branch, url: d.url, mode: d.mode,
+        round: d.round, checks: d.checks, logs: d.logs, today: new Date(now() * 1000).toISOString().slice(0, 10), reportPath }));
     }
     const reviewer = ["review", "re_review", "final_review"].includes(job.kind);
     const tasks = d.tasks || (job.task === null ? [] : [job.task]);
     const out = [`# ${job.kind} job ${job.id}`, "",
       `Spec: ${spec.id}`, `Plan: ${spec.plan}`, `Worktree: ${wtOf(spec)}`, `Branch: ${spec.branch}`, ""];
     if (reviewer) {
-      out.push("You are a reviewer. Review the work against the task text and the spec; change no file but your report.", "");
-      const scope = tasks.length ? all("SELECT * FROM jobs WHERE spec=? ORDER BY rowid", spec.id).filter((j) => tasks.includes(j.task) && WORKER_KINDS.includes(j.kind))
-        : all("SELECT * FROM jobs WHERE spec=? ORDER BY rowid", spec.id).filter((j) => WORKER_KINDS.includes(j.kind));
+      // a self_apply job is a task's first job as an implement job is: its base starts the range. It has no brief and no
+      // report, only its commit; a red one left nothing to review.
+      const worked = (j) => WORKER_KINDS.includes(j.kind) || j.kind === "self_apply";
+      const scope = tasks.length ? all("SELECT * FROM jobs WHERE spec=? ORDER BY rowid", spec.id).filter((j) => tasks.includes(j.task) && worked(j))
+        : all("SELECT * FROM jobs WHERE spec=? ORDER BY rowid", spec.id).filter(worked);
       const first = scope.find((j) => j.base);
       out.push("## Review package", "", `Commit range: ${first ? first.base : spec.base || "(branch start)"}..${gitHead(wtOf(spec)) || "HEAD"}`, "");
-      for (const j of scope) out.push(`- ${j.id}: brief ${j.brief}, report ${j.report}`);
+      for (const j of scope) {
+        if (j.kind !== "self_apply") out.push(`- ${j.id}: brief ${j.brief}, report ${j.report}`);
+        else if (j.head) out.push(`- ${j.id}: self-applied from the plan's patch, commit ${j.head}`);
+      }
       if (job.kind !== "review") {
         const parked = all("SELECT * FROM events WHERE spec=? AND kind IN ('minor','awaiting_you') ORDER BY seq", spec.id).map((e) => `- ${architect.eventLine(e)}`);
         out.push("", "## Deferred and parked so far", "", parked.join("\n") || "(none)");
+        const lead = leadTasks(spec).map((t) => `Task ${t.n}`).join(", ");
+        if (lead) out.push("", "## Left to the lead", "", `${lead} are lead-only (run after integration): their work is not on this branch, and its absence is no finding.`);
       }
       out.push("");
-    } else {
-      out.push("You are an engine worker: claude/worker.md applies. Commit your work on this branch; do not push, merge or delete branches.", "");
     }
     const trial = improve.overlay(variantsOf(spec.id)); // worker and reviewer briefs only, never the architect's (A13)
     if (trial) out.push(trial);
+    if (job.kind === "implement" && d.patch_failed) out.push(patchFailedLine(d.patch_failed), "");
     for (const n of tasks) out.push(taskText(spec, n));
     if (d.findings !== undefined && d.findings !== null) {
       out.push(d.bounce ? `## The verify command is red (bounce ${d.bounce})` : "## Findings to fix", "",
@@ -1572,7 +1763,7 @@ function start(opts) {
         `Answer: ${d.hold_answer === "approve" ? "approved: retry the held call exactly as before" : d.resume_text}`, "");
     }
     out.push(reportSection(reportPath, reviewer));
-    return out.join("\n");
+    return withRules(job.kind, out.join("\n"));
   }
 
   function architectBrief(spec, job, d, reportPath) {
@@ -1628,15 +1819,103 @@ function start(opts) {
     return { resume: session && small, note };
   }
 
+  // ---- self-apply (S2 C6): a job the engine runs itself, with no backend, no model and no budget attempt ----
+  //
+  // The restart rule. The job's row gets `base` and `started_at` (self_apply_started) before the worktree is touched,
+  // and its one job_done is written with the row's end. A row found started and not ended was cut short (a kill, or an
+  // error that stopped the engine), and git says how far it got:
+  // - HEAD^ is `base` and HEAD's subject is the task's commit subject: the commit landed, and the job ends green.
+  // - else, when the job's patch file is there, the apply had begun: self_apply.run writes that file after its own
+  //   prechecks (a clean index, clean patch paths) and right before `git apply`. The patch's paths are put back as its
+  //   cleanup does, and the self-apply runs again. Without the file nothing was touched, so nothing is put back: an
+  //   uncommitted edit that the precheck is there to protect survives a restart too.
+  // Only the patch's own paths inside the spec's worktree are ever named, with reset -q, checkout -- and a file removal.
+  const selfApplyRun = opts.selfApply || ((o) => selfApply.run(o));
+  const selfApplyScratch = (wt, job) => path.join(paths.workspace(wt), "self-apply", `${fileName(job.id)}.patch`);
+  // The patch's paths, as git parses them (the old path of a rename or a copy too); none for text that is no patch
+  // (self_apply.run then says why).
+  const patchPathsIn = (wt, task) => (planPatch.patchPaths(task.patch || "").paths || [])
+    .filter((p) => path.resolve(wt, p).startsWith(path.resolve(wt) + path.sep));
+
+  // The job's end and its result, in one transaction. Never a job_failed: the strategy answers a red result itself.
+  function endSelfApply(job, res) {
+    const green = res.applied === true;
+    const done = { ...job, state: "done", ended_at: now(), tokens: 0, ...(green ? { base: res.base || job.base, head: res.sha } : {}) };
+    const fields = green ? { applied: true, sha: res.sha, base: done.base, changed: res.changed || [] }
+      : { applied: false, stage: res.stage, reason: String(res.reason === undefined ? "" : res.reason).split("\n")[0].slice(0, 200), log: res.log === undefined ? null : res.log };
+    emit("job_done", { spec: job.spec, job: job.id, rows: [["jobs", done]], kind: "self_apply", task: job.task, ...fields });
+  }
+
+  // A self-apply that was cut short: ends it green when its commit is on the branch (-> true), else puts back what a
+  // begun apply left (-> false: it runs again from dispatch, when its spec may run a job).
+  function settleSelfApply(job) {
+    const spec = get("specs", job.spec);
+    if (!spec || !spec.worktree || !fs.existsSync(spec.worktree)) return false;
+    const wt = spec.worktree;
+    const task = plan(spec).byN.get(job.task) || {};
+    const head = gitHead(wt);
+    const parent = git(wt, ["rev-parse", "--verify", "-q", "HEAD^"]);
+    const subject = git(wt, ["log", "-1", "--format=%s"]);
+    if (job.base && head && parent.status === 0 && parent.stdout.trim() === job.base && subject.status === 0 && subject.stdout.replace(/\r?\n$/, "") === task.commit) {
+      const names = git(wt, ["diff", "--name-only", "--no-renames", "-z", job.base, head]); // both paths of a rename, as self_apply.run reports them
+      endSelfApply(job, { applied: true, sha: head, base: job.base, changed: names.status === 0 ? names.stdout.split("\0").filter(Boolean) : [] });
+      return true;
+    }
+    const scratch = selfApplyScratch(wt, job);
+    if (!fs.existsSync(scratch)) return false;
+    const touched = patchPathsIn(wt, task);
+    if (touched.length) {
+      const onDisk = detailOf(job).on_disk || []; // the patch paths that were files before the job started
+      const inHead = touched.filter((p) => git(wt, ["cat-file", "-e", `HEAD:${p}`]).status === 0);
+      git(wt, ["reset", "-q", "--", ...touched]); // before the checkout: a conflicted path refuses it
+      if (inHead.length) git(wt, ["checkout", "--", ...inHead]);
+      for (const p of touched) {
+        if (inHead.includes(p) || onDisk.includes(p)) continue;
+        const abs = path.join(wt, p);
+        fs.rmSync(abs, { force: true });
+        for (let dir = path.dirname(abs); dir !== wt && dir.startsWith(wt + path.sep); dir = path.dirname(dir)) { // a directory the patch made
+          try { fs.rmdirSync(dir); } catch (_) { break; }
+        }
+      }
+    }
+    fs.rmSync(scratch, { force: true });
+    return false;
+  }
+
+  // Runs the pending self_apply job dispatch picked: the task's patch, Verify and commit subject from the plan, in the
+  // spec's own worktree. Synchronous, like the check step, and under its timeout.
+  function runSelfApply(job0) {
+    let job = job0;
+    const spec = get("specs", job.spec);
+    // never the main checkout wtOf falls back to
+    if (!spec.worktree || !fs.existsSync(spec.worktree)) return endSelfApply(job, { applied: false, stage: "precheck", reason: "the spec's worktree is gone" });
+    const wt = spec.worktree;
+    const task = plan(spec).byN.get(job.task) || {};
+    const scratch = selfApplyScratch(wt, job);
+    if (job.started_at !== null) {
+      if (settleSelfApply(job)) return undefined;
+    } else {
+      fs.rmSync(scratch, { force: true }); // the mark of a begun apply is this run's own, never an older file's
+      const onDisk = patchPathsIn(wt, task).filter((p) => fs.existsSync(path.join(wt, p)));
+      emit("self_apply_started", { spec: spec.id, job: job.id, task: job.task,
+        rows: [["jobs", withDetail({ ...job, base: gitHead(wt), started_at: now() }, { ...detailOf(job), on_disk: onDisk })]] });
+      job = get("jobs", job.id);
+    }
+    const res = selfApplyRun({ wt, patch: task.patch || "", verifyCommand: task.verifyCommand, subject: task.commit, scratch, env, timeoutMs: CHECK_TIMEOUT_MS });
+    return endSelfApply(job, res || { applied: false, stage: "apply", reason: "no result" });
+  }
+
   async function dispatch() {
     // concurrency 1 for the spec that holds the turn; a parked spec's worker still at its prompt does not block the next spec (A3)
     if (db.prepare("SELECT 1 FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='running' AND s.state!='awaiting_you' LIMIT 1").get()) return;
+    if (keptSpec()) return; // a hold keeps the turn: an integrate-only spec's pending job waits too
     thresholdTick(); // again: this tick's rows may have set a threshold
     if (pausedNow()) return; // any pause: a running job finishes, no new one starts
     const giving = yielding(); // it gives the turn to an answered park at the next tick: its next job waits for its return
     const job = all(`SELECT j.* FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='pending' AND s.state NOT IN ('queued','done','awaiting_you') AND ${NOT_LEAD.replace("runner", "s.runner")} ORDER BY j.rowid`)
       .find((j) => !skipPending(j.spec) && !(giving && j.spec === giving.id));
     if (!job) return;
+    if (job.kind === "self_apply") { runSelfApply(job); return; } // the engine's own work: no usage limit holds it, and it reserves no attempt
     if (!usagePaused()) { // the status-line tap reads 100%: pause before spending a start
       const until = tapReset(now());
       if (until) {
@@ -1838,10 +2117,7 @@ function start(opts) {
         return;
       }
     }
-    atomic(() => { // one transaction: a turn without its ask would hold the queue with nobody to take it
-      emit("lead_turn", { spec: spec.id, rows: [["specs", { ...spec, state: "running", updated_at: now() }]], text: spec.id });
-      if (deskOn && paths.deskLeads()) desk.leadForSpec(dctx, get("specs", spec.id)); // the desk starts an on-demand lead for it (desk spec §4)
-    });
+    emit("lead_turn", { spec: spec.id, rows: [["specs", { ...spec, state: "running", updated_at: now() }]], text: spec.id });
   }
 
   // The turn: at most one spec is past `queued` and not parked or done. When none is, an answered parked spec gets it
@@ -2026,6 +2302,7 @@ function start(opts) {
           emit("lock_expired", { spec: l.holder, lock: l.name, holder: l.holder, taken_at: l.taken_at, text: `${l.name} lock expired (held by ${l.holder})` });
         }
         pauseTick();
+        graceTick();
         startQueued();
         policyCheck();
         inbox.moveDueTimers(db, now());
@@ -2045,6 +2322,12 @@ function start(opts) {
         schedule.finishRuns(db, sctx);
         await closeWindows();
         await dispatch();
+        // last, on its own pace (at most once per tick_s), so a close it awaits (up to ~80 s; the next tick, with its
+        // inbox and holds, waits for it) holds up nothing of this tick. Its error is one stderr line and never the
+        // engine's: the queue goes on with a watchdog that failed a tick.
+        if (wctx) {
+          try { await watchdog.tick(wctx, now()); } catch (e) { process.stderr.write(`watchdog: ${String((e && e.message) || e).split("\n")[0]}\n`); }
+        }
       } catch (e) {
         fail(e);
       } finally {
@@ -2136,12 +2419,18 @@ function start(opts) {
           emit("dispatched", { spec: job.spec, job: job.id, rows: deadlineRows(running, detailOf(job), t + HEARTBEAT_S).rows, task: job.task === null ? "-" : job.task,
             window: res.window, tier: job.tier, model: job.model, how: "adopted" });
         }
+        // a self-apply a kill cut short: ended green from its commit, or its half-applied patch put back (the restart rule)
+        for (const job of all("SELECT * FROM jobs WHERE kind='self_apply' AND state='pending' AND started_at IS NOT NULL ORDER BY rowid")) settleSelfApply(job);
         let watched = 0;
         for (const job of all("SELECT * FROM jobs WHERE state='running' ORDER BY rowid")) {
           const spec = get("specs", job.spec);
           let ok = false;
           if (typeof backend.adopt === "function") {
             try { ok = !!(await backend.adopt({ ...job, worktree: wtOf(spec) }, handleOf(job))); } catch (_) { ok = false; }
+          }
+          if (keeping(job)) { // the grace goes on: no deadline, so its hold_keep timer stays. A gone window hands over now.
+            if (ok) { watched++; emit("adopted", { spec: job.spec, job: job.id }); } else endHeld(job, "gone");
+            continue;
           }
           if (ok) { // its heartbeat and no-progress clocks restart now: a status that went stale while the engine was down is not a hang
             watched++;
@@ -2178,4 +2467,4 @@ function start(opts) {
   return E;
 }
 
-module.exports = { start, takeLock, contextTokens, fixStats, tapReset, ciFixBrief, TICK_S, HEARTBEAT_S, NO_PROGRESS_S, NUDGE_GRACE_S, TOOL_LIMIT_S, NEEDS_YOU_PARK_S };
+module.exports = { start, takeLock, contextTokens, fixStats, tapReset, ciFixBrief, TICK_S, HEARTBEAT_S, NO_PROGRESS_S, NUDGE_GRACE_S, TOOL_LIMIT_S, NEEDS_YOU_PARK_S, HOLD_KEEP_TURN_S };

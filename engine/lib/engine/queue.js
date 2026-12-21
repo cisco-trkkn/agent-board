@@ -112,8 +112,26 @@ function integrateOnly(db, spec) {
 
 // Every spec past `queued` that is neither parked nor done, in queue order.
 const active = (db) => db.prepare("SELECT * FROM specs WHERE state NOT IN ('queued','done','awaiting_you') ORDER BY position, created_at").all();
-// The spec that has the turn, but for the spec id `but`, or null: an integrate-only spec that integrates is skipped.
-const atTurn = (db, but) => active(db).find((s) => s.id !== but && !(s.state === "integrating" && integrateOnly(db, s))) || null;
+// The grace of a parked spec (engine-hold-grace-wait): {wait, until} while `spec` keeps the turn for the open question
+// it parked on, else null. The row is `desk_state` `turn_hold:<spec>`, written by the park and ended by the core's tick
+// at `until`, so it holds across a restart. An answer, a drop or a forced end ends it at once.
+const HOLD_KEY = "turn_hold:";
+function graceOf(db, spec) {
+  if (!spec || spec.state !== "awaiting_you" || spec.outcome !== null || dropPending(db, spec.id)) return null;
+  const r = db.prepare("SELECT value FROM desk_state WHERE key=?").get(HOLD_KEY + spec.id);
+  if (!r || !r.value) return null;
+  const v = JSON.parse(r.value);
+  const w = inbox.openWaitFor(db, spec.id);
+  return w && w.id === v.wait ? v : null;
+}
+// The text `engine status`, the desk's status reply and a question card use: the minutes left, never below 1.
+const graceText = (g, now) => `holding the queue: moves on in ${Math.max(1, Math.ceil((g.until - now) / 60))} min`;
+// The parked spec that keeps the turn for its grace, but for the spec id `but`, or null.
+const graceHolder = (db, but) => db.prepare("SELECT * FROM specs WHERE state='awaiting_you' ORDER BY position, created_at").all()
+  .find((s) => s.id !== but && graceOf(db, s)) || null;
+// The spec that has the turn, but for the spec id `but`, or null: an integrate-only spec that integrates is skipped,
+// and with none at work a parked spec in its grace has it.
+const atTurn = (db, but) => active(db).find((s) => s.id !== but && !(s.state === "integrating" && integrateOnly(db, s))) || graceHolder(db, but);
 const ENDED_AT_PROMPT = ["worker_busy", "job_ended"]; // how a needs-you wait closes without the user
 // Parked specs whose wait is answered and not applied yet, oldest answer first: a user answer stored while another
 // spec held the turn, or a needs-you wait its worker ended. A pending drop outranks the answer, and `dropped` is no
@@ -176,20 +194,32 @@ async function step(eng, project, err) {
 // nothing else to run, eng.finish() answers false and the loop idles at the tick's pace: the inbox, the desk, the timers
 // and the stale_wait reminders go on, and an answer is applied by the next tick.
 const stopBlocked = (eng) => !!stopRefusal(eng.db);
-async function run(eng, { project }) {
+// alwaysOn (`engine start`): a finished queue does not end the loop. It goes on ticking, so the watchdog and the inbox
+// run every tick, and onFinished() is called once for each queue_finished event (keyed on its seq); only a forced
+// stop (0) or an internal error (1) ends it. Without alwaysOn (`engine resume`) the queue's end is the loop's end.
+async function run(eng, { project, alwaysOn = false, onFinished = () => {} }) {
+  const finSeq = () => eng.db.prepare("SELECT MAX(seq) AS s FROM events WHERE kind='queue_finished'").get().s || 0;
+  let announced = alwaysOn ? finSeq() : 0;
+  const announce = () => {
+    const s = finSeq();
+    if (s > announced) { announced = s; onFinished(); }
+  };
   for (;;) {
     await step(eng, project);
     if (eng.halted) return 1;
     const forced = eng.stopAsked; // `engine stop`: end now, with the parked specs failed and their waits kept
     if (await eng.finish({ force: forced })) {
-      if (forced) eng.recordStop(); // after queue_finished, before the last lead lines
-      await publish(eng, project); // the queue finished line
-      return 0;
-    }
+      if (alwaysOn) announce();
+      if (forced || !alwaysOn) {
+        if (forced) eng.recordStop(); // after queue_finished, before the last lead lines
+        await publish(eng, project); // the queue finished line
+        return 0;
+      }
+    } else if (alwaysOn) announce();
     if (eng.halted) { await publish(eng, project); return 1; }
     if (forced && stopBlocked(eng)) eng.cancelStop(); // a spec became active after the stop was accepted: the stop lapses
     await eng.wait();
   }
 }
 
-module.exports = { reportHooks, enqueue, done, drop, dropRefusal, dropPending, setIntegration, setIntegrationRefusal, integrateOnly, active, atTurn, ENDED_AT_PROMPT, held, yields, runningJob, holder, stopRefusal, openSpecs, unfinished, pendingEnqueue, step, run };
+module.exports = { reportHooks, enqueue, done, drop, dropRefusal, dropPending, setIntegration, setIntegrationRefusal, integrateOnly, active, atTurn, HOLD_KEY, graceOf, graceText, ENDED_AT_PROMPT, held, yields, runningJob, holder, stopRefusal, openSpecs, unfinished, pendingEnqueue, step, run };

@@ -9,6 +9,7 @@ const { tmpEnv } = require("./engine_helpers");
 const db = require("../lib/engine/db");
 const paths = require("../lib/engine/paths");
 const rebuild = require("../lib/engine/rebuild");
+const panetable = require("../lib/engine/panetable");
 
 let env;
 beforeEach(() => { env = tmpEnv(); });
@@ -122,4 +123,18 @@ test("check: an open wait without a kind (a part 1 event) replays through putRaw
   db.event(d, { spec: "s1", kind: "wait_opened", rows: [{ table: "waits", row: w }] });
   d.close();
   assert.deepEqual(rebuild.check("p"), { rc: 0, diffs: [] });
+});
+
+test("runtime pane and watch rows, which no event carries, are neither compared nor deleted by apply", () => {
+  seed("p");
+  const d = db.open("p");
+  panetable.upsertPane(d, { pane: "%9", project: "p", started_at: 5 });
+  panetable.setTimer(d, "r", "subj", "cond", { since: 3, stage: 1, data: null });
+  d.close();
+  assert.deepEqual(rebuild.check("p"), { rc: 0, diffs: [] });
+  assert.equal(rebuild.apply("p").rc, 0);
+  const after = db.open("p");
+  assert.ok(after.prepare("SELECT pane FROM panes WHERE pane='%9'").get());
+  assert.ok(after.prepare("SELECT rule FROM watch_timers WHERE rule='r'").get());
+  after.close();
 });

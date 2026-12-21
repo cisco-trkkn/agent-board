@@ -168,14 +168,14 @@ class SpinnerLayoutsTest(unittest.TestCase):
 
     def test_real_turn_start_with_tip_row_is_working(self):
         # real Claude Code 2.1.322 capture: `✽ Actioning…` then `  ⎿  Tip: …` then a right-aligned `Ctrl+Y …` row
-        fx = HERE.parent / "tools" / "tests" / "fixtures" / "discord-watch" / "working.txt"
+        fx = HERE / "tests" / "fixtures" / "paneclass" / "working.txt"
         rows = fx.read_text().splitlines()
         while rows and not rows[-1].strip():
             rows.pop()
         self.assertEqual(paneclass.classify("2.1.322", rows, False), ("claude", "working"))
 
     def fixture_rows(self, name):
-        fx = HERE.parent / "tools" / "tests" / "fixtures" / "discord-watch" / name
+        fx = HERE / "tests" / "fixtures" / "paneclass" / name
         rows = fx.read_text().splitlines()
         while rows and not rows[-1].strip():
             rows.pop()
@@ -347,8 +347,8 @@ class DialogFixturesTest(unittest.TestCase):
 
 
 class LeadCaptureTest(unittest.TestCase):
-    """Real captures of a lead pane with a task list under the input box (fixtures/relay/README.md)."""
-    FIX = Path(__file__).resolve().parent / "fixtures" / "relay"
+    """Real captures of a lead pane with a task list under the input box (fixtures/lead_capture/README.md)."""
+    FIX = Path(__file__).resolve().parent / "fixtures" / "lead_capture"
 
     def rows(self, name):
         rows = [l.rstrip() for l in (self.FIX / name).read_text().splitlines()]

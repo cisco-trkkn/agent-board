@@ -6,11 +6,11 @@
 const cp = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const shape = require('../../../engine/lib/discord/shape');
 
 const TAP_RE = /^ab:desk:(c[0-9]{1,9}):(?:(confirm|cancel):([0-9a-f]{12})|opt:([0-9]{1,2})|hold:(approve|deny):([0-9a-f]{12})|change:([0-9a-f]{12}))$/;
 // A question-table row's option (S4 b): the engine's QTAP (engine/lib/desk/index.js), the same pattern
 const QTAP_RE = /^ab:desk:q([0-9]{1,9}):opt:([0-9]{1,2})$/;
-const TEXT_MAX = 1900;
 // The Start / Not now prompt for a stopped engine is the bridge's own: never a desk row (TAP_RE does not match it).
 const START_RE = /^ab:deskstart:([0-9a-f]{12}):(start|cancel)$/;
 const startPrompt = (nonce) => ({ content: 'engine not running; start it?', allowedMentions: { parse: [] }, components: [{ type: 1, components: [
@@ -42,14 +42,15 @@ function readCards(file, offset) {
 
 // A card -> a message payload: its text, and its buttons in rows of five (Discord's limit, 5 rows). No card pings: a burst
 // of new questions is pinged by an outbox post (engine/lib/desk/questions.js).
-function render(card, user) {
+function render(card) {
   const text = String(card.text ?? '');
   const buttons = Array.isArray(card.buttons) ? card.buttons.slice(0, 25) : [];
   const rows = [];
   for (let i = 0; i < buttons.length; i += 5) {
     rows.push({ type: 1, components: buttons.slice(i, i + 5).map((b) => ({ type: 2, style: Number(b.style) || 2, label: String(b.label).slice(0, 80), custom_id: String(b.custom_id) })) });
   }
-  const content = text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX - 1)}…` : text;
+  // a card is shaped by the engine; spill only guards the last hop (the bridge attaches the whole text)
+  const content = shape.spill(text, 2000).body;
   return { content, allowedMentions: { parse: [] }, ...(rows.length ? { components: rows } : {}) };
 }
 

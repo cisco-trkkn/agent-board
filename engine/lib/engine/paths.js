@@ -26,11 +26,6 @@ function deskOn(project) {
   const base = process.env.TC_STATE || path.join(home(), ".local/state/agent-board");
   try { return !!JSON.parse(fs.readFileSync(path.join(base, "discord", project, "bridge.json"), "utf8")).channel; } catch (_) { return false; }
 }
-// The desk's on-demand leads and the model's reading of free text are off unless TC_DESK_LEADS is 1 (production never
-// sets it): off, the desk acts only on command words, card option words and taps, and the rest is the resident lead's.
-function deskLeads() {
-  return process.env.TC_DESK_LEADS === "1";
-}
 const workspace = (worktree) => path.join(worktree, ".superpowers", "engine");
 
 function specSlug(spec) {
@@ -41,4 +36,12 @@ function specSlug(spec) {
   return s;
 }
 
-module.exports = { engineDir, dbPath, lockPath, stateDir, statusDir, feedPath, deskOn, deskLeads, workspace, specSlug };
+// The rule file of each job kind, in claude/jobs of the engine's own checkout (never the spec's worktree).
+const JOB_RULES = {
+  implement: "implement.md", fix: "implement.md", fix_wave: "implement.md", refresh: "implement.md",
+  review: "review.md", re_review: "review.md", final_review: "review.md",
+  architect: "diagnose.md", ci_fix: "diagnose.md",
+};
+const jobRulesDir = () => path.resolve(__dirname, "../../../claude/jobs");
+
+module.exports = { JOB_RULES, jobRulesDir, engineDir, dbPath, lockPath, stateDir, statusDir, feedPath, deskOn, workspace, specSlug };

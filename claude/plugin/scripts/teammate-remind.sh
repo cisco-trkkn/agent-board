@@ -90,6 +90,10 @@ try:
             done = 0
         if sts <= done:
             continue
+        if st.get("waiting") is True:   # a stop that only waits on a background run: marked reminded, lead not blocked
+            with open(rf, "w") as f:
+                f.write(str(sts))
+            continue
         if last.get(name, 0) >= sts - GRACE:
             with open(rf, "w") as f:
                 f.write(str(sts))

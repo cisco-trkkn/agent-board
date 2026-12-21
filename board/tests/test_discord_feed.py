@@ -616,7 +616,7 @@ class TriggerTest(DeriveBase):
         evs, _ = self.derive([self.run_task], primed())
         rev = [e for e in evs if e["kind"] == "review"]
         self.assertEqual(len(rev), 1)
-        self.assertEqual(len(rev[0]["text"]), 300)
+        self.assertGreater(len(rev[0]["text"]), 500)   # kept whole, no 300-char cut
 
     def test_outcome_merged_archives(self):
         done = fx("1.json")
@@ -635,7 +635,7 @@ class TriggerTest(DeriveBase):
         evs, st = self.derive([done], primed())
         self.assertEqual(evs[0]["tier"], "critical")
         ops = df.ops_for_events(evs, st)
-        self.assertEqual(ops[0], {"op": "post", "text": "failed — tests red", "tier": "critical", "mention_user": True, "link_thread_key": "1"})
+        self.assertEqual(ops[0], {"op": "post", "text": "❌ 2026-11-12-execution-analytics-design#part-1: failed — tests red", "tier": "critical", "mention_user": True, "link_thread_key": "1"})
         self.assertEqual(ops[1]["text"], "failed — no failing test run recorded")   # no run record in this fixture
         self.assertEqual(ops[2], {"op": "archive", "key": "1"})
 
@@ -775,8 +775,8 @@ class OpsTest(Base):
         ops = df.ops_for_events([self.ev("task_done", "progress"), self.ev("needs_you", "decision"),
                                  self.ev("test_failed", "critical"), self.ev("usage", "routine"),
                                  self.ev("spec_outcome", "progress", text="failed — x")], st)
-        self.assertEqual(ops[0], {"op": "post", "thread_key": "7", "text": "t", "tier": "progress", "mention_user": False})
-        self.assertEqual(ops[1], {"op": "post", "text": "t", "tier": "decision", "mention_user": True, "link_thread_key": "7",
+        self.assertEqual(ops[0], {"op": "post", "thread_key": "7", "text": "✅ s: t", "tier": "progress", "mention_user": False})
+        self.assertEqual(ops[1], {"op": "post", "text": "⏸ s: t\n**Your answer is needed**", "tier": "decision", "mention_user": True, "link_thread_key": "7",
                                   "key": "dec:" + hashlib.sha1(b"1.0|t").hexdigest()[:12]})   # decision posts carry a key (ops mirror)
         self.assertEqual(ops[2]["tier"], "critical")
         self.assertTrue(ops[2]["mention_user"])
@@ -784,6 +784,57 @@ class OpsTest(Base):
         self.assertEqual(ops[3]["tier"], "critical")  # failed outcome forced critical
         for o in ops:
             df._check(o)
+
+    def long_fail(self):
+        return {"ts": 1.0, "project": "p", "spec": "s", "kind": "fail_spec", "tier": "critical", "text": "x" * 3000, "refs": {"thread_key": "7"}}
+
+    def test_long_critical_post_keeps_mention_and_detail(self):
+        with tempfile.TemporaryDirectory() as td:
+            ops = df.ops_for_events([self.long_fail()], {}, Path(td) / "tmp")
+            op = ops[0]
+            self.assertTrue(op["mention_user"])
+            self.assertLessEqual(len(op["text"]), 900)
+            self.assertTrue(op["text"].startswith("❌ "))
+            self.assertEqual(len(op["files"]), 1)
+            self.assertTrue(op["files"][0].startswith(str(Path(td) / "tmp") + "/"))
+            self.assertIn("x" * 3000, Path(op["files"][0]).read_text())
+            self.assertIs(op["delete_files"], True)
+
+    def test_no_detail_dir_writes_no_file(self):
+        op = df.ops_for_events([self.long_fail()], {})[0]
+        self.assertNotIn("files", op)
+        self.assertLessEqual(len(op["text"]), 900)
+
+    def test_decision_post_has_bold_ask_line(self):
+        op = df.ops_for_events([self.ev("needs_you", "decision")], {})[0]
+        self.assertEqual(op["text"].splitlines()[1], "**Your answer is needed**")
+
+    def test_progress_post_in_thread_is_done_kind(self):
+        op = df.ops_for_events([self.ev("job_done", "progress")], {"running_thread_key": "7"})[0]
+        self.assertTrue(op["text"].startswith("✅ "))
+        self.assertEqual(op["thread_key"], "7")
+
+    def test_detail_parts_go_to_the_spec_thread(self):
+        with tempfile.TemporaryDirectory() as td:
+            ops = df.ops_for_events([self.long_fail()], {}, Path(td))
+        self.assertEqual(ops[0]["link_thread_key"], "7")
+        self.assertGreaterEqual(len(ops), 2)
+        self.assertEqual(ops[1], {"op": "post", "text": ops[1]["text"], "tier": "progress", "mention_user": False, "thread_key": "7"})
+
+    def test_format_error_posts_raw_text(self):
+        with mock.patch.object(df.discord_shape, "format", side_effect=RuntimeError("boom")), mock.patch("sys.stderr"):
+            ops = df.ops_for_events([self.ev("task_done", "progress", text="raw words")], {})
+        self.assertEqual(ops[0]["text"], "raw words")
+
+    def test_report_file_is_never_deleted(self):
+        ev = {"ts": 1.0, "project": "p", "spec": "", "kind": "report_written", "tier": "progress",
+              "text": "queue report: " + "y" * 2000, "refs": {"path": "/docs/r.md"}}
+        with tempfile.TemporaryDirectory() as td:
+            ops = df.ops_for_events([ev], {}, Path(td))
+        self.assertEqual(ops[0]["files"], ["/docs/r.md"])
+        self.assertNotIn("delete_files", ops[0])
+        self.assertTrue(ops[1]["delete_files"])
+        self.assertTrue(all(f.startswith(td) for f in ops[1]["files"]))
 
     def test_no_running_spec(self):
         ops = df.ops_for_events([self.ev("task_done", "progress"), self.ev("needs_you", "decision")], {})
@@ -821,7 +872,7 @@ class TickTest(DeriveBase):
         df.append_event("proj", {"ts": 5.0, "project": "proj", "spec": "", "kind": "needs_you", "tier": "decision", "text": "lead waits", "refs": {}})
         self.tick([], now=NOW + 100)
         posts = [o for o in self.outbox() if o["op"] == "post"]
-        self.assertEqual([p["text"] for p in posts], ["lead waits"])
+        self.assertEqual([p["text"] for p in posts], ["⏸ proj: lead waits\n**Your answer is needed**"])
         self.assertTrue(posts[0]["mention_user"])
         self.tick([], now=NOW + 200)
         self.assertEqual(len([o for o in self.outbox() if o["op"] == "post"]), 1)
@@ -848,7 +899,7 @@ class TickTest(DeriveBase):
         with mock.patch("sys.stderr"):
             self.tick([self.run_task], now=NOW + 100)
         posts = [o for o in self.outbox() if o["op"] == "post"]
-        self.assertIn("ok", [p["text"] for p in posts])
+        self.assertIn("⏸ proj: ok\n**Your answer is needed**", [p["text"] for p in posts])
         n = len(self.outbox())
         feed_n = len(df.read_events("proj", 0)[0])
         with mock.patch("sys.stderr"):
@@ -991,7 +1042,7 @@ class FailedRunLogTest(DeriveBase):
         a, b = str(self.root) + "/.claude/worktrees/a", str(self.root) + "/.claude/worktrees/b"
         self.write_runs(self.rec("ra", ts=self.NOW_I - 600, cmd="a cmd", cwd=a), self.rec("rb", ts=self.NOW_I - 60, cmd="b cmd", cwd=b))
         evs, st, ops = self.failed(worktree=".claude/worktrees/a")
-        self.assertEqual(ops[1]["text"], f"failed run log: a cmd (exit 1) · a · {self.hhmm(self.NOW_I - 600)}")
+        self.assertEqual(ops[1]["text"], f"ℹ️ failed run log: a cmd (exit 1) · a · {self.hhmm(self.NOW_I - 600)}")
 
     def test_worktree_without_own_run_posts_no_log(self):   # mutation: drop the narrowing -> b's log is posted
         a, b = str(self.root) + "/.claude/worktrees/a", str(self.root) + "/.claude/worktrees/b"
@@ -1003,7 +1054,7 @@ class FailedRunLogTest(DeriveBase):
         a, b = str(self.root) + "/.claude/worktrees/a", str(self.root) + "/.claude/worktrees/b"
         self.write_runs(self.rec("ra", ts=self.NOW_I - 600, cmd="a cmd", cwd=a), self.rec("rb", ts=self.NOW_I - 60, cmd="b cmd", cwd=b))
         evs, st, ops = self.failed()
-        self.assertEqual(ops[1]["text"], f"failed run log: b cmd (exit 1) · b · {self.hhmm(self.NOW_I - 60)}")
+        self.assertEqual(ops[1]["text"], f"ℹ️ failed run log: b cmd (exit 1) · b · {self.hhmm(self.NOW_I - 60)}")
 
     def test_sibling_prefix_worktree_not_matched(self):   # mutation: startswith(base) without '/' -> fails
         ab = str(self.root) + "/.claude/worktrees/ab"
@@ -1014,17 +1065,17 @@ class FailedRunLogTest(DeriveBase):
     def test_post_names_worktree_and_time(self):
         self.write_runs(self.rec(cwd="/x/.claude/worktrees/queue-reliability"))
         evs, st, ops = self.failed()
-        self.assertEqual(ops[1]["text"], f"failed run log: python3 -m unittest (exit 1) · queue-reliability · {self.hhmm(self.NOW_I - 3600)}")
+        self.assertEqual(ops[1]["text"], f"ℹ️ failed run log: python3 -m unittest (exit 1) · queue-reliability · {self.hhmm(self.NOW_I - 3600)}")
 
     def test_post_empty_cmd_shows_id(self):
         self.write_runs(self.rec("r9", cmd="  "))
         evs, st, ops = self.failed()
-        self.assertEqual(ops[1]["text"], f"failed run log: r9 (exit 1) · w · {self.hhmm(self.NOW_I - 3600)}")
+        self.assertEqual(ops[1]["text"], f"ℹ️ failed run log: r9 (exit 1) · w · {self.hhmm(self.NOW_I - 3600)}")
 
     def test_post_long_cmd_cut_to_200(self):
         self.write_runs(self.rec(cmd="a" * 500))
         evs, st, ops = self.failed()
-        self.assertEqual(ops[1]["text"], f"failed run log: {'a' * 200}… (exit 1) · w · {self.hhmm(self.NOW_I - 3600)}")
+        self.assertEqual(ops[1]["text"], f"ℹ️ failed run log: {'a' * 200}… (exit 1) · w · {self.hhmm(self.NOW_I - 3600)}")
 
     def attach(self, rid):
         return tc_env.discord_dir("proj") / "attachments" / f"{rid}.log"
@@ -1035,8 +1086,8 @@ class FailedRunLogTest(DeriveBase):
         f = self.attach("r1")
         self.assertEqual(f.read_text().splitlines(), [f"line {i}" for i in range(101, 301)])
         self.assertEqual([o["op"] for o in ops], ["post", "post", "archive"])
-        self.assertEqual(ops[0], {"op": "post", "text": "failed — tests red", "tier": "critical", "mention_user": True, "link_thread_key": "1"})
-        self.assertEqual(ops[1], {"op": "post", "text": f"failed run log: python3 -m unittest (exit 1) · w · {self.hhmm(self.NOW_I - 3600)}", "tier": "progress",
+        self.assertEqual(ops[0], {"op": "post", "text": "❌ 2026-11-12-execution-analytics-design#part-1: failed — tests red", "tier": "critical", "mention_user": True, "link_thread_key": "1"})
+        self.assertEqual(ops[1], {"op": "post", "text": f"ℹ️ failed run log: python3 -m unittest (exit 1) · w · {self.hhmm(self.NOW_I - 3600)}", "tier": "progress",
                                   "mention_user": False, "thread_key": "1", "files": [str(f)]})
         for o in ops:
             df._check(o)
@@ -1069,7 +1120,7 @@ class FailedRunLogTest(DeriveBase):
         self.write_runs(self.rec("old", ts=self.NOW_I - 7200, cmd="old cmd"), self.rec("new", ts=self.NOW_I - 60, cmd="new cmd"),
                         self.rec("newer-ok", ts=self.NOW_I - 30, exit=0))
         evs, st, ops = self.failed()
-        self.assertEqual(ops[1]["text"], f"failed run log: new cmd (exit 1) · w · {self.hhmm(self.NOW_I - 60)}")
+        self.assertEqual(ops[1]["text"], f"ℹ️ failed run log: new cmd (exit 1) · w · {self.hhmm(self.NOW_I - 60)}")
         self.assertTrue(self.attach("new").is_file())
 
     def test_attachments_pruned_to_20(self):

@@ -1,6 +1,6 @@
 // tier: fast
 "use strict";
-// engine-desk-controls Parts 3 and 5: the desk's pause words (match, validate, actions). A scratch database and a
+// engine-desk-controls Parts 3 and 5: the desk's pause words (match, actions). A scratch database and a
 // scratch TC_STATE (tmpEnv); TZ is fixed so "07:00" is checked in a zone that is not UTC.
 process.env.TZ = "America/New_York";
 const test = require("node:test");
@@ -9,7 +9,6 @@ const { tmpEnv } = require("./engine_helpers");
 const dbm = require("../lib/engine/db");
 const pause = require("../lib/engine/pause");
 const { match } = require("../lib/desk/match");
-const { validate } = require("../lib/desk/schema");
 const actions = require("../lib/desk/actions");
 
 // 2026-01-15 12:00 in New York (17:00Z)
@@ -56,14 +55,6 @@ test("a reply to a hold card never turns a pause word into an answer", () => {
   assert.deepEqual(match("pause at 65%", { specs: [S], replyCard }), { action: "threshold", args: { at: 65, window: "weekly" } });
 });
 
-test("validate accepts threshold {at, window} and refuses at 0, at 101, window 1h", () => {
-  const v = (args) => validate({ action: "threshold", args, reply: "" });
-  assert.deepEqual(v({ at: 65, window: "weekly" }), { action: "threshold", args: { at: 65, window: "weekly" }, reply: "", kind: "change" });
-  assert.deepEqual(v({ at: "off", window: "5h" }).args, { at: "off", window: "5h" });
-  for (const at of [0, 101, 1.5, "65"]) assert.deepEqual(v({ at, window: "5h" }), { error: "at must be 1..100 or off" }, String(at));
-  assert.deepEqual(v({ at: 65, window: "1h" }), { error: "window must be weekly or 5h" });
-});
-
 test("run applies pause until, pause for, threshold and resume through pause.js", (t) => {
   const h = mk(t);
   assert.equal(h.run("pause until 07:00"), "[Engine] paused: by you until 07:00");
@@ -81,12 +72,13 @@ test("run applies pause until, pause for, threshold and resume through pause.js"
   assert.equal(h.state("pause_until"), null);
 });
 
-// mutation: reply only "paused: by you until <time>" after a plain pause -> it promises a resume that never comes
-test("a timed pause under an indefinite one says the indefinite pause still holds", (t) => {
+// mutation: keep the `paused` row under a timed pause -> the engine does not resume at the time the line names
+test("a timed pause replaces an indefinite one and says so", (t) => {
   for (const [text, hm] of [["pause 2h", "14:00"], ["pause until 07:00", "07:00"]]) {
     const h = mk(t);
     h.run("pause");
-    assert.equal(h.run(text), `[Engine] paused: by you until ${hm}; the pause without an end still holds (resume ends both)`, text);
+    assert.equal(h.run(text), `[Engine] paused: by you until ${hm}; it replaces the pause without an end`, text);
+    assert.equal(h.state("paused"), "0", text);
     assert.equal(h.run("resume"), "[Engine] resumed: by you");
     assert.equal(h.run(text), `[Engine] paused: by you until ${hm}`, `${text}: nothing else holds`);
   }

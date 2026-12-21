@@ -17,7 +17,8 @@ for a in "\$@"; do echo "ARG [\$a]" >> "$nodelog"; done
 echo "ENV TC_PROJECT=\$TC_PROJECT TC_SESSION=\$TC_SESSION TC_ENGINE_DIR=\$TC_ENGINE_DIR" >> "$nodelog"
 echo "LEAD \${AGENT_BOARD_LEAD-unset}" >> "$nodelog"
 case "\$*" in
-  *--preflight*) echo "DESK preflight \${TC_DESK-unset}" >> "$nodelog"; rc=\$(cat "$work/pre_rc" 2>/dev/null || echo 0); [ "\$rc" = 0 ] || echo "nothing to do: stub reason"; exit "\$rc" ;;
+  *--preflight*) [ -f "$work/pre_stopped" ] && case "\$*" in *--keepalive*) echo "engine: start: stopped by the user: the keep-alive leaves it" >&2; exit 0 ;; esac
+    echo "DESK preflight \${TC_DESK-unset}" >> "$nodelog"; rc=\$(cat "$work/pre_rc" 2>/dev/null || echo 0); [ "\$rc" = 0 ] || echo "nothing to do: stub reason"; exit "\$rc" ;;
   *) echo "DESK run \${TC_DESK-unset}" >> "$nodelog"; [ -f "$work/die_now" ] && { echo "engine died: stub"; exit 3; }; echo "engine output line"; sleep 30 ;;
 esac
 STUB
@@ -51,6 +52,15 @@ check "TC_ENGINE=0: no -bg session" test -z "$(tt list-sessions -F '#{session_na
 print -r -- 4 > "$work/pre_rc"
 run engine start >/dev/null 2>&1; rc=$?
 check "preflight 4: returns 4" test $rc -eq 4
+
+# --keepalive after a user stop: the preflight exits 0 with its line, and nothing starts
+print -r -- 0 > "$work/pre_rc"; : > "$work/pre_stopped"; : > "$nodelog"
+out="$(run engine start --keepalive 2>&1)"; rc=$?
+check "keepalive after stop: returns 0" test $rc -eq 0
+check "keepalive after stop: prints the line" grep -qF 'stopped by the user: the keep-alive leaves it' <<< "$out"
+check "keepalive after stop: no engine window" test -z "$(tt list-sessions -F '#{session_name}' | grep -x tt-bg)"
+check "keepalive after stop: stub never ran --here" test -z "$(grep -- '--here' "$nodelog")"
+rm -f "$work/pre_stopped"
 
 # work to do: the window appears
 print -r -- 0 > "$work/pre_rc"; : > "$nodelog"

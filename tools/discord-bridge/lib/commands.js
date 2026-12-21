@@ -3,6 +3,8 @@
 // Exports: payload(ops, project), handle(i, ctx), inboxText(data), fence(text) (escapes ``` for code blocks), SOURCE_PROJECT.
 // handle(i, ctx) gets the bridge's ctx: {dir, ops, views, allowFrom, writeEvent, now, say, snip, answer, keep, notePrompt}.
 const path = require('node:path');
+const { readState, stale } = require('./liveness');
+const shape = require('../../../engine/lib/discord/shape');
 
 const REPLY_MAX = 2000;
 const PROJECT_MAX = 60; // ab:modal:new-spec:<project> stays under Discord's 100-char custom_id limit
@@ -56,26 +58,30 @@ function payload(ops, project) {
   });
 }
 
-// The list behind the Inbox button and /approvals.
+// The non-blank lines of `text` (a leading "- ", "• " or "* " dropped) as one info post of bullets; overflow goes to detail.md.
+// No text: `empty` as plain text. Returns {content, files}.
+function listReply(subject, text, empty) {
+  const bullets = String(text ?? '').split('\n').map((l) => l.trim().replace(/^(?:[-*•])\s+/, '')).filter(Boolean);
+  if (!bullets.length) return { content: empty, files: [] };
+  const r = shape.format({ kind: 'info', subject, outcome: `${bullets.length} lines`, bullets });
+  return { content: r.body, files: r.files };
+}
+
+// The list behind the Inbox button and /approvals: {content, files}.
 function inboxText(data) {
   const list = Array.isArray(data.approvals) ? data.approvals : [];
-  if (!list.length) return 'No open decisions.';
-  const lines = []; let total = 0;
-  for (const a of list) {
-    const l = `${a.project} · ${a.title}${a.link ? ` ${a.link}` : ''}`;
-    if (total + l.length + 1 > REPLY_MAX - 30) { lines.push(`… ${list.length - lines.length} more, see board`); break; }
-    lines.push(l); total += l.length + 1;
-  }
-  return lines.join('\n');
+  if (!list.length) return { content: 'No open decisions.', files: [] };
+  const r = shape.format({ kind: 'info', subject: 'open decisions', outcome: String(list.length), bullets: list.map((a) => `${a.project} · ${a.title}${a.link ? ` ${a.link}` : ''}`) });
+  return { content: r.body, files: r.files };
 }
 
 // Escape ``` inside text that goes in a code block.
 const fence = (t) => String(t).replace(/`{3,}/g, (m) => `\`\u200b${m.slice(1).match(/`{1,2}/g).join('\u200b')}`);
-const fenced = (t, ctx) => `\`\`\`\n${ctx.fence(t).slice(0, 1900)}\n\`\`\``;
 
 const TASKS_NONE = (p) => `no task list for ${p}`;
-const tasksReply = (data, p, ctx) => fenced(data?.tasks?.[p] ?? TASKS_NONE(p), ctx);
+const tasksReply = (data, p) => listReply(`${p} tasks`, data?.tasks?.[p], TASKS_NONE(p));
 const base = (f) => path.basename(String(f));
+const reply = (ctx, i, r, components) => ctx.answer(i, r.content, components, r.files);
 const age = (s) => (s < 60 ? `${Math.round(s)}s` : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`);
 const btn = (style, label, custom_id) => ({ type: 2, style, label, custom_id });
 
@@ -115,7 +121,7 @@ async function handleCommand(i, ctx) {
   // a project bot defaults to its own project only in its home channel (or a thread of it); elsewhere it acts like the ops bot
   const homeId = ctx.ops ? null : ctx.homeChannel?.();
   const inHome = !ctx.ops && !!homeId && (i.channelId === homeId || i.channel?.parentId === homeId); // an unknown home channel means no default
-  const project = name === 'ideas' ? (ctx.ops ? given : own) : (given || (inHome ? own : null)); // /ideas: the ops bot covers every project unless one is given (R2); a project bot covers only its own
+  const project = name === 'ideas' ? (ctx.ops ? given : own) : (given || (inHome ? own : null)); // /ideas: the ops bot needs a project named; a project bot covers only its own
 
   if (name === 'new-project') {
     if (!ctx.ops) { await ctx.answer(i, 'Use /new-project on the ops bot.'); return; }
@@ -149,7 +155,7 @@ async function handleCommand(i, ctx) {
     let mid;
     try { mid = String((await i.fetchReply()).id); } catch (e) {
       ctx.say(`/source: reply not readable: ${ctx.snip(e?.message)}`);
-      try { await i.editReply({ content: 'Could not set up the prompt; run /source again.', allowedMentions: ctx.NO_MENTIONS }); } catch { /* nothing more to say */ }
+      try { const no = { content: 'Could not set up the prompt; run /source again.', allowedMentions: ctx.NO_MENTIONS }; await i.editReply(no); ctx.logged('bridge', no); } catch { /* nothing more to say */ }
       return;
     }
     ctx.notePrompt(mid, i.channelId); // the result after the ✅ is an edit op on this reply
@@ -163,7 +169,7 @@ async function handleCommand(i, ctx) {
     let mid;
     try { mid = String((await i.fetchReply()).id); } catch (e) {
       ctx.say(`/sources: reply not readable: ${ctx.snip(e?.message)}`);
-      try { await i.editReply({ content: 'Could not read the reply; run /sources again.', allowedMentions: ctx.NO_MENTIONS }); } catch { /* nothing more to say */ }
+      try { const no = { content: 'Could not read the reply; run /sources again.', allowedMentions: ctx.NO_MENTIONS }; await i.editReply(no); ctx.logged('bridge', no); } catch { /* nothing more to say */ }
       return;
     }
     ctx.notePrompt(mid, i.channelId);
@@ -196,7 +202,7 @@ async function handleCommand(i, ctx) {
     return;
   }
   if (name === 'tasks') {
-    if (project) { await ctx.answer(i, tasksReply(data, project, ctx)); event({ type: 'read', what }); return; }
+    if (project) { await reply(ctx, i, tasksReply(data, project)); event({ type: 'read', what }); return; }
     const withTasks = Object.keys(data?.tasks || {}).filter((p) => data.tasks[p]).slice(0, 25);
     if (!withTasks.length) { await ctx.answer(i, 'no task lists'); event({ type: 'read', what }); return; }
     await ctx.answer(i, 'Pick a project', [{ type: 1, components: [{ type: 3, custom_id: 'ab:tasks:pick', placeholder: 'Project', options: withTasks.map((p) => ({ label: p.slice(0, 100), value: p })) }] }]);
@@ -208,7 +214,11 @@ async function handleCommand(i, ctx) {
     if (!LEAD_ACTIONS.includes(action)) { await ctx.answer(i, 'Pick status, restart or handoff.'); return; }
     const l = data?.leads?.[project];
     if (action === 'status') {
-      await ctx.answer(i, l ? fenced(leadStatus(l), ctx) : `no lead info for ${project}`);
+      if (!l) await ctx.answer(i, `no lead info for ${project}`);
+      else {
+        const r = shape.format({ kind: 'info', subject: `${project} lead`, outcome: 'status', bullets: leadStatus(l).split('\n') });
+        await reply(ctx, i, { content: r.body, files: r.files });
+      }
       event({ type: 'read', what: `/lead status` });
     } else await leadPreview(i, ctx, action, project, l || {});
     return;
@@ -225,16 +235,22 @@ async function handleCommand(i, ctx) {
     return;
   }
   if (name === 'ideas') {
-    await ctx.answer(i, 'asked the overseer, about 1 min');
+    if (!project) { await ctx.answer(i, 'name a project: /ideas <project>'); return; }
+    // the request is typed into the lead's pane, so without a live lead nothing is sent
+    const lead = readState(path.join(ctx.dir, '..', project, 'lead-state.json'));
+    if (stale(lead, ctx.now()) || lead.state === 'down') { await ctx.answer(i, `no lead running for ${project}`); return; }
+    await ctx.answer(i, `asked the ${project} lead, about 1 min`);
     event({ type: 'slash', command: 'ideas', project, bridge: own });
     return;
   }
   // Read-only: answered from views.json.
   if (!data) { await ctx.answer(i, ctx.ops ? 'Board data not available yet.' : NOT_SET_UP); event({ type: 'read', what }); return; }
-  if (name === 'approvals') await ctx.answer(i, inboxText(data));
+  if (name === 'approvals') await reply(ctx, i, inboxText(data));
   else if (unknown) await ctx.answer(i, `Unknown project: ${project}`);
-  else if (name === 'status') await ctx.answer(i, project ? (data.status?.[project] ?? `No status for ${project}.`) : (data.status?._all ?? 'No status yet.'));
-  else await ctx.answer(i, fenced(data.queue?.[project] ?? `No queue for ${project}.`, ctx)); // queue
+  else if (name === 'status') {
+    const r = shape.fit(project ? (data.status?.[project] ?? `No status for ${project}.`) : (data.status?._all ?? 'No status yet.'), 'info');
+    await reply(ctx, i, { content: r.body, files: r.files });
+  } else await reply(ctx, i, listReply(`${project} queue`, data.queue?.[project], `No queue for ${project}.`)); // queue
   event({ type: 'read', what });
 }
 
@@ -299,7 +315,7 @@ async function handleComponent(i, ctx, c) {
   if (c[4]) { // ab:tasks:pick
     const p = String(i.values?.[0] ?? '');
     if (crossDenied(ctx, p, user)) { await ctx.answer(i, `Not allowed for ${p}.`, []); ctx.writeEvent({ type: 'rejected', what: 'ab:tasks:pick', project: p, user, ts: ctx.now() }); return; }
-    await ctx.answer(i, tasksReply(ctx.views(), p, ctx), []);
+    await reply(ctx, i, tasksReply(ctx.views(), p), []);
     ctx.writeEvent({ type: 'read', what: 'ab:tasks:pick', user, ts: ctx.now() });
     return;
   }
@@ -335,7 +351,7 @@ async function handle(i, ctx) {
   if (!isCmd && !m && !c) return false;
   const what = isCmd ? `/${i.commandName}` : i.customId;
   if (!ctx.allowFrom().has(String(i.user?.id))) {
-    try { await i.reply({ content: 'Not authorized.', flags: 64 }); } catch (e) { ctx.say(`reply failed: ${ctx.snip(e?.message)}`); }
+    try { const no = { content: 'Not authorized.', flags: 64 }; await i.reply(no); ctx.logged('bridge', no); } catch (e) { ctx.say(`reply failed: ${ctx.snip(e?.message)}`); }
     ctx.writeEvent({ type: 'rejected', what, user: String(i.user?.id), ts: ctx.now() });
     ctx.say(`${ctx.snip(what)}: not authorized`);
     return true;

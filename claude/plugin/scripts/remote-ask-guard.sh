@@ -14,6 +14,12 @@
 #   3. no role and any marker under <state>/remote/ with mtime within 43200 s (12 h)
 #        -> deny, "the user is remote: write the question as plain text and end your turn; it reaches Discord as a Needs you item"
 # Otherwise exit 0, no output. Deny = exit 2 with the text on stderr. Any error fails open.
+# PreToolUse(mcp__plugin_discord_discord__reply), spec docs/superpowers/specs/2026-12-15-s4-a-discord-formatter-design.md: tool_name
+# decides first. The reply's text goes through board/discord_shape.py check (caps "reply"); out of shape -> deny with
+# discord_shape.note (each problem and its fix), counted per text hash in <TC_STATE or ~/.local/state/agent-board>/discord/sent-state.json;
+# the third send of the same text passes (forced). Every role is checked (lead and agents, remote or not). DISCORD_SHAPE_CHECK=0
+# turns only this check off; REMOTE_ASK_GUARD=0 turns off both. Any error allows the reply. Each allowed reply (passed or forced) is one
+# row of discord/sent.jsonl (discord_shape.log_sent, never the text); a refused send writes none.
 #
 # Transcript branch (lead decision; the active writer of the marker until remote-marker.sh is registered, lead ruling F13): for a lead the
 # guard reads payload.transcript_path and takes the last non-sidechain, non-meta-without-origin "user" row that is not a tool result.
@@ -36,7 +42,7 @@
 # agent_id and the Claude argv `--agent-id` (seen with `ps` from a teammate's Bash tool: …/2.1.328 --agent-id c-t8@session-78659598 …) and @tc_teammate.
 [[ "$REMOTE_ASK_GUARD" == 0 ]] && { cat >/dev/null; exit 0; }
 input=$(cat) || exit 0
-HOOK_PAYLOAD="$input" exec python3 -I - <<'PY'
+HOOK_PAYLOAD="$input" GUARD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" exec python3 -I - <<'PY'
 import json, os, re, subprocess, sys, time
 from datetime import datetime
 TM = "ask the lead with SendMessage; the user is not at your window"
@@ -98,7 +104,7 @@ def last_user_row(path):
 STARTUP = re.compile(r"^Read \S.* and continue from where the previous session left off\.$")
 
 def is_startup_prompt(r):
-    """The relay's startup prompt (board/relay.py prompt_for) arrives as an origin-human row; it is not a typed prompt."""
+    """The relay's startup prompt (board/sessions.py) arrives as an origin-human row; it is not a typed prompt."""
     c = (r.get("message") or {}).get("content")
     if isinstance(c, list):
         c = "".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
@@ -161,8 +167,38 @@ def recent_remote(tp, ddir, now):
     except Exception:
         return False
 
+REPLY_TOOL = "mcp__plugin_discord_discord__reply"
+
+def reply_check(d):
+    """S4 a: a Discord reply out of the message shape is denied with a note; the third send of the same text passes (forced).
+    The rules are board/discord_shape.py (DISCORD_SHAPE_DIR stands in for the board dir in tests). Any error allows."""
+    if env.get("DISCORD_SHAPE_CHECK") == "0":
+        sys.exit(0)
+    try:
+        sys.path.insert(0, env.get("DISCORD_SHAPE_DIR") or os.path.join(env.get("GUARD_DIR", ""), "..", "..", "..", "board"))
+        import discord_shape
+        ti = d.get("tool_input") or {}
+        text = ti.get("text") if isinstance(ti.get("text"), str) else ""
+        files = ti.get("files") if isinstance(ti.get("files"), list) else []
+        r = discord_shape.check(text, caps="reply", files=files)
+        h = discord_shape.text_hash(text)
+        n = discord_shape.refusals(h)
+        if r["ok"] or n >= 2:
+            discord_shape.log_sent("reply", d.get("agent_id") or d.get("session_id") or "?", text, r["ok"], refusals=n, forced=not r["ok"])
+            discord_shape.forget_refusals(h)
+            sys.exit(0)
+        discord_shape.note_refusal(h)
+        msg = discord_shape.note(r["problems"])
+    except SystemExit:
+        raise
+    except Exception:
+        sys.exit(0)
+    deny(msg)
+
 try:
     d = json.loads(env["HOOK_PAYLOAD"])
+    if d.get("tool_name") == REPLY_TOOL:
+        reply_check(d)
     if d.get("tool_name") != "AskUserQuestion":
         sys.exit(0)
     sid = d.get("session_id")

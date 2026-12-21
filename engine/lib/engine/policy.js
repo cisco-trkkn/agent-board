@@ -94,7 +94,16 @@ const DEFAULT_RETRY = {
 const ALL_ZSH = "zsh tools/tests/all.zsh";
 const testRerun = (j) => (j.test_rerun !== undefined ? j.test_rerun : (String(j.test || "").trim() === ALL_ZSH ? `${ALL_ZSH} {jobs}` : null));
 
-// The integrations a project may use: engine.json `integrations`, all three without the key. `integrationAllowed` is the
+// engine.json hold_grace_min (engine-hold-grace-wait): how many minutes a spec that parked on the user keeps the turn
+// before the queue moves on. 0 turns the wait off.
+const HOLD_GRACE_MIN = 30;
+function holdGraceOf(v) {
+  if (v === undefined) return HOLD_GRACE_MIN;
+  if (!Number.isInteger(v) || v < 0) throw new Error("engine.json hold_grace_min must be a whole number, 0 or more");
+  return v;
+}
+
+// The integrations a project may use:engine.json `integrations`, all three without the key. `integrationAllowed` is the
 // one question `run`, `enqueue` (the CLI's and the desk's) and the integrate step ask.
 const INTEGRATIONS = ["merge", "mr", "keep"];
 function integrationsOf(list) {
@@ -120,7 +129,7 @@ function loadConfig(repo) {
   const file = path.join(repo, "docs/superpowers/engine.json");
   let raw;
   try { raw = fs.readFileSync(file, "utf8"); } catch (e) {
-    if (e.code === "ENOENT") return { test: null, test_rerun: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, budget_keys: [], usage_thresholds: {}, holds: [], hold_allow_paths: [], pr_watch_timeout_min: PR_WATCH_TIMEOUT_MIN, fix_resume_max_tokens: FIX_RESUME_MAX_TOKENS, integrations: integrationsOf(undefined), raw: "{}" };
+    if (e.code === "ENOENT") return { test: null, test_rerun: null, test_ok: [0], retry: {}, budget: { ...DEFAULT_BUDGET }, budget_keys: [], usage_thresholds: {}, hold_grace_min: HOLD_GRACE_MIN, holds: [], hold_allow_paths: [], pr_watch_timeout_min: PR_WATCH_TIMEOUT_MIN, fix_resume_max_tokens: FIX_RESUME_MAX_TOKENS, integrations: integrationsOf(undefined), raw: "{}" };
     throw e;
   }
   const j = JSON.parse(raw);
@@ -128,7 +137,7 @@ function loadConfig(repo) {
   if (j.hold_allow_paths !== undefined && !Array.isArray(j.hold_allow_paths)) throw new Error("engine.json hold_allow_paths must be a list");
   const resumeMax = j.fix_resume_max_tokens === undefined ? FIX_RESUME_MAX_TOKENS : j.fix_resume_max_tokens;
   if (!Number.isInteger(resumeMax) || resumeMax <= 0) throw new Error("engine.json fix_resume_max_tokens must be a positive integer");
-  return { fix_resume_max_tokens: resumeMax, holds: j.holds || [], hold_allow_paths: j.hold_allow_paths || [], test: j.test || null, test_rerun: testRerun(j), test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) }, budget_keys: Object.keys(j.budget || {}), usage_thresholds: thresholdsOf(j.usage_thresholds),
+  return { fix_resume_max_tokens: resumeMax, holds: j.holds || [], hold_allow_paths: j.hold_allow_paths || [], test: j.test || null, test_rerun: testRerun(j), test_ok: j.test_ok || [0], retry: j.retry || {}, budget: { ...DEFAULT_BUDGET, ...(j.budget || {}) }, budget_keys: Object.keys(j.budget || {}), usage_thresholds: thresholdsOf(j.usage_thresholds), hold_grace_min: holdGraceOf(j.hold_grace_min),
     pr_watch_timeout_min: j.pr_watch_timeout_min || PR_WATCH_TIMEOUT_MIN, integrations: integrationsOf(j.integrations), raw };
 }
 

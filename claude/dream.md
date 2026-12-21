@@ -8,7 +8,7 @@ when you stop.
 
 A software project keeps a file of things its coding agents learned the hard way: where things live, how to run
 them, traps, decisions. Every agent that starts work in the project is given that file at session start, but only
-its first 8 KB. The file has grown far past that, so most of what was learned never reaches anyone.
+its first 3500 bytes. The file has grown far past that, so most of what was learned never reaches anyone.
 
 Your job tonight is to turn it into two files:
 
@@ -143,9 +143,10 @@ exactly as they are, are not merged, and are placed like any other entry (step 5
 
 Every entry that is not stale and not merged away either stays in the core or moves to the archive. The core must
 end at or under the cap, which is a count of **bytes of the whole `core.md` file**: title, headings, blank lines and
-newlines included. Aim for about 7500 bytes, because you can only estimate and the script does not round (step 6
-shows how to measure). With entries averaging about 250 bytes that is roughly 25 to 30 entries; when the core starts over 50 KB, most of it
-moves, and that is the intended result.
+newlines included. Aim for about 500 bytes under the cap (about 3000 bytes for a cap of 3500), because you can only
+estimate and the script does not round (step 6 shows how to measure). With entries averaging about 250 bytes that
+is roughly 10 to 12 entries for a cap of 3500; when the core starts well over the cap, most of it moves, and that
+is the intended result.
 
 Keep in the core, in this order of priority:
 
@@ -224,8 +225,9 @@ Every line is shorter than 50 × (1 + the number of thresholds it reaches), so t
     bound = 50 × (L + c50 + c100 + c150 + …) + 4 × L   bytes
 
 (the last term covers newlines and the few characters that take more than one byte). For a core of this shape the
-bound runs about 1000 bytes above the true size. That is how you reach the 7500-byte aim without being able to
-count bytes: get the bound to between **cap − 200 and cap + 300**.
+bound runs about 800 bytes above the true size when the cap is 3500 (about 30 bytes for each line of the file).
+That is how you reach the aim of step 5, about 500 bytes under the cap, without being able to count bytes: get the
+bound to between **cap − 200 and cap + 300**.
 
 - Bound above cap + 300: take the least valuable entries out of `core.md` with Edit (they go to the archive in
   step 7) and measure again.
@@ -265,7 +267,7 @@ Then Write `out/report.json`: one JSON object, no code fence, no text around it,
         ]
       }
     ],
-    "archived": 184,
+    "archived": 202,
     "stale": 3,
     "added": 1
   },
@@ -287,7 +289,7 @@ Then Write `out/report.json`: one JSON object, no code fence, no text around it,
       ]
     }
   ],
-  "summary": "Core cut from 216 entries to 29: kept the test commands, the tmux and zsh traps agents hit this month and the decisions in force; 184 entries moved to the archive, 3 of them stale. One duplicate pair about the board port merged.",
+  "summary": "Core cut from 216 entries to 11: kept the test commands, the tmux and zsh traps agents hit this month and the decisions in force; 202 entries moved to the archive, 3 of them stale. One duplicate pair about the board port merged.",
   "sources": []
 }
 ```

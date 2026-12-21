@@ -17,6 +17,9 @@
 
 const evidence = require("../evidence");
 const { SITE_RECS } = require("../policy");
+// plan_patch is loaded on first use: engine_strategy.test.js pins this file's require list to evidence and policy.
+const PLAN_PATCH = "../../plan_patch";
+const planPatch = () => require(PLAN_PATCH);
 
 const BOUNCE_MAX_LINES = 60; // cap of the bounce text, in lines (E2); bounce.js imports it
 
@@ -55,6 +58,7 @@ function batchable(task) {
 function newModel(state) {
   const tasks = new Map();
   for (const task of state.tasks || []) {
+    if (task.leadOnly) continue; // the lead's: no job, no batch, not waited for by the final review
     tasks.set(task.n, {
       n: task.n, plan: task,
       tier: tierOf(task), // the tier its implement and fix jobs run on; retry_higher_tier raises it
@@ -95,6 +99,12 @@ function isSmall(s) {
     s.tests_removed <= SMALL_FIX.tests_removed;
 }
 
+// A mechanical task with a plan patch and a Verify command is applied by the engine itself, with no model.
+function selfApplies(task) {
+  return !!task && task.tier === "mechanical" && typeof task.patch === "string" && task.patch.length > 0 &&
+    typeof task.verifyCommand === "string" && task.verifyCommand.trim() !== "" && task.gate !== true;
+}
+
 // ---- the graph -----------------------------------------------------------------------------------------------------
 
 // Nothing is in flight: pick the next job. Open findings first (lowest task), then the held batch, then the
@@ -116,6 +126,7 @@ function advance(ctx) {
   if (next) {
     next.started = true;
     next.fresh = true;
+    if (selfApplies(next.plan)) return [startJob({ kind: "self_apply", task: next.n, tier: "mechanical" })];
     return [startJob({ kind: "implement", task: next.n, tier: next.tier })];
   }
   if (tasks.every((t) => t.passed)) {
@@ -132,13 +143,24 @@ function fixRound(ctx, t) {
 }
 
 // The task's check is green: its first review (alone or in a batch), or the re-review of a fix.
-function afterGreen(ctx, t) {
+function afterGreen(ctx, t, changed) {
   if (t.reviewed) {
     const tier = t.plan.tier === "mechanical" && isSmall(t.fixStats) ? "mechanical" : "standard";
     return [startJob({ kind: "review", task: t.n, tier })];
   }
+  if (planPatch().skipAllowed(t.plan, changed)) { // `review: skip` and the diff is declared tests and docs only
+    t.passed = true;
+    return [{ type: "ledger", kind: "review_skipped", task: t.n, files: changed.length }].concat(advance(ctx));
+  }
+  const out = [];
+  if (t.plan && t.plan.review === "skip") {
+    const why = Array.isArray(changed) ? planPatch().forcing(t.plan.files, changed) : [];
+    const text = !Array.isArray(changed) ? "the diff is unknown"
+      : `${why[0]}${why.length > 1 ? ` and ${why.length - 1} more` : ""}`;
+    out.push({ type: "log", kind: "review_forced", task: t.n, text: `review: skip overridden for task ${t.n}: ${text}` });
+  }
   t.held = true;
-  return advance(ctx);
+  return out.concat(advance(ctx));
 }
 
 // The tasks a review job's verdict speaks for: a re-review covers its one task, a first review every held task.
@@ -204,6 +226,13 @@ function onJobDone(ctx, d, job) {
   }
   delete ctx.failures[keyOf(kind, task)];
   if (VERDICTS.includes(kind)) return afterVerdict(ctx, kind, task, status);
+  if (kind === "self_apply") { // never a failure: green is a green check, red starts the implement job with the reason
+    const t = ctx.tasks.get(task);
+    if (!t) return [];
+    if (d.applied === true) return afterGreen(ctx, t, d.changed);
+    t.fresh = true;
+    return [startJob({ kind: "implement", task: t.n, tier: t.tier, patch_failed: { stage: d.stage, reason: d.reason, log: d.log } })];
+  }
   if (!WORKERS.includes(kind)) return [];
   const t = ctx.tasks.get(task);
   if (t && (kind === "implement" || kind === "fix")) {
@@ -242,7 +271,7 @@ function onCheck(ctx, d) {
   if (!t) return [];
   if (d.ok) {
     t.reds = 0;
-    return afterGreen(ctx, t);
+    return afterGreen(ctx, t, d.changed);
   }
   t.reds += 1;
   t.lastRed = d.text === undefined || d.text === null ? "" : String(d.text);
@@ -392,7 +421,11 @@ function onSignal(ctx, d) {
 }
 
 const HANDLERS = {
-  spec_started: () => [{ type: "run_check", check: "stale" }],
+  spec_started: (ctx) => [
+    ...(ctx.state.tasks || []).filter((t) => t.leadOnly)
+      .map((t) => ({ type: "ledger", kind: "lead_task_skipped", task: t.n, text: `Task ${t.n} is lead-only: no job` })),
+    { type: "run_check", check: "stale" },
+  ],
   stale_result: (ctx, d) => (d.stale ? [startJob({ kind: "refresh", tier: "frontier" })] : advance(ctx)),
   job_done: onJobDone,
   job_failed: onJobFailed,
@@ -425,4 +458,4 @@ function decide(state, event) {
   return step(ctx, cur);
 }
 
-module.exports = { decide, batchable, BOUNCE_MAX_LINES, BATCH_MAX, BATCH_EXCLUDE, RESUME_FIX_ROUNDS, SMALL_FIX, TIERS, CASES };
+module.exports = { decide, batchable, selfApplies, BOUNCE_MAX_LINES, BATCH_MAX, BATCH_EXCLUDE, RESUME_FIX_ROUNDS, SMALL_FIX, TIERS, CASES };
