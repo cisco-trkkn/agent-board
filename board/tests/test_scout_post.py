@@ -13,6 +13,7 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 import discord_feed  # noqa: E402
 import findings  # noqa: E402
+import questions  # noqa: E402
 import scout_post as sp  # noqa: E402
 import tc_env  # noqa: E402
 
@@ -273,6 +274,71 @@ class ClickTest(Base):
         def boom(d, a):
             raise RuntimeError("x")
         self.assertEqual(self.click("approve", self.did, approve_fn=boom), "error: RuntimeError")
+
+
+class QuestionTest(Base):
+    def setUp(self):
+        super().setUp()
+        for name, ret in (("desk_on", True), ("open_q", "q1"), ("withdraw", "ok")):
+            tgt = tc_env if name == "desk_on" else questions
+            p = mock.patch.object(tgt, name, return_value=ret)
+            setattr(self, name, p.start())
+            self.addCleanup(p.stop)
+
+    def test_publish_opens_a_question_per_new_pending_draft(self):
+        d1, d2 = self.draft(1), self.draft(2)
+        self.publish(drafts=[d1, d2])
+        self.assertEqual(self.open_q.call_count, 2)
+        a = self.open_q.call_args_list[0]
+        self.assertEqual(a.args[1:7], ("agent-board", "scout", "scout " + WEEK, "scout:" + d1["id"],
+                                       'approve the drafted spec "Draft 1"?', ["approve", "reject", "revise"]))
+        self.assertEqual((a.kwargs["evidence"], a.kwargs["ref"]), ("why 1\nhttps://example.com/1", {"draft": d1["id"]}))
+        self.click("approve", d1["id"])
+        self.open_q.reset_mock()
+        self.publish(drafts=[d1, d2])        # d1 is kept: only d2 opens again
+        self.assertEqual([c.args[4] for c in self.open_q.call_args_list], ["scout:" + d2["id"]])
+
+    def test_publish_open_failure_still_posts(self):
+        self.open_q.side_effect = RuntimeError("down")
+        self.publish(drafts=[self.draft(1)])
+        self.assertEqual(len(self.outbox()), 1)
+
+    def test_publish_desk_off_opens_nothing(self):
+        self.desk_on.return_value = False
+        self.publish(drafts=[self.draft(1)])
+        self.open_q.assert_not_called()
+
+    def test_apply_answer_approves_through_click(self):
+        d = self.draft(1)
+        self.publish(drafts=[d])
+        lines = []
+        with mock.patch.object(sp, "dream") as dm, mock.patch("scout_decisions.approve") as ap:
+            dm.resolve_root.return_value = "/r"
+            r = sp.apply_answer("agent-board", {"answer": "approve", "answered_by": "U9", "ref": {"draft": d["id"]}, "key": "scout:" + d["id"]},
+                                None, lambda p, t: lines.append((p, t)), NOW + 5)
+        self.assertEqual(r, ("applied", "approved"))
+        self.assertEqual(self.dstate()["drafts"][d["id"]]["decided_by"], "U9")
+        ap.assert_called_once()
+        self.withdraw.assert_not_called()
+
+    def test_apply_answer_already_decided_is_withdrawn(self):
+        d = self.draft(1)
+        self.publish(drafts=[d])
+        self.click("reject", d["id"])
+        r = sp.apply_answer("agent-board", {"answer": "approve", "answered_by": "U9", "ref": {"draft": d["id"]}}, None, lambda p, t: None, NOW + 9)
+        self.assertEqual(r, ("withdrawn", "already rejected"))
+
+    def test_digest_click_withdraws_the_question(self):
+        d = self.draft(1)
+        self.publish(drafts=[d])
+        self.click("reject", d["id"])
+        self.withdraw.assert_called_once_with(questions.default_run, "agent-board", "decided on the digest: rejected", key="scout:" + d["id"])
+
+    def test_click_from_question_does_not_withdraw(self):
+        d = self.draft(1)
+        self.publish(drafts=[d])
+        self.click("reject", d["id"], from_question=True)
+        self.withdraw.assert_not_called()
 
 
 class ReplyTest(Base):

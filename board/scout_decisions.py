@@ -228,6 +228,8 @@ def expire(now):
             f.write(fst)
     for w in sorted(w for w in weeks if w):
         scout_post.refresh(w)
+    for ident in gone:
+        scout_post.withdraw_question(ident, "expired")
     return gone
 
 
