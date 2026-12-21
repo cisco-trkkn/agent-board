@@ -383,7 +383,7 @@ test('with no desk a click on a leftover prompt writes no event', async () => {
 
 // ---- pings: a question card (a parked wait, or the failed on-demand lead's retry|drop) calls the user; no other card does.
 const engineCards = require('../../../engine/lib/desk/cards'); // the real producer of card objects (pure)
-// A failed lead's card line as the engine wrote it to a scratch feed: lifecycle failAsk opens a wait, questionCards posts it.
+// A failed lead's card line as the engine wrote it to a scratch feed: a failed ask opens a wait, questionCards posts it.
 const FAILED_LEAD = { id: 'c3', type: 'question', text: 'on-demand lead: on-demand lead for "write the spec" failed: start failed: boom (window claude)\nI recommend: retry (low): a retry starts a fresh lead',
   buttons: [{ label: 'retry', style: 3, custom_id: 'ab:desk:c3:opt:0' }, { label: 'drop', style: 2, custom_id: 'ab:desk:c3:opt:1' }] };
 const wait = (o) => ({ spec: 'docs/superpowers/specs/alpha.md', question: 'tests are red', options: 'approve|deny', recommendation: null, step: 'integrate', ...o });
@@ -412,15 +412,30 @@ test('no other card pings, whatever its text holds', async () => {
 });
 
 test('a question card at the card limit keeps its ping within one Discord message; with no user there is no ping', async () => {
-  const long = engineCards.question('c1', wait({ question: 'q'.repeat(5000) }));
+  const long = { id: 'c1', type: 'question', text: 'q'.repeat(5000), buttons: [] }; // an unshaped card: the last hop spills it
   const s = setup();
   fs.writeFileSync(path.join(s.dir, 'bridge.json'), JSON.stringify({ channel: 'C1', user: '12345678901234567890' }));
   const [p] = await posted(s, [long]);
-  assert.ok(p.content.startsWith('<@12345678901234567890> ') && p.content.endsWith('…') && p.content.length <= 2000);
+  assert.ok(p.content.startsWith('<@12345678901234567890> ') && p.content.length <= 2000 && p.files.length === 1);
   const n = setup();
   fs.writeFileSync(path.join(n.dir, 'bridge.json'), JSON.stringify({ channel: 'C1' }));
   const [q] = await posted(n, [engineCards.question('c1', wait())]);
   assert.deepStrictEqual([q.content.startsWith('<@'), q.allowedMentions], [false, { parse: [] }]);
+});
+
+test('a card with files is posted with the file attached and the file is deleted after', async () => {
+  const s = setup();
+  const card = engineCards.question('c1', wait({ question: `tests are red\n${'evidence line\n'.repeat(300)}` }));
+  assert.ok(card.files && card.files[0].name === 'detail.md');
+  await s.bridge.tick();
+  const seen = [];
+  onSend(s, (p, real) => { for (const f of p.files || []) seen.push({ file: f.attachment, name: f.name, there: fs.existsSync(f.attachment), text: fs.readFileSync(f.attachment, 'utf8') }); return real(p); });
+  s.feed(card);
+  await s.bridge.tick();
+  assert.strictEqual(seen.length, 1);
+  assert.strictEqual(seen[0].name, 'detail.md');
+  assert.ok(seen[0].there && seen[0].text.includes('evidence line') && seen[0].file.includes(`${path.sep}tmp${path.sep}`));
+  assert.ok(!fs.existsSync(seen[0].file)); // deleted once the send settled
 });
 
 test('a reaction card reacts to the named message and posts nothing; a card Discord refuses is dropped and the next posts', async () => {

@@ -184,7 +184,7 @@ test('inbox lists the open decisions and writes a read event', async () => {
   const i = await click(s, { customId: 'ab:ops:inbox' });
   const r = i.replies[0];
   assert.strictEqual(r.flags, 64); assert.deepStrictEqual(r.allowedMentions, { parse: [] });
-  assert.strictEqual(r.content, 'alpha · Merge spec-x https://discord.com/channels/G/1\nbeta · Run rm https://discord.com/channels/G/2');
+  assert.strictEqual(r.content, 'ℹ️ open decisions: 2\n• alpha · Merge spec-x https://discord.com/channels/G/1\n• beta · Run rm https://discord.com/channels/G/2');
   const evs = s.events();
   assert.deepStrictEqual(evs.map((e) => [e.type, e.what, e.user]), [['read', 'ab:ops:inbox', 'U1']]);
 });

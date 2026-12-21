@@ -37,9 +37,24 @@ function optionWord(card, text) {
   return String(card.options || "").split("|").filter(Boolean).find((o) => o.toLowerCase() === t);
 }
 
+// `pause`, `pause until HH:MM`, `pause <n>h|<n>m`, `pause at <1-100>%|off [5h|weekly]`. A shape that starts like one of
+// these but is malformed gets the usage reply; any other text after `pause` is not a command (the resident lead's).
+const PAUSE_HELP = "usage: pause | pause until HH:MM | pause 2h | pause 30m | pause at 65% [5h|weekly] | pause at off [5h|weekly]";
+function pauseWords(parts) {
+  if (!parts.length) return { action: "pause", args: {} };
+  const p = parts.map((x) => x.toLowerCase());
+  if (p[0] === "until") return p.length === 2 && /^([01]?[0-9]|2[0-3]):[0-5][0-9]$/.test(p[1]) ? { action: "pause", args: { until: p[1] } } : { error: PAUSE_HELP };
+  if (p[0] === "at") {
+    const m = p.length >= 2 && p.length <= 3 ? /^(?:(off)|(100|[1-9][0-9]?)%?)$/.exec(p[1]) : null;
+    const window = p.length === 3 ? p[2] : "weekly";
+    return m && ["weekly", "5h"].includes(window) ? { action: "threshold", args: { at: m[1] ? "off" : Number(m[2]), window } } : { error: PAUSE_HELP };
+  }
+  if (/^[0-9]/.test(p[0])) return p.length === 1 && /^[1-9][0-9]{0,3}[hm]$/.test(p[0]) ? { action: "pause", args: { for: p[0] } } : { error: PAUSE_HELP };
+  return null;
+}
+
 // text: the message; ctx: {specs: [known spec ids], replyCard: the desk_cards row the message replies to, or null}.
-// -> {action, args} | {error: "<reply text>"} | null (not a command: the resident lead's, or with on-demand leads on the
-// model reads it).
+// -> {action, args} | {error: "<reply text>"} | null (not a command: the resident lead's).
 function match(text, ctx = {}) {
   const t = String(text === undefined || text === null ? "" : text).trim();
   if (!t) return null;
@@ -56,8 +71,9 @@ function match(text, ctx = {}) {
     return id ? { action, args: { spec: id, ...extra } } : { error: `no spec ${parts[0]}; try status` };
   };
   switch (word) {
-    case "status": case "queue": case "pause": case "resume":
+    case "status": case "queue": case "resume":
       return parts.length ? null : { action: word, args: {} };
+    case "pause": return pauseWords(parts);
     case "events": case "why": case "skip":
       return parts.length === 1 ? one(word) : null;
     case "reorder":

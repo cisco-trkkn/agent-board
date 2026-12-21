@@ -370,14 +370,29 @@ class SourceIdsTest(unittest.TestCase):
         self.assertIsNone(dc.report_problem(REPORT))
         for ref in (self.REF, "inputs/reports/r1.md:12"):
             self.assertIsNone(dc.report_problem(rep(sources=[{"entry": "e", "ref": ref}])), ref)
-        want = ("sources item needs entry and ref (inputs/ledgers/<n>/progress.md:<line> "
-                "or inputs/reports/<f>.md:<line>)")
+        want = ("sources item needs entry and ref (inputs/ledgers/<n>/progress.md:<line>, "
+                "inputs/reports/<f>.md:<line> or inputs/sessions/<id>.md:<line>)")
         for item in ({"entry": 1}, {"entry": 1, "ref": self.REF}, {"entry": "e", "ref": "../etc/passwd:1"},
                      {"entry": "e", "ref": "inputs/reports/a/b.md:1"}, {"entry": "e", "ref": "inputs/reports/r1.md:0"},
                      {"entry": "e", "ref": "inputs/reports/r1.md"}, {"entry": "e", "ref": self.REF + "\n"},
-                     {"entry": "e", "ref": "inputs/gitlog.txt:1"}, "x"):
+                     {"entry": "e", "ref": "inputs/gitlog.txt:1"}, {"entry": "e", "ref": "inputs/sessions/a/b.md:1"},
+                     {"entry": "e", "ref": "inputs/sessions/s1.md:0"}, {"entry": "e", "ref": "inputs/sessions/s1.jsonl:3"},
+                     "x"):
             self.assertEqual(dc.report_problem(rep(sources=[item])), want, item)
         self.assertEqual(dc.report_problem(rep(sources={})), "sources is not a list")
+
+    def test_report_sources_accepts_session_ref(self):
+        ref = "inputs/sessions/abc-_9.md:7"
+        self.assertIsNone(dc.report_problem(rep(sources=[{"entry": "e", "ref": ref}])))
+
+    def test_unquoted(self):
+        excerpt = "The lead said \"use the  board\nqueue\" and  ⏎ then  \"stop\" here."
+        self.assertIsNone(dc.unquoted('- x "use the board queue" y', excerpt))
+        self.assertIsNone(dc.unquoted('- x “use the board queue” y', excerpt))
+        self.assertEqual(dc.unquoted('- x "never run the migration" y', excerpt), "never run the migration")
+        self.assertEqual(dc.unquoted('- x “never run the migration” y', excerpt), "never run the migration")
+        self.assertIsNone(dc.unquoted('- "a" and then the other "b"', excerpt))
+        self.assertIsNone(dc.unquoted("- no quotes at all", excerpt))
 
 
 class DiffTest(unittest.TestCase):

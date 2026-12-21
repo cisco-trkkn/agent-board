@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { match, resolveSpec, specPath } = require("../lib/desk/match");
-const { validate, never, NEVER_REPLY } = require("../lib/desk/schema");
+const { never, NEVER_REPLY } = require("../lib/desk/schema");
 
 const A = "docs/superpowers/specs/2026-11-25-engine-desk-design.md";
 const B = "docs/superpowers/specs/2026-11-20-pcee-engine-design.md#part-2";
@@ -26,17 +26,11 @@ test("command words map straight to actions", () => {
 
 // mutation: restore `case "lead"` in match -> this test fails
 test("lead is not a command word", () => {
-  const old = process.env.TC_DESK_LEADS;
-  try {
-    for (const v of ["0", "1"]) { // off or on
-      process.env.TC_DESK_LEADS = v;
-      assert.equal(match("lead do x", { specs: [] }), null, v);
-      assert.equal(match("lead write the policies spec", ctx), null, v);
-    }
-  } finally { if (old === undefined) delete process.env.TC_DESK_LEADS; else process.env.TC_DESK_LEADS = old; }
+  assert.equal(match("lead do x", { specs: [] }), null);
+  assert.equal(match("lead write the policies spec", ctx), null);
 });
 
-test("anything else is not a command: the model reads it", () => {
+test("anything else is not a command: it is the resident lead's", () => {
   for (const t of ["", "   ", "status please", "what is running?", "reorder engine-desk first", "pause now", "lead", "idea"]) {
     assert.equal(match(t, ctx), null, t);
   }
@@ -59,34 +53,6 @@ test("an exact option word in a reply to an open question card answers it", () =
   assert.deepEqual(match("Deny", { specs, replyCard: card }), { action: "answer", args: { spec: B, option: "deny" } });
   assert.equal(match("deny it", { specs, replyCard: card }), null);
   assert.equal(match("deny", { specs, replyCard: { ...card, used_at: 5 } }), null);
-});
-
-test("validate accepts a schema reply and normalises spec names", () => {
-  const opts = (s) => (s === B ? ["approve", "deny", "fail"] : null);
-  assert.deepEqual(validate({ action: "status", args: {}, reply: "" }, { specs }), { action: "status", args: {}, reply: "", kind: "read" });
-  assert.deepEqual(validate({ action: "skip", args: { spec: "engine-desk" }, reply: "skipping" }, { specs }),
-    { action: "skip", args: { spec: A }, reply: "skipping", kind: "change" });
-  assert.deepEqual(validate({ action: "answer", args: { spec: B, option: "deny" }, reply: "" }, { specs, options: opts }).args, { spec: B, option: "deny" });
-  assert.deepEqual(validate({ action: "say", args: { specs: [A] }, reply: "desk is queued" }, { specs }).kind, "read");
-});
-
-test("validate refuses anything outside the schema", () => {
-  const bad = [
-    null, [], "status", { action: "rm", args: {}, reply: "" }, { action: "status", args: { x: 1 }, reply: "" },
-    { action: "skip", args: {}, reply: "" }, { action: "skip", args: { spec: "nosuch" }, reply: "" },
-    { action: "status", args: {} }, { action: "status", args: {}, reply: "x".repeat(1501) },
-    { action: "answer", args: { spec: B, option: "merge" }, reply: "" },
-    { action: "reorder", args: { spec: A, position: "2" }, reply: "" }, { action: "reorder", args: { spec: A, position: 0 }, reply: "" },
-    { action: "say", args: { specs: ["other"] }, reply: "x" }, { action: "say", args: { specs: [] }, reply: " " },
-    { action: "idea", args: { text: "" }, reply: "" }, { action: "lead", args: { ask: "x".repeat(2001) }, reply: "" },
-    { action: "enqueue", args: { spec: "/etc/passwd" }, reply: "" },
-    { action: "constructor", args: {}, reply: "" }, { action: "toString", args: {}, reply: "" },
-    { action: "__proto__", args: {}, reply: "" }, { action: "hasOwnProperty", args: {}, reply: "" },
-    { action: "valueOf", args: {}, reply: "" }, { action: { toString: 1 }, args: {}, reply: "" },
-    { action: ["status"], args: {}, reply: "" }, { action: ["say"], args: { specs: [] }, reply: "" },
-    { action: ["enqueue"], args: { spec: A }, reply: "" },
-  ];
-  for (const b of bad) assert.ok(validate(b, { specs, options: () => ["approve", "deny", "fail"] }).error, JSON.stringify(b));
 });
 
 // phrasings the first version let through; each line is refused. Mutation: each pattern has a line only it catches.

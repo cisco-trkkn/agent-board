@@ -95,8 +95,8 @@ tt rename-session -t '=tt' tt-bg; mkum "$TC_STATE/discord/tt" 1; run "{\"transcr
 check "2b: tmux fallback strips -bg from the session name"   denies "$LEAD"
 tt rename-session -t '=tt-bg' tt
 # the relay's startup prompt reaches the new lead as a row with origin human; it is not a typed prompt (final review I1).
-# The text comes from relay.prompt_for itself, so a change there breaks this test instead of drifting.
-SP="$(cd "$TT_REPO" && python3 -c 'import sys; sys.path.insert(0,"board"); import relay; print(relay.prompt_for("/x/doc.md"))')"
+# The text comes from sessions.prompt_for itself, so a change there breaks this test instead of drifting.
+SP="$(cd "$TT_REPO" && python3 -c 'import sys; sys.path.insert(0,"board"); import sessions; print(sessions.prompt_for("/x/doc.md"))')"
 agoz() { python3 -c 'import sys; from datetime import datetime,timezone,timedelta; print((datetime.now(timezone.utc)-timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z"))'; }
 mkrow() { python3 -c 'import json,sys; rows=[json.loads(l) for l in open(sys.argv[1])][:4]; rows.append({"type":"user","isSidechain":False,"uuid":"s","timestamp":sys.argv[4],"origin":{"kind":"human"},"message":{"role":"user","content":sys.argv[3]}}); open(sys.argv[2],"w").write("".join(json.dumps(r)+"\n" for r in rows))' "$FIX" "$1" "$2" "$3"; }
 mkrow "$tmp/startup.jsonl" "$SP" "$(agoz)"
@@ -160,7 +160,7 @@ check "  ... and writes no marker"                                         test 
 unset TC_DESK; clr; run "$OLD"
 check "desk on (TC_DESK unset), resident lead, 2b: no marker written"      test ! -e "$M"
 export TC_DESK=1
-setmark; touch -t "$(date -v-13H +%Y%m%d%H%M 2>/dev/null || date -d '-13 hours' +%Y%m%d%H%M)" "$M"; run '{}'
+setmark; touch -t "$(date -v-13H +%Y%m%d%H%M)" "$M"; run '{}'
 check "desk on, resident lead, own marker 13 h old: denies"                denies "$LEAD"
 check "  ... and the marker is not touched"                                eval '[[ -f "$M" ]] && ! fresh "$M"'
 setmark; run "{\"transcript_path\":\"$tmp/t_new.jsonl\"}"
@@ -185,13 +185,13 @@ check "  ... and no marker is written"                                     no_ma
 export TC_DESK=0; run "$OLD"
 check "TC_DESK=0, 2b: reply tool text"                                     denies "$LEAD"
 check "  ... and no marker is written"                                     no_markers
-setmark; touch -t "$(date -v-13H +%Y%m%d%H%M 2>/dev/null || date -d '-13 hours' +%Y%m%d%H%M)" "$M"; run '{}'
+setmark; touch -t "$(date -v-13H +%Y%m%d%H%M)" "$M"; run '{}'
 check "TC_DESK=0, own marker 13 h old: denies, marker not touched"         eval 'denies "$LEAD" && ! fresh "$M"'
 clr
 unset AGENT_BOARD_LEAD
-setmark; touch -t "$(date -v-1H +%Y%m%d%H%M 2>/dev/null || date -d '-1 hour' +%Y%m%d%H%M)" "$M"; run '{}'
+setmark; touch -t "$(date -v-1H +%Y%m%d%H%M)" "$M"; run '{}'
 check "peer, marker 1 h old: peer text"                   denies "$PEER"
-touch -t "$(date -v-13H +%Y%m%d%H%M 2>/dev/null || date -d '-13 hours' +%Y%m%d%H%M)" "$M"; run '{}'
+touch -t "$(date -v-13H +%Y%m%d%H%M)" "$M"; run '{}'
 check "peer, marker 13 h old: allowed"                    silent   # mutation: drop the age test -> fails
 clr; run '{}'
 check "peer, no marker: allowed"                          silent
@@ -209,4 +209,55 @@ kill $spid 2>/dev/null
 check "real ps of CLAUDE_PID with --agent-id in argv: teammate text"  denies "$TM"
 echo 'not json' | "$H" >"$tmp/o" 2>"$tmp/e"; rc=$?
 check "malformed json: rc 0, no output"                   test $rc -eq 0 -a ! -s "$tmp/o" -a ! -s "$tmp/e"
+# ---- S4 a: the Discord reply shape check (PreToolUse mcp__plugin_discord_discord__reply) ----
+RT=mcp__plugin_discord_discord__reply
+rpay() { python3 -c 'import json,sys; ti={"chat_id":"1","text":sys.argv[2]}; ti.update({"files":sys.argv[3:]} if len(sys.argv)>3 else {}); print(json.dumps({"session_id":"sess-9","hook_event_name":"PreToolUse","tool_name":sys.argv[1],"tool_input":ti}))' "$@"; }
+rrun() { rpay "$RT" "$@" | "$H" --scoped >"$tmp/o" 2>"$tmp/e"; rc=$?; out="$(<$tmp/o)"; err="$(<$tmp/e)"; }
+denied_with() { [[ $rc == 2 && -z "$out" && "$err" == *"$1"* ]]; }
+BAD=$'Update\nThe engine finished three specs today and one more is queued for tonight.\n- a\n- b'
+GOOD=$'✅ engine: three specs merged today\n- S1 a merged\n- S2 merged\n- one more queued for tonight'
+unset TC_ROLE AGENT_BOARD_LEAD DISCORD_SHAPE_CHECK DISCORD_SHAPE_DIR; clr; rm -f "$TC_STATE/discord/sent-state.json"
+rrun "queue paused"
+check "reply: a short reply passes"                                   silent
+rrun "$GOOD"
+check "reply: a reply in shape passes"                                silent
+rrun "$BAD"
+check "reply: no icon on a long reply: denied with the icon fix"      denied_with "line 1 must start with a kind icon"
+check "reply: the note states the shape"                              denied_with "The shape: line 1 = a kind icon"
+check "reply: the refusal count is kept in <TC_STATE>/discord/sent-state.json"  test -s "$TC_STATE/discord/sent-state.json"
+rrun "$BAD"
+check "reply: the same text again: denied a second time"              denied_with "Discord reply not sent"
+rrun "$BAD"
+check "reply: the third send of the same text passes (forced)"        silent   # mutation: n >= 2 -> n >= 3 fails this
+rrun "$BAD"
+check "reply: after a forced pass the count starts over"              denied_with "Discord reply not sent"   # mutation: drop forget_refusals -> silent
+rrun $'✅ report\n'"${(l:1300::x:)}"
+check "reply: over 1200 characters: the length fix"                   denied_with "the cap is 1200"
+rrun "" /tmp/detail.md
+check "reply: an empty body with a file passes"                       silent
+export TC_ROLE=worker; rrun "$BAD$BAD"
+check "reply: a worker's reply is checked too (not the teammate text)" denied_with "Discord reply not sent"
+unset TC_ROLE
+DISCORD_SHAPE_CHECK=0 rrun "$BAD 2"
+check "reply: DISCORD_SHAPE_CHECK=0 allows"                           silent
+REMOTE_ASK_GUARD=0 rrun "$BAD 3"
+check "reply: REMOTE_ASK_GUARD=0 allows"                              silent
+DISCORD_SHAPE_DIR=/nonexistent rrun "$BAD 4"
+check "reply: rules module missing: allowed (fails open)"             silent   # mutation: deny on an import error -> fails
+setmark; export AGENT_BOARD_LEAD=1; run '{}'
+check "AskUserQuestion still denied for a remote lead after the reply branch"  denies "$LEAD"
+unset AGENT_BOARD_LEAD; clr
+PG="$(rpay "$RT" "$GOOD")"   # built once: the timing covers the hook runs only
+t0=$(perl -MTime::HiRes=time -e 'printf "%.3f", time'); for i in 1 2 3 4 5; do print -r -- "$PG" | "$H" --scoped >/dev/null 2>&1; done; t1=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
+check "reply: five checks take under 1 s (200 ms each)"               perl -e "exit(($t1 - $t0) < 1.0 ? 0 : 1)"
+# ---- S4 a: the sent-text log of replies (<TC_STATE>/discord/sent.jsonl) ----
+unset AB_SENT_LOG
+SL="$TC_STATE/discord/sent.jsonl"; rm -f "$SL" "$TC_STATE/discord/sent-state.json"
+lastrow() { python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).read().splitlines()[-1]); print(" ".join(str(r[k]) for k in ("path","writer","passed","refusals","forced","headline")))' "$SL"; }
+rrun "$GOOD"
+check "sent log: a passed reply is one row (path reply, session writer, passed, 0 refusals)"  test "$(lastrow)" = "reply sess-9 True 0 False ✅ engine: three specs merged today"
+check "sent log: the row never holds the text"                   test -z "$(grep -F 'S1 a merged' "$SL")"
+rrun "$BAD 5"; rrun "$BAD 5"; rrun "$BAD 5"
+check "sent log: a forced reply is logged with its 2 refusals"     test "$(lastrow)" = "reply sess-9 False 2 True Update"
+check "sent log: refused sends write no row"                        test "$(wc -l < "$SL" | tr -d ' ')" = 2   # mutation: log before the refusal check -> 4 rows
 tt_done

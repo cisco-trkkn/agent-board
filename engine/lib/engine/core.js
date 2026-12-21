@@ -23,6 +23,8 @@
 // - An approval hold (spec 13) is an `approval` inbox row written by the worker's PreToolUse hook (hold.js). Its drain
 //   marks the job held and parks the spec; the answer is a `signal` like any other, and its commands (the pass row, the
 //   resume job) are pumped like any other, so a crash between them applies only the missing one.
+// - A hold park keeps the spec's turn for HOLD_KEEP_TURN_S: the held job stays `running` with `keep` and `held_at` in its
+//   detail and one `hold_keep` timer row. An answer in that time is typed into the same window; else the job ends.
 const fs = require("node:fs");
 const path = require("node:path");
 const cp = require("node:child_process");
@@ -46,7 +48,12 @@ const specDriven = require("./strategy/spec_driven");
 const queue = require("./queue");
 const improve = require("../improve");
 const desk = require("../desk");
+const pause = require("./pause");
 const { stopLine, stopLineDue } = require("../desk/actions");
+const { cleanEnv } = require("./env");
+const watchCaps = require("./watch_caps");
+const watchdog = require("./watchdog");
+const watchWaits = require("./watchdog/waits");
 
 const TICK_S = 5;
 const HEARTBEAT_S = 120; // no status for this long fails the attempt
@@ -55,6 +62,7 @@ const NUDGE_GRACE_S = 300; // still no progress this long after the nudge: the a
 const TOOL_LIMIT_S = { Bash: 900 }; // a tool's own limit plus 5 minutes
 const TOOL_LIMIT_DEFAULT_S = 900;
 const NEEDS_YOU_PARK_S = 600;
+const HOLD_KEEP_TURN_S = 600;
 const REPORT_GRACE_S = 300; // told the report path and still idle without one
 const USAGE_FALLBACK_S = 3600;
 const CHECK_TIMEOUT_MS = 30 * 60 * 1000;
@@ -78,7 +86,7 @@ const STATUS_SHAPES = {
   reviewer: '{"verdict": "pass" | "findings", "findings": [{"severity": "critical" | "important" | "minor", "task": <n>, "text": "<text>"}]}',
 };
 const STOP = Symbol("stop drain");
-const ENDED_AT_PROMPT = ["worker_busy", "job_ended"]; // how a needs-you wait closes without the user
+const { ENDED_AT_PROMPT } = queue; // how a needs-you wait closes without the user
 const RED_RUN_FIELDS = ["command", "rc", "log", "failed", "rerun"]; // of an integrate result whose tests are red
 const CI_RED_FIELDS = ["mode", "url", "logs", "round", "checks"]; // of an integrate result whose PR is red (`ci_red`)
 const TEST_LOG_DAYS = 14; // how long a merge test run's log is kept (queue-fixes D2)
@@ -308,10 +316,31 @@ function start(opts) {
     return e ? { ...e, detail: parse(e.detail) || {} } : null;
   };
 
-  // Several emits outside the drain in one transaction (the desk's readings and lead steps); inside the drain, its own.
+  // Several emits outside the drain in one transaction (the desk's cards and the watchdog's writes); inside the drain, its own.
   const atomic = (fn) => (inTx ? fn() : tx(db, () => { inTx = true; try { return fn(); } finally { inTx = false; } }));
   const dctx = deskOn ? desk.context({ db, now, emit, atomic, get, all, project, repo, tmuxCtl, env, effects, session: opts.session,
-    tmuxArgs: opts.tmuxArgs, routing: engineRouting, model: opts.deskModel, lead: opts.deskLead }) : null;
+    tmuxArgs: opts.tmuxArgs, config }) : null;
+
+  // The watchdog (S1 goal 2): on when opts.watchdog is given (`engine start`, `run` and `resume` give it for a backend
+  // with panes; a caller of core.start that passes none runs none, and reads no snapshot). An object replaces its
+  // seams (tests): panes.js's, the snapshot's `run`, `rules`, `caps`. Its context outlives the ticks: the snapshot's
+  // cache and the watchdog's own pace are kept on it. A question's card goes through the desk's card writer.
+  const wctx = !opts.watchdog ? null : {
+    db, project, repo, caps: watchCaps.load(watchCaps.capsFile(repo)),
+    clock: { now, sleep: (s) => new Promise((r) => setTimeout(r, s * 1000)) },
+    run: (argv) => {
+      const r = cp.spawnSync(tmuxCtl, argv.slice(1), { env: cleanEnv({ ...env, ...(opts.session ? { TC_SESSION: opts.session } : {}) }), encoding: "utf8", timeout: 30000, maxBuffer: 64 * 1024 * 1024 });
+      return { status: r.error ? -1 : r.status, stdout: r.stdout || "" };
+    },
+    ctl: (argv) => {
+      const r = cp.spawnSync(tmuxCtl, argv, { env: cleanEnv(env), encoding: "utf8", timeout: 60000 });
+      return { status: r.error ? -1 : r.status, stdout: r.stdout || "", stderr: r.stderr || (r.error ? r.error.message : "") };
+    },
+    card: deskOn ? (wait) => watchWaits.card(dctx, wait) : null,
+    carded: (wait) => watchWaits.hasCard(db, wait),
+    rules: require("./watchdog/rules"),
+    ...(typeof opts.watchdog === "object" ? opts.watchdog : {}),
+  };
 
   function flush() {
     for (const e of all("SELECT * FROM events WHERE seq>? ORDER BY seq", publishedSeq)) {
@@ -337,6 +366,7 @@ function start(opts) {
     plans.set(spec.id, p);
     return p;
   }
+  const leadTasks = (spec) => plan(spec).tasks.filter((t) => t.leadOnly);
   const retryRow = (kind) => policy.retryFor(config, policy.DEFAULT_RETRY[kind] || (config.retry || {})[kind] ? kind : RETRY_ALIAS[kind] || kind);
   const retryTable = () => {
     const out = {};
@@ -367,13 +397,42 @@ function start(opts) {
     const n = db.prepare("SELECT COUNT(*) AS n FROM waits WHERE spec=?").get(spec.id).n;
     const wait = { id: `${spec.id}@${t}#${n + 1}`, spec: spec.id, step, question, options,
       asked_at: t, answered_at: null, answer: null, note: null, kind, recommendation: JSON.stringify(rec) };
+    const grace = graceRows(spec, wait, step, t);
     const command = `tmux-ctl engine signal ${spec.id} ${options}`;
     // the text says the recommendation once: a question with evidence (evidence.question) already ends with it
     const lead = question.includes(`I recommend ${rec.option} (${rec.confidence}): `) ? "" : `I recommend: ${rec.option} (${rec.confidence}): ${rec.why} — `;
-    emit("awaiting_you", { spec: spec.id, rows: [["waits", wait], ["specs", { ...spec, state: "awaiting_you", updated_at: t }]],
+    emit("awaiting_you", { spec: spec.id, rows: [["waits", wait], ["specs", { ...spec, state: "awaiting_you", updated_at: t }], ...grace],
       question, step, prev_state: spec.state, command, kind, recommendation: rec,
       text: `${lead}${question} — answer with: ${command}`, ...rest });
     return true;
+  }
+
+  // The turn a running spec keeps while it waits on the user (engine-hold-grace-wait): the row that says until when.
+  // None for a lead-run spec, for a park that needs no turn (the merge and its revert), for a spec that was not at the
+  // turn, or with the grace set to 0.
+  function graceRows(spec, wait, step, t) {
+    const min = graceMin();
+    if (!(min > 0) || spec.runner === "lead" || !["running", "final_review"].includes(spec.state) || step === "core:revert" || step === "core:integrate"
+      || db.prepare("SELECT 1 FROM steps WHERE spec=? AND kind='pr_watch' LIMIT 1").get(spec.id) || queue.atTurn(db, spec.id)) return [];
+    return [["desk_state", { key: queue.HOLD_KEY + spec.id, value: JSON.stringify({ wait: wait.id, until: t + min * 60 }), updated_at: t }]];
+  }
+  // TC_HOLD_GRACE_MIN outranks engine.json: the tests set it to 0 (engine_helpers.tmpEnv).
+  function graceMin() {
+    const v = process.env.TC_HOLD_GRACE_MIN;
+    return v === undefined || v === "" ? config.hold_grace_min || 0 : Number(v) || 0;
+  }
+  // A grace past its end: the row goes, and startQueued moves on in this same tick. Wall-clock, pause or not. A signal
+  // not drained yet (the engine was down) is applied first, so an answer given in time resumes its spec.
+  function graceTick() {
+    const t = now();
+    for (const r of all("SELECT key, value FROM desk_state WHERE key LIKE 'turn_hold:%' AND value IS NOT NULL")) {
+      const id = r.key.slice(queue.HOLD_KEY.length);
+      const spec = get("specs", id);
+      const g = queue.graceOf(db, spec);
+      if (!g || g.until > t || db.prepare("SELECT 1 FROM inbox WHERE state='new' AND spec=? AND kind='signal' LIMIT 1").get(id)) continue;
+      emit("grace_ended", { spec: id, rows: [["desk_state", { key: r.key, value: null, updated_at: t }]], wait: g.wait,
+        text: `${id} still awaits you: the queue moves on` });
+    }
   }
 
   // ---- jobs ----
@@ -426,12 +485,9 @@ function start(opts) {
     }
     return u.tokens === null ? { tokens: null, tokens_missing: u.reason, lower_bound: true } : { tokens: u.tokens };
   }
-  // The cap recommendation (8b): approve when the last three completed tasks had no fix round, else fail.
+  // The cap recommendation (engine-desk-controls Part 2): policy.budgetRecommendation over the spec's attempts.
   function capRecommendation(spec) {
-    const last = all("SELECT * FROM events WHERE spec=? AND kind='task_complete' ORDER BY seq DESC LIMIT 3", spec.id).map((e) => (parse(e.detail) || {}).task);
-    const fixes = all("SELECT * FROM events WHERE spec=? AND kind='fix_round'", spec.id).map((e) => (parse(e.detail) || {}).task);
-    if (last.length === 3 && !last.some((n) => fixes.includes(n))) return policy.SITE_RECS.budget_extend;
-    return policy.SITE_RECS.budget_loop;
+    return policy.budgetRecommendation(all("SELECT kind, json_extract(detail, '$.task') AS task FROM events WHERE spec=? AND kind IN ('budget_reserve','task_complete','fix_round') ORDER BY seq", spec.id));
   }
 
   // Arms the job's one deadline timer at `due`; returns the rows to write (the job row carries the timer's id).
@@ -572,6 +628,62 @@ function start(opts) {
     return until;
   }
   const usagePaused = () => !!db.prepare("SELECT 1 FROM timers WHERE kind='usage_reset' AND fired_at IS NULL LIMIT 1").get();
+  // A user's pause (manual, timed, threshold), desk on or off; the usage limit keeps its own usagePaused() path. A pause
+  // row not yet drained counts too: startQueued runs before the drain, so one written while the engine was down holds.
+  const pausedNow = () => pause.active(db, now()).some((p) => p.kind !== "usage_limit")
+    || !!db.prepare("SELECT 1 FROM inbox WHERE state='new' AND source='user' AND kind='pause' LIMIT 1").get();
+  // A timed pause ends on its own; a usage threshold starts or ends one.
+  function pauseTick() {
+    const t = now();
+    const r = db.prepare("SELECT value FROM desk_state WHERE key='pause_until'").get();
+    if (r && r.value && Number(r.value) <= t) {
+      emit("engine_resumed", { rows: [["desk_state", { key: "pause_until", value: null, updated_at: t }]], reason: "timer",
+        text: pause.resumedText("timer", pause.active(db, t), t) });
+    }
+    thresholdTick();
+  }
+  let unknownUsageLogged = false; // usage_unknown is logged once per engine start
+  // The soft pause at a usage threshold (engine-desk-controls Part 5): it only holds new jobs and specs (pausedNow), a
+  // running job finishes. A limit whose threshold was turned off resumes as "by you", else as "limit reset".
+  function thresholdTick() {
+    const t = now();
+    const c = pause.check(db, t, config, pause.tap(t));
+    if (c.unknown && !unknownUsageLogged) {
+      emit("usage_unknown", { text: "usage unknown: no status-line tap with rate_limits from the last 15 min; thresholds not checked" });
+      unknownUsageLogged = true;
+    }
+    const running = !!db.prepare("SELECT 1 FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='running' AND s.state!='awaiting_you' LIMIT 1").get();
+    for (const s of c.start) {
+      const [table, row] = pause.startRow(s, t);
+      // a tap still carrying the reset the pause already has: it holds, and was said
+      const have = db.prepare("SELECT value FROM desk_state WHERE key=?").get(row.key);
+      if (have && have.value && (parse(have.value) || {}).resets_at === s.resets_at) continue;
+      emit("usage_threshold", { rows: [[table, row]], limit: s.limit, used: s.used, at: s.at, resets_at: s.resets_at, text: pause.thresholdLine(s, t, running) });
+    }
+    const set = pause.thresholds(db, config);
+    for (const lim of c.clear) {
+      const reason = set[lim] === null ? "by you" : "limit reset";
+      const left = pause.active(db, t).filter((p) => !c.clear.includes(p.limit));
+      emit("engine_resumed", { rows: pause.clearRows(lim, t), reason, limit: lim, text: pause.resumedText(reason, left, t) });
+    }
+  }
+  let pauseWritten = null; // the pause file's content this engine wrote last
+  let stoppedByUser = false;
+  function writePause() {
+    try {
+      const text = pause.fileText(db, now(), stoppedByUser);
+      if (text === pauseWritten) return;
+      pause.writeFile(project, text, now());
+      pauseWritten = text;
+    } catch (_) { /* best effort: the board then nags */ }
+  }
+
+  // A held job whose hold still keeps the spec's turn (the grace), and the spec it keeps it for, or null.
+  const keeping = (job) => !!job && job.state === "running" && !!detailOf(job).keep;
+  const keptSpec = () => {
+    const j = all("SELECT j.* FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='running' AND s.state!='done'").find(keeping);
+    return j ? get("specs", j.spec) : null;
+  };
 
   // Every end of a held job (A5: a valid report, ready, its window gone, any timeout): it is `escalated`, with no
   // retry, no architect case and no input for the strategy. The answer to its hold starts the job that goes on.
@@ -586,9 +698,10 @@ function start(opts) {
     status.delete(job.id);
   }
   // A held worker is told to write its report and stop: its window is closed once the report is there, ready or not.
+  // Inside the grace neither ends it.
   function endHeldWithReport() {
     for (const j of all("SELECT * FROM jobs WHERE state='running' ORDER BY rowid")) {
-      if (detailOf(j).held && validReport(j)) endHeld(j, "report");
+      if (detailOf(j).held && !keeping(j) && validReport(j)) endHeld(j, "report");
     }
   }
 
@@ -624,7 +737,17 @@ function start(opts) {
     emit("job_done", { spec: spec.id, job: job.id, rows, task: job.task === null ? undefined : job.task, status: st,
       text: `${label(job)} ${st.status || st.verdict}`, ...extra, ...ctx });
   }
-  const validReport = (job) => (job.report ? report.parse(readOr(job.report, null), job.kind) : null);
+  // A hold answered in place may reach a worker still busy, which then writes the "awaiting approval <id>" report the
+  // deny reason asked for. That report is stale until the worker has been told its answer again.
+  const staleHoldReport = (job, st) => {
+    const a = detailOf(job).answered;
+    return !!a && !a.retold && !!st && st.status === "blocked" && st.concerns.some((c) => c.includes(`awaiting approval ${a.hold}`));
+  };
+  const writtenReport = (job) => (job.report ? report.parse(readOr(job.report, null), job.kind) : null);
+  const validReport = (job) => {
+    const st = writtenReport(job);
+    return staleHoldReport(job, st) ? null : st;
+  };
 
   // ---- inbox handlers (each runs inside the drain's transaction for its row) ----
 
@@ -648,6 +771,7 @@ function start(opts) {
       failAttempt(job, "trust_dialog");
       return undefined;
     }
+    if (keeping(job)) return undefined; // it waits at its prompt for the answer: no status of it ends or times it
     let cur = job;
     if (p.state === "needs-you") {
       if (cur.needs_you_since === null) {
@@ -673,6 +797,17 @@ function start(opts) {
     }
     if (p.state !== "ready") return undefined;
     if (detailOf(cur).held) { endHeld(cur, validReport(cur) ? "report" : "ready"); return undefined; }
+    // a stop from before an in-place answer, drained after it: the answer's own turn has not ended yet
+    if (detailOf(cur).answered && p.updatedAt <= detailOf(cur).answered.at) return undefined;
+    if (staleHoldReport(cur, writtenReport(cur))) { // it stopped as the deny reason said: say the answer again
+      const d = detailOf(cur);
+      fs.rmSync(cur.report, { force: true });
+      emit("hold_answer_retold", { spec: cur.spec, job: cur.id, hold: d.answered.hold,
+        rows: [["jobs", withDetail(cur, { ...d, answered: { ...d.answered, retold: true } })]], text: `told again: ${cur.id}` });
+      const handle = handleOf(cur);
+      effects.push(() => tell(handle, d.answered.text));
+      return undefined;
+    }
     const st = validReport(cur);
     if (st) { finishJob(cur, st); return undefined; }
     const d = detailOf(cur);
@@ -696,7 +831,8 @@ function start(opts) {
     if (row.kind === "usage_reset") {
       const rows = all("SELECT * FROM jobs WHERE state='backoff'").filter((j) => detailOf(j).wait_usage)
         .map((j) => ["jobs", withDetail({ ...j, state: "pending" }, { ...detailOf(j), wait_usage: false })]);
-      emit("usage_resumed", { spec: row.spec, rows, text: "usage limit reset: dispatching again" });
+      const left = pause.active(db, t).filter((p) => p.kind !== "usage_limit"); // the limit is the pause ending here
+      emit("usage_resumed", { spec: row.spec, rows, text: pause.resumedText("limit reset", left, t) });
       return undefined;
     }
     if (row.kind === "deadline") {
@@ -706,35 +842,51 @@ function start(opts) {
       evaluate(job, t);
       return undefined;
     }
+    if (row.kind === "hold_keep") {
+      const job = row.job ? get("jobs", row.job) : null;
+      if (!keeping(job) || String(row.source_id).split("@")[0] !== detailOf(job).keep) return { drop: "hold already answered or ended" };
+      const hold_id = detailOf(job).held;
+      const g = queue.graceOf(db, get("specs", job.spec)); // the turn's own grace (engine-hold-grace-wait) may run on
+      const after = g && g.until > t ? `the spec keeps its turn for ${Math.ceil((g.until - t) / 60)} more min` : "the queue moves on";
+      emit("hold_grace_expired", { spec: job.spec, job: job.id, hold: hold_id, text: `no answer in ${HOLD_KEEP_TURN_S / 60} min: worker released, ${after}` });
+      endHeld(job, "grace_expired");
+      return undefined;
+    }
     return { drop: `no handler for timer kind ${row.kind}` };
   }
 
   // ---- the turn across parked specs (spec section 11) ----
 
   const newestWait = (specId) => db.prepare("SELECT * FROM waits WHERE spec=? ORDER BY asked_at DESC, rowid DESC LIMIT 1").get(specId) || null;
-  // Parked specs whose wait is answered and not applied yet, oldest answer first: a user answer stored while another
-  // spec held the turn, or a needs-you wait its worker ended. A pending drop outranks the answer, and `dropped` is no
-  // answer to apply: it is the wait of an accepted drop that has not ended the spec yet (onDrop).
-  function heldSpecs() {
-    const out = [];
-    for (const spec of all(`SELECT * FROM specs WHERE state='awaiting_you' AND ${NOT_LEAD}`)) {
-      if (inbox.openWaitFor(db, spec.id) || queue.dropPending(db, spec.id)) continue;
-      const wait = newestWait(spec.id);
-      if (!wait || wait.answered_at === null || wait.answer === "dropped") continue;
-      if (!ENDED_AT_PROMPT.includes(wait.answer)) { // a user answer whose signal is written has its commands pending, not its turn
-        const sig = lastEvent(spec.id, "signal");
-        if (sig && sig.detail.wait === wait.id) continue;
-      }
-      out.push({ spec, wait });
-    }
-    return out.sort((x, y) => x.wait.answered_at - y.wait.answered_at);
-  }
+  // Parked specs whose wait is answered and not applied yet, oldest answer first: queue.js, as `engine status` and the
+  // desk ask which spec a held answer waits for.
+  const heldSpecs = () => queue.held(db);
   // Who is at work and who holds the turn: queue.js, so that `engine status` names the same spec.
   const integrateOnly = (spec) => queue.integrateOnly(db, spec);
   const active = () => queue.active(db);
-  const holder = (but) => queue.holder(db, but);
-  // Whether a parked spec may go on now: no other spec holds the turn and no other answered spec is ahead of it.
-  const turnFreeFor = (specId) => !holder(specId) && !heldSpecs().some((h) => h.spec.id !== specId);
+  // a hold inside its grace holds the turn too, though its spec is parked: the held job's (keptSpec, its worker is still
+  // at its prompt) and the parked spec's own (queue.graceOf, inside queue.atTurn)
+  const holder = (but) => {
+    const s = queue.atTurn(db, but);
+    if (s) return s;
+    const kept = keptSpec();
+    return kept && kept.id !== but ? kept : null;
+  };
+  // Whether a parked spec may go on now: no other spec holds the turn and no other answered spec is ahead of it. The spec
+  // whose turn a hold or a grace keeps goes on whatever answer waits behind it.
+  const turnFreeFor = (specId) => (keptSpec() || {}).id === specId
+    || (!holder(specId) && (!!queue.graceOf(db, get("specs", specId)) || !heldSpecs().some((h) => h.spec.id !== specId)));
+  // The spec at the turn when it is about to give it to an answered park: the oldest held answer, the one the turn
+  // goes to, is one it yields to (queue.yields). startQueued takes the turn at the next tick, once no job of that spec
+  // runs: no job of its starts meanwhile, or it would keep the turn after all.
+  const yielding = () => {
+    const s = holder();
+    const first = s && heldSpecs()[0];
+    return first && queue.yields(db, s, first.wait.answered_at) ? s : null;
+  };
+  // A queued spec that gave its turn to an answered park and has not had it back: it started once already.
+  const yielded = (specId) => (db.prepare("SELECT kind FROM events WHERE spec=? AND kind IN ('spec_added','turn_yielded','turn_returned') ORDER BY seq DESC LIMIT 1")
+    .get(specId) || {}).kind === "turn_yielded";
   // A needs-you wait its worker ended while the spec is still parked: the job's end is decided when the spec is unparked.
   function waitsForUnpark(spec) {
     if (spec.state !== "awaiting_you" || inbox.openWaitFor(db, spec.id)) return false;
@@ -777,10 +929,22 @@ function start(opts) {
     if (integrateOnly(spec) || turnFreeFor(spec.id)) { writeSignal(spec, answered); return undefined; }
     // another spec holds the turn: the answer is stored on the wait at once and applied when the turn is free; until
     // then a later answer replaces it. With no spec at work, the answered spec ahead of this one goes first.
-    const ahead = holder(spec.id) || heldSpecs().find((h) => h.spec.id !== spec.id).spec;
+    // The line names what the answer waits for and nothing else (the desk's card reads it): a spec at the turn that
+    // yields (queue.yields) is not waited for, only the job it still runs and a pause, which holds the turn where it
+    // is (startQueued); with neither, the answer is applied next. The turn goes to the oldest held answer: this one
+    // (given now) when no other spec's is held.
+    const at = holder(spec.id);
+    const others = heldSpecs().filter((h) => h.spec.id !== spec.id);
+    const keeps = at && !queue.yields(db, at, others.length ? others[0].wait.answered_at : t);
+    const ahead = keeps ? at : (others[0] || {}).spec;
+    const job = ahead ? null : queue.runningJob(db, at.id);
+    const jobText = job ? `${at.id}'s ${label(job)} job` : "";
+    const after = ahead ? `resumes after ${ahead.id}`
+      : pausedNow() ? `resumes after the pause${job ? ` and ${jobText}` : ""}`
+        : job ? `resumes after ${jobText}` : "resumes next";
     const replaces = wait.answered_at === null ? "" : ` (replaces ${wait.answer})`;
     emit("answer_held", { spec: spec.id, rows: [["waits", answered]], answer: answered.answer, note: answered.note, wait: wait.id,
-      text: `[Engine] answered: ${spec.id}: ${answered.answer}; resumes after ${ahead.id}${replaces}` });
+      text: `[Engine] answered: ${spec.id}: ${answered.answer}; ${after}${replaces}` });
     return undefined;
   }
 
@@ -791,8 +955,10 @@ function start(opts) {
     const row = { position: 0, runner: "engine", integration: "keep", push: 0, batch: null, state: "queued", outcome: null, worktree: repo,
       branch: null, strategy: "spec-driven", backend: "claude-tmux", policy_version: null, policy_hash: null, base: null,
       created_at: t, updated_at: t, ...s };
-    if (row.budget_attempts === undefined || row.budget_attempts === null) row.budget_attempts = config.budget.attempts;
-    if (row.budget_tokens === undefined || row.budget_tokens === null) row.budget_tokens = config.budget.tokens;
+    // a cap from engine.json is stored now; with none, it stays null until spec_started sets it from the plan's size
+    const fromFile = (k) => (config.budget_keys || []).includes(k);
+    if (row.budget_attempts === undefined || row.budget_attempts === null) row.budget_attempts = fromFile("attempts") ? config.budget.attempts : null;
+    if (row.budget_tokens === undefined || row.budget_tokens === null) row.budget_tokens = fromFile("tokens") ? config.budget.tokens : null;
     row.spent_attempts = row.spent_attempts || 0;
     row.spent_tokens = row.spent_tokens || 0;
     return row;
@@ -843,9 +1009,8 @@ function start(opts) {
   // `engine drop`: the user closes a spec that runs no job. The wait it is parked on, open or answered, is answered
   // `dropped` and that answer is never applied (heldSpecs, onSignal and startQueued leave a spec with a pending drop alone;
   // skipEnded stops an input not pumped yet). A revert that waits for the main lock is not cancelled: it ends the spec.
-  // An open question of the spec's on-demand lead (`lead:<ask>`) is moot and closed too: left open, it keeps the desk
-  // from wrapping that lead up, and no other lead starts. The desk closes one asked later (desk/lifecycle.js). A lead at
-  // work on the spec only learns of the drop from a lead line, as with the desk's skip.
+  // An open question of the spec's on-demand lead (`lead:<ask>`) is moot and closed too: nobody is left to hear its
+  // answer. A lead at work on the spec only learns of the drop from a lead line, as with the desk's skip.
   // A queued spec and a lead-run spec end here. An engine-run spec that is parked has started: its end is finalized, after
   // the revert of a red merge, and neither can run inside the drain's transaction. The drain accepts that drop, and pump
   // answers `drop_accepted` with the one command that ends the spec (engine git safety).
@@ -920,8 +1085,19 @@ function start(opts) {
     }
     emit("held", { spec: spec.id, job: job.id, rows: [["jobs", withDetail({ ...job, session_id: p.session_id || job.session_id }, { ...d, held: id })]],
       hold: id, tool: p.tool, rule: p.rule, path: filePath(p), call_hash: p.call_hash, text: question });
-    park(spec, question, `core:hold:${id}`, { kind: "stop_class", options: "approve|deny|fail", job: job.id, hold: id,
+    const parked = park(spec, question, `core:hold:${id}`, { kind: "stop_class", options: "approve|deny|fail", job: job.id, hold: id,
       stored: { job: job.id, tool: p.tool, input: p.input === undefined ? null : p.input, call_hash: p.call_hash, rule: nn(p.rule), path: filePath(p) } });
+    if (!parked) return undefined;
+    // the park is out (card, lead line); the turn stays with this spec for the grace. No deadline while it waits.
+    const t = now();
+    const cur = get("jobs", job.id);
+    const keep = `keep:${id}`;
+    const until = t + HOLD_KEEP_TURN_S;
+    const g = queue.graceOf(db, get("specs", spec.id));
+    const wait = Math.round((Math.max(until, g ? g.until : 0) - t) / 60); // the two timers stack: the queue waits for the later
+    emit("hold_kept_turn", { spec: spec.id, job: job.id, hold: id, until, text: `keeping the worker ${HOLD_KEEP_TURN_S / 60} min; the queue waits up to ${wait} min`,
+      rows: [["jobs", withDetail(cur, { ...detailOf(cur), keep, held_at: t, deadline: undefined })], ...cancelTimers(job.id),
+        ["timers", { id: keep, spec: spec.id, job: job.id, kind: "hold_keep", due_at: until, payload: null, fired_at: null }]] });
     return undefined;
   }
 
@@ -932,6 +1108,7 @@ function start(opts) {
     if (row.source === "worker") return onWorker(row);
     if (row.source === "timer") return onTimer(row);
     if (row.source === "button" || row.source === "lead" || (row.source === "user" && row.kind === "message")) {
+      if (deskOn && wctx && watchWaits.deskRow(dctx, row)) return undefined; // a watchdog question's card: its tap, or its option word
       return deskOn ? desk.handle(dctx, row) : { drop: process.env.TC_DESK === "0" ? "desk off (TC_DESK=0)" : "desk off (no home channel)" };
     }
     if (row.source === "user") {
@@ -941,6 +1118,14 @@ function start(opts) {
       if (row.kind === "drop") return onDrop(row);
       if (row.kind === "set_integration") return onSetIntegration(row);
       if (row.kind === "stop") return onStop(row);
+      if (row.kind === "pause") { pause.pauseNow(emit, db, now(), Number((parse(row.payload) || {}).until) || null); return undefined; }
+      if (row.kind === "resume") { pause.resumeNow(emit, db, now()); return undefined; }
+      if (row.kind === "threshold") {
+        const { at, window } = parse(row.payload) || {};
+        if (!(at === "off" || (Number.isInteger(at) && at >= 1 && at <= 100)) || !Object.hasOwn(pause.LIMITS, window)) return { drop: "bad threshold row" };
+        pause.setThreshold(emit, now(), window, at);
+        return undefined;
+      }
       return { drop: `unknown user row kind ${row.kind}` };
     }
     return { drop: `no handler for source ${row.source}` };
@@ -1180,6 +1365,8 @@ function start(opts) {
           return undefined;
         }
       }
+      // the lead-only tasks of a spec that ends well go to the lead (read before finalize, which may remove the worktree)
+      const lead = c.dropped || realIntegrate.isFailure(c.outcome) ? [] : leadTasks(spec);
       // every terminal outcome, failed and denied included, gets its ledger archive and metrics record. This runs before
       // the event commits; finalize's steps are keyed per spec, so a replay after a crash runs none of them twice.
       // A dropped spec's ledger stays on its branch and its worktree stays, whatever its outcome says (`dropped`).
@@ -1188,8 +1375,16 @@ function start(opts) {
       const rows = [["specs", { ...spec, state: "done", outcome: c.outcome === undefined ? null : c.outcome, updated_at: t }]];
       const wait = inbox.openWaitFor(db, spec.id);
       if (wait) rows.push(["waits", { ...wait, answered_at: t, answer: "closed", note: "the spec ended" }]);
-      if (c.dropped) emit("spec_dropped", { ...base, rows, outcome: c.outcome, by: "user", text: String(c.outcome) });
-      else emit(realIntegrate.isFailure(c.outcome) ? "fail_spec" : "spec_done", { ...base, rows, outcome: c.outcome, text: String(c.outcome) });
+      // one transaction: a kill can neither end the spec without the hand-over nor hand over twice
+      atomic(() => {
+        if (c.dropped) emit("spec_dropped", { ...base, rows, outcome: c.outcome, by: "user", text: String(c.outcome) });
+        else emit(realIntegrate.isFailure(c.outcome) ? "fail_spec" : "spec_done", { ...base, rows, outcome: c.outcome, text: String(c.outcome) });
+        // no `cause`: pump counts the events that carry it as applied commands
+        if (lead.length) {
+          emit("lead_tasks", { spec: spec.id, tasks: lead.map((x) => ({ n: x.n, subject: x.subject })),
+            text: `[Engine] lead tasks: ${spec.id}: ${lead.map((x) => `Task ${x.n}`).join(", ")}` });
+        }
+      });
     } else if (c.type === "set_state") {
       emit("spec_state", { ...base, rows: [["specs", { ...spec, state: c.state, updated_at: t }]], state: c.state });
     } else if (c.type === "log") {
@@ -1234,12 +1429,25 @@ function start(opts) {
       if (!old) {
         emit("hold_resume_skipped", { ...base, hold: c.hold, text: `no held job for approval ${c.hold}` });
       } else {
+        const inPlace = keeping(old) && detailOf(old).held === c.hold;
         const note = c.note === null || c.note === undefined || String(c.note).trim() === "" ? "no reason given" : c.note;
         const text = c.answer === "approve" ? `approval ${c.hold} granted: retry the held call exactly as before`
           : `denied: ${note}. Continue without it, or report blocked.`;
+        if (inPlace) { // inside the grace: the held worker is still at its prompt and goes on there
+          // a report it wrote on being held would finish the job at its next `ready`
+          if (old.report) fs.rmSync(old.report, { force: true });
+          const d = detailOf(old);
+          const nd = { ...d, held: undefined, keep: undefined, held_at: undefined, resumed_at: t, nudged_at: undefined, told_at: undefined,
+            answered: { hold: c.hold, text, at: t } };
+          // held time is not job time; the new deadline cancels the hold_keep timer
+          const r = deadlineRows({ ...old, needs_you_total: (old.needs_you_total || 0) + (t - d.held_at) }, nd, t + HEARTBEAT_S);
+          emit("hold_resumed_in_place", { ...base, job: old.id, rows: r.rows, hold: c.hold, hold_answer: c.answer, text: `${c.answer}: ${old.id} goes on` });
+          tell(handleOf(old), text);
+          return undefined;
+        }
         const job = newJob(spec, { kind: old.kind, task: old.task === null ? undefined : old.task, tier: old.tier, model: old.model },
           { ...detailOf(old), try: 1, deadline: undefined, dl: undefined, nudged_at: undefined, told_at: undefined, reserved: undefined, parked: undefined,
-            resumed_at: undefined, held: undefined, resume_of: old.id, hold: c.hold, hold_answer: c.answer, resume_text: text });
+            resumed_at: undefined, held: undefined, keep: undefined, held_at: undefined, resume_of: old.id, hold: c.hold, hold_answer: c.answer, resume_text: text });
         emit("job_created", { ...base, job: job.id, rows: [["jobs", job]], task: old.task === null ? undefined : old.task, tier: job.tier,
           resume_of: old.id, hold: c.hold, hold_answer: c.answer });
       }
@@ -1481,6 +1689,8 @@ function start(opts) {
       if (job.kind !== "review") {
         const parked = all("SELECT * FROM events WHERE spec=? AND kind IN ('minor','awaiting_you') ORDER BY seq", spec.id).map((e) => `- ${architect.eventLine(e)}`);
         out.push("", "## Deferred and parked so far", "", parked.join("\n") || "(none)");
+        const lead = leadTasks(spec).map((t) => `Task ${t.n}`).join(", ");
+        if (lead) out.push("", "## Left to the lead", "", `${lead} are lead-only (run after integration): their work is not on this branch, and its absence is no finding.`);
       }
       out.push("");
     } else {
@@ -1564,9 +1774,12 @@ function start(opts) {
   async function dispatch() {
     // concurrency 1 for the spec that holds the turn; a parked spec's worker still at its prompt does not block the next spec (A3)
     if (db.prepare("SELECT 1 FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='running' AND s.state!='awaiting_you' LIMIT 1").get()) return;
-    if (deskOn && desk.paused(db)) return; // desk `pause`: a running job finishes, no new one starts
+    if (keptSpec()) return; // a hold keeps the turn: an integrate-only spec's pending job waits too
+    thresholdTick(); // again: this tick's rows may have set a threshold
+    if (pausedNow()) return; // any pause: a running job finishes, no new one starts
+    const giving = yielding(); // it gives the turn to an answered park at the next tick: its next job waits for its return
     const job = all(`SELECT j.* FROM jobs j JOIN specs s ON s.id=j.spec WHERE j.state='pending' AND s.state NOT IN ('queued','done','awaiting_you') AND ${NOT_LEAD.replace("runner", "s.runner")} ORDER BY j.rowid`)
-      .find((j) => !skipPending(j.spec));
+      .find((j) => !skipPending(j.spec) && !(giving && j.spec === giving.id));
     if (!job) return;
     if (!usagePaused()) { // the status-line tap reads 100%: pause before spending a start
       const until = tapReset(now());
@@ -1769,30 +1982,39 @@ function start(opts) {
         return;
       }
     }
-    atomic(() => { // one transaction: a turn without its ask would hold the queue with nobody to take it
-      emit("lead_turn", { spec: spec.id, rows: [["specs", { ...spec, state: "running", updated_at: now() }]], text: spec.id });
-      if (deskOn && paths.deskLeads()) desk.leadForSpec(dctx, get("specs", spec.id)); // the desk starts an on-demand lead for it (desk spec §4)
-    });
+    emit("lead_turn", { spec: spec.id, rows: [["specs", { ...spec, state: "running", updated_at: now() }]], text: spec.id });
   }
 
   // The turn: at most one spec is past `queued` and not parked or done. When none is, an answered parked spec gets it
   // first (oldest answer first), then the next queued spec by position.
+  // Answered parks first (engine-desk-controls Part 4): an answered park also goes ahead of the spec at the turn while
+  // that spec has only planned or set up (queue.yields). That spec goes back to `queued` with its row, its jobs and its
+  // steps as they are, and no job of its is ended: one still running (a refresh job) keeps the turn until it ends. At
+  // its next turn it is `running` again (turn_returned), with no second start.
   function startQueued() {
-    if (holder()) return;
-    if (deskOn && desk.paused(db)) return; // desk `pause`: no spec starts and no held answer is applied
+    if (pausedNow()) return; // any pause: no spec starts, yields or returns, and no held answer is applied
+    const at = holder();
+    if (at && (!yielding() || queue.runningJob(db, at.id))) return;
     const held = heldSpecs()[0];
     if (held) {
-      if (ENDED_AT_PROMPT.includes(held.wait.answer)) {
-        const prev = (lastEvent(held.spec.id, "awaiting_you") || { detail: {} }).detail.prev_state || "running";
-        emit("unparked", { spec: held.spec.id, rows: [["specs", { ...held.spec, state: prev, outcome: null, updated_at: now() }]], answer: held.wait.answer, text: held.wait.answer });
-      } else {
-        writeSignal(held.spec, held.wait);
-      }
+      atomic(() => { // the turn given and taken in one transaction
+        if (at) emit("turn_yielded", { spec: at.id, rows: [["specs", { ...at, state: "queued", updated_at: now() }]], to: held.spec.id, text: `to ${held.spec.id}` });
+        if (ENDED_AT_PROMPT.includes(held.wait.answer)) {
+          const prev = (lastEvent(held.spec.id, "awaiting_you") || { detail: {} }).detail.prev_state || "running";
+          emit("unparked", { spec: held.spec.id, rows: [["specs", { ...held.spec, state: prev, outcome: null, updated_at: now() }]], answer: held.wait.answer, text: held.wait.answer });
+        } else {
+          writeSignal(held.spec, held.wait);
+        }
+      });
       return;
     }
     const spec = all("SELECT * FROM specs WHERE state='queued' ORDER BY position, created_at").find((s) => !queue.dropPending(db, s.id));
     if (!spec) return;
     if (spec.runner === "lead") { leadTurn(spec); return; }
+    if (yielded(spec.id)) { // back from its yield: everything it had is still there, and nothing starts a second time
+      emit("turn_returned", { spec: spec.id, rows: [["specs", { ...spec, state: "running", updated_at: now() }]], text: spec.id });
+      return;
+    }
     const added = lastEvent(spec.id, "spec_added");
     if (added && added.detail.queued) { // a queue's spec whose plan no longer compiles is handed to the lead; its turn comes on the next tick
       try { plan(spec); } catch (e) {
@@ -1801,11 +2023,14 @@ function start(opts) {
         return;
       }
     }
-    plan(spec); // a plan the engine cannot compile is an error before anything starts
+    const compiled = plan(spec); // a plan the engine cannot compile is an error before anything starts
     loadVariants(spec); // engine-run specs only: a lead-run spec carries no trial
     metricsStart(spec); // not for a lead-run spec: the lead runs its own (R17)
     const t = now();
-    emit("spec_started", { spec: spec.id, rows: [["specs", { ...spec, state: "running", policy_version: policy.POLICY_VERSION, policy_hash: hash, updated_at: t }], ...retryRows()],
+    const scaled = policy.scaledBudget(compiled.tasks.length);
+    emit("spec_started", { spec: spec.id, rows: [["specs", { ...spec, state: "running", policy_version: policy.POLICY_VERSION, policy_hash: hash, updated_at: t,
+      budget_attempts: spec.budget_attempts == null ? scaled.attempts : spec.budget_attempts,
+      budget_tokens: spec.budget_tokens == null ? scaled.tokens : spec.budget_tokens }], ...retryRows()],
       text: spec.id });
   }
 
@@ -1918,7 +2143,12 @@ function start(opts) {
     get stopAsked() { return stopAsked; },
     // the end written by a stop (after queue_finished): the lead's `[Engine] stopped: by the user`
     cancelStop() { stopAsked = false; },
-    recordStop() { emit("engine_stopped", { by: "user", text: "by the user" }); flush(); },
+    recordStop() {
+      emit("engine_stopped", { by: "user", text: "by the user" });
+      stoppedByUser = true;
+      writePause();
+      flush();
+    },
 
     addSpec(s) {
       const row = specRow(s);
@@ -1936,6 +2166,8 @@ function start(opts) {
         for (const l of locks.expire(db, LOCK_MAX_AGE_S, now())) {
           emit("lock_expired", { spec: l.holder, lock: l.name, holder: l.holder, taken_at: l.taken_at, text: `${l.name} lock expired (held by ${l.holder})` });
         }
+        pauseTick();
+        graceTick();
         startQueued();
         policyCheck();
         inbox.moveDueTimers(db, now());
@@ -1955,10 +2187,16 @@ function start(opts) {
         schedule.finishRuns(db, sctx);
         await closeWindows();
         await dispatch();
+        // last, on its own pace (at most once per tick_s), so a close it awaits (up to ~80 s; the next tick, with its
+        // inbox and holds, waits for it) holds up nothing of this tick. Its error is one stderr line and never the
+        // engine's: the queue goes on with a watchdog that failed a tick.
+        if (wctx) {
+          try { await watchdog.tick(wctx, now()); } catch (e) { process.stderr.write(`watchdog: ${String((e && e.message) || e).split("\n")[0]}\n`); }
+        }
       } catch (e) {
         fail(e);
       } finally {
-        if (!stopped) flush();
+        if (!stopped) { writePause(); flush(); }
       }
     },
 
@@ -2053,6 +2291,10 @@ function start(opts) {
           if (typeof backend.adopt === "function") {
             try { ok = !!(await backend.adopt({ ...job, worktree: wtOf(spec) }, handleOf(job))); } catch (_) { ok = false; }
           }
+          if (keeping(job)) { // the grace goes on: no deadline, so its hold_keep timer stays. A gone window hands over now.
+            if (ok) { watched++; emit("adopted", { spec: job.spec, job: job.id }); } else endHeld(job, "gone");
+            continue;
+          }
           if (ok) { // its heartbeat and no-progress clocks restart now: a status that went stale while the engine was down is not a hang
             watched++;
             const t = now();
@@ -2084,7 +2326,8 @@ function start(opts) {
       if (readOr(lockFile).split("\n")[0] === String(process.pid)) fs.rmSync(lockFile, { force: true });
     },
   };
+  writePause(); // a new engine is not one the user stopped
   return E;
 }
 
-module.exports = { start, takeLock, contextTokens, fixStats, tapReset, ciFixBrief, TICK_S, HEARTBEAT_S, NO_PROGRESS_S, NUDGE_GRACE_S, TOOL_LIMIT_S, NEEDS_YOU_PARK_S };
+module.exports = { start, takeLock, contextTokens, fixStats, tapReset, ciFixBrief, TICK_S, HEARTBEAT_S, NO_PROGRESS_S, NUDGE_GRACE_S, TOOL_LIMIT_S, NEEDS_YOU_PARK_S, HOLD_KEEP_TURN_S };

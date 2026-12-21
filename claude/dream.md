@@ -25,6 +25,8 @@ After you stop, the script checks your files and throws the whole night's work a
 - an entry that existed before is in neither file (and is not declared as merged);
 - an entry's `src:` id is in neither file, or an id appears that was not in the files before;
 - a new entry has no source in the report, or its source line is blank or does not exist;
+- a new entry cited from a lead session puts words in double quotes that the cited message does not hold word for
+  word (the quote check);
 - `core.md` is over the cap in bytes;
 - a line in either file is not a valid entry line, or a heading is missing or out of order;
 - `out/report.json` is missing or does not have the shape below.
@@ -48,6 +50,7 @@ notes or scratch files.
 | `inputs/ledgers/<name>/progress.md` | Run logs of the project's recent pieces of work, one directory per spec. Each `Ruling:` line is a decision the lead agent had to make mid-run; other lines record review findings, fix rounds and blocked tasks. |
 | `inputs/reports/*.md` | Recent reports on the project's runs. |
 | `inputs/observer/*.md` | Recent notes about how the agents' skills and rules behaved. |
+| `inputs/sessions/<session id>.md` | What the project's lead agent and the user said since the last consolidation, one session per file: a `# session` line, a `## <YYYY-MM-DD>` line before each day's messages, then one line per message, `L<n>: <who>: <text>`. `L<n>` is only the message's number in the transcript: it is not a line number of this file and never goes into a ref (the ref uses the line number Grep prints for this file). `<who>` is `assistant` (the lead), `user` (typed by the user), `user (Discord)` (the user's own message from their phone) or `user (answer)` (the user's answer to the lead's question). Line breaks inside a message show as ` ⏎ `. A last line starting `[cut:` means older messages were left out. |
 | `inputs/gitlog.txt` | `git log --name-status` since the last consolidation: what changed in the repo. |
 | `inputs/missing-files.txt` | One repo-relative path per line: every path cited by an entry that no longer exists in the repo. Empty when there are none. |
 | `out/report.json` | Your report. You write it last. |
@@ -162,7 +165,7 @@ Each section may end up with few entries or none, but all four headings stay.
 An entry moves to the same section of the archive it had in the core, with ` · archived <today>` added after its
 date.
 
-Then look for two more things in the inputs. This part is required every night, and it is cheap: one Grep for
+Then look for three more things in the inputs. This part is required every night, and it is cheap: one Grep for
 `Ruling:` across `inputs/ledgers` (content mode, with line numbers) returns every ruling of every spec in one
 result. Do that Grep before you write any file, and read what it returns.
 
@@ -177,6 +180,18 @@ result. Do that Grep before you write any file, and read what it returns.
   for the line that states the fact. "First 60 characters" is counted as for a merge (step 3), on the line as it
   stands in the file. A new entry with no source item, or a ref whose line is blank or missing, fails the night: add
   only entries you can cite.
+- **New entries from lead sessions.** Grep `inputs/sessions/` (content mode, with line numbers) for decisions,
+  causes found and "how to run" facts: words like `decided`, `because`, `the cause`, `use `, `never`, `always`,
+  `run `, and every `user` line. Read around the lines that matter. A fact may become a new entry when no existing
+  entry covers it and it will still hold next week; a status update, a plan for today or a passing guess does not.
+  These share the limit of five new entries a night with the New entries above, and follow the same placement and
+  the same `sources` item, with the ref `inputs/sessions/<session id>.md:<line>`: `<line>` is the line number Grep
+  printed for the message line in that `.md` file, never the `L<n>` number inside it, and never a `#` or `##` line
+  or the `[cut:` line (a ref built from `L<n>` fails the night as unreadable). The date of a message is the one on
+  the `## <YYYY-MM-DD>` line above it. Write the user's own words in double quotes, copied exactly from that
+  message, with that date: `the user (2026-12-11): "keep main working"`; the script fails the night when a quoted
+  span is not in the cited message word for word. A question the user asked is recorded as a question ("the user
+  asked whether …"), never as a decision; something is a decision only when someone said they decided it.
 - **Proposals.** These are for the user, about the project's rules, skills and workflow, which you must not change
   yourself. In the `Ruling:` lines, and in problem lines if you Grep for them too (review findings, fix rounds,
   `BLOCKED`), look for the same ruling or the same problem recurring in **three or more different specs** (three different
@@ -285,7 +300,7 @@ quoted to exactly 60; the `into` line is the first 60 characters of the merged l
 - `changed.merged`: one item per merge, `[]` when you merged nothing.
 - `changed.archived`: how many entries you moved from the core to the archive. `changed.stale`: how many entries
   you newly marked stale. `changed.added`: how many new entries you wrote. Plain integers; the script recounts them.
-- `sources`: one item per new entry (step 5), `[]` when you added nothing.
+- `sources`: one item per new entry (step 5), `[]` when you added nothing. A ref is `inputs/ledgers/…`, `inputs/reports/…` or `inputs/sessions/<session id>.md:<line>`.
 - `contradictions` and `proposals`: `[]` when there are none. Every key is present even when empty.
 - `summary`: two or three plain sentences for the user's phone on what you kept in the core and why, and anything
   they should look at. No markdown.

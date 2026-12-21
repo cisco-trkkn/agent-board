@@ -21,6 +21,12 @@
         "hooks": [
           { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-router.py\" PreToolUse sync", "timeout": 50 }
         ]
+      },
+      {
+        "matcher": "mcp__plugin_discord_discord__reply",
+        "hooks": [
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/remote-ask-guard.sh\" --scoped", "timeout": 10 }
+        ]
       }
     ],
     "PostToolUse": [

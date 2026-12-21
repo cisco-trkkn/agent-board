@@ -786,6 +786,126 @@ class SourcedAddTest(DreamBase):
         self.assertEqual(run["lint"]["orphans"], ["orphan"])
 
 
+class SessionBase(DreamBase):
+    """A lead transcript lead1 (plus a teammate's and a headless one) where Claude Code keeps the repo's transcripts."""
+    DISCORD = ('<channel source="plugin:discord:discord" chat_id="1" ts="2026-12-11T15:31:58Z">\n'
+               'Keep the awake hold on despite the pause, GH_TOKEN=ghp_FAKEFAKE1234567890\n</channel>')
+
+    def setUp(self):
+        super().setUp()
+        for k in ("USAGE_ROOT", "CLAUDE_CONFIG_DIR", "TC_LINEAGE", "XDG_STATE_HOME"):
+            os.environ.pop(k, None)   # DreamBase's patch.dict puts them back
+        self.tdir = self.tmp / "home" / ".claude" / "projects" / metrics.slug_of(str(self.repo.resolve()))
+        self.tdir.mkdir(parents=True)
+        self.ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        self.lead = self.write("lead1", self.rows())
+        self.write("mate1", [dict(r, agentName="pr34-fix") for r in self.rows()])
+        self.write("head1", [dict(r, entrypoint="sdk-cli") for r in self.rows()])
+
+    def rows(self):
+        return [{"type": "user", "origin": {"kind": "human"}, "timestamp": self.ts, "message": {"content": "Read the handoff and continue"}},
+                {"type": "assistant", "timestamp": self.ts, "message": {"content": [{"type": "text", "text": "The engine holds the queue."}]}},
+                {"type": "user", "timestamp": self.ts, "message": {"content": [{"type": "tool_result", "content": "TOOL RESULT"}]}},
+                {"type": "user", "isMeta": True, "origin": {"kind": "channel"}, "timestamp": self.ts, "message": {"content": self.DISCORD}}]
+
+    def write(self, sid, rows):
+        p = self.tdir / f"{sid}.jsonl"
+        p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return p
+
+    def say(self, text, at):
+        """Append an assistant message stamped `at` (epoch) and give the transcript that mtime."""
+        row = {"type": "assistant", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at)),
+               "message": {"content": [{"type": "text", "text": text}]}}
+        with open(self.lead, "a") as f:
+            f.write(json.dumps(row) + "\n")
+        os.utime(self.lead, (at, at))
+
+    def last_rundir(self):
+        return sorted(d for d in (self.D / "dream/p").iterdir() if d.is_dir())[-1]
+
+    def session_file(self):
+        return (self.last_rundir() / "inputs/sessions/lead1.md").read_text()
+
+
+class SessionInputTest(SessionBase):
+    def test_lead_session_is_an_input_teammate_and_headless_are_not(self):
+        rc, out = self.run_dream()
+        self.assertEqual(rc, 0, out)
+        sessions = self.last_rundir() / "inputs/sessions"
+        self.assertEqual(sorted(p.name for p in sessions.iterdir()), ["lead1.md"])
+        self.assertEqual(self.session_file(),
+                         f"# session lead1\n## {self.ts[:10]}\nL1: user: Read the handoff and continue\n"
+                         "L2: assistant: The engine holds the queue.\n"
+                         "L4: user (Discord): Keep the awake hold on despite the pause, GH_TOKEN=***\n")
+        self.assertNotIn("ghp_", "".join(p.read_text() for p in (self.last_rundir() / "inputs").rglob("*") if p.is_file()))
+
+    def test_watermark_saved_and_next_night_reads_only_new_lines(self):
+        self.assertEqual(self.run_dream()[0], 0)
+        self.assertEqual(self.dj()["session_lines"], {"lead1": 4})
+        self.say("a new fact", self.now + 90)
+        rc, out = self.run_dream()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.session_file().split("\n")[2:], ["L5: assistant: a new fact", ""])
+        self.assertEqual(self.dj()["session_lines"], {"lead1": 5})
+
+    def test_new_chat_alone_makes_an_unchanged_night_run(self):   # mutation: no signature in digest -> third run skips
+        self.assertEqual(self.run_dream()[0], 0)
+        self.assertEqual(self.run_dream()[1], "dream: p skipped, unchanged sources\n")
+        self.say("a new fact", self.now + 90)
+        rc, out = self.run_dream()
+        self.assertTrue(out.startswith("dream: p ok"), out)
+
+    def test_failed_night_keeps_the_watermark(self):   # mutation: save session_lines on failure too -> L1 not read again
+        rc, out = self.run_dream(mode="lost")
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn("session_lines", self.dj())
+        self.assertEqual(self.run_dream()[0], 0)
+        self.assertIn("L1: user: Read the handoff and continue", self.session_file())
+
+
+class SessionSourceTest(SessionBase):
+    def setUp(self):
+        super().setUp()
+        self.sources = self.D / "p.sources.jsonl"
+
+    def untouched(self, mode, text):
+        before = self.core.read_bytes()
+        rc, out = self.run_dream(mode=mode)
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(out.startswith(f"dream: p failed — {text}"), out)
+        self.assertEqual(self.core.read_bytes(), before)
+        self.assertFalse(self.sources.exists())
+
+    def test_entry_cited_from_a_session_gets_a_session_record(self):
+        rc, out = self.run_dream(mode="add_from_session")
+        self.assertEqual(rc, 0, out)
+        line = next(l for l in self.core.read_text().split("\n") if l.startswith("- the user (2026-12-11)"))
+        [rec] = [json.loads(l) for l in self.sources.read_text().splitlines()]
+        self.assertTrue(line.endswith(f" · src:{rec['id']}"), line)
+        self.assertEqual((rec["kind"], rec["ref"]), ("session", "session:lead1:4"))
+        self.assertEqual(rec["excerpt"], self.DISCORD.replace("ghp_FAKEFAKE1234567890", "***"))
+        run = json.loads((self.last_rundir() / "out/run.json").read_text())
+        self.assertEqual(run["from_sessions"], [{"entry": line[2:82], "id": rec["id"]}])
+        self.assertIn(f"  + {line[2:82]} · src:{rec['id']}\n", out)
+
+    def test_a_quote_the_source_does_not_hold_fails_the_night(self):
+        self.untouched("add_from_session_badquote", "quote not in source: Turn the awake hold off\n")
+
+    def test_citing_a_heading_line_fails_the_night(self):
+        self.untouched("add_from_session_heading", "source unreadable: inputs/sessions/lead1.md:1\n")
+
+    def test_a_gone_transcript_fails_the_night(self):
+        real = dream.prepare
+
+        def prep_then_delete(*a, **kw):
+            marks = real(*a, **kw)
+            self.lead.unlink()
+            return marks
+        with mock.patch.object(dream, "prepare", prep_then_delete):
+            self.untouched("add_from_session", "source unreadable: inputs/sessions/lead1.md:5\n")
+
+
 class ReportTest(DreamBase):
     def test_report_prints_last_run(self):
         out = io.StringIO()

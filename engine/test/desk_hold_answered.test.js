@@ -3,7 +3,6 @@
 // wait's question card: its first line, the answered line, no buttons. The bridge applies `edit: true` (Task 16).
 // In-process core + queue.step with the desk on, an injected clock, the fake backend, a scratch git repo and a scratch
 // TC_ENGINE_DIR/TC_STATE. Nothing here opens ~/.local/state/agent-board, a tmux server or Discord.
-process.env.TC_DESK_LEADS = "";
 delete process.env.TC_DESK;
 for (const k of ["TMUX", "TMUX_PANE", "TMUX_DASH_TMUX_ARGS", "AGENT_BOARD_LEAD", "TC_SESSION", "TC_PROJECT"]) delete process.env[k];
 const test = require("node:test");
@@ -26,7 +25,7 @@ const PLAN = "docs/superpowers/plans/2026-01-01-demo.md";
 const A = "docs/superpowers/specs/2026-01-01-demo-design.md";
 const L = "docs/superpowers/specs/2026-01-03-lead-design.md";
 const E = "docs/superpowers/specs/2025-12-31-early-design.md";
-const STALE = "state changed; ask again";
+const STALE = "ℹ️ state changed; ask again";
 // a user gate: an engine spec of this plan parks before its first job
 const GATED = [{ subject: "T1", description: `Do T1.\n\n\`\`\`json:metadata\n${JSON.stringify({ verifyCommand: "true", modelTier: "standard", files: ["a.js"], userGate: true })}\n\`\`\`` }];
 
@@ -97,7 +96,7 @@ async function arrange(t, { holder = true, early = false } = {}) {
 
 const hhmm = (s) => new Date(s * 1000).toISOString().slice(11, 16);
 const answeredAt = (h) => h.q("SELECT answered_at FROM waits WHERE spec=? ORDER BY rowid DESC", A)[0].answered_at;
-const editedText = (h, answer, at) => `${h.card.text.split("\n")[0]}\nanswered ${answer} at ${hhmm(at)}Z; resumes when ${L} is done`;
+const editedText = (h, answer, at) => `${h.card.text.split("\n")[0].replace(/^⏸/, "✅")}\n• answered ${answer} at ${hhmm(at)}Z; resumes when ${L} is done`;
 
 test("a held answer edits its card: no buttons, the answered line", async (t) => {
   const h = await arrange(t);
@@ -157,7 +156,7 @@ test("two answers drained in one tick edit the card twice, in order", async (t) 
   h.signal("approve");
   h.signal("deny");
   await h.step();
-  assert.deepEqual(h.edits().map((c) => c.text.split("\n")[1].split(" at ")[0]), ["answered approve", "answered deny"]);
+  assert.deepEqual(h.edits().map((c) => c.text.split("\n")[1].replace("• ", "").split(" at ")[0]), ["answered approve", "answered deny"]);
 });
 
 // E is integrate-only: answered, it integrates without holding the turn, ahead of L in queue order.
@@ -282,8 +281,8 @@ test("a card never names its own spec as the one it waits for", async (t) => {
 // A question near the message limit is cut, never the answered line.
 test("a long first line keeps the answered line whole", () => {
   const card = cards.edited("c1", "q".repeat(3000), "approve", Date.UTC(2026, 0, 1, 9, 5, 0) / 1000, "beta");
-  assert.ok(card.text.length <= cards.TEXT_MAX, String(card.text.length));
-  assert.ok(card.text.endsWith("…\nanswered approve at 09:05Z; resumes when beta is done"), card.text.slice(-80));
+  assert.ok(Array.from(card.text).length <= 900, String(card.text.length));
+  assert.ok(card.text.endsWith("…\n• answered approve at 09:05Z; resumes when beta is done"), card.text.slice(-80));
 });
 
 // ---- leak check ----------------------------------------------------------------------------------------------------

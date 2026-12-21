@@ -12,7 +12,8 @@
 #                                          runs in -C dir (default: your git top level)
 #                                          the command runs in a subshell: cd/export/source do not persist (use send)
 #                                          tests/shell (and lanes) live in the hidden session <project>-bg; runs are recorded for the board's Activity drawer
-#   tmux-ctl send  [-C dir] <win> <text>   type text + Enter into an IDLE shell window, don't wait
+#   tmux-ctl send  [-C dir] <win> <text>   type text + Enter into an IDLE shell window, don't wait; it runs in the window's
+#                                          own shell and its run record (kind send) closes when it ends
 #   tmux-ctl keys  <win> <key>...          raw keys, e.g. C-c to stop something you started
 #   tmux-ctl new   <win> [dir]             open a new shell window
 #   tmux-ctl agent <name> [--force] [--dir WT [--resume ID]] [--model M] [--effort E] <task> | --brief FILE
@@ -58,20 +59,15 @@
 #   tmux-ctl handoff-state [--boundary]     the handoff doc's factual sections (queue, tasks, engine, ledgers, teammates) as Markdown
 #   tmux-ctl handoff-mark [--clear]        a self-started handoff marks this session as not yet relayed (the Stop guard
 #                                          blocks its stops until `relay` runs); --clear removes the mark (handoff skill only)
-#   tmux-ctl lead-restart <project> [--resume | --doc <handoff>]
-#                                          restart the project's lead pane (claude, else claude-next) with a fresh
-#                                          orchestrator: --resume continues its session; else reads --doc or the
-#                                          project's newest handoff. Works outside tmux. Needs a started lead (60 s)
-#   tmux-ctl relay <doc> [--old-session ID] after this turn, restart the claude window as a fresh
-#                                          orchestrator that starts from <doc> (handoff skill only)
-#   tmux-ctl overview [project] [--json]   the overseer digest: one line per open project (plan, in-progress
-#                                          tasks, needs-you, lead, last run, spend, alerts), or the JSON
+#   tmux-ctl relay <doc> [--old-session ID] alias of `engine pane swap` on the lead's own pane: after this turn
+#                                          a fresh orchestrator starts from <doc> (handoff skill only)
+#   tmux-ctl panes --json                  the engine's pane snapshot: one row per Claude pane of the project (state, role, tokens, procs)
 #   tmux-ctl discord token|pair|deny|policy|allow|remove|forget|status [--project <name>]  the project's Discord bot (token read from stdin, never printed)
 #   tmux-ctl discord ... --ops  the same on the ops bot (state dir _ops); ops-channels <command center id> <approvals id>  its two channels
 #   tmux-ctl discord channel <id>|bridge install|start|stop|audit [--since <ISO>] [--project <name>]  the home channel, the bridge process (window discord in <project>-bg) and its audit log
 #   tmux-ctl discord merge-request --project <p> --task <id> --spec <s> --branch <b> [--target main] --tests <line> --verdict <text> [--finding <line>]…  post a merge approval (queue integration ask)
 #   tmux-ctl discord send [--thread <key>] [<file>…] [-m <text>] [--project <name>]  post up to 10 files; snap [<project>]  post a PNG of the board
-#   tmux-ctl discord watch --once|install|status|uninstall  the reconnect watchdog
+#   tmux-ctl discord uninstall-watch  remove the legacy reconnect watchdog's launchd job
 #   tmux-ctl gauth config <project> [--adc|--no-adc] [--impersonate <sa>] [--account <email>]  set the fixed Google re-auth command (terminal only, file mode 0600)
 #   tmux-ctl gauth start|status|close <project>  run it in window gauth-<project> of <project>-bg; the code is typed by the board (/gauth), never by this command
 #   tmux-ctl metrics backfill-tasks [--log P]  task lines (tasks.jsonl) for past runs that have none
@@ -88,7 +84,7 @@
 #   tmux-ctl scout approve|reject|revise <id> [--note <text>] | redraft <id> | pack  decide a drafted spec; redraft a revise now; print the context pack
 #   tmux-ctl project new <name> --init|--clone <url>|--dir <path> | start <name> [--dir <path>]  a new project: its folder (prints it); its dev session and lead (works outside tmux)
 #   tmux-ctl improve list|show|propose|revert|tick|variants|click|adapters --dry-run | outcome status [<id>] | schedule install  the supervised improvement loop (board/improve.py); schedule install sets up the weekly tick
-#   tmux-ctl registry|engine <sub> …       plan manifests, graphs, waves; the PCEE engine (engine/, node); engine stop ends an idle engine on purpose; engine set-integration <spec> merge|mr|keep [--push] changes a queued spec's integration (lead-run: set its task's metadata.queue too)
+#   tmux-ctl registry|engine <sub> …       plan manifests, graphs, waves; the PCEE engine (engine/, node); engine stop ends an idle engine on purpose; engine set-integration <spec> merge|mr|keep [--push] changes a queued spec's integration (lead-run: set its task's metadata.queue too); engine pause [--until HH:MM|--for 2h|--at N|off [--window weekly|5h]] and engine unpause pause and resume dispatch (a running job finishes)
 #   tmux-ctl metrics <sub> …                run-log metrics (board/metrics.py)
 #
 # send/run only type into windows' main pane (the one without @tc_role) at a shell
@@ -127,9 +123,11 @@ except BaseException:
   return 0
 }
 
-[[ -n "$TMUX" || -z "$1" || "$1" == (-h|--help|help) || "$1" == discord || "$1" == project || ( "$1" == context && "$2" == dream* ) || ( "$1" == gauth && "$2" == config ) || "$1" == lead-restart || "$1" == trust || "$1" == awake || "$1" == discover || "$1" == scout || "$1" == registry || "$1" == engine || "$1" == improve || ( "$1" == metrics && ( "$2" == schedule || "$2" == weekly || "$2" == append || "$2" == has || "$2" == runs || "$2" == gate ) ) ]] || die "not inside tmux"   # discord, context dream*, gauth config, metrics schedule|weekly|append|has|runs|gate (registry calls them; gate is a read-only evaluator), discover, scout, registry, engine, improve, lead-restart, trust and awake work outside tmux (the restore job's launchd run; awake finds the server through tc_tmux)
+[[ -n "$TMUX" || -z "$1" || "$1" == (-h|--help|help) || "$1" == discord || "$1" == project || ( "$1" == context && "$2" == dream* ) || ( "$1" == gauth && "$2" == config ) || "$1" == trust || "$1" == awake || "$1" == discover || "$1" == scout || "$1" == registry || "$1" == engine || "$1" == _launch || "$1" == improve || ( "$1" == metrics && ( "$2" == schedule || "$2" == weekly || "$2" == append || "$2" == has || "$2" == runs || "$2" == gate ) ) ]] || die "not inside tmux"   # discord, context dream*, gauth config, metrics schedule|weekly|append|has|runs|gate (registry calls them; gate is a read-only evaluator), discover, scout, registry, engine, _launch, improve, trust and awake work outside tmux (the restore job's launchd run; awake finds the server through tc_tmux)
 if [[ -z "$TMUX" ]]; then
   SESSION=; FEEDKEY=
+  # _launch outside tmux: `engine pane start` run by dev, restore or project start. The engine names the session; no other is guessed
+  [[ "$1" == _launch ]] && SESSION="$TC_SESSION"
 elif [[ -n "$TC_SESSION" ]]; then
   SESSION="$TC_SESSION"
 elif [[ -n "$TMUX_PANE" ]]; then
@@ -235,12 +233,15 @@ lock_file() {
   done
   print -r -- "$$" > "$d/pid"; RLOCKD="$d"
 }
-# run_record <exit|null> <duration> <summary>: append one record for the current run
+# run_record <exit|null> <duration> <summary>: append one record for the current run (kind $rkind, default run).
+# cmd is redacted here, so no record ever holds the typed text; a redaction that fails writes *** instead of it.
 run_record() {
-  local f="$STATE/runs-$FEEDKEY.jsonl" rec
+  local f="$STATE/runs-$FEEDKEY.jsonl" rec cmdtext_r
+  cmdtext_r="$(print -rn -- "$cmdtext" | python3 -I "${TC_SELF:h:h}/board/redact.py")" || cmdtext_r='***'
   rec="$(jq -nc --arg id "$id" --argjson ts "$t0" --arg agent "$(caller)" --arg win "$win" --arg session "$SESSION" \
-    --arg cmd "$cmdtext" --arg cwd "$cdir" --argjson exit "$1" --argjson duration "$2" --arg log "$logf" --arg summary "$3" \
-    '{id:$id,ts:$ts,agent:$agent,win:$win,session:$session,cmd:$cmd,cwd:$cwd,exit:$exit,duration:$duration,log:$log,summary:$summary}')" || return
+    --arg cmd "$cmdtext_r" --arg cwd "$cdir" --argjson exit "$1" --argjson duration "$2" --arg log "$logf" --arg summary "$3" \
+    --arg pane "${TMUX_PANE:-}" --arg kind "${rkind:-run}" \
+    '{id:$id,ts:$ts,agent:$agent,win:$win,session:$session,pane:$pane,kind:$kind,cmd:$cmd,cwd:$cwd,exit:$exit,duration:$duration,log:$log,summary:$summary}')" || return
   append_capped "$f" "$rec"
 }
 # append_capped <file> <json>: locked append, then keep the newest 500 records
@@ -321,6 +322,93 @@ long_line() {
   print -r -- ". ${(q)f}; rm -f -- ${(q)f}"
 }
 
+# env_opt <NAME=value>: one --env variable for a launched agent's process, added to $uenv. The launch line's own
+# variables are not for it, nor is the lead's marker.
+env_opt() {
+  [[ "$1" =~ '^[A-Z][A-Z0-9_]*=' ]] || die "--env needs NAME=value, the name matching ^[A-Z][A-Z0-9_]*\$"
+  [[ "${1%%=*}" == (ENGINE_*|TC_ROLE|PATH|AGENT_BOARD_REPO|CLAUDE_MD_REVISE_HOOK|AGENT_BOARD_LEAD) ]] && die "--env cannot set ${1%%=*}"
+  uenv+=" ${1%%=*}=${(q)${1#*=}}"
+}
+# launch_pane: the one launch path of a Claude pane: `agent` and `_launch` (the engine's `pane start`) both end here, and
+# it never calls the engine.
+# In:  role (lead|worker|job), name (the window), aname (claude's -n; a lead may have none), task (the first message; may
+#      be empty for a lead or a resume), wdir, resume, model, effort, uenv, trust.
+# Out: root (the directory it starts in), LP_PANE (its pane id).
+# A worker or job gets a new window and its line typed into that window's shell, so the window is back at a prompt when
+# the agent exits. A lead gets the window's pane respawned (a new window when there is none) with the line as the pane's
+# own command, ending in a login shell: nothing is typed, the window outlives the lead, and the pane's root process stops
+# being the launcher the moment the lead exits (what the engine's verified close looks for).
+launch_pane() {
+  local rules="" wr wflag rflag cmd eenv="" line launchf have=0 sp sh
+  source "${TC_SELF:h}/_ab_claude.zsh"
+  if [[ "$role" != lead ]]; then
+    wr="$HOME/.config/agent-board/worker.md"; [[ -r "$wr" ]] || wr="$AB_REPO/claude/worker.md"   # a user override wins
+    [[ -r "$wr" ]] && rules=" --append-system-prompt-file ${(q)wr}"
+  fi
+  if [[ -n "$wdir" ]]; then
+    [[ -d "$wdir" ]] || die "--dir '$wdir' is not a directory"
+    [[ "$role" == lead || "$(git -C "$wdir" rev-parse --is-inside-work-tree 2>/dev/null)" == true ]] || die "--dir '$wdir' is not inside a git worktree"
+    root="${wdir:A}"
+  elif [[ "$role" == lead ]]; then
+    # the session root: the project's main checkout, never a worktree or wherever the old lead had cd'd to
+    # (board/sessions.py session_root's rule: session path, then root_for)
+    sp="$(t display -p -t "=$SESSION:" '#{session_path}' 2>/dev/null)"
+    root="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import sessions; r = sessions.root_for(sys.argv[2]); print(r) if r else sys.exit(1)' "${TC_SELF:h:h}/board" "$sp")" || die "project folder is gone: ${sp:-(session $SESSION has no path)}"
+  else
+    [[ -z "$resume" ]] || die "--resume needs --dir"
+    root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "run from inside a git repo (workers get their own worktree)"
+  fi
+  # cd first: a pane can start somewhere other than its -c directory (a tmux server whose own cwd was removed starts
+  # every pane there, docs/superpowers/notes/2026-11-09-relay-gone-cwd.md); claude then exits at startup or makes its
+  # worktree in the wrong repo
+  rflag=""; [[ -n "$resume" ]] && rflag="--resume ${(q)resume} "
+  if [[ "$role" == lead ]]; then
+    # claude-orchestrator passes its arguments on to claude and picks the lead's model and title itself: only what was asked for goes in.
+    # It clears the leaked variables and sets the marker again; the line does both too, so a lead is one by its launch alone.
+    cmd="${(q)AB_REPO}/bin/claude-orchestrator ${rflag}${model:+--model $model }${effort:+--effort $effort }${aname:+-n ${(q)aname} }${task:+${(q)task}}"
+    [[ -n "$TC_LEAD_CMD" ]] && cmd="$TC_LEAD_CMD"   # test seam: replaces the orchestrator command
+    line="${TC_CLEAN_ENV_SH}cd -- ${(q)root} && AGENT_BOARD_LEAD=1${uenv} $cmd"
+  else
+    # --dir: the worker runs in an existing worktree (no -w); --resume continues that session, the brief is its first message
+    wflag="-w ${(q)name} "; [[ -n "$wdir" ]] && wflag=""
+    cmd="claude --model $model --effort $effort ${rflag}${wflag}-n ${(q)aname} $(ab_claude_args)${rules}${task:+ ${(q)task}}"
+    [[ -n "$TC_AGENT_CMD" ]] && cmd="$TC_AGENT_CMD"   # test seam: replaces the claude command
+    [[ "$role" == job ]] && eenv=" ENGINE_JOB=${(q)ENGINE_JOB} ENGINE_PROJECT=${(q)ENGINE_PROJECT} ENGINE_DIR=${(q)ENGINE_DIR} ENGINE_WORKTREE=${(q)ENGINE_WORKTREE}"
+    # first, the pane drops another Claude session's variables; the --env values come later in the line, so they survive.
+    # CLAUDE_MD_REVISE_HOOK=0: workers never see the end-of-session CLAUDE.md nudge (it asks an absent user a question)
+    line="${TC_CLEAN_ENV_SH}cd -- ${(q)root} && CLAUDE_MD_REVISE_HOOK=0 TC_ROLE=worker PATH=${(q)$(ab_path)} AGENT_BOARD_REPO=${(q)AB_REPO}${eenv}${uenv} $cmd"
+  fi
+  # the line is long (task, PATH): typed into a shell that has not started ZLE it overflows the tty's 1024-byte typeahead, so it goes in a file and only `. file` is typed
+  launchf="$STATE/agents/${SESSION//[^A-Za-z0-9._-]/_}-$name.zsh"   # a tmux session name can hold other characters
+  [[ -n "$TC_AGENT_DRYRUN" ]] && { print -r -- "DRYRUN model: $model effort: $effort"; print -r -- "DRYRUN task: $task"; print -r -- "DRYRUN line: $line"; print -r -- "DRYRUN launch: $launchf"; (( trust )) && print -r -- "DRYRUN trust: $root"; exit 0 }   # test seam: stop before any window is created
+  t list-windows -t "=$SESSION" -F '#{window_name}' | grep -qxF -- "$name" && have=1
+  (( have )) && [[ "$role" != lead ]] && die "window '$name' already exists"   # before the write: a refused re-launch must not overwrite a running worker's file
+  # write the launch file before any window exists: a failed write must not leave an idle window behind
+  ( umask 077; mkdir -p "${launchf:h}" && print -r -- "$line" > "$launchf" && chmod 700 "${launchf:h}" && chmod 600 "$launchf" ) || die "cannot write launch file $launchf"
+  # done before the window starts claude; a failed trust is printed and the launch goes on (the engine sees the dialog)
+  if (( trust )); then "$TC_SELF" trust "$root" || print -u2 -r -- "tmux-ctl: agent: trust failed for $root: launch goes on"; fi
+  if [[ "$role" == lead ]]; then
+    # what tmux itself runs for a new window: default-shell, else $SHELL. -l -i: the rc files a typed line would have had,
+    # and job control, so tmux names the lead and not this shell
+    sh="$(t show-options -gv default-shell 2>/dev/null)"; [[ "$sh" == /* ]] || sh="${SHELL:-/bin/sh}"
+    line=". ${(qq)launchf}; exec ${(qq)sh} -l"
+    line="${(qq)sh} -l -i -c ${(qq)line}"
+    if (( have )); then
+      LP_PANE="$(main_pane "$name")"; [[ -n "$LP_PANE" ]] || die "window '$name' has no main pane to respawn"
+      t respawn-pane -k -t "$LP_PANE" -c "$root" "$line" || die "cannot respawn pane $LP_PANE of window '$name'"
+    else
+      LP_PANE="$(t new-window -d -P -F '#{pane_id}' -t "=$SESSION:" -n "$name" -c "$root" "$line")" || die "cannot open window '$name'"
+    fi
+    return 0
+  fi
+  LP_PANE="$(t new-window -d -P -F '#{pane_id}' -t "=$SESSION:" -n "$name" -c "$root")" || die "cannot open window '$name'"
+  t set-option -w -t "$LP_PANE" @tc_agent 1
+  t set-option -w -t "$LP_PANE" automatic-rename off
+  # worker rules (superpowers skills, decide instead of asking) ride along as a system prompt (built above in $line)
+  t send-keys -t "$LP_PANE" -l -- ". ${(q)launchf}"
+  t send-keys -t "$LP_PANE" Enter
+}
+
 cmd="$1"; shift 2>/dev/null
 if [[ "$cmd" == discord ]]; then   # no tmux needed
   source "${0:A:h:h}/tools/lib/discord.zsh"
@@ -377,8 +465,8 @@ if [[ "$cmd" == context && ( "$1" == dream || "$1" == dream-report || "$1" == dr
   [[ -n "${1:-$FEEDKEY}" ]] || die 'usage: tmux-ctl context dream-report [project]'
   python3 -I "${0:A:h:h}/board/dream.py" report "${1:-$FEEDKEY}"; exit $?
 fi
-# _done runs when a lane's command ends (the lane looks idle then); help needs no tmux; trust must not touch one (outside tmux it makes no tmux call)
-if [[ "$cmd" != (_done|_append|help|-h|--help|trust|"") ]]; then
+# _done and _send_done run when a lane's command ends (the lane looks idle then); help needs no tmux; trust must not touch one (outside tmux it makes no tmux call)
+if [[ "$cmd" != (_done|_send_done|_append|help|-h|--help|trust|"") ]]; then
   for SESSION in "$MAIN" "$BG"; do t has-session -t "=$SESSION" 2>/dev/null && reap_lanes; done
   reap_cmds
   SESSION="$MAIN"
@@ -401,7 +489,6 @@ case "$cmd" in
     lsof_bin=/usr/sbin/lsof; [[ -x "$lsof_bin" ]] || lsof_bin="${commands[lsof]:-}"
     if [[ "$srv_pid" == <-> && -n "$lsof_bin" ]]; then
       srv_cwd="$("$lsof_bin" -a -p "$srv_pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)"
-      srv_cwd="${srv_cwd% \(deleted\)}"   # Linux lsof marks a removed cwd that way; macOS prints the bare path
       [[ -n "$srv_cwd" && ! -d "$srv_cwd" ]] && print -r -- "tmux server cwd is gone ($srv_cwd): new panes start there; restart the tmux server from ~ (tmux -S $srv_sock kill-server ends every session on it; reopen each project with agent-board dev)"
     fi
     list_session
@@ -441,7 +528,7 @@ case "$cmd" in
     use_win "$win"; exists "$win"
     trap 'unlock_win; exit 143' INT TERM HUP; trap unlock_win EXIT
     lock_win "$win"; pick_win "$win"
-    id="$$-$RANDOM"; rm -f "$STATE/$id.rc"
+    rkind=run; id="$$-$RANDOM"; rm -f "$STATE/$id.rc"
     # before the start record: a failed write must not leave a record that never finishes
     typed="$(long_line "$id" "printf '@@TC%s\\n' START-$id; ( set -o pipefail; $(wrap_cd "$win" "$*") ) ; ${(q)TC_SELF} _done $id \$? ; printf '@@TC%s\\n' END-$id")" || exit 2
     cmdtext="$*"; t0=$EPOCHSECONDS; logf="$STATE/logs/$FEEDKEY/$id.log"; mkdir -p "${logf:h}"
@@ -490,22 +577,19 @@ case "$cmd" in
     print -r -- "[exit $rc]"
     exit "$rc" ;;
 
-  _relay_failed)   # detached relay failed: tell the user, keep the doc
-    reason="$(grep -m1 '^relay failed: ' "$1" 2>/dev/null)"   # relay.py's own failure line; its 'relay: attempt N' lines come first
-    [[ -n "$reason" ]] || reason="$(grep -m1 . "$1" 2>/dev/null)"
-    first="${reason#relay failed: }"
-    manual="$(grep -m1 '^manual: ' "$1" 2>/dev/null)"; manual="${manual#manual: }"   # relay.py's line: cd -- <root> && <launcher> '<prompt>'
-    [[ -n "$manual" ]] || manual="${(q)TC_REPO}/bin/claude-orchestrator 'Read $2 and continue from where the previous session left off.'"
-    msg="relay failed: ${first:-no output} — doc kept at $2; manual: $manual (log: $1)"
-    print -r -- "$msg" > "$STATE/relay-failed-${3:-$FEEDKEY}.txt"
-    for c in ${(f)"$(t list-clients -F '#{client_name}' 2>/dev/null)"}; do t display-message -c "$c" -d 0 -- "${${msg//\#/##}//\%/%%}"; done ;;
-
   _append)   # test seam: tmux-ctl _append <file> <json>
     append_capped "$1" "$2" ;;
 
   _done)   # called by the target shell when a `run` command finishes
     [[ -e "$STATE/$1.gone" ]] && { rm -f "$STATE/$1.gone"; exit 0 }   # the run gave up (timeout/interrupt): nobody will read this
     print -r -- "$2" > "$STATE/$1.rc.tmp.$$" && mv "$STATE/$1.rc.tmp.$$" "$STATE/$1.rc" ;;   # atomic: run never reads a half-written file
+
+  _send_done)   # _send_done <id> <rc> <start>: called by the target shell when a `send` command ends; closes its record
+    f="$STATE/runs-$FEEDKEY.jsonl"
+    rec="$(grep -F -- "\"id\":\"$1\"" "$f" 2>/dev/null | head -n 1)"
+    [[ -n "$rec" && "$2" == <-> && "$3" == <-> ]] || exit 0   # trimmed out of the newest 500: nothing left to close
+    rec="$(print -r -- "$rec" | jq -c --argjson exit "$2" --argjson duration $(( EPOCHSECONDS - $3 )) '.exit=$exit | .duration=$duration')" || exit 1
+    append_capped "$f" "$rec" ;;
 
   send)
     parse_opts "$@"; set -- "${rest[@]}"
@@ -518,7 +602,14 @@ case "$cmd" in
     stgt="$(target "$win")"
     shs="$(t display -p -t "$stgt" '#{history_size}')"; scy="$(t display -p -t "$stgt" '#{cursor_y}')"
     sbase=$(( ${${shs:-0}//[^0-9]/} + ${${scy:-0}//[^0-9]/} ))
-    typed="$(long_line "send-$$-$RANDOM" "$(wrap_cd "$win" "$*")")" || exit 2
+    rkind=send; id="send-$$-$RANDOM"; cmdtext="$*"; t0=$EPOCHSECONDS; logf=
+    # The command runs in the pane's own shell (cd/export persist), and the record must close however it ends: an open
+    # one would claim whatever is typed there next. eval keeps a syntax error or a # inside the command from taking the
+    # close with it; the always block still runs after a C-c. pipefail is on for the command only.
+    line="{ _tcpf=\$options[pipefail]; setopt pipefail; eval ${(qq)$(wrap_cd "$win" "$*")} } always { _tcrc=\$?; options[pipefail]=\$_tcpf; ${(q)TC_SELF} _send_done $id \$_tcrc $t0 }"
+    # before the record: a command file that cannot be written must not leave a record that never closes
+    typed="$(long_line "$id" "$line")" || exit 2
+    run_record null 0 ""      # before Enter, so the closing line can never come first
     t send-keys -t "$stgt" -l -- "$typed"
     t send-keys -t "$stgt" Enter
     settle_win "$stgt" "" "$sbase"; unlock_win ;;
@@ -547,7 +638,7 @@ case "$cmd" in
 
   agent)
     name="$1"; shift
-    force=0; briefile=""; wdir=""; resume=""; model="$TC_DEFAULT_MODEL"; effort="$TC_DEFAULT_EFFORT"; uenv=""; trust=0
+    force=0; briefile=""; wdir=""; resume=""; model="$TC_DEFAULT_MODEL"; effort="$TC_DEFAULT_EFFORT"; uenv=""; trust=0; envs=()
     while [[ "$1" == --* ]]; do
       case "$1" in
         --force) force=1; shift ;;
@@ -562,10 +653,7 @@ case "$cmd" in
                   model="$2"; shift 2 ;;
         --effort) (( ${TC_EFFORTS[(Ie)$2]} )) || die "--effort needs one of: ${TC_EFFORTS}"
                   effort="$2"; shift 2 ;;
-        --env)    # one variable for the worker's process (the engine's per-job env); the launch line's own variables are not for it
-                  [[ "$2" =~ '^[A-Z][A-Z0-9_]*=' ]] || die "--env needs NAME=value, the name matching ^[A-Z][A-Z0-9_]*\$"
-                  [[ "${2%%=*}" == (ENGINE_*|TC_ROLE|PATH|AGENT_BOARD_REPO|CLAUDE_MD_REVISE_HOOK) ]] && die "--env cannot set ${2%%=*}"
-                  uenv+=" ${2%%=*}=${(q)${2#*=}}"; shift 2 ;;
+        --env)    env_opt "$2"; envs+=(--env "$2"); shift 2 ;;   # one variable for the worker's process (the engine's per-job env)
         *) die "unknown agent option '$1' (tmux-ctl help)" ;;
       esac
     done
@@ -592,44 +680,88 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     if (( ! force )) && print -r -- "$task" | grep -qiE '~/\.claude|\.claude/(settings|skills|hooks|plugins)|settings(\.local)?\.json|global CLAUDE\.md|(^|[^[:alnum:]_])(hooks?|plugins?|skills?|dotfiles?|launchd|launchagents?)([^[:alnum:]_]|$)'; then
       print -u2 "tmux-ctl: warning: this looks like user-config work (~/.claude, settings, hooks, plugins, skills, global CLAUDE.md, LaunchAgents, dotfiles) — run it in the main session, not a worktree worker (--force silences this)"
     fi
-    source "${0:A:h}/_ab_claude.zsh"
-    rules=""; wr="$HOME/.config/agent-board/worker.md"; [[ -r "$wr" ]] || wr="$AB_REPO/claude/worker.md"   # a user override wins
-    [[ -r "$wr" ]] && rules=" --append-system-prompt-file ${(q)wr}"
-    # workers never see the end-of-session CLAUDE.md nudge (it asks an absent user a question)
-    if [[ -n "$wdir" ]]; then
-      [[ -d "$wdir" ]] || die "--dir '$wdir' is not a directory"
-      [[ "$(git -C "$wdir" rev-parse --is-inside-work-tree 2>/dev/null)" == true ]] || die "--dir '$wdir' is not inside a git worktree"
-      root="${wdir:A}"
+    role=worker; [[ -n "$ENGINE_JOB" ]] && role=job   # the engine's backend names its job in the environment
+    aname="$name"
+    # the engine records the pane (row, pane_start) and starts it through `_launch`; neither calls back here. A dry run
+    # is launch_pane's own seam (it exits there); with TC_ENGINE=0 or no node the engine adopts the pane at its next snapshot
+    if [[ -n "$TC_AGENT_DRYRUN" || "$TC_ENGINE" == 0 ]] || (( ! $+commands[node] )); then
+      launch_pane
+      print -u2 "tmux-ctl: engine not running: pane not registered"
     else
-      [[ -z "$resume" ]] || die "--resume needs --dir"
-      root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "run from inside a git repo (workers get their own worktree)"
+      bfile="$briefile"; made=0
+      # _launch reads the brief again, in another process: a pipe is empty by then and /dev/stdin is the engine's own
+      if [[ ! -f "$briefile" || "${briefile:a}" == (/dev|/proc)/* ]]; then
+        made=1
+        # kept, not removed after the launch: the pane's row names it and a restart reads it again. A new name each time,
+        # so a refused re-launch never overwrites a running worker's
+        bfile="$( umask 077; mkdir -p "$STATE/agents" && mktemp "$STATE/agents/${SESSION//[^A-Za-z0-9._-]/_}-$name.brief.XXXXXX" )" &&
+          print -rn -- "$task" > "$bfile" || die "cannot write brief file in $STATE/agents"
+      fi
+      eargs=(pane start --role "$role" --window "$name" --session "$SESSION" --project "$FEEDKEY" --brief "$bfile" --model "$model" --effort "$effort" "${envs[@]}")
+      [[ -n "$wdir" ]] && eargs+=(--dir "$wdir")
+      [[ -n "$resume" ]] && eargs+=(--resume "$resume")
+      (( trust )) && eargs+=(--trust)
+      errf="$(mktemp "$STATE/agent-err.XXXXXX")" || die "cannot write in $STATE"
+      eout="$(TC_TMUX_CTL="$TC_SELF" node --no-warnings "${TC_SELF:h:h}/engine/bin/engine.js" "${eargs[@]}" 2>"$errf")"; erc=$?
+      eerr="$(<"$errf")"; rm -f "$errf"
+      if (( erc != 0 )); then
+        (( made )) && rm -f "$bfile"
+        elines=("${(@f)eerr}")   # an array even for one line: the last one is the engine's
+        eerr="${elines[-1]#engine: }"; eerr="${eerr#pane: }"
+        die "${${eerr#tmux-ctl: }:-engine pane start failed (status $erc)}"
+      fi
+      [[ -n "$eerr" ]] && print -u2 -r -- "$eerr"
+      elines=("${(@f)eout}")   # what _launch printed (the trust lines), then the engine's own `started %N in <window>`
+      (( ${#elines} > 1 )) && print -rl -- "${(@)elines[1,-2]}"
+      root="${wdir:A}"
     fi
-    # cd first: a pane can start somewhere other than its -c directory (a tmux server whose own cwd was removed starts
-    # every pane there, docs/superpowers/notes/2026-11-09-relay-gone-cwd.md); claude then exits at startup or makes its
-    # worktree in the wrong repo
-    # --dir: the worker runs in an existing worktree (no -w); --resume continues that session, the brief is its first message
-    wflag="-w ${(q)name} "; [[ -n "$wdir" ]] && wflag=""
-    rflag=""; [[ -n "$resume" ]] && rflag="--resume ${(q)resume} "
-    cmd="claude --model $model --effort $effort ${rflag}${wflag}-n ${(q)name} $(ab_claude_args)${rules} ${(q)task}"
-    [[ -n "$TC_AGENT_CMD" ]] && cmd="$TC_AGENT_CMD"   # test seam: replaces the claude command
-    eenv=""; [[ -n "$ENGINE_JOB" ]] && eenv=" ENGINE_JOB=${(q)ENGINE_JOB} ENGINE_PROJECT=${(q)ENGINE_PROJECT} ENGINE_DIR=${(q)ENGINE_DIR} ENGINE_WORKTREE=${(q)ENGINE_WORKTREE}"
-    # first, the pane drops another Claude session's variables; the --env values come later in the line, so they survive
-    line="${TC_CLEAN_ENV_SH}cd -- ${(q)root} && CLAUDE_MD_REVISE_HOOK=0 TC_ROLE=worker PATH=${(q)$(ab_path)} AGENT_BOARD_REPO=${(q)AB_REPO}${eenv}${uenv} $cmd"
-    # the line is long (task, PATH): typed into a shell that has not started ZLE it overflows the tty's 1024-byte typeahead, so it goes in a file and only `. file` is typed
-    launchf="$STATE/agents/${SESSION//[^A-Za-z0-9._-]/_}-$name.zsh"   # a tmux session name can hold other characters
-    [[ -n "$TC_AGENT_DRYRUN" ]] && { print -r -- "DRYRUN model: $model effort: $effort"; print -r -- "DRYRUN task: $task"; print -r -- "DRYRUN line: $line"; print -r -- "DRYRUN launch: $launchf"; (( trust )) && print -r -- "DRYRUN trust: $root"; exit 0 }   # test seam: stop before any window is created
-    t list-windows -t "=$SESSION" -F '#{window_name}' | grep -qxF -- "$name" && die "window '$name' already exists"   # before the write: a refused re-launch must not overwrite a running worker's file
-    # write the launch file before any window exists: a failed write must not leave an idle window behind
-    ( umask 077; mkdir -p "${launchf:h}" && print -r -- "$line" > "$launchf" && chmod 700 "${launchf:h}" && chmod 600 "$launchf" ) || die "cannot write launch file $launchf"
-    # done before the window starts claude; a failed trust is printed and the launch goes on (the engine sees the dialog)
-    if (( trust )); then "${0:A}" trust "$root" || print -u2 -r -- "tmux-ctl: agent: trust failed for $root: launch goes on"; fi
-    t new-window -d -t "=$SESSION:" -n "$name" -c "$root"
-    t set-option -w -t "$(target "$name")" @tc_agent 1
-    t set-option -w -t "$(target "$name")" automatic-rename off
-    # worker rules (superpowers skills, decide instead of asking) ride along as a system prompt (built above in $line)
-    t send-keys -t "$(target "$name")" -l -- ". ${(q)launchf}"
-    t send-keys -t "$(target "$name")" Enter
     print -r -- "started worker '$name' in window $SESSION:$name (worktree ${${wdir:+$root}:-.claude/worktrees/$name})" ;;
+
+  _launch)   # internal: the engine's `pane start` (engine/lib/engine/panes.js). Prints `launched <pane><TAB><worktree>`.
+    tc_clean_env   # whoever started the caller: no Claude session's variable goes further (a lead's marker is written into its own line)
+    lu="usage: tmux-ctl _launch --role lead|worker|job --window <w> [--dir D] [--brief FILE] [--name N] [--resume ID] [--model M] [--effort E] [--env K=V]... [--trust]"
+    role=""; name=""; aname=""; briefile=""; wdir=""; resume=""; model=""; effort=""; uenv=""; trust=0; task=""
+    while (( $# )); do
+      case "$1" in
+        --trust) trust=1; shift ;;
+        --role|--window|--name|--brief|--dir|--resume|--model|--effort|--env)
+          [[ -n "$2" ]] || die "_launch: $1 needs a value. $lu"
+          case "$1" in
+            --role) role="$2" ;;
+            --window) name="$2" ;;
+            --name) aname="$2" ;;
+            --brief) briefile="$2" ;;
+            --dir) wdir="$2" ;;
+            --resume) resume="$2" ;;
+            --model) (( ${TC_MODELS[(Ie)$2]} )) || die "--model needs one of: ${TC_MODELS}"; model="$2" ;;
+            --effort) (( ${TC_EFFORTS[(Ie)$2]} )) || die "--effort needs one of: ${TC_EFFORTS}"; effort="$2" ;;
+            --env) env_opt "$2" ;;
+          esac
+          shift 2 ;;
+        *) die "_launch: unknown option '$1'. $lu" ;;
+      esac
+    done
+    [[ "$role" == (lead|worker|job) ]] || die "_launch: --role must be lead, worker or job. $lu"
+    [[ -n "$SESSION" ]] && t has-session -t "=$SESSION" 2>/dev/null || die "_launch: no tmux session '$SESSION' (the engine names it in TC_SESSION)"
+    if [[ "$role" == lead ]]; then
+      name="${name:-claude}"
+      [[ "$name" == (claude|claude-next) ]] || die "_launch: a lead runs in the window claude or claude-next, not '$name'"
+    else
+      nre='^[A-Za-z0-9][A-Za-z0-9._-]*$'; [[ -n "$wdir" ]] && nre='^[A-Za-z0-9][A-Za-z0-9._·-]*$'   # the same names as agent
+      [[ "$name" =~ $nre ]] || die "_launch: --window starts with a letter or digit and holds only letters, digits, . _ -"
+      [[ "$role" != job || -n "$ENGINE_JOB" ]] || die "_launch: a job needs ENGINE_JOB in the environment (the engine's backend sets it)"
+      [[ -n "$briefile" || -n "$resume" ]] || die "_launch: a $role needs --brief FILE, or --resume ID to continue a session with no new message"
+      model="${model:-$TC_DEFAULT_MODEL}"; effort="${effort:-$TC_DEFAULT_EFFORT}"; aname="${aname:-$name}"
+    fi
+    if [[ -n "$briefile" ]]; then
+      [[ -r "$briefile" ]] || die "no readable brief file '$briefile'"
+      task="$(<"$briefile")"     # verbatim contents are the first message
+      [[ -n "${task//[[:space:]]/}" ]] || die "brief file '$briefile' is empty"
+    fi
+    launch_pane
+    # a worker started without --dir gets its worktree from claude -w
+    wt="$root"; [[ "$role" != lead && -z "$wdir" ]] && wt="$root/.claude/worktrees/$name"
+    print -r -- "launched $LP_PANE"$'\t'"$wt" ;;
 
   tell)
     name="$1"; shift
@@ -765,7 +897,7 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     [[ "$1" == --old-session && -n "$2" ]] && old="$2"
     [[ -f "$doc" ]] || die "no handoff doc '$doc'"
     warn_web_key
-    # lead-only: relay.py respawns the session's claude window as the lead. Called from a worker, teammate, lane or
+    # lead-only: the swap restarts the session's claude window as the lead. Called from a worker, teammate, lane or
     # shell window it must leave the lead alone and hand the user the manual start instead.
     # R7: the lead is AGENT_BOARD_LEAD=1, in a window named claude (or claude-next, renamed below), in this session, not a teammate
     cwin=; csess=; cmate=; creal=
@@ -774,61 +906,23 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
       print -u2 -r -- "tmux-ctl: relay refused: only the lead, from the session's claude window, can relay (this is ${cwin:-no tmux pane}). The lead was not touched. Give the user this to start the new lead by hand: ${(q)TC_REPO}/bin/claude-orchestrator 'Read $doc and continue from where the previous session left off.'"
       exit 2
     fi
-    if [[ "$cwin" == claude-next ]]; then   # relay.py finds the lead by the window name claude: rename only after every check passed
+    if [[ "$cwin" == claude-next ]]; then   # rename only after every check passed
       t list-windows -t "=$creal:" -F '#{window_name}' | grep -qx claude && { print -u2 -r -- "relay: a claude window already exists in $creal"; exit 2; }
       t rename-window -t "$TMUX_PANE" claude || die "cannot rename the claude-next window"
     fi
-    log="$STATE/relay-$FEEDKEY.log"
-    sock="$(t display -p '#{socket_path}')"
-    # detached: the lead that asked for the relay must finish its turn before its pane is replaced
-    # tmux format-expands run-shell strings: '#' -> '##' in every interpolated argument
-    h() { print -r -- "${1//\#/##}" }
-    t run-shell -b "python3 -I $(h ${(q)${0:A:h:h}})/board/relay.py --session $(h ${(q)FEEDKEY}) --doc $(h ${(q)doc}) --old-session $(h ${(q)old}) --state $(h ${(q)STATE}) --socket $(h ${(q)sock}) > $(h ${(q)log}) 2>&1 || $(h ${(q)${0:A}}) _relay_failed $(h ${(q)log}) $(h ${(q)doc}) $(h ${(q)FEEDKEY})"
-    # the relay is scheduled: the self-started handoff's mark (handoff-mark) has done its job. Remove the old session's and
-    # the caller's own, so a wrong or missing --old-session never leaves the Stop guard blocking the stop the relay waits for.
+    # the alias: the engine swaps the caller's own pane once this turn ends (it records the swap and returns at once)
+    # without a running engine nothing would swap: fail then, keep the handoff-pending mark, and give the manual start
+    "${0:A}" engine pane swap "$TMUX_PANE" --doc "$doc" --require-engine || { erc=$?
+      print -u2 -r -- "tmux-ctl: relay: not swapped. The lead was not touched. Start the engine and relay again, or give the user this to start the new lead by hand: ${(q)TC_REPO}/bin/claude-orchestrator 'Read $doc and continue from where the previous session left off.'"
+      exit $erc; }
+    # the swap is queued: the self-started handoff's mark (handoff-mark) has done its job. Remove the old session's and
+    # the caller's own, so a wrong or missing --old-session never leaves the Stop guard blocking the stop the swap waits for.
     for hm in "$old" "$CLAUDE_CODE_SESSION_ID"; do
       [[ "$hm" =~ '^[A-Za-z0-9_-]+$' ]] && rm -f -- "$STATE/handoff-pending/$hm"
-    done
-    print -r -- "relay scheduled: ${FEEDKEY}:claude restarts with $doc once this turn ends (log: $log)" ;;
+    done ;;
 
-  lead-restart)   # spec 2026-11-19-lead-recovery §2: works outside tmux (a Discord /lead, discord-watch)
-    lr_usage="usage: tmux-ctl lead-restart <project> [--resume | --doc <handoff>]"
-    [[ -n "$1" && "$1" != -* ]] || die "$lr_usage"
-    lr_proj="$1"; shift; lr_args=(); lr_resume=0; lr_doc=0
-    while (( $# )); do
-      case "$1" in
-        --resume) lr_resume=1; lr_args+=(--resume); shift ;;
-        --doc) [[ -n "$2" ]] || die "$lr_usage"; lr_doc=1; lr_args+=(--doc "${2:A}"); shift 2 ;;
-        *) die "$lr_usage" ;;
-      esac
-    done
-    (( lr_resume && lr_doc )) && { print -u2 -r -- "lead-restart: --resume and --doc exclude each other. $lr_usage"; exit 2; }
-    lr_sock="$(t display -p '#{socket_path}' 2>/dev/null)"; [[ -n "$lr_sock" ]] && lr_args+=(--socket "$lr_sock")
-    lr_out="$(python3 -I "${0:A:h:h}/board/relay.py" lead-restart "$lr_proj" "${lr_args[@]}")" || exit $?
-    lr_pane="${${(f)lr_out}[2]#pane }"
-    # the bot: the new lead's own MCP server takes a moment to claim the channel
-    source "${0:A:h:h}/tools/lib/discord.zsh"
-    lr_dir="$(_dc_root)/$lr_proj"; lr_bot="no bot"
-    if "$_DC_TOOLS/../claude/plugin/scripts/discord-mcp-launch" --has-token "$lr_dir" 2>/dev/null; then
-      lr_bot="not held"; lr_n="${LEAD_RESTART_BOT_WAIT:-20}"
-      while :; do
-        lr_hold="$(dc_holder "$lr_dir")"
-        [[ -n "$lr_hold" && "${lr_hold#* }" == "$lr_pane" ]] && { lr_bot="held by the new lead"; break }
-        (( lr_n-- > 0 )) || break
-        sleep 1
-      done
-    fi
-    print -r -- "${${(f)lr_out}[1]}; bot: $lr_bot" ;;
-
-  overview)
-    proj=""; jflag=()
-    for a in "$@"; do
-      if [[ "$a" == --json ]]; then jflag=(--json)
-      elif [[ -z "$proj" && "$a" != -* ]]; then proj="$a"
-      else die "usage: tmux-ctl overview [project] [--json]"; fi
-    done
-    popt=(); [[ -n "$proj" ]] && popt=(--project "$proj")
-    exec python3 -I "${0:A:h:h}/board/overview.py" "${popt[@]}" "${jflag[@]}" ;;
+  panes)
+    exec python3 -I "${0:A:h:h}/board/panes.py" --project "$FEEDKEY" "$@" ;;
 
   registry)
     command -v node >/dev/null || die "registry: node >= 22.13 is required"
@@ -865,6 +959,8 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
       # or the tmux server (the engine window, below) has
       eout="$(tc_clean_env; TC_PROJECT="$FEEDKEY" TC_SESSION="$SESSION" "$enode" "$eis" start --preflight "${eargs[@]}" 2>&1)"; erc=$?
       if (( erc != 0 )); then [[ -n "$eout" ]] && print -u2 -r -- "$eout"; exit $erc; fi
+      # --keepalive after the user's `engine stop`: the preflight says so with exit 0; start nothing
+      if [[ " ${eargs[*]} " == *" --keepalive "* && "$eout" == *"stopped by the user: the keep-alive leaves it"* ]]; then print -u2 -r -- "$eout"; exit 0; fi
       if t list-windows -t "=$BG:" -F '#{window_name}' 2>/dev/null | grep -qx engine; then
         print -u2 "tmux-ctl: engine start: window engine already exists in $BG"; exit 4
       fi
@@ -895,7 +991,7 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     fi
     export TC_PROJECT="$FEEDKEY"
     [[ -n "$SESSION" ]] && export TC_SESSION="$SESSION"
-    exec node "${0:A:h:h}/engine/bin/engine.js" "$@" ;;
+    exec node --no-warnings "${0:A:h:h}/engine/bin/engine.js" "$@" ;;   # callers read the last line of what it prints
 
   improve)
     [[ -n "$TC_PROJECT" || -z "$TMUX" ]] || export TC_PROJECT="$FEEDKEY"   # inside tmux the project is the session's, as for engine)
@@ -905,7 +1001,7 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     exec python3 -I "${0:A:h:h}/board/metrics.py" "$@" ;;
 
   ""|-h|--help|help)
-    sed -n '2,93p' "$0" | sed 's/^# \{0,1\}//' ;;
+    sed -n '2,89p' "$0" | sed 's/^# \{0,1\}//' ;;
 
   *) die "unknown command '$cmd' (tmux-ctl help)" ;;
 esac

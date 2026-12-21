@@ -26,7 +26,8 @@ hj, tsv, ev, kind, matcher, timeout, script = sys.argv[1:]
 entries = json.load(open(hj))["hooks"].get(ev, [])
 # every direct registration of the script in this event counts, whatever its matcher, timeout or kind
 direct = [(e.get("matcher") or "*", h) for e in entries for h in e["hooks"]
-          if h["command"] == '"${CLAUDE_PLUGIN_ROOT}/scripts/%s" --scoped' % script]
+          if h["command"] == '"${CLAUDE_PLUGIN_ROOT}/scripts/%s" --scoped' % script
+          and (e.get("matcher") or "*") == matcher]
 router = [h for e in entries for h in e["hooks"] if h["command"] == '"${CLAUDE_PLUGIN_ROOT}/scripts/hook-router.py" %s %s' % (ev, kind)]
 rows = [l.split() for l in open(tsv) if l.strip() and not l.lstrip().startswith("#")]
 via_router = [r for r in rows if r[0] == ev and r[4] == script] if router else []
@@ -83,6 +84,14 @@ check "kill-guard: PreToolUse Bash, timeout 10"                     registered P
 check "agent-name-guard: PreToolUse Agent, timeout 10"              registered PreToolUse sync Agent 10 agent-name-guard.sh
 check "plan-handoff-guard: PreToolUse AskUserQuestion, timeout 10"  registered PreToolUse sync AskUserQuestion 10 plan-handoff-guard.sh
 check "remote-ask-guard: PreToolUse AskUserQuestion, timeout 10"    registered PreToolUse sync AskUserQuestion 10 remote-ask-guard.sh
+check "hooks.json registers remote-ask-guard for the Discord reply tool" python3 - "$P/hooks/hooks.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
+ent = [e for e in d if e["matcher"] == "mcp__plugin_discord_discord__reply"]
+want = {"matcher": "mcp__plugin_discord_discord__reply", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/remote-ask-guard.sh\" --scoped", "timeout": 10}]}
+assert ent == [want], ent
+assert d[0]["matcher"] == "*" and d.index(want) == 1, d
+PY
 check "the retired sdd-call-guard is gone: no script, no hooks.json or plugin.json mention" zsh -c '! test -e "$1/scripts/sdd-call-guard.sh" && ! grep -q sdd-call-guard "$1/hooks/hooks.json" "$1/.claude-plugin/plugin.json"' _ "$P"
 check "agent-name-guard.sh is executable" test -x "$P/scripts/agent-name-guard.sh"
 check "context-inject: SessionStart, timeout 5"                     registered SessionStart sync '*' 5 context-inject.sh
@@ -126,6 +135,10 @@ check "ab_claude_args loads the plugin" zsh -c 'source "$1/bin/_ab_claude.zsh"; 
 
 H="$P/skills/handoff/SKILL.md"
 check "handoff skill is model-invocable (no disable-model-invocation)" zsh -c '! sed -n "1,/^---$/{/^---$/!p;}" "$1" | grep -q "^disable-model-invocation"' _ "$H"
+check "handoff: engine swap is self-started" grep -qF 'An engine swap is self-started: a turn that starts with the line [Engine] context swap: run agent-board:handoff (engine swap, no confirm) never asks.' "$P/skills/handoff/SKILL.md"
+check "handoff: engine swap skips the relay" grep -qF -- '- **Engine swap:** skip the relay.' "$P/skills/handoff/SKILL.md"
+check "engine-queue: watchdog lines section" grep -qF "## Lines from the engine's watchdog" "$P/skills/engine-queue/SKILL.md"
+check "skills: no [Watch] line left" zsh -c '! grep -rqF "[Watch]" "$1/skills"' _ "$P"
 
 # 3. headless probe
 if ! command -v claude >/dev/null 2>&1; then

@@ -202,6 +202,9 @@ async function stopWorker(h, jobId, id) {
   h.backend.push({ handle: { job: j.id, window: j.window, pane: j.pane }, type: "status", state: "ready", updatedAt: h.clock.t,
     tool: null, lastToolAt: null, turnStartedAt: h.clock.t });
   await h.step();
+  // inside the grace neither ends the held job: it hands over once the grace has passed
+  h.clock.t += core.HOLD_KEEP_TURN_S;
+  await h.step(2);
 }
 const noDecision = (h) => {
   assert.equal(h.of("job_done").length, 0);
@@ -283,7 +286,8 @@ test("a held job ends escalated once its report is written, before any ready", a
   const j = h.job(HELD);
   fs.mkdirSync(path.dirname(j.report), { recursive: true });
   fs.writeFileSync(j.report, BLOCKED(id));
-  await h.step();
+  h.clock.t += core.HOLD_KEEP_TURN_S;
+  await h.step(2);
   assert.equal(h.job(HELD).state, "escalated");
   assert.deepEqual(h.calls("close").map((c) => c.handle.pane), [j.pane]);
   noDecision(h);
@@ -295,7 +299,8 @@ test("a held job that goes ready without a report ends escalated: no report nudg
   const j = h.job(HELD);
   h.backend.push({ handle: { job: j.id, window: j.window, pane: j.pane }, type: "status", state: "ready", updatedAt: h.clock.t,
     tool: null, lastToolAt: null, turnStartedAt: h.clock.t });
-  await h.step();
+  h.clock.t += core.HOLD_KEEP_TURN_S;
+  await h.step(2);
   assert.equal(h.job(HELD).state, "escalated");
   assert.equal(h.of("report_nudge").length, 0);
   assert.deepEqual(h.tells, []);
@@ -326,9 +331,11 @@ test("A5: a held job whose window goes without a report ends escalated, with no 
 
 test("A5: a held job that runs into the heartbeat timeout ends escalated, with no retry job", async (t) => {
   const { h } = await held(t);
+  h.clock.t += core.HOLD_KEEP_TURN_S;
+  await h.step(2);
   await h.until(() => h.job(HELD).state !== "running", 60);
   assert.equal(h.job(HELD).state, "escalated");
-  assert.equal(h.of("held_job_ended")[0].detail.how, "heartbeat_timeout");
+  assert.equal(h.of("held_job_ended")[0].detail.how, "grace_expired");
   noDecision(h);
   assert.equal(h.q("SELECT COUNT(*) AS n FROM jobs")[0].n, 1);
   h.check();
@@ -400,16 +407,14 @@ test("approve: the resumed job's report moves the spec on to its outcome", async
   h.check();
 });
 
-test("approve while the held worker is still in its window: no second job of the spec is dispatched until it has ended", async (t) => {
+test("approve while the held worker is still in its window: it is told there and no second job is made", async (t) => {
   const { h, id } = await held(t);
   h.signal("approve");
   await h.step(3);
   assert.equal(h.job(HELD).state, "running");
-  assert.equal(h.job(RESUMED).state, "pending");
+  assert.deepEqual(h.tells.map((x) => x.text), [APPROVE_TEXT(id)]);
+  assert.equal(h.job(RESUMED), undefined);
   assert.equal(h.calls("resume").length, 0);
-  await stopWorker(h, HELD, id);
-  await h.until(() => h.running(RESUMED));
-  assert.equal(h.calls("resume").length, 1);
   h.check();
 });
 

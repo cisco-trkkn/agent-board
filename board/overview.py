@@ -7,9 +7,9 @@ Every input is a parameter: `sessions` is server.build_state()["sessions"], `liv
 Record fields are fixed (the notifier and the page read them): see RECORD_KEYS. Never raises per project: a failing
 piece leaves its field empty (plan with total 0, last_run None, lead missing).
 
-CLI: overview.py [--project NAME] [--json]  prints the live board's /api/overview (token from
+CLI: overview.py --json  prints the live board's /api/overview (token from
 ${TMUX_DASH_STATE:-~/.local/state/tmux-dash}/token, port TMUX_DASH_PORT); without a board, a local build without
-usage data ("source": "local"). `tmux-ctl overview` calls this.
+usage data ("source": "local"). metrics_analyze.overview_projects calls this.
 """
 import argparse
 import hashlib
@@ -24,10 +24,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I does not add the script dir
 import activity as activity_mod  # noqa: E402
-import artifacts, planview, tc_env, usage  # noqa: E402
+import artifacts, engine_pause, planview, tc_env, usage  # noqa: E402
 
 RECORD_KEYS = ("project", "path", "attached", "plan", "needs_you", "last_run", "lead", "artifacts", "epoch", "alerts", "spend_today",
-               "queue", "owned", "awake", "pace", "runs", "agents", "progress")
+               "queue", "owned", "awake", "pace", "runs", "agents", "progress", "engine_quiet",
+               "engine_busy")
 PLAN_RUN = "Plan & run:"
 WEEK_S = 7 * 86400
 NOT_TEAMMATES = ("team-lead",)   # an owner the lead gives itself has no ✦ window
@@ -320,7 +321,7 @@ def _is_claude(cmd):
     return False
 
 
-from redact import _REDACT, _VALUE, redact  # noqa: E402,F401  (moved to board/redact.py; re-exported for overview's own callers, server.py, discord_feed.py, discover_tests.py and the run-watch tests)
+from redact import _REDACT, _VALUE, redact  # noqa: E402,F401  (board/redact.py; re-exported for overview's own callers)
 
 
 def run_roots(pid, procs, kids, root=False):
@@ -423,7 +424,9 @@ def pane_runs(name, tmux, procs, state_dir=None, now=None):
     Also the busy panes of `<project>-bg` (tmux-ctl run's tests window and lanes), with bg: True: one whose open run
     record names an agent with a live `✦ <agent>` window is reported as that window (a record closed at its timeout owns
     only what started during that run); any other (no record, the lead, a user's shell, a closed teammate) is shown with
-    window `<project>-bg:<win>` and nokill: True. cmd, pcmds and chain are redact()ed.
+    window `<project>-bg:<win>` and nokill: True. Every entry also carries candidate (a ✦ pane run, or a bg run that an open
+    run/send record owns), bg_window (the bg window name, None in a ✦ pane), owner (the record's agent) and tell_pane
+    (the owning record's pane; a ✦ pane's own pane). cmd, pcmds and chain are redact()ed.
     now: when `procs` was sampled; the default, the time of this call, is never earlier, so a later command stays later."""
     try:
         rows = tmux("list-panes", "-s", "-t", f"={name}", "-F", "#{window_name}\t#{pane_id}\t#{pane_pid}")
@@ -452,7 +455,7 @@ def pane_runs(name, tmux, procs, state_dir=None, now=None):
             continue
         mates.add(f[0])
         for r in run_roots(int(f[2]), procs, kids, root=True):
-            out.append(entry(f[0], f[1], r, int(f[2])))
+            out.append(entry(f[0], f[1], r, int(f[2]), candidate=True, bg_window=None, owner=None, tell_pane=f[1]))
     try:
         bg = tmux("list-panes", "-s", "-t", f"={name}-bg", "-F", "#{window_name}\t#{pane_id}\t#{pane_pid}")
     except Exception:   # noqa: BLE001 - no bg session yet
@@ -471,7 +474,9 @@ def pane_runs(name, tmux, procs, state_dir=None, now=None):
             mine = rec is not None and (rec.get("exit") is None or _started_in(rec, procs[h], now))
             agent = rec.get("agent") if mine else None
             mate = agent if f"✦ {agent}" in mates else None   # only a live teammate's run may be killed
-            out.append(entry(f"✦ {mate}" if mate else f"{name}-bg:{f[0]}", f[1], r, top, bg=True, nokill=mate is None))
+            out.append(entry(f"✦ {mate}" if mate else f"{name}-bg:{f[0]}", f[1], r, top, bg=True, nokill=mate is None,
+                             candidate=mine, bg_window=f[0], owner=agent or (rec.get("agent") if rec else None) or None,
+                             tell_pane=(rec.get("pane") or None) if mine else None))
     return out
 
 
@@ -510,7 +515,8 @@ def record(s, live, now, *, home, state_dir, tmux, th, spend, activity, mods=Non
             "queue": queue, "owned": owned_tasks(name, view, tmux, mods, now) if queue else [],
             "awake": awake_live(state_dir, pid_alive), "pace": weekly_pace(limits, now),
             "runs": pane_runs(name, tmux, ps(), state_dir) if (queue and ps) else [], "agents": agents(s, mods, now, ps),
-            "progress": progress(view, root, heads) if queue else None}
+            "progress": progress(view, root, heads) if queue else None, "engine_quiet": engine_pause.quiet(name),
+            "engine_busy": engine_pause.busy(name)}
 
 
 def build(sessions, live, now, *, home, state_dir, tmux, th=None, spend=None, activity=None, mods=None, limits=None, pid_alive=_pid_alive,
@@ -519,34 +525,11 @@ def build(sessions, live, now, *, home, state_dir, tmux, th=None, spend=None, ac
     sample = _once(ps) if ps else None
     projects = [record(s, live or [], now, home=home, state_dir=state_dir, tmux=tmux, th=th, spend=spend, activity=activity, mods=mods,
                        limits=limits, pid_alive=pid_alive, ps=sample, heads=heads)
-                for s in sessions if not s["name"].startswith("_web-") and s["name"] != "overseer"]
+                for s in sessions if not s["name"].startswith("_web-")]
     return {"generated": now, "projects": projects}
 
 
 # ---------------------------------------------------------------- CLI
-
-def line(r):
-    """One compact line per project for `tmux-ctl overview`."""
-    plan = r["plan"]
-    parts = [r["project"].ljust(18)]
-    parts.append(f"plan {plan['name'] or '-'} {plan['done']}/{plan['total']}" + ("" if plan["active"] else " (idle)"))
-    if plan["in_progress"]:
-        parts.append("▶ " + ", ".join(f"{t['subject'][:30]}→{t['owner'] or '?'}" for t in plan["in_progress"]))
-    if r["needs_you"]:
-        parts.append("NEEDS YOU: " + ", ".join(n["window"] for n in r["needs_you"]))
-    lead = r["lead"]
-    idle = f" {lead['idle_s'] // 60}m" if lead.get("idle_s") is not None and lead["status"] == "ready" else ""
-    parts.append(f"lead {lead['status']}{idle}")
-    run = r["last_run"]
-    if run:
-        ex = "running" if run["exit"] is None else f"exit {run['exit']}"
-        parts.append(f"run {ex} {run['age_s'] // 60}m ago")
-    if r["spend_today"] is not None:
-        parts.append(f"${r['spend_today']:.2f} today")
-    if r["alerts"]:
-        parts.append("alerts " + ", ".join(a["label"] for a in r["alerts"]))
-    return " · ".join(parts)
-
 
 def board_overview(timeout=5):
     """The running board's /api/overview, or None when there is no board (no token file, connection refused)."""
@@ -577,22 +560,9 @@ def local_overview():
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="overview")
-    ap.add_argument("--project")
-    ap.add_argument("--json", action="store_true")
-    a = ap.parse_args(argv)
-    ov = board_overview() or local_overview()
-    if a.project:
-        ov = {**ov, "projects": [p for p in ov["projects"] if p["project"] == a.project]}
-        if not ov["projects"]:
-            print(f"overview: no open project named {a.project}", file=sys.stderr)
-            return 1
-    if a.json:
-        print(json.dumps(ov, ensure_ascii=False))
-    elif not ov["projects"]:
-        print(f"overview: {ov['error']}" if ov.get("error") else "no open projects")
-    else:
-        for p in ov["projects"]:
-            print(line(p))
+    ap.add_argument("--json", action="store_true", required=True)
+    ap.parse_args(argv)
+    print(json.dumps(board_overview() or local_overview(), ensure_ascii=False))
     return 0
 
 

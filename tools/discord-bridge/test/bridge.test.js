@@ -299,12 +299,80 @@ test('files: 12 files send the first 10 and a line for the rest', async () => {
   assert.ok(p.content.includes('2 more files not sent (10 max)'), p.content);
 });
 
-test('files: content stays within 2000 chars with the added lines', async () => {
+const SPILL_LINE = 'full text attached ↓ (full.md)';
+// Record the content of every attached file at the moment the client method is called (the bridge deletes full.md after).
+function snapFiles(s) {
+  const rec = s.client._record.bind(s.client);
+  s.snaps = [];
+  s.client._record = (m, t, p, ...r) => { if (p && Array.isArray(p.files)) s.snaps.push(p.files.map((f) => ({ f, text: fs.readFileSync(f, 'utf8') }))); return rec(m, t, p, ...r); };
+}
+const tmpLeft = (s) => { try { return fs.readdirSync(path.join(s.dir, 'tmp')); } catch { return []; } };
+
+test('files: content stays within 2000 chars with the added lines, and the whole text goes to full.md', async () => {
   const s = setup();
+  snapFiles(s);
   const all = mkfiles(Array.from({ length: 12 }, (_, i) => `f${i}.txt`));
   s.put(post('x'.repeat(3000), { files: all }));
   await s.bridge.tick();
-  assert.ok(s.client.callsOf('send')[0].payload.content.length <= 2000);
+  const p = s.client.callsOf('send')[0].payload;
+  assert.ok(p.content.length <= 2000);
+  assert.ok(p.content.endsWith(SPILL_LINE));
+  assert.ok(p.files.length <= 10, String(p.files.length));
+  assert.ok(p.files.some((f) => f.endsWith('-full.md')));
+  assert.ok(s.snaps[0].find((x) => x.f.endsWith('-full.md')).text.includes('f9.txt not sent (10 files max)'));
+  assert.deepStrictEqual(tmpLeft(s).filter((n) => n.endsWith('-full.md')), []);
+});
+
+test('spill: a 3000-char post sends the first part and attaches full.md, deleted after the send', async () => {
+  const s = setup();
+  snapFiles(s);
+  const text = 'word '.repeat(600).trim();
+  s.put(post(text));
+  await s.bridge.tick();
+  const p = s.client.callsOf('send')[0].payload;
+  assert.ok(p.content.length <= 2000);
+  assert.ok(p.content.endsWith(SPILL_LINE), p.content);
+  assert.strictEqual(p.files.length, 1);
+  assert.ok(p.files[0].startsWith(path.join(s.dir, 'tmp') + path.sep));
+  assert.strictEqual(s.snaps[0][0].text, text);
+  assert.deepStrictEqual(tmpLeft(s), []);
+  assert.deepStrictEqual(s.files(), []);
+});
+
+test('spill: an edit over 2000 chars attaches full.md through msg.edit', async () => {
+  const s = setup();
+  s.put(prompt(['x']));
+  await s.bridge.tick();
+  snapFiles(s);
+  const text = 'line of text\n'.repeat(250).trim();
+  s.put({ op: 'edit', key: '%3:abc', text });
+  await s.bridge.tick();
+  const e = s.client.callsOf('edit');
+  assert.strictEqual(e.length, 1);
+  assert.ok(e[0].payload.content.length <= 2000);
+  assert.ok(e[0].payload.content.endsWith(SPILL_LINE));
+  assert.strictEqual(s.snaps[0][0].text, text);
+  assert.deepStrictEqual(tmpLeft(s), []);
+});
+
+test('spill: an open code fence is closed before the marker', async () => {
+  const s = setup();
+  const text = '```\n' + 'code line\n'.repeat(300);
+  s.put(post(text));
+  await s.bridge.tick();
+  const lines = s.client.callsOf('send')[0].payload.content.split('\n');
+  assert.strictEqual(lines[lines.length - 1], SPILL_LINE);
+  assert.strictEqual(lines[lines.length - 2], '```');
+});
+
+test('spill: 1999 chars go unchanged with no files', async () => {
+  const s = setup();
+  s.put(post('y'.repeat(1999)));
+  await s.bridge.tick();
+  const p = s.client.callsOf('send')[0].payload;
+  assert.strictEqual(p.content, 'y'.repeat(1999));
+  assert.strictEqual(p.files, undefined);
+  assert.deepStrictEqual(tmpLeft(s), []);
 });
 
 function tmpFile(s, name, sub = 'tmp') {
@@ -781,12 +849,14 @@ test('dialog op in project mode: sent to the home channel with the rows, id kept
   assert.deepStrictEqual(s.files(), []);
 });
 
-test('dialog op: mention_user prepends <@user>, text cut to 2000, 200 newest ids kept', async () => {
+test('dialog op: mention_user prepends <@user>, text over 2000 spills to full.md, 200 newest ids kept', async () => {
   const s = setup();
   s.put(dlg({ mention_user: true, text: 'x'.repeat(3000) }));
   await s.bridge.tick();
   const p = s.client.callsOf('send')[0].payload;
-  assert.strictEqual(p.content.length, 2000);
+  assert.ok(p.content.length <= 2000);
+  assert.ok(p.content.endsWith(SPILL_LINE));
+  assert.strictEqual(p.files.length, 1);
   assert.ok(p.content.startsWith('<@U1> xxx'));
   assert.deepStrictEqual(p.allowedMentions, { users: ['U1'] });
   for (let n = 0; n < 205; n++) { s.put(dlg({ key: `p${n}-0123456789abcdef`, rows: [] })); }
@@ -1060,4 +1130,60 @@ test('card: two failed pin retries log one pin failed line', async () => {
   assert.strictEqual(s.logs.filter((l) => l.startsWith('pin failed')).length, 1, s.logs.join('|'));
   assert.deepStrictEqual(s.files(), []);
   assert.strictEqual(s.failed().length, 0);
+});
+
+// ---- S4 a: the sent-text log ----
+const sentRows = () => { try { return fs.readFileSync(process.env.AB_SENT_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { return []; } };
+const freshLog = () => fs.rmSync(process.env.AB_SENT_LOG, { force: true });
+const brief = (r) => [r.path, r.writer, r.passed, r.headline];
+
+test('sent log: a post logs one board row, writer the project dir; a failed send logs none', async () => {
+  const s = setup(); freshLog();
+  s.put(post('✅ S2: merged'));
+  s.put(post('lost')); 
+  s.client.failNext('send', { status: 403 });
+  await s.bridge.tick();
+  assert.deepStrictEqual(sentRows().map(brief), [['board', path.basename(s.dir), true, 'lost']]);
+});
+
+test('sent log: passed is the post-caps shape check of what was sent', async () => {
+  const s = setup(); freshLog();
+  s.put(post(`no icon\n${'word '.repeat(100)}`));
+  await s.bridge.tick();
+  assert.deepStrictEqual(sentRows().map((r) => r.passed), [false]);
+});
+
+test('sent log: the mention prefix and thread link are not part of the shape check', async () => {
+  const s = setup(); freshLog();
+  s.put({ op: 'thread', key: 't1', title: 'S2' });
+  s.put(post('⏸ S2: merge waiting\n**Merge it?**\n• tests green', { mention_user: true, link_thread_key: 't1' }));
+  s.put(post('✅ S2: merged\nnothing needed', { link_thread_key: 't1' }));
+  await s.bridge.tick();
+  const rows = sentRows();
+  assert.deepStrictEqual(rows.map((r) => r.passed), [true, true]);
+  assert.ok(rows[0].headline.startsWith('<@'), rows[0].headline); // the log still records what was sent
+});
+
+test('sent log: a desk card logs an engine row', async () => {
+  const s = setup(); freshLog();
+  const feed = path.join(s.dir, 'feed.jsonl');
+  const bridge = createBridge({ dir: s.dir, client: s.client, now: () => s.clock.t, sleep: async () => {}, desk: { feedFile: feed, add: async () => ({ running: true }), start: async () => {} } });
+  await bridge.tick(); // the first pass only notes where the feed ends
+  fs.appendFileSync(feed, `${JSON.stringify({ src: 'desk', kind: 'card', card: { id: 'c1', type: 'reply', text: 'ℹ️ hi', buttons: [] } })}\n`);
+  await bridge.tick();
+  assert.deepStrictEqual(sentRows().map(brief), [['engine', path.basename(s.dir), true, 'ℹ️ hi']]);
+});
+
+test('sent log: the ireply fallback post logs a bridge row; ops writer is _ops', async () => {
+  const s = setup({ ops: true }); freshLog();
+  fs.writeFileSync(path.join(s.dir, 'bridge.json'), JSON.stringify({ command_center: 'CC', approvals: 'AP', user: 'U1' }));
+  s.put({ op: 'ireply', iid: 'nope', content: 'ℹ️ done' });
+  await s.bridge.tick();
+  assert.deepStrictEqual(sentRows().map(brief), [['bridge', '_ops', true, 'ℹ️ done']]); // the iid is unknown: the fallback post
+});
+
+test('sent log: an interaction answer logs a bridge row', async () => {
+  const s = setup(); freshLog();
+  await s.bridge.onInteraction(fakeInteraction({ customId: 'ab:perm:x:allow', user: 'nobody' }));
+  assert.deepStrictEqual(sentRows().map((r) => [r.path, r.headline]), [['bridge', 'Not authorized.']]);
 });

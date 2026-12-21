@@ -32,7 +32,7 @@ sys.path.insert(0, str(HERE))
 import tc_env  # noqa: E402
 from paneclass import SHELLS, VERSION_RE, WAITING_RE, WORKING_RE, classify, input_has_text, is_claude_cmd, mod_records, mod_states, spinner_sample, tmux_cmd, usage_limit  # noqa: E402,F401
 TMUX = tmux_cmd()   # which tmux server the board shows: bin/_tc_bins.zsh decides (tmux-dash passes TMUX_DASH_TMUX_ARGS)
-import activity, artifacts, dirs, discord_controls, discord_dialogs, discord_digest, discord_feed, engine_lines, discord_ideas, discord_merge, discord_ops, gitlab_sync, ideas, lead_state, newproject, notify, overview, planview, relay, restore, usage, watch, worktree_safety  # noqa: E402
+import activity, artifacts, dirs, discord_controls, discord_dialogs, discord_digest, discord_feed, engine_lines, discord_ideas, discord_merge, discord_ops, gitlab_sync, ideas, newproject, notify, overview, planview, restore, sessions, usage, worktree_safety  # noqa: E402
 from worktree_safety import claude_lock_owner  # noqa: E402,F401
 discord_controls.BIN = BIN   # the controls step runs bin/tmux-ctl (discord_controls.py)
 from urllib.parse import parse_qs, urlsplit  # noqa: E402
@@ -237,11 +237,6 @@ COMMENTS = artifacts.CommentQueue()
 ENGINE_LINE_STATE = {}   # project -> engine_lines in-flight state (memory only: the cursor file is the durable part)
 INDEXER = None   # usage.Indexer, set only when run as a script (see __main__)
 NOTIFIER = notify.Notifier()   # TC_NOTIFY=0 turns banners and the events list off
-WATCH = watch.Watch(run=lambda argv: run_script([TMUX_CTL, *argv], timeout=30),   # the night watch; TC_WATCH=0 turns it off
-                    nudge=lambda project, line: COMMENTS.add_line(project, line),
-                    alert=None if os.environ.get("TC_DISCORD_ALERTS") == "0" else notify.discord_sink,
-                    tell=lambda pane, line: tell_pane(pane, line), keys=lambda pane, key: send_key(pane, key))
-OVERSEER_SESSION = "overseer"   # the read-only overseer's tmux session: never a project card
 TERMINAL_SESSION = os.environ.get("TC_TERMINAL_SESSION", "main")   # the session new terminals attach to: no card unless Claude runs in it; "" shows it always
 OVERVIEW_EVERY = 10   # seconds between overview builds (the notifier thread) and the cache life of /api/overview
 NAME_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")   # the same rule as ideas.py
@@ -260,15 +255,6 @@ def send_line(pane, text):
     tmux("send-keys", "-t", pane, "Enter", check=True)
 
 
-def send_key(pane, key):
-    """One tmux key name (Escape) to a pane: the stall watch's interrupt (spec 2026-11-26-stall-watch-design.md D3, D4).
-    A pane left in a tmux mode (scrolled up in copy mode, a clock, a tree) would take the key itself, so the mode is left
-    first: `copy-mode -q` ends every mode, where `send-keys -X cancel` fails outside copy mode."""
-    if tmux("display-message", "-p", "-t", pane, "#{pane_in_mode}", check=True).strip() not in ("", "0"):
-        tmux("copy-mode", "-q", "-t", pane, check=True)
-    tmux("send-keys", "-t", pane, key, check=True)
-
-
 def branch_heads(repo):
     """`<sha> <ref>` per local branch: the queue standstill's branch fingerprint (stall watch spec D5). Raises when git fails."""
     r = git(repo, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/")
@@ -282,14 +268,6 @@ def _input_busy(pane):
         return input_has_text(_rows(tmux("capture-pane", "-p", "-e", "-J", "-t", pane, "-S", "-40")))
     except Exception:
         return True   # cannot tell: hold the comment
-
-
-def tell_pane(pane, line):
-    """The run watch's teammate line: typed into <pane> (text + Enter) unless text sits in its input; False = held."""
-    if _input_busy(pane):
-        return False
-    send_line(pane, line)
-    return True
 
 
 def ps_text():
@@ -331,8 +309,9 @@ def deliver_comments(sessions):
 
 
 def last_sweep(max_bytes=65536):
-    """Counts of the latest sweep run in the engine's log: {"at": "HH:MM", "removed": n, "stale": n}, or None.
-    A run is the trailing lines within 10 minutes of the last one; would-remove (dry-run) lines don't count."""
+    """Counts of the latest sweep change in the engine's log: {"at": "HH:MM", "removed": n, "stale": n}, or None.
+    The log holds changes only: the trailing rows within 10 minutes of the last one; would-remove (old dry runs) and
+    archived and gone rows don't count."""
     try:
         with open(worktree_safety.state_dir() / "worktree-sweep.log", "rb") as f:
             f.seek(0, os.SEEK_END)
@@ -343,7 +322,7 @@ def last_sweep(max_bytes=65536):
     rows = []
     for line in text.splitlines():
         f = line.split("\t")
-        if len(f) == 5 and f[2] != "would-remove":
+        if len(f) == 5 and f[2] not in ("would-remove", "archived", "gone"):
             try:
                 rows.append((datetime.fromisoformat(f[0]), f[2]))
             except ValueError:
@@ -405,18 +384,6 @@ def discord_leads(leads):
     return on
 
 
-def _overseer_sessions(every, rows_by):
-    """[session] for the overseer's `claude` window, for line delivery only (build_state keeps it off the cards)."""
-    if not COMMENTS.pending(OVERSEER_SESSION):
-        return []   # no waiting line: skip the per-pane capture
-    panes = []
-    for f in every:
-        if f[0] == OVERSEER_SESSION and f[3] == "claude":
-            kind, status = classify(f[9], rows_by.get(f[7]) or capture_panes([f[7]]).get(f[7], []), f[4] == "1", None)
-            panes.append({"id": f[7], "kind": kind, "status": status})
-    return [{"name": OVERSEER_SESSION, "windows": [{"name": "claude", "panes": panes}]}] if panes else []
-
-
 def label_waiting_on_lead(sessions):
     """A pane in status waiting-on-lead gets `waiting_on`: the name of its session's lead window (`claude` in a dev session)."""
     for s in sessions:
@@ -428,10 +395,10 @@ def label_waiting_on_lead(sessions):
 
 
 def _lead_root(p):
-    """The lead view's root: relay.session_root, or "" when the project folder is gone (shown, not raised)."""
+    """The lead view's root: sessions.session_root, or "" when the project folder is gone (shown, not raised)."""
     try:
-        return str(relay.session_root(tmux, p))
-    except relay.FolderGone:
+        return str(sessions.session_root(tmux, p))
+    except sessions.FolderGone:
         return ""
 
 
@@ -464,7 +431,7 @@ def build_state():
     for f in every:
         windows.setdefault(f[0], {})[f[3]] = int(f[2])
     _last["windows"] = windows
-    panes = [f for f in every if not f[0].startswith("_web-") and f[14] != "1" and f[0] != OVERSEER_SESSION]
+    panes = [f for f in every if not f[0].startswith("_web-") and f[14] != "1"]
     if TERMINAL_SESSION:
         has_claude = any(f[0] == TERMINAL_SESSION and is_claude_cmd(f[9]) for f in panes)
         if not has_claude:
@@ -474,14 +441,14 @@ def build_state():
     rows_by.update(capture_panes([p for p in ids if p not in rows_by]))   # new since the last build, or after an abort
     _last["panes"] = ids
     mods = mod_states()   # one listing per poll
-    sessions = {}
+    by_sess = {}
     leads = []   # (pane id, pane_pid): kind claude in the session's `claude` window, as index.html orchestrator() picks it
     for f in panes:
         sess, attached, widx, wname, bell, agent, pidx, pid, title, cmd, path, pact, wact, mate = f[:14]
         rows = rows_by[pid]
-        if sess not in sessions:
-            sessions[sess] = {"name": sess, "attached": attached != "0", "windows": {}, "path": relay.root_for(f[15]) or f[15]}
-        s = sessions[sess]
+        if sess not in by_sess:
+            by_sess[sess] = {"name": sess, "attached": attached != "0", "windows": {}, "path": sessions.root_for(f[15]) or f[15]}
+        s = by_sess[sess]
         w = s["windows"].setdefault(widx, {
             "index": int(widx), "name": wname, "bell": bell == "1",
             "worker": agent == "1", "teammate": mate == "1", "active": wact == "1", "panes": [],
@@ -498,20 +465,19 @@ def build_state():
             leads.append((pid, int(f[16])))
     if leads:   # one ps per build, never per pane
         on = discord_leads(leads)
-        for s in sessions.values():
+        for s in by_sess.values():
             for w in s["windows"].values():
                 for p in w["panes"]:
                     p["discord"] = p["id"] in on
-    out = list(sessions.values())
+    out = list(by_sess.values())
     for s in out:  # not on POOL: worktrees() itself waits on POOL jobs
         s["windows"] = sorted(s["windows"].values(), key=lambda w: w["index"])
         s["worktrees"] = cached_worktrees(s["path"])
     out.sort(key=lambda s: (not s["attached"], s["name"]))
     label_waiting_on_lead(out)
     global _dialog_sessions
-    seen = out + _overseer_sessions(every, rows_by)
-    _dialog_sessions = seen   # the dialog scan of the next feed tick reads these panes
-    deliver_comments(seen)   # the overseer gets queued lines (/ideas) but never a card
+    _dialog_sessions = out   # the dialog scan of the next feed tick reads these panes
+    deliver_comments(out)
     snap = INDEXER.snapshot() if INDEXER else []
     usage.card_alerts(out, snap)
     usage.card_labels(out, snap)
@@ -523,7 +489,7 @@ def build_state():
 # ---------------------------------------------------------------- overview and notifier
 
 _overview_lock = threading.Lock()
-_dialog_sessions = []   # the sessions (plus the overseer's) of the last build_state, for discord_dialogs.scan
+_dialog_sessions = []   # the sessions of the last build_state, for discord_dialogs.scan
 _overview_cache = {"at": 0.0, "value": None}
 
 
@@ -548,36 +514,6 @@ def spend_today(repo, now):
     finally:
         if conn is not None:
             conn.close()
-
-
-def overseer_info():
-    """{"session", "running", "window_index"} from the last state build's window map."""
-    wins = _last["windows"].get(OVERSEER_SESSION)
-    return {"session": OVERSEER_SESSION, "running": bool(wins), "window_index": (wins or {}).get("claude")}
-
-
-_overseer_checked = None   # time.monotonic() of the last ensure run while the session existed
-OVERSEER_RECHECK_S = 60
-
-
-def ensure_overseer():
-    """Start the overseer when a project with a claude window exists and the overseer session doesn't (TC_OVERSEER=0: never).
-    When the session exists, run bin/tmux-overseer at most once per OVERSEER_RECHECK_S: it retypes the command if Claude exited
-    at a shell, and has its own rate limit. The script decides; it is also the dev-layout and session-closed path."""
-    global _overseer_checked
-    if os.environ.get("TC_OVERSEER") == "0":
-        return
-    if OVERSEER_SESSION in _last["windows"]:
-        now = time.monotonic()
-        if _overseer_checked is not None and now - _overseer_checked < OVERSEER_RECHECK_S:
-            return
-        _overseer_checked = now
-    elif not any("claude" in w for s, w in _last["windows"].items() if not s.startswith("_web-") and not s.endswith("-bg")):
-        return
-    try:
-        run_script([str(BIN / "tmux-overseer"), "ensure"], timeout=20)
-    except Exception as e:   # noqa: BLE001 - never on the request path's error budget
-        print(f"tmux-dash: overseer ensure failed: {e}", file=sys.stderr, flush=True)
 
 
 _discord_checked = {}   # project -> time.monotonic() of the last bridge ensure
@@ -648,22 +584,6 @@ def read_limits(now):
         return usage.plan_limits(usage.tap_entries(now, 10 ** 9))
     except Exception:   # noqa: BLE001 -- no taps: the lines show "?", the card "—", the pace stays None
         return None
-
-
-def lead_state_tick(records, now):
-    """lead-state.json for each bridged project (spec 2026-11-23-remote-lead-liveness §1). TC_LEAD_STATE=0: never."""
-    if os.environ.get("TC_LEAD_STATE") == "0":
-        return
-    home = HOME / ".claude"
-
-    def holder_of(p):
-        raw = tmux("display", "-p", "-t", f"={p}:claude", "#{pane_id}\t#{pane_pid}").strip()
-        if not raw:
-            return False
-        pane, ppid = raw.split("\t")
-        return pane in discord_leads([(pane, int(ppid))])
-
-    lead_state.tick(records, now, holder_of=holder_of, sid_of=lambda p: planview.lead_entry(p, home, tmux)[0], home=home)
 
 
 def feed_tick(records, now, live=None, limits=None):
@@ -753,14 +673,47 @@ def build_overview(now=None, limits=None):
 
 
 def observe_overview(ov):
-    """The notifier, then the night watch on its events. A failing watch is logged and never breaks the overview."""
-    events = NOTIFIER.observe(ov)
-    if os.environ.get("TC_WATCH") != "0":
+    """The notifier's events for this overview."""
+    return NOTIFIER.observe(ov)
+
+
+def write_heartbeat(ov, now):
+    """<state_dir>/watch/heartbeat for the bridge's board-down alarm: {"at", "queue": [projects in queue mode]}. Never raises."""
+    p = tc_env.state_dir() / "watch" / "heartbeat"
+    queue = sorted(x["project"] for x in ov.get("projects") or [] if x.get("queue"))
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "queue": queue}))
+        os.replace(tmp, p)
+    except OSError as e:
+        print(f"tmux-dash: heartbeat failed: {e}", file=sys.stderr, flush=True)
+
+
+FEED_TAIL = 256 * 1024
+
+
+def watchdog_age(project, now):
+    """Seconds since the last `watchdog_beat` line in the last 256 KiB of the project's feed, else None."""
+    try:
+        with open(tc_env.feed_path(project), "rb") as f:
+            f.seek(max(0, f.seek(0, os.SEEK_END) - FEED_TAIL))
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
         try:
-            WATCH.observe(ov, events)
-        except Exception as e:   # noqa: BLE001
-            print(f"tmux-dash: watch failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-    return events
+            row = json.loads(line)
+            if row["kind"] == "watchdog_beat":
+                return int(now - row["ts"])
+        except (ValueError, TypeError, KeyError):
+            continue
+    return None
+
+
+def with_watchdog_age(ov, now):
+    """A copy of the overview whose projects carry `watchdog_age_s`."""
+    return {**ov, "projects": [{**p, "watchdog_age_s": watchdog_age(p["project"], now)} for p in ov.get("projects") or []]}
 
 
 def overview_payload():
@@ -772,15 +725,11 @@ def overview_payload():
         limits = read_limits(now)   # the tick's one tap read: the overview (pace) and feed_tick/ops_tick share it
         ov = build_overview(now, limits)
         observe_overview(ov)
-        value = {**ov, "events": NOTIFIER.recent(), "overseer": overseer_info()}
+        write_heartbeat(ov, now)
+        value = {**with_watchdog_age(ov, now), "events": NOTIFIER.recent()}
         _overview_cache.update(at=time.monotonic(), value=value)
-    ensure_overseer()   # once per fresh build, outside the lock: its run_script can take up to 20 s and must not stall /api/overview
     ensure_discord_bridges(ov["projects"])
     feed_tick(ov["projects"], ov["generated"], live=INDEXER.snapshot() if INDEXER else [], limits=limits)
-    try:
-        lead_state_tick(ov["projects"], ov["generated"])
-    except Exception as e:   # noqa: BLE001 - never breaks the overview
-        print(f"tmux-dash: lead state failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
     return value
 
 
@@ -803,21 +752,21 @@ def label_targets(run=None):
     """Sessions shaped like build_state's, with each window's current @tc_label; one list-panes, no captures."""
     fmt = SEP.join(["#{session_name}", "#{window_index}", "#{window_name}", "#{@tc_agent}", "#{@tc_teammate}",
                     "#{@tc_bg}", "#{pane_id}", "#{pane_current_path}", "#{@tc_label}", "#{session_path}"])
-    sessions = {}
+    by_sess = {}
     for f in ((run or tmux)("list-panes", "-a", "-F", fmt).splitlines()):
         f = f.split(SEP)
         if len(f) != 10 or f[0].startswith("_web-") or f[5] == "1":
             continue
         sess, widx, wname, agent, mate, _, pid, path, label, start = f
-        if sess not in sessions:
-            sessions[sess] = {"name": sess, "path": relay.root_for(start) or start, "windows": {}}
-        s = sessions[sess]
+        if sess not in by_sess:
+            by_sess[sess] = {"name": sess, "path": sessions.root_for(start) or start, "windows": {}}
+        s = by_sess[sess]
         w = s["windows"].setdefault(widx, {"name": wname, "worker": agent == "1", "teammate": mate == "1",
                                            "label": label, "panes": []})
         w["panes"].append({"id": pid, "path": path})
-    for s in sessions.values():
+    for s in by_sess.values():
         s["windows"] = [s["windows"][k] for k in sorted(s["windows"], key=int)]
-    return list(sessions.values())
+    return list(by_sess.values())
 
 
 def sync_labels(live, run=None):
@@ -929,11 +878,11 @@ def forget_worktrees():
 # ---------------------------------------------------------------- actions
 
 def session_path(sess):
-    """The project's main checkout for sess (relay.session_root); raises relay.FolderGone when the project
+    """The project's main checkout for sess (sessions.session_root); raises sessions.FolderGone when the project
     folder is gone. Not the pane's cwd, which follows the lead's cd into worktrees."""
     if not tmux("display", "-p", "-t", f"={sess}:", "#{session_name}").strip():
         raise RuntimeError(f"no session '{sess}'")
-    return relay.session_root(tmux, sess)
+    return sessions.session_root(tmux, sess)
 
 
 def project_repo(sess):
@@ -1220,7 +1169,7 @@ def restart_orchestrator(sess, confirm):
     if sess.startswith("_web-"):
         raise RuntimeError("that is a browser view, not a project")
     tmux("has-session", "-t", f"={sess}", check=True)
-    root = relay.session_root(tmux, sess)  # the same rule as tmux-ctl relay: the session's start dir, not the pane's cwd
+    root = sessions.session_root(tmux, sess)  # the same rule as tmux-ctl relay: the session's start dir, not the pane's cwd
     wins = []
     for line in tmux("list-windows", "-t", f"={sess}", "-F",
                      f"#{{window_index}}{SEP}#{{window_name}}{SEP}#{{@tc_teammate}}").splitlines():
@@ -1237,14 +1186,14 @@ def restart_orchestrator(sess, confirm):
         if kind == "claude" and status in ("working", "waiting") and not confirm:
             why = "working" if status == "working" else "waiting on you"
             raise RuntimeError(f"the orchestrator is busy ({why}); confirm to restart it anyway")
-        relay.respawn(tmux, pane, root)
+        sessions.respawn(tmux, pane, root)
         verb = "restarted the"
     else:
         pane = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"={sess}:", "-n", "claude",
                     "-c", root, check=True).strip()
         if not any(idx == "1" for idx, _, _ in wins):  # best effort; keys always go to the pane id
             tmux("move-window", "-s", f"={sess}:claude", "-t", f"={sess}:1")
-        relay.respawn(tmux, pane, root)
+        sessions.respawn(tmux, pane, root)
         verb = "started an"
     msg = f"{verb} orchestrator in {sess}:claude"
     if mates:
@@ -1359,7 +1308,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self._json(200, overview_payload(), etag=True)
             except Exception as e:  # tmux server not running, etc.
-                self._json(200, {"generated": time.time(), "projects": [], "events": [], "overseer": overseer_info(), "error": str(e)}, etag=True)
+                self._json(200, {"generated": time.time(), "projects": [], "events": [], "error": str(e)}, etag=True)
         elif sub == "api/artifacts":
             try:
                 sess = project_arg(q)
