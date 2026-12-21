@@ -28,6 +28,9 @@ function question(id, wait, holdTag, grace) {
   const rec = parse(wait.recommendation) || {};
   const options = String(wait.options || "approve|deny|fail").split("|").filter(Boolean);
   const hold = String(wait.step || "").startsWith("core:hold:");
+  // the reached-cap question words its two options for the user; the answers stay approve and fail
+  const cap = wait.kind === "budget" && wait.step === "core:budget:cap";
+  const words = { approve: "+50%", fail: "Stop" };
   const who = String(wait.spec).startsWith("lead:") ? "on-demand lead" : wait.spec;
   const q = String(wait.question === undefined || wait.question === null ? "" : wait.question);
   const nl = q.indexOf("\n");
@@ -40,7 +43,7 @@ function question(id, wait, holdTag, grace) {
   const buttons = hold ? (holdTag ? [
     { label: "Approve", style: STYLE.success, custom_id: `ab:desk:${id}:hold:approve:${holdTag}` },
     { label: "Deny", style: STYLE.secondary, custom_id: `ab:desk:${id}:hold:deny:${holdTag}` },
-  ] : []) : options.slice(0, 25).map((o, i) => ({ label: o.slice(0, 80), style: o === rec.option ? STYLE.success : STYLE.secondary,
+  ] : []) : options.slice(0, 25).map((o, i) => ({ label: (cap && words[o] || o).slice(0, 80), style: o === rec.option ? STYLE.success : STYLE.secondary,
     custom_id: `ab:desk:${id}:opt:${i}` }));
   return { id, type: "question", ...shaped(r), buttons };
 }
