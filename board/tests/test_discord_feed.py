@@ -970,6 +970,23 @@ class TickTest(DeriveBase):
         self.assertIn("bad ts", "".join(c[0][0] for c in err.write.call_args_list))
         self.assertTrue((tc_env.discord_dir("proj") / "feed-state.json").exists())
 
+    def test_lead_board_file_content_across_ticks(self):
+        d = tc_env.discord_dir("proj")
+        agent = [{"window": "w1", "state": "working"}]
+        # task 1 is a queued spec, task 3 (self.run_task) the running one: its floor comes from derive, not a hand edit
+        self.tick([fx("1.json", status="pending"), self.run_task], record=rec(agents=agent))
+        self.tick([fx("1.json"), self.run_task], now=NOW + 100, record=rec(agents=agent))
+        st = json.loads((d / "feed-state.json").read_text())
+        floor = st["spec_floor"][st["running_thread_key"]]
+        self.assertIsNotNone(floor)   # the setup has a real floor, so spec_floor below is not None by accident
+        doc = json.loads((d / "lead-board.json").read_text())
+        self.assertEqual(doc["ts"], NOW + 100)
+        self.assertEqual(doc["tasks"][0], {"id": "1", "subject": fx("1.json")["subject"], "status": "completed", "owner": ""})
+        self.assertEqual(doc["agents"], agent)
+        self.assertEqual(doc["spec_floor"], floor)
+        self.assertEqual([(c["id"], c["ts"]) for c in doc["completed"]], [("1", NOW + 100)])
+        self.assertEqual([p.name for p in d.iterdir() if p.name.startswith("lead-board")], ["lead-board.json"])
+
     def test_held_lock_skips_tick(self):
         d = tc_env.discord_dir("proj")
         d.mkdir(parents=True)
@@ -1193,6 +1210,16 @@ class LeadBoardTest(unittest.TestCase):
         self.assertEqual(doc["completed"], [])
         fresh = {"snapshot": {}, "completed": [{"id": str(i), "subject": "s", "ts": 1000.0} for i in range(60)]}
         self.assertEqual(len(df.lead_board_update(fresh, {}, [], None, 2000.0)["completed"]), 50)
+
+    def test_snapshot_is_compared_only_within_one_task_list(self):
+        first = df.lead_board_update({}, {}, self.TASKS, None, 1000.0, "A")
+        old = dict(first, completed=[{"id": "9", "subject": "s", "ts": 1000.0}])
+        done = [self.TASKS[0], dict(self.TASKS[1], status="completed")]
+        other = df.lead_board_update(old, {}, done, None, 1010.0, "B")   # a new lead session reuses id "2"
+        self.assertEqual(other["list_id"], "B")
+        self.assertEqual(other["completed"], [{"id": "9", "subject": "s", "ts": 1000.0}])
+        same = df.lead_board_update(old, {}, done, None, 1010.0, "A")
+        self.assertEqual(same["completed"], [{"id": "9", "subject": "s", "ts": 1000.0}, {"id": "2", "subject": "do x", "ts": 1010.0}])
 
     def test_null_completed_reads_as_empty(self):
         self.assertEqual(df.lead_board_update({"completed": None}, {}, [], None, 1000.0)["completed"], [])

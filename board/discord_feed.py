@@ -259,11 +259,14 @@ LEAD_BOARD_KEEP = 50
 LEAD_BOARD_DAYS = 7
 
 
-def lead_board_update(prev, record, lead_tasks, floor, now):
-    """The next lead-board.json document. `prev` is the file as the last tick wrote it ({} when none)."""
+def lead_board_update(prev, record, lead_tasks, floor, now, list_id=None):
+    """The next lead-board.json document. `prev` is the file as the last tick wrote it ({} when none).
+    `list_id` names the task list; the snapshot is compared only within the same list (ids restart in a new session)."""
     tasks = [{"id": str(t.get("id", "")), "subject": str(t.get("subject", "")), "status": str(t.get("status", "")),
               "owner": str(t.get("owner") or "")} for t in (lead_tasks or []) if isinstance(t, dict)]
     snap = prev.get("snapshot") if isinstance(prev.get("snapshot"), dict) else {}
+    if prev.get("list_id") != list_id:
+        snap = {}
     kept = [c for c in (prev.get("completed") or []) if isinstance(c, dict) and now - c.get("ts", 0) <= LEAD_BOARD_DAYS * 86400]
     for t in tasks:
         if t["id"] in snap and t["status"] == "completed" and snap[t["id"]] != "completed":
@@ -271,7 +274,7 @@ def lead_board_update(prev, record, lead_tasks, floor, now):
     agents = [{"window": str(a.get("window", "?")), "state": str(a.get("state", ""))}
               for a in (record.get("agents") or []) if isinstance(a, dict)]
     return {"ts": now, "tasks": tasks, "agents": agents, "spec_floor": floor,
-            "snapshot": {t["id"]: t["status"] for t in tasks}, "completed": kept[-LEAD_BOARD_KEEP:]}
+            "snapshot": {t["id"]: t["status"] for t in tasks}, "completed": kept[-LEAD_BOARD_KEEP:], "list_id": list_id}
 
 
 def write_lead_board(d, doc):
@@ -749,7 +752,7 @@ def tick(project, record, root, now, lead_tasks=None, list_id="", live=None, lim
                 print(f"discord_feed: skipped bad op ({project}): {e}", file=sys.stderr, flush=True)
         try:
             write_lead_board(d, lead_board_update(_load(d / "lead-board.json"), record, lead_tasks or [],
-                                                  st.get("spec_floor", {}).get(st.get("running_thread_key")), now))
+                                                  st.get("spec_floor", {}).get(st.get("running_thread_key")), now, list_id))
         except Exception as e:   # noqa: BLE001 -- the board file never stops the tick or its state save
             print(f"discord_feed: lead-board.json not written ({project}): {e}", file=sys.stderr, flush=True)
         if card:
