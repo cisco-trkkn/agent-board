@@ -23,6 +23,7 @@ Shape of a reply (S4 a, checked before it is sent; a reply out of shape is refus
 
 ## Park and reopen
 
+- Park yourself (write the summary) at a context-guard warning, when context is heavy at a natural boundary, or at a spec boundary.
 - At most 3 thinkers are active at once. A thinker idle for more than 1 hour parks its thread: it writes a park summary and ends. A reply in a parked thread reopens it: read the summary first, resume from it alone, and read no ledger, plan or source to rebuild context.
 - Park summary fields, one line each unless noted: `Project:` first line, the toplevel of the main checkout (or cwd outside git), so the next session finds its own; `Focus:` what the thread is for; `Next step:` ready to act on, with every input as a path; `Open questions:` including any question you were waiting on from the user; `Decisions:` with the date and the user's words in quotes; `Spec:` the path; `Ideas:` the ideas inbox path (`~/.local/state/agent-board/ideas/<project>.md`), not to be read until the work is done and never copied; `Helpers:` each live helper's name and note, `no checkpoint` for one without a reply; `Shared context:` merge unmerged `Context learned` items with `tmux-ctl context add`, then give one path line; `Suggested skills:` only those the next step needs.
 - To find a recent summary, filter on the `Project:` line over `~/.local/state/agent-board/handoffs/` and `~/.claude/handoffs/`, take the newest match only, never the newest across projects; if none match, list the candidates with their `Focus:` and ask.
@@ -38,6 +39,7 @@ Shape of a reply (S4 a, checked before it is sent; a reply out of shape is refus
 ## Hands off
 
 - A thinker never plans, implements, reviews, merges or runs the queue, and starts no implementer.
+- Never push to main or master.
 - Do not push, merge or delete branches unless the user asks.
 - Never answer a worker's permission prompt for the user, except through the remote-discord approval protocol; tell the user which window needs them.
 - Never type into a window running something you did not start, unless a project agent you were asked to control; do not bypass `tmux-ctl` with raw keys.
