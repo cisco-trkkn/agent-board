@@ -51,6 +51,11 @@ function doingLines(db, now, config, lead, tasks) {
     const tasksDone = s.state === "running" && s.runner === "lead" && counts;
     out.push(`${slug(s.id)}: ${tasksDone ? `tasks ${counts.done}/${counts.total}` : s.state}`);
   }
+  // a plan the lead runs without the engine has no row: its own task is all that shows it
+  const ids = specIds(db);
+  for (const t of tasks.filter((t) => t.status === "in_progress" && isRun(t) && !inTable(String(t.subject), ids))) {
+    out.push(`${planName(String(t.subject))}: ${counts ? `tasks ${counts.done}/${counts.total}` : "running"}`);
+  }
   for (const j of db.prepare("SELECT id, window FROM jobs WHERE state='running' ORDER BY rowid").all()) {
     out.push(`job ${j.id}${j.window ? ` (${j.window})` : ""}`);
   }
@@ -68,7 +73,7 @@ const titleKey = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replac
 // title, the words of the spec's slug ("S4 d2 pinned board" for 2026-12-20-s4-d2-pinned-board-design.md).
 function inTable(subject, ids) {
   const rest = subject.slice(PLAN_RUN.length);
-  const m = /[^\s`'"(]+\.md(#[A-Za-z0-9._-]+)?/.exec(rest);
+  const m = PLAN_PATH.exec(rest);
   if (m) {
     const named = m[0].replace(/^~\//, ""); // a path under home, which the row holds in full
     return ids.some((id) => id === named || id.endsWith(`/${named}`) || named.endsWith(`/${id}`));
@@ -77,6 +82,15 @@ function inTable(subject, ids) {
 }
 
 const specIds = (db) => db.prepare("SELECT id FROM specs").all().map((s) => s.id);
+
+// The path a `Plan & run:` subject names, with its #part.
+const PLAN_PATH = /[^\s`'"(]+\.md(#[A-Za-z0-9._-]+)?/;
+// How a plan with no row is named: its spec's slug when the subject names a path, else its title.
+const planName = (subject) => {
+  const rest = subject.slice(PLAN_RUN.length).trim();
+  const m = PLAN_PATH.exec(rest);
+  return m ? slug(m[0]) : rest;
+};
 
 function nextLines(db, tasks) {
   const out = db.prepare("SELECT 1 FROM specs WHERE state='queued' LIMIT 1").get() ? queueText(db).split("\n") : [];

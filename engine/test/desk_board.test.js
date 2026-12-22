@@ -70,7 +70,7 @@ test("doing is the pause state, running specs, running jobs, lead tasks in progr
     h.job("j2", "done", "w-j2");
     const l = lead(NOON - 5, {
       spec_floor: 2,
-      tasks: [task(1, "old", "completed"), task(2, "Plan & run: docs/x.md", "in_progress"), task(3, "one", "completed"),
+      tasks: [task(1, "old", "completed"), task(2, `Plan & run: ${spec("alpha")}`, "in_progress"), task(3, "one", "completed"),
         task(4, "two", "in_progress"), task(5, "three", "pending")],
       agents: [{ window: "rev", state: "working" }, { window: "impl", state: "waiting" }],
     });
@@ -498,10 +498,34 @@ test("the same needs_you op written twice leaves one message", async () => {
     const bridge = createBridge({ dir, client, log: () => {}, sleep: async () => {}, heartbeat: path.join(dir, "heartbeat") });
     const op = board.render(data({ doing: ["job j1"] }), { updated: NOON });
     outbox.write("p", op);
-    outbox.write("p", op);
+    await bridge.tick();
+    outbox.write("p", op); // a second tick: two queued at once are one draw
     await bridge.tick();
     assert.deepEqual([client.callsOf("send").length, client.callsOf("edit").length], [1, 1]);
     assert.equal(client.callsOf("edit")[0].payload.content, op.text);
     assert.deepEqual(fs.readdirSync(outbox.dirOf("p")).filter((n) => n.endsWith(".json")), []);
   } finally { e.restore(); }
+});
+
+test("doing shows a plan the lead runs outside the table, with its task counts, where a spec line stands", () => {
+  const h = mk();
+  try {
+    h.add("alpha", "running", { runner: "engine" });
+    h.job("j1", "running", "w1");
+    const tasks = [task(1, "Plan & run: checkout redesign", "in_progress"), task(2, "one", "completed"), task(3, "two", "pending")];
+    const b = h.gather(NOON, { lead: lead(NOON, { tasks, spec_floor: 1 }) });
+    assert.deepEqual(b.doing, ["alpha: running", "checkout redesign: tasks 1/2", "job j1 (w1)"]);
+    assert.deepEqual(b.next, ["+1 other pending task"]);
+    assert.deepEqual(h.gather(NOON, { lead: lead(NOON, { tasks }) }).doing, ["alpha: running", "checkout redesign: running", "job j1 (w1)"]);
+  } finally { h.done(); }
+});
+
+test("a lead plan named by path shows its slug, and one the table has is not listed twice", () => {
+  const h = mk();
+  try {
+    h.add("alpha", "running");
+    const tasks = [task(1, `Plan & run: ${spec("alpha")}`, "in_progress"),
+      task(2, "Plan & run: docs/superpowers/specs/2026-01-02-cart-design.md#part-2", "in_progress")];
+    assert.deepEqual(h.gather(NOON, { lead: lead(NOON, { tasks }) }).doing, ["alpha: running", "cart-p2: running"]);
+  } finally { h.done(); }
 });
