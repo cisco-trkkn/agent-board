@@ -437,7 +437,7 @@ def render(config, d, overhead=None):
     out.append(f"Printed, not in the veto (no baseline data): red CI rounds {d['ci_red']} over {d['ci_scored']} scored challenger specs; "
                f"escaped defects {d['escaped']} (within 14 days)")
     if d["unfixed"]:
-        out.append("Left out of the post-merge fix numbers (under 7 days from the merge, or not yet passed): " + ", ".join(d["unfixed"]))
+        out.append("Left out of the post-merge fix numbers (under 7 days from the merge, merge not found on main, or backfill-k2 not run since): " + ", ".join(d["unfixed"]))
     out.append("Quality veto: " + ("holds" if d["veto"] else "does not hold"))
     out += ["  " + l for l in d["veto_lines"]]
     if d["verdict"] == "weak evidence":

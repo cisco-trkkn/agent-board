@@ -82,6 +82,44 @@ class Fixes(Base):
         got = {r["spec"].rsplit("/", 1)[1]: n for r, n in metrics.k2_backfill(self.repo, now=T0 + 20 * DAY)}
         self.assertEqual(got["s1.md"]["post_fixes"], 0)
 
+    def pr_merged_challenger(self, at):
+        """An engine-c2 line as the live log has it: merge null, recorded before the PR was merged at `at`."""
+        self.cfg("engine-c2", False)
+        self.commit("chore: c exists", ["c.py"], T0 + 150)
+        self.git("checkout", "-q", "-b", "spec3")
+        head = self.commit("feat: spec three", ["c.py"], T0 + 200)
+        self.git("checkout", "-q", "main")
+        self.commit("fix: on main before the merge", ["c.py"], T0 + 300)
+        self.git("merge", "-q", "--no-ff", "-m", "Merge pull request #3 from x/spec3", "-X", "theirs", "spec3", at=at)
+        self.run_line(batch="b9", spec="docs/superpowers/specs/s3.md", config="engine-c2", merge=None,
+                      base=self.git("rev-parse", head + "^"), head=head, touched_list=["c.py"], ended_at=metrics.utc(T0 + 250))
+
+    def scored(self, now):
+        return {r["spec"].rsplit("/", 1)[1]: n.get("post_fixes") for r, n in metrics.k2_backfill(self.repo, now=now)}
+
+    def test_line_without_merge_counts_fixes_after_head_landed(self):   # mutation: log from head..main -> 2
+        self.pr_merged_challenger(T0 + 400)
+        self.commit("fix: after the merge", ["c.py"], T0 + 2 * DAY)
+        self.assertEqual(self.scored(T0 + 20 * DAY)["s3.md"], 1)
+
+    def test_line_without_merge_counts_seven_days_from_the_landing(self):   # mutation: gate on ended_at -> scored
+        self.pr_merged_challenger(T0 + 5 * DAY)
+        self.assertIsNone(self.scored(T0 + 8 * DAY).get("s3.md"))
+        self.assertEqual(self.scored(T0 + 13 * DAY)["s3.md"], 0)
+
+    def test_line_without_merge_fast_forwarded(self):
+        head = self.commit("feat: fast forwarded", ["c.py"], T0 + 200)
+        self.commit("fix: after it", ["c.py"], T0 + 2 * DAY)
+        self.run_line(merge=None, base=self.merge, head=head, touched_list=["c.py"])
+        self.assertEqual(self.scored(T0 + 20 * DAY)["s1.md"], 1)
+
+    def test_line_without_merge_and_head_not_on_main_is_unscored(self):
+        self.git("checkout", "-q", "-b", "open")
+        head = self.commit("feat: still open", ["c.py"], T0 + 200)
+        self.git("checkout", "-q", "main")
+        self.run_line(merge=None, base=self.merge, head=head)
+        self.assertIsNone(self.scored(T0 + 20 * DAY)["s1.md"])
+
     def test_difficulty_and_apply_append_only(self):
         self.run_line()
         rc, out, _ = self.main("backfill-k2")

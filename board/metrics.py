@@ -478,31 +478,41 @@ def _fast_forward_range(repo, plan_path, plan_commit, start, why=None):
     return None
 
 
-def _own_target(repo, head):
-    """The rev arguments that exclude the target's work from head's commits, by how head reached main:
-    on main's first-parent line (fast-forwarded): none; merged into main: `^M^1`, M the oldest first-parent commit
-    of main that contains head (the recorded `merge` field is not trusted: a run merged later has null there);
-    not in main (unmerged, rebased, squashed): `^main`. `main` is refs/heads/main, else refs/remotes/origin/main
-    (a PR checkout on CI has no local branch); always the full ref, so a tag or a path named `main` cannot stand in."""
+def _landing(repo, head):
+    """(main ref, the first-parent commit of main that brought `head` in): that commit is `head` itself when head is on
+    main's first-parent line (fast-forwarded), else the oldest one that contains it (the merge). (ref, None) when head is
+    not in main (unmerged, rebased, squashed); (None, None) without a main ref. `main` is refs/heads/main, else
+    refs/remotes/origin/main (a PR checkout on CI has no local branch); always the full ref, so a tag or a path named
+    `main` cannot stand in. `head` is a full sha."""
     for main in ("refs/heads/main", "refs/remotes/origin/main"):
         if _git_try(repo, "rev-parse", "--verify", "-q", main + "^{commit}")[0] == 0:
             break
     else:
-        return []                                        # deliberate: with neither ref there is no target, so no exclusion
+        return None, None
     rc, fp = _git_try(repo, "rev-list", "--first-parent", main, "--")
     if rc != 0:
-        return []
+        return None, None
     chain = fp.split()                                   # newest first
     if head in chain:
-        return []
+        return main, head
     contains = lambda c: _git_try(repo, "merge-base", "--is-ancestor", head, c)[0] == 0
     if not chain or not contains(chain[0]):
-        return [f"^{main}"]
+        return main, None
     lo, hi = 0, len(chain)                               # chain[lo] contains head; nothing from hi on does:
     while hi - lo > 1:                                   # containment only grows along the first-parent line
         mid = (lo + hi) // 2
         lo, hi = (mid, hi) if contains(chain[mid]) else (lo, mid)
-    return [f"^{chain[lo]}^1"]
+    return main, chain[lo]
+
+
+def _own_target(repo, head):
+    """The rev arguments that exclude the target's work from head's commits, by how head reached main (see _landing):
+    fast-forwarded: none; merged into main: `^M^1` (the recorded `merge` field is not trusted: a run merged later has
+    null there); not in main: `^main`."""
+    main, at = _landing(repo, head)
+    if main is None or at == head:                       # deliberate: with no main ref there is no target, so no exclusion
+        return []
+    return [f"^{main}"] if at is None else [f"^{at}^1"]
 
 
 def _own_files(repo, base, head):
@@ -2436,6 +2446,19 @@ def cmd_backfill(repo, args):
         LOG_OVERRIDE = None
 
 
+def _merged_at(repo, r):
+    """(commit, unix time) from which run line `r`'s post-merge fixes count, or None. A line with a merge sha: that and
+    ended_at. Without one (the engine records a run before its pull request is merged, and find_merge does not match
+    GitHub's merge subjects), a merged run's head gives the commit that landed it on main, and that commit's time."""
+    if r.get("merge"):
+        return (r["merge"], _epoch(r["ended_at"])) if r.get("ended_at") else None
+    if r.get("outcome") not in ("merged", "mr") or not r.get("head"):
+        return None
+    at = _landing(repo, r["head"])[1]
+    rc, ct = _git_try(repo, "log", "-1", "--format=%ct", at) if at else (1, "")
+    return (at, int(ct)) if rc == 0 else None
+
+
 def k2_backfill(repo, now=None, transcripts=None, gh=None):
     """[(new run line, {field: value})] for the last run line of each baseline or engine-c2 spec that lacks a K2 field it can
     now have: difficulty, post_fixes (merged 7 days ago or more), user_turns/interventions for a baseline spec whose whole
@@ -2458,7 +2481,8 @@ def k2_backfill(repo, now=None, transcripts=None, gh=None):
         if r.get("difficulty") is None and r.get("tiers") is not None:
             plan_text = _read(repo, r.get("head"), r["plan"]) if r.get("plan") else None
             new.update(metrics_k2.difficulty(r["tiers"], plan_text, r.get("declared_list")))
-        if r.get("post_fixes") is None and r.get("merge") and r.get("ended_at") and now >= _epoch(r["ended_at"]) + metrics_k2.FIX_DAYS * 86400:
+        landed = _merged_at(repo, r) if r.get("post_fixes") is None else None
+        if landed and now >= landed[1] + metrics_k2.FIX_DAYS * 86400:
             if not own_shas:
                 for o in measured:
                     if o.get("base") and o.get("head"):
@@ -2466,7 +2490,7 @@ def k2_backfill(repo, now=None, transcripts=None, gh=None):
                             own_shas.setdefault(sha, set()).add(o["spec"])
             others = {sha for sha, owners in own_shas.items() if owners - {r["spec"]}}
             try:
-                fixes = metrics_k2.fixes_after(git, r["merge"], _epoch(r["ended_at"]))
+                fixes = metrics_k2.fixes_after(git, *landed)
                 new["post_fixes"] = metrics_k2.count_post_fixes(fixes, r.get("touched_list"), hot, others)
             except MetricsError:   # a merge commit this checkout no longer has: left unscored
                 pass

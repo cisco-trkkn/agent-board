@@ -102,7 +102,7 @@ class Evaluate(unittest.TestCase):
         self.assertEqual((d["ci_red"], d["ci_scored"], d["escaped"], d["unfixed"]), (2, 1, 1, ["s1"]))
         text = k2.render("engine-c2", d)
         self.assertIn("red CI rounds 2 over 1 scored challenger specs; escaped defects 1 (within 14 days)", text)
-        self.assertIn("Left out of the post-merge fix numbers (under 7 days from the merge, or not yet passed): s1", text)
+        self.assertIn("Left out of the post-merge fix numbers (under 7 days from the merge, merge not found on main, or backfill-k2 not run since): s1", text)
 
     def test_is_k2(self):
         self.assertTrue(k2.is_k2({"targets": [{"metric": "cost_per_point", "max": 1.5}]}))
