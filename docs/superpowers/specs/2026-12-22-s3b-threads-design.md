@@ -1,7 +1,7 @@
 # S3 b, part 1: idea threads
 
 Date: 2026-12-22
-Status: draft, not approved
+Status: waiting for the user's approval (builder check and measurements done)
 Parent: `docs/superpowers/specs/2026-12-15-s3-thinking-threads-design.md` ("S3 b", "Decisions after the builder check")
 Inputs: `.claude/reports/s3b-recon-threads.md` (facts with file:line), `.claude/reports/s3b-probe.md` (measurements),
 `docs/superpowers/specs/s3-inventory.md` ("The user's answers"). The two reports are in the main checkout, uncommitted.
@@ -88,7 +88,8 @@ mention and the queue report]
 When something is off:
 - Engine stopped: the thread says the message is waiting, with a Start button; it is delivered when the engine is back.
   Nothing parks meanwhile. [call: the button]
-- Thinker busy: the message gets a reaction when it is received, and is read next.
+- Thinker busy: the message gets a reaction when it is received, and the thinker reads it within its current turn when
+  Claude Code allows it, else right after.
 - Thinker crashed: the thread says so; the next reply starts a fresh one from the last summary plus the messages since.
 
 ## Constraints
@@ -142,8 +143,9 @@ handoff doc of the project and could take a thinker's summary (`engine/lib/engin
   once per stop and thread.
 - The engine takes the commands (`park`, `reopen`, `status`, `idea`) itself and writes everything else to a file. The
   file names the Discord message id, so a repeated delivery is recognisable.
-- It then types one line, `[Desk] message: read <file>`, only when the thinker's pane is at its prompt and shows no
-  dialog. Several waiting messages go into one file and one line. The user's text itself is never typed.
+- It then types one line, `[Desk] message: read <file>`, when the thinker's pane is at its prompt or in the middle of a
+  turn, and never while it shows a dialog. `typeLine` does not check for a dialog itself, so the delivery must. Several
+  waiting messages go into one file and one line. The user's text itself is never typed.
 - A message counts as delivered when the session's transcript or pane state shows the line was taken. If not, it is
   typed again, at most 3 times, and then the thread says that delivery failed.
 
@@ -171,8 +173,8 @@ handoff doc of the project and could take a thinker's summary (`engine/lib/engin
 ### 5. The thinker session
 
 - Started by the engine in its own window, named after the idea, in the project's main checkout, through a variant of
-  `bin/claude-orchestrator`: `claude/thinker.md` as its rules, no Discord channel, the lead's model, and trimmed skill,
-  agent and tool lists where a documented option allows it.
+  `bin/claude-orchestrator`: `claude/thinker.md` as its rules, no Discord channel, the lead's model, and the trims under
+  "Measurements". It keeps the shared project context and the auto memory. [call]
 - It carries its own marker, not `AGENT_BOARD_LEAD`. Each of the seven plugin scripts that read the lead marker gets an
   explicit answer for thinkers. Expected: `agent-name-guard`, `remote-ask-guard`, `teammate-remind` and
   `discord-env-scrub` apply; `handoff-arm`, `lead-stop-guard` and `revise-claude-md-nudge` do not. [call] Two texts
@@ -246,9 +248,30 @@ handoff doc of the project and could take a thinker's summary (`engine/lib/engin
 
 ## Measurements
 
-From `.claude/reports/s3b-probe.md`; to fill in before approval:
-- Typing into a busy pane: pending.
-- Thinker startup tokens against today's lead (47.7K) and the target (40K): pending.
+From `.claude/reports/s3b-probe.md` (2026-12-22, Claude Code 2.1.356).
+
+**Typing one line into a session's window:** it worked in all 10 trials: 1 at the prompt, 6 while a Bash command was
+running (3 with one line, 3 with two lines a second apart, both read in order), and 3 with a half-typed draft. A line
+typed during a command reached the session within seconds and did not interrupt the command. A half-typed draft in the
+window is merged into the line and sent with it. Not tested: a line typed while the session writes text, during other
+tools, or while a helper is being started. The builder tests those first.
+
+**Tokens at start** (first request):
+
+| Session | Tokens |
+| --- | --- |
+| today's lead, without its Discord channel | 46,988 |
+| thinker, no trims | 44,632 |
+| **thinker with trims, the chosen setup** | **27,409** (one run) |
+| the same, also without shared context and auto memory | 24,561 |
+
+The chosen setup is step c7 of the report: no MCP servers, no Chrome, no plugins but superpowers and agent-board, no
+user or bundled skills, no scheduling, notebook, plan-mode or page tools, and only the `effort-*` and
+`general-purpose` agents. The last 2,848 tokens are not worth losing the project's gotchas and the user's preferences.
+[call]
+
+The trimmed session was only asked to say "ok". Whether it can brainstorm, queue a spec and run helpers is shown by the
+end-to-end run. A trim that breaks one of those is taken back, as long as the start stays under 40K.
 
 ## Done when
 
@@ -262,7 +285,8 @@ From `.claude/reports/s3b-probe.md`; to fill in before approval:
    its thread, and none of its own posts appear in the home channel (the pinned board and the queue report excepted).
 7. A thinker idle for 1 hour parks (with a shortened limit in the test), and one with a live helper does not.
 8. Every failure case above has a test, and so do two threads whose helpers run at the same time as the lead's own.
-9. Thinker startup is measured from a real thread session and recorded next to 47.7K and 40K.
+9. Thinker startup, measured from a real thread session, is under 40K (expected: about 27K), and that session started a
+   helper and used the brainstorming skill.
 
 ## Left to the builder
 
