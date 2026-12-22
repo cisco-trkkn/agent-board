@@ -11,7 +11,6 @@ const outbox = require("../questions/outbox");
 const paths = require("../engine/paths");
 const actions = require("./actions");
 const board = require("./board");
-const pause = require("../engine/pause");
 
 const BURST_S = 20; // a ping waits until the newest unpinged question is this old
 const BURST_MAX_S = 120; // and never longer than this after the oldest
@@ -142,7 +141,7 @@ function needsYou(dctx) {
   const stored = read("board_engine_at");
   const engineAt = stored === undefined ? null : Number(stored);
   const stopped = dctx.engineRunning === false && engineAt !== null && t - engineAt > ENGINE_STOPPED_S;
-  const op = board.render(data, { updated: t, items, header: stopped ? `engine stopped since ${pause.fmt(engineAt, engineAt)}` : undefined });
+  const op = board.render(data, { updated: t, items, header: stopped ? `engine stopped since ${board.since(engineAt, t)}` : undefined });
   const seen = JSON.stringify({ text: op.text.replace(/\nupdated [^\n]*$/, ""), rows: op.rows }); // only the last line
   const hash = crypto.createHash("sha1").update(seen).digest("hex");
   const at = read("needs_you_at");
@@ -166,7 +165,9 @@ function tick(dctx) {
   linkWaits(dctx);
   fullCards(dctx);
   closedCards(dctx);
-  try { ping(dctx); needsYou(dctx); } catch (_) { /* an outbox that cannot be written: the next tick tries again */ }
+  try { ping(dctx); needsYou(dctx); } catch (e) { // the outbox, the database or the lead's files: the next tick tries again
+    process.stderr.write(`engine: desk: board not written: ${String(e && e.message).split("\n")[0]}\n`);
+  }
 }
 
 module.exports = { tick, linkWaits, fullCards, closedCards, ping, needsYou, buttonsOf, BURST_S, BURST_MAX_S };

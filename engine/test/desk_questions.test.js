@@ -323,6 +323,33 @@ test("an engine that returns refreshes its time with nothing changed, so a secon
   } finally { h.done(); }
 });
 
+test("a stop a day old or more shows its date", () => {
+  const h = mk();
+  try {
+    const seen = [];
+    step(h, seen, 1000);
+    h.dctx.engineRunning = false;
+    const [op] = step(h, seen, 1000 + 86400);
+    const dated = pause.fmt(1000, 1000 - 86400);
+    assert.notEqual(dated, hm(1000));
+    assert.ok(op.text.startsWith(`engine stopped since ${dated}\n\n`), op.text);
+  } finally { h.done(); }
+});
+
+// mutation: leave the catch silent -> no line
+test("a board that cannot be written prints one line with the error and the tick goes on", (t) => {
+  const h = mk();
+  try {
+    fs.mkdirSync(path.join(h.e.state, "discord", "p"), { recursive: true });
+    fs.writeFileSync(path.join(h.e.state, "discord", "p", "outbox"), "a file where the folder goes");
+    const err = [];
+    const spy = t.mock.method(process.stderr, "write", (s) => { err.push(String(s)); return true; });
+    try { questions.tick(h.dctx); } finally { spy.mock.restore(); }
+    assert.equal(err.length, 1, err.join(""));
+    assert.match(err[0], /^engine: desk: board not written: .*(EEXIST|ENOTDIR).*\n$/);
+  } finally { h.done(); }
+});
+
 test("with no engine and no engine time yet, the 10 minutes start at the first render", () => {
   const h = mk();
   try {

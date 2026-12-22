@@ -202,4 +202,4 @@ function render(data, { updated, header, items = data.needs.map((r) => ({ row: r
   return op(page([[title, ...some.lines, more(items.length - some.shown, hidden.card)].join("\n")], true), some.rows, full);
 }
 
-module.exports = { gather, readLead, readSeen, render };
+module.exports = { gather, readLead, readSeen, render, since };
