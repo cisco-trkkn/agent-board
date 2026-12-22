@@ -16,7 +16,7 @@ const pause = require("../engine/pause");
 const BURST_S = 20; // a ping waits until the newest unpinged question is this old
 const BURST_MAX_S = 120; // and never longer than this after the oldest
 const BOARD_THROTTLE_S = 30; // at most one board edit in this long
-const BOARD_HEARTBEAT_S = 600; // a running engine refreshes "updated HH:MM" this often
+const BOARD_HEARTBEAT_S = 600; // a running engine writes again once its last write is this old
 const ENGINE_STOPPED_S = 600; // with no engine, the header says so once the engine's last write is older than this
 const CLOSED_WAIT = ["dropped", "closed", "job_ended", "worker_busy"]; // a wait closed with no answer: its row is withdrawn
 const firstLine = (s) => String(s ?? "").split("\n")[0];
@@ -147,7 +147,9 @@ function needsYou(dctx) {
   const hash = crypto.createHash("sha1").update(seen).digest("hex");
   const at = read("needs_you_at");
   const age = at === undefined ? Infinity : t - Number(at);
-  const due = read("needs_you_hash") === hash ? dctx.engineRunning === true && age >= BOARD_HEARTBEAT_S : age >= BOARD_THROTTLE_S;
+  // the heartbeat counts from the engine's own last write: a write with no engine does not put it off
+  const beat = dctx.engineRunning === true && (engineAt === null || t - engineAt >= BOARD_HEARTBEAT_S);
+  const due = age >= BOARD_THROTTLE_S && (beat || read("needs_you_hash") !== hash);
   const row = (key, value) => ["desk_state", { key, value, updated_at: t }];
   const rows = [];
   if (due) {

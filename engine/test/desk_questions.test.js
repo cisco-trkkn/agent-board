@@ -303,6 +303,26 @@ test("with no engine the header says engine stopped after 10 minutes, once", () 
   } finally { h.done(); }
 });
 
+// mutation: heartbeat from needs_you_at -> the engine's return writes nothing
+test("an engine that returns refreshes its time with nothing changed, so a second stop names it", () => {
+  const h = mk();
+  try {
+    const seen = [];
+    const min = (m) => 1000 + m * 60;
+    step(h, seen, min(0));
+    h.dctx.engineRunning = false;
+    store.create(h.db, PERM, min(9));
+    assert.equal(step(h, seen, min(9)).length, 1);
+    h.dctx.engineRunning = true;
+    assert.equal(step(h, seen, min(10)).length, 1);
+    assert.equal(state(h, "board_engine_at"), min(10));
+    h.dctx.engineRunning = false;
+    for (const m of [18, 19, 20]) assert.deepEqual(step(h, seen, min(m)), [], `no header yet: ${m}`);
+    const [op] = step(h, seen, min(20) + 1);
+    assert.ok(op.text.startsWith(`engine stopped since ${hm(min(10))}\n\n`), op.text);
+  } finally { h.done(); }
+});
+
 test("with no engine and no engine time yet, the 10 minutes start at the first render", () => {
   const h = mk();
   try {
