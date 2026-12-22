@@ -10,7 +10,26 @@ Pending (written by the last task of the plan).
 
 ## Startup measurement
 
-Pending (written by the measurement task).
+This is an estimate, not a measurement. Baseline: today's lead starts at 47,657 tokens (first assistant request: input + cache_creation + cache_read; recon report of 2026-12-15, "Lead startup cost"). The target is under 40,000.
+
+Bytes (`wc -c`):
+
+| File | Bytes | Tokens (bytes ÷ 4) |
+| --- | --- | --- |
+| `claude/orchestrator.md` | 13,984 | about 3,500 (leaves the baseline) |
+| `claude/thinker.md` | 6,108 | 1,527 (joins it) |
+| `claude/helper.md` | 3,063 | not counted: helpers start as their own sessions |
+
+Formula: 47,657 − 3,500 + 1,527 + 60. The 60 is the `lessons` skill's description line (approximate); its body loads only on demand.
+
+| Estimate | Tokens | Against 47,657 | Against 40,000 |
+| --- | --- | --- | --- |
+| Rules saving alone | 45,744 | 1,913 lower | 5,744 over: does not meet it |
+| With the S3 b trims (a further −6,500) | 39,244 | 8,413 lower | 756 under: meets it |
+
+To meet 40,000 the thinker launcher of S3 b must also trim what it loads: shared context (about −2,000), skill and agent lists (about −3,000) and MCP servers (about −1,500 or more). These three figures are the recon report's approximations, not measurements. The margin of 756 is small: the target is missed if the trims deliver less than about 5,750 of the 6,500.
+
+Measured: pending. The lead runs it after the merge: start a throwaway session with --append-system-prompt-file claude/thinker.md and read the first assistant usage (input + cache_creation + cache_read) from ~/.claude/projects/*/*.jsonl.
 
 ## claude/orchestrator.md
 
