@@ -365,10 +365,14 @@ and generates the fixture; runs the raw replay; and makes the switch commit afte
   decisions, answers, severities, `skip`, `still_red`, the three outcomes the code tests for, step prefixes). Empty
   strings stay empty. Every other string becomes a numbered token (`text#17`), the same token for the same text. A
   new field is tokenised by default.
+- **Recorded times become 0** (`ts`, `*_at`, `needs_you_since`; null stays null), and the script refuses to write any
+  other number of 1e9 or more: work times do not belong in a public repo and `decide` reads none. (lead's call)
 - **Paths are recognised by field name, never by shape** (`files`, `changed`). A path is kept only when it names a
-  file tracked in this repo at the plan's revision. Any other path becomes a token that keeps what the code tests:
-  its `BATCH_EXCLUDE` class (L27), test file or not (`TEST_FILE`), doc or not (`isDoc`, plan_patch.js:75), its
-  extension, and its identity, since a changed path is matched against the task's `files` (plan_patch.js:77).
+  file listed by `git ls-tree -r origin/main`, so an unpublished branch cannot make a name public. Any other path
+  becomes a token that keeps what the code tests: its `BATCH_EXCLUDE` class (L27), test file or not (`TEST_FILE`),
+  doc or not (`isDoc`, plan_patch.js:75), and its identity, since a changed path is matched against the task's `files`
+  (plan_patch.js:77). Its extension is kept only from a fixed list (`js ts py go md json yml yaml sh zsh sql txt css
+  html toml`), otherwise it is `.x`: a free extension would copy recorded text. (lead's call, found in review)
   Job ids and spec names are kept only when they belong to this repo. (lead's call)
 - A test fails if a string in the fixture is not an allowed word, a kept path in a path field, a kept id or a token.
 - **The lead reads the generated fixture before it is committed.** (lead's call)
