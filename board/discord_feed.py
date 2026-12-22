@@ -264,7 +264,7 @@ def lead_board_update(prev, record, lead_tasks, floor, now):
     tasks = [{"id": str(t.get("id", "")), "subject": str(t.get("subject", "")), "status": str(t.get("status", "")),
               "owner": str(t.get("owner") or "")} for t in (lead_tasks or []) if isinstance(t, dict)]
     snap = prev.get("snapshot") if isinstance(prev.get("snapshot"), dict) else {}
-    kept = [c for c in prev.get("completed", []) if isinstance(c, dict) and now - c.get("ts", 0) <= LEAD_BOARD_DAYS * 86400]
+    kept = [c for c in (prev.get("completed") or []) if isinstance(c, dict) and now - c.get("ts", 0) <= LEAD_BOARD_DAYS * 86400]
     for t in tasks:
         if t["id"] in snap and t["status"] == "completed" and snap[t["id"]] != "completed":
             kept.append({"id": t["id"], "subject": t["subject"], "ts": now})
@@ -750,7 +750,7 @@ def tick(project, record, root, now, lead_tasks=None, list_id="", live=None, lim
         try:
             write_lead_board(d, lead_board_update(_load(d / "lead-board.json"), record, lead_tasks or [],
                                                   st.get("spec_floor", {}).get(st.get("running_thread_key")), now))
-        except (OSError, ValueError) as e:
+        except Exception as e:   # noqa: BLE001 -- the board file never stops the tick or its state save
             print(f"discord_feed: lead-board.json not written ({project}): {e}", file=sys.stderr, flush=True)
         if card:
             st["card_text"], st["card_ts"] = text, now

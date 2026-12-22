@@ -964,6 +964,12 @@ class TickTest(DeriveBase):
         self.assertIn("disk full", "".join(c[0][0] for c in err.write.call_args_list))
         self.assertTrue((tc_env.discord_dir("proj") / "feed-state.json").exists())
 
+    def test_lead_board_computation_error_never_stops_tick(self):
+        with mock.patch.object(df, "lead_board_update", side_effect=TypeError("bad ts")), mock.patch("sys.stderr") as err:
+            self.assertIsNotNone(self.tick(self.prime))
+        self.assertIn("bad ts", "".join(c[0][0] for c in err.write.call_args_list))
+        self.assertTrue((tc_env.discord_dir("proj") / "feed-state.json").exists())
+
     def test_held_lock_skips_tick(self):
         d = tc_env.discord_dir("proj")
         d.mkdir(parents=True)
@@ -1187,6 +1193,9 @@ class LeadBoardTest(unittest.TestCase):
         self.assertEqual(doc["completed"], [])
         fresh = {"snapshot": {}, "completed": [{"id": str(i), "subject": "s", "ts": 1000.0} for i in range(60)]}
         self.assertEqual(len(df.lead_board_update(fresh, {}, [], None, 2000.0)["completed"]), 50)
+
+    def test_null_completed_reads_as_empty(self):
+        self.assertEqual(df.lead_board_update({"completed": None}, {}, [], None, 1000.0)["completed"], [])
 
     def test_lead_board_file_is_written_by_rename(self):
         with tempfile.TemporaryDirectory() as d:
