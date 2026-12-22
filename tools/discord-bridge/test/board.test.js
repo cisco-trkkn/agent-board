@@ -270,3 +270,41 @@ test('an ops bridge keeps its status card when it draws a needs_you op', async (
   await bridge.tick();
   assert.deepStrictEqual([did(s, 'delete'), s.st().card_message_id], [[], id]);
 });
+
+// ---- a project with no engine gets no needs_you op: the old card goes when the client is ready ----
+test('ready with no board deletes the old status card and forgets its id', async () => {
+  const s = await seeded();
+  await s.bridge.onReady();
+  assert.deepStrictEqual([did(s, 'delete'), s.st().card_message_id, 'card_pinned' in s.st()], [[s.card.id], null, false]);
+});
+
+test('ready with a board keeps the old card for the draw to delete', async () => {
+  const s = await seeded({ withBoard: true });
+  await s.bridge.onReady();
+  assert.deepStrictEqual([did(s, 'delete'), s.st().card_message_id], [[], s.card.id]);
+});
+
+test('ready in ops mode keeps the status card', async () => {
+  const s = setup();
+  fs.writeFileSync(path.join(s.dir, 'bridge.json'), JSON.stringify({ command_center: 'C1', user: 'U1' }));
+  fs.writeFileSync(path.join(s.dir, 'bridge-state.json'), JSON.stringify({ card_message_id: 'm77' }));
+  const bridge = createBridge({ dir: s.dir, client: s.client, ops: true, log: () => {}, now: () => s.clock.t, sleep: async () => {} });
+  await bridge.onReady();
+  assert.deepStrictEqual([did(s, 'delete'), s.st().card_message_id], [[], 'm77']);
+});
+
+test('ready forgets an old card that is already gone, without a log line about it', async () => {
+  const s = await seeded();
+  s.card.deleted = true;
+  await s.bridge.onReady();
+  assert.deepStrictEqual([s.st().card_message_id, s.logs.filter((l) => l.startsWith('old card'))], [null, []]);
+});
+
+test('ready keeps the id of a card it cannot delete and logs that once', async () => {
+  const s = await seeded();
+  s.client.failNext('delete', { status: 403, code: 50013, message: 'Missing Permissions' }, 2);
+  await s.bridge.onReady();
+  await s.bridge.onReady();
+  assert.deepStrictEqual([did(s, 'delete').length, s.st().card_message_id], [2, s.card.id]);
+  assert.strictEqual(s.logs.filter((l) => l.startsWith('old card delete failed')).length, 1, s.logs.join('|'));
+});

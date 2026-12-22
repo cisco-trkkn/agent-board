@@ -865,6 +865,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     try { ch = await home(); } catch (e) { say(`ready: home channel fetch failed: ${snip(e?.message)}`); }
     st.connected = true; save();
     await register(ch);
+    if (ch && !st.needs_you_msg) await dropOldCard(ch); // a project with no engine gets no board draw to do it
     try { applyPresence(); } catch (e) { say(`presence failed: ${snip(e?.message)}`); }
     say('connected');
     await catchUp(snapshot);
