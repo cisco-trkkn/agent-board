@@ -1,14 +1,18 @@
 "use strict";
 // The comparison helpers (strategy_compare.js) and the history generator (strategy_histories.js), tried against the
-// old strategy alone. No database, no backend, no process.
+// old strategy, then the old strategy against the step table, and the count of the table's rows that fire. No
+// database, no backend, no process.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 
 const old = require("../lib/engine/strategy/spec_driven");
 const table = require("../lib/engine/strategy/table_driven");
+const { TABLE } = require("../lib/engine/strategy/step_table");
 const { DEFAULT_RETRY, retryFor } = require("../lib/engine/policy");
 const { same, sameStored, run } = require("./strategy_compare");
 const { SEEDS, history, shape, REACH } = require("./strategy_histories");
+const { FIXTURE, decisions: recordedDecisions } = require("./replay_helpers");
 
 const RETRY = Object.fromEntries(Object.keys(DEFAULT_RETRY).map((k) => [k, retryFor({}, k)]));
 
@@ -87,6 +91,10 @@ test("same fails when only one side throws", () => {
 
 const oldStep = (s, e) => run(old.decide, s, e);
 
+// every seed's history against the old code, made once: what reads it does not write to it
+let made;
+const oldHistories = () => (made = made || SEEDS.map((seed) => history(seed, oldStep)));
+
 test("the same seed gives the same history", () => {
   const twenty = () => SEEDS.slice(0, 20).map((seed) => history(seed, oldStep));
   assert.deepStrictEqual(twenty(), twenty());
@@ -94,8 +102,8 @@ test("the same seed gives the same history", () => {
 
 test("a history ends on done, at the cap, when nothing is left to answer, or on a throw", () => {
   const ends = new Set();
-  for (const seed of SEEDS) {
-    const h = history(seed, oldStep);
+  for (const [i, h] of oldHistories().entries()) {
+    const seed = SEEDS[i];
     ends.add(h.ended);
     const last = h.decisions[h.decisions.length - 1];
     const isDone = (last.cmds || []).some((c) => c.type === "set_state" && c.state === "done");
@@ -115,8 +123,8 @@ test("the fixed seeds reach every command shape", (t) => {
   let decisions = 0;
   let empty = 0;
   let retryThrows = 0;
-  for (const seed of SEEDS) {
-    for (const d of history(seed, oldStep).decisions) {
+  for (const h of oldHistories()) {
+    for (const d of h.decisions) {
       decisions += 1;
       if (d.threw !== undefined) retryThrows += d.threw.startsWith("spec_driven: state.retry.") ? 1 : 0;
       else {
@@ -138,11 +146,21 @@ test("some histories have a retry limit below the default", () => {
   }
 });
 
+test("some histories override on_exhausted and no_retry_on, as a project's config can", () => {
+  const retries = SEEDS.map((seed) => history(seed, oldStep, { max: 1 }).retry);
+  for (const kind of ["implement", "fix", "review"]) {
+    const rows = retries.map((retry) => retry[kind]).filter(Boolean);
+    for (const value of ["architect", "park", "fail_spec"]) assert.ok(rows.some((r) => r.on_exhausted === value), `${kind} ${value}`);
+    const lists = new Set(rows.map((r) => JSON.stringify(r.no_retry_on)));
+    assert.ok(lists.has("[]") && lists.size >= 4, `${kind}: ${lists.size} lists`);
+  }
+});
+
 test("about 80% of job events have the core's row shape", () => {
   let all = 0;
   let asCore = 0;
-  for (const seed of SEEDS.slice(0, 200)) {
-    for (const { event } of history(seed, oldStep).decisions) {
+  for (const h of oldHistories().slice(0, 200)) {
+    for (const { event } of h.decisions) {
       if (!isRow(event) || !["job_done", "job_failed"].includes(event.kind) || !event.job) continue;
       all += 1;
       if (event.detail.job === undefined && (event.detail.kind === undefined || event.detail.kind === "self_apply")) asCore += 1;
@@ -153,8 +171,8 @@ test("about 80% of job events have the core's row shape", () => {
 
 test("the histories carry the noise of spec section 10", () => {
   const seen = new Set();
-  for (const seed of SEEDS) {
-    for (const { state, event } of history(seed, oldStep).decisions) {
+  for (const h of oldHistories()) {
+    for (const { state, event } of h.decisions) {
       const flat = event.detail === undefined;
       const d = flat ? event : event.detail;
       const name = flat ? event.type : event.kind;
@@ -234,6 +252,17 @@ test("some seeds catch a small-fix line limit one too low", () => {
   assert.ok(n >= 10, `${n} of 2000`);
 });
 
+// The job's kind is on the job row: the core's job_failed carries none in its detail (core.js failAttempt).
+const ignoresFailedJobRowKind = (s, e) => {
+  if (!isRow(e) || e.kind !== "job_failed" || e.detail.kind) return old.decide(s, e);
+  return old.decide({ ...s, jobs: s.jobs.map((j) => (j.id === e.job ? { ...j, kind: undefined } : j)) }, e);
+};
+
+test("many seeds catch a strategy that ignores the job row's kind on job_failed", () => {
+  const n = caughtBy(ignoresFailedJobRowKind, 400);
+  assert.ok(n >= 200, `${n} of 400`);
+});
+
 test("sameStored misses only the undefined key", () => {
   const stored = (wrapped) => (s, e) => {
     const was = run(old.decide, s, e);
@@ -253,4 +282,51 @@ test("a failure names its seed and step", () => {
     return { cmds: [{ type: "run_check", check: "stale" }] };
   };
   assert.throws(() => history(7, third), { message: "seed 7 step 3: boom" });
+});
+
+// ---- the row count -------------------------------------------------------------------------------------------------
+
+// Rows no recorded and no generated decision can fire: row id -> why, with the code line. A row listed here that
+// does fire fails the test.
+const NO_HIT = {};
+
+// The rows with no recorded case (spec section 10): only the generator can reach them.
+const NOT_RECORDED = ["fix.exhausted", "proceed.fix_rounds", "merge.tests_red", "proceed.tests_red"];
+
+const ROW_IDS = Object.values(TABLE).flat().map((row) => row.id);
+
+// row id -> {generated, recorded}: the decisions whose own event fired it. A decision that throws fires nothing.
+let counted;
+function rowHits() {
+  if (counted) return counted;
+  const hits = new Map(ROW_IDS.map((id) => [id, { generated: 0, recorded: 0 }]));
+  const count = (source, { state, event }) => {
+    for (const id of table.fired(state, event)) hits.get(id)[source] += 1;
+  };
+  for (const h of oldHistories()) {
+    for (const d of h.decisions) if (d.threw === undefined) count("generated", d);
+  }
+  for (const d of recordedDecisions(JSON.parse(fs.readFileSync(FIXTURE, "utf8")).specs)) count("recorded", d);
+  counted = hits;
+  return hits;
+}
+
+test("every row fires in a recorded or a generated decision", (t) => {
+  const hits = rowHits();
+  assert.equal(hits.size, ROW_IDS.length, "row ids are unique");
+  const where = (source) => ROW_IDS.filter((id) => hits.get(id)[source] > 0);
+  const neither = ROW_IDS.filter((id) => !hits.get(id).generated && !hits.get(id).recorded);
+  t.diagnostic(`rows: ${ROW_IDS.length}, with generated hits ${where("generated").length}, `
+    + `with recorded hits ${where("recorded").length}, with neither ${neither.length}`);
+  for (const id of ROW_IDS) {
+    const { generated, recorded } = hits.get(id);
+    if (!generated !== !recorded) t.diagnostic(`only ${generated ? "generated" : "recorded"}: ${id} (${generated || recorded})`);
+  }
+  t.diagnostic(`scope: these counts are about the ${SEEDS.length} fixed seeds and the committed fixture, not every possible history`);
+  assert.deepStrictEqual(neither, Object.keys(NO_HIT));
+});
+
+test("the four rows with no recorded case have generated hits", () => {
+  const hits = rowHits();
+  assert.deepStrictEqual(NOT_RECORDED.filter((id) => !(hits.get(id) && hits.get(id).generated > 0)), []);
 });

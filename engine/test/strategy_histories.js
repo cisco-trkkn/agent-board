@@ -94,11 +94,22 @@ function drawTask(r, n) {
 }
 
 const SMALL_LIMITS = ["bounce", "fix_round", "implement", "fix", "refresh", "ci_fix", "review", "final_review"];
+// The kinds whose row is read when a job fails, and every on_exhausted core.js applies: "architect" by the strategy,
+// "park" and "fail_spec" by the core.
+const JOB_ROWS = ["implement", "fix", "refresh", "ci_fix", "review", "final_review"];
+const ON_EXHAUSTED = ["architect", "park", "fail_spec"];
 
 function drawRetry(r) {
   const retry = Object.fromEntries(Object.keys(DEFAULT_RETRY).map((k) => [k, retryFor({}, k)]));
   if (r.chance(0.5)) {
     for (const k of SMALL_LIMITS) retry[k] = { ...retry[k], max_attempts: 1 + r.int(2) };
+  }
+  // a project's engine.json `retry` can override any field of a row; no_retry_on is any list of reasons
+  if (r.chance(0.2)) {
+    for (const k of JOB_ROWS) {
+      if (r.chance(0.5)) retry[k] = { ...retry[k], on_exhausted: r.pick(ON_EXHAUSTED) };
+      if (r.chance(0.3)) retry[k] = { ...retry[k], no_retry_on: some(r, FAIL_REASONS, 3) };
+    }
   }
   if (r.chance(0.02)) delete retry[r.pick(SMALL_LIMITS)];
   return retry;
@@ -218,8 +229,10 @@ function answer(r, tasks, item, ciRound) {
 }
 
 // An input no command asked for.
-function noise(r, events) {
-  const what = r.weighted([[events.length ? 4 : 0, "repeat"], [2, "task"], [2, "job"], [1, "park"], [1, "kind"]]);
+function noise(r, events, jobs) {
+  const patches = jobs.filter((j) => j.kind === "self_apply");
+  const what = r.weighted([[events.length ? 4 : 0, "repeat"], [2, "task"], [2, "job"], [1, "park"], [1, "kind"],
+    [1, "patch"], [patches.length ? 1 : 0, "patch_case"]]);
   if (what === "repeat") {
     const row = r.pick(events);
     // under its own seq (state.events already holds it) or delivered as a second event
@@ -234,6 +247,14 @@ function noise(r, events) {
     const detail = { job: "s:ghost:1", status: { status: "done" } };
     if (r.chance(0.5)) return { kind: "job_done", detail: { ...detail, kind: "implement", task: null } };
     return { kind: "architect_decision", detail: { job: detail.job, case: "blocked", decision: r.weighted(DECISIONS), ruling: "r", task: null } };
+  }
+  // a patch result for a task the plan does not have (any more)
+  if (what === "patch") {
+    return { kind: "job_done", detail: { job: "s:self_apply99:1", kind: "self_apply", task: 99, applied: r.chance(0.5) } };
+  }
+  // failed_twice "proceed" on a job that is neither a worker nor a reviewer; the core never fails a self_apply
+  if (what === "patch_case") {
+    return { kind: "architect_decision", detail: { job: r.pick(patches).id, case: "failed_twice", decision: "proceed", ruling: "r" } };
   }
   if (what === "park") return { kind: "signal", detail: { step: "core:gate:1", answer: r.pick(["approve", "deny", "fail"]), note: null } };
   return { kind: r.pick(["note_added", "constructor"]), detail: { text: null } };
@@ -316,7 +337,7 @@ function history(seed, step, opts = {}) {
     if (decisions.length >= max) return end("cap");
     if (r.chance(0.08)) {
       item = null;
-      next = noise(r, events);
+      next = noise(r, events, jobs);
     } else {
       if (!pending.length) return end("quiet");
       [item] = pending.splice(r.int(pending.length), 1);
