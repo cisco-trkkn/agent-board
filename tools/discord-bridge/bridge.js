@@ -43,6 +43,8 @@ const DESK_REACT = { '🛑': 'pause', '▶': 'resume', '⏭': 'skip' }; // with 
 const SOURCE_RE = /^source:\s+\S/;
 const SOURCE_TEXT_MAX = 600;
 const SCOUT_PROMPTS = 'scout-prompts.json';
+// Desk commands that only read: typing one is not "writing", or the board's repost would empty the list it shows.
+const READ_ONLY = new Set(['status', 'queue', 'why', 'events']);
 
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
 
@@ -1114,11 +1116,29 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   }
   const isHome = (msg) => !ops && String(msg.channel?.id ?? msg.channelId ?? '') === String(cfg().channel ?? '');
 
+  // The mark behind the board's "Done since you last wrote": st.user_seen_at, epoch seconds, never moving backwards.
+  // Delivery semantics: the value is a max, so a repeated, caught-up or out-of-order delivery is harmless.
+  function markSeen(ms) {
+    const ts = (Number.isFinite(ms) ? ms : now()) / 1000;
+    if (ts <= (st.user_seen_at ?? 0)) return;
+    st.user_seen_at = ts; save();
+  }
+  // The first word decides, not deskMatch.match: with no spec ids it cannot resolve `why <spec>` or `events <spec>`.
+  const readOnly = (text) => READ_ONLY.has(text.split(/\s+/)[0].toLowerCase());
+  // An allowlisted user's own message in the home channel or one of its threads.
+  function noteSeen(msg) {
+    if (!desk || ops || !allowFrom().has(String(msg.author?.id)) || !isPlain(msg)) return;
+    if (!isHome(msg) && !(cfg().channel && msg.channel?.parentId === cfg().channel)) return;
+    const text = String(msg.content ?? '').trim();
+    if (text && !readOnly(text)) markSeen(msg.createdTimestamp);
+  }
+
   // A reply to an armed dialog message by an allowlisted user becomes one reply event; the message is disarmed.
   async function onMessage(msg) {
     if (msg?.id !== undefined) { seen.add(String(msg.id)); if (seen.size > DIALOGS_KEEP) seen.delete(seen.values().next().value); }
     track(msg);
     if (!msg || msg.author?.bot) return;
+    noteSeen(msg); // here, before the routing: thread text goes to onSourceMessage, an armed reply returns below
     const ref = msg.reference?.messageId;
     if (!ref || !Object.hasOwn(st.reply_armed, ref)) return desk && isHome(msg) ? onDeskMessage(msg) : onSourceMessage(msg);
     const uid = String(msg.author?.id);
@@ -1146,6 +1166,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     }
     if (startTap) return onDeskStart(i, startTap[1], startTap[2]);
     if (deskTap) { // a desk card's button: one engine inbox row (source button), keyed by the interaction id
+      markSeen(i.createdTimestamp);
       try { await i.deferUpdate(); } catch (e) { say(`ack failed: ${snip(e?.message)}`); }
       // a q tap needs no engine: the board's question tick drains it (engine question tick)
       await deskAdd({ source: 'button', source_id: String(i.id), payload: { custom_id: id, message_id: String(i.message?.id ?? ''), author_id: String(i.user?.id) } }, { prompt: !qTap });
