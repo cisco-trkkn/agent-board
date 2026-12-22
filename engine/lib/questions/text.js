@@ -34,9 +34,10 @@ function closed(cardId, row) {
 // The characters a text takes once posted, each {{c<n>}} jump-link token counted as LINK_LEN.
 const textLength = (s) => s.replace(/\{\{c[0-9]+\}\}/g, "x".repeat(LINK_LEN)).length;
 
-// A hold's question is `<tool>: <command or path>` (engine/hold.js). Its line says what approving does, with the
-// worktree and repo prefixes off so the file and the rule's reason survive the cut.
-const WORKTREE = /(?<![\w.~-])~?\/[^\s'"=]*\/\.claude\/worktrees\/[^/\s'"]+\//g;
+// A hold's question is `<tool>: <command or path>` (engine/hold.js). Its line says what approving does. A file tool's
+// path loses its worktree or repo prefix, so the file and the rule's reason survive the cut; a command is shown as
+// written, because `rm -rf <repo>/` without the prefix would name no target.
+const WORKTREE = /^~?\/.*?\/\.claude\/worktrees\/[^/]+\//;
 const VERBS = { Write: "write to", Edit: "edit of", MultiEdit: "edit of", NotebookEdit: "edit of" };
 const reason = (rule) => {
   const id = String(rule).split(":")[0];
@@ -58,12 +59,16 @@ function holdAsk({ row, rule, repo }) {
   const m = /^([^\s:]+): (.*)$/.exec(oneLine(row.question));
   if (!m) return null;
   const [, tool, what] = m;
-  let bare = what.replace(WORKTREE, "");
-  if (repo) bare = bare.split(`${repo}/`).join("");
+  const file = VERBS[tool];
+  let bare = what;
+  if (file) {
+    bare = what.replace(WORKTREE, "");
+    if (repo && bare.startsWith(`${repo}/`)) bare = bare.slice(repo.length + 1);
+  }
   const why = rule ? ` (${reason(rule)})` : "";
-  const verb = VERBS[tool] ? `approve ${VERBS[tool]} ` : tool === "Bash" ? "approve " : `approve ${tool}: `;
+  const verb = file ? `approve ${file} ` : tool === "Bash" ? "approve " : `approve ${tool}: `;
   const room = SHORT - verb.length - why.length;
-  return `${verb}${VERBS[tool] ? shortPath(bare, room) : cut(bare, room)}${why}`;
+  return `${verb}${file ? shortPath(bare, room) : cut(bare, room)}${why}`;
 }
 
 // The numbered question lines, from the first, that fit `budget` characters (a newline each), with the buttons of those

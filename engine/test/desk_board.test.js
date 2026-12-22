@@ -563,8 +563,20 @@ test("a hold's line says what it asks, with the worktree or repo prefix off its 
   assert.equal(needsLine("Edit: /r/agent-board/claude/worker.md", { rule: "write_outside", repo: "/r/agent-board" }),
     "1. k2: approve edit of claude/worker.md (outside the worktree) · <t:1000:R>");
   assert.equal(needsLine("Bash: git push origin main", { rule: "git_push" }), "1. k2: approve git push origin main (git push) · <t:1000:R>");
-  assert.equal(needsLine("Bash: cat /x/.claude/worktrees/w1/a/b.txt", { rule: "config:2" }), "1. k2: approve cat a/b.txt (config hold) · <t:1000:R>");
+  assert.equal(needsLine("Bash: cat /x/.claude/worktrees/w1/a/b.txt", { rule: "config:2" }), "1. k2: approve cat /x/.claude/worktrees/w1/a/b.txt (config hold) · <t:1000:R>");
   assert.equal(needsLine(`Write: ${K2_PATH}`), "1. k2: approve write to docs/superpowers/metrics/gates/K2.md · <t:1000:R>");
+});
+
+test("a held command is shown as written, so a delete never loses its target", () => {
+  assert.equal(needsLine("Bash: rm -rf /r/agent-board/", { rule: "config:1", repo: "/r/agent-board" }),
+    "1. k2: approve rm -rf /r/agent-board/ (config hold) · <t:1000:R>");
+  assert.equal(needsLine("Bash: rm -rf /x/.claude/worktrees/w1/", { rule: "config:1" }),
+    "1. k2: approve rm -rf /x/.claude/worktrees/w1/ (config hold) · <t:1000:R>");
+});
+
+test("the repo prefix comes off only at the start of a path", () => {
+  assert.equal(needsLine("Write: /backup/r/agent-board/x.md", { rule: "write_outside", repo: "/r/agent-board" }),
+    "1. k2: approve write to /backup/r/agent-board/x.md (outside the worktree) · <t:1000:R>");
 });
 
 test("a path still too long for the line loses its start, not its file name", () => {
