@@ -18,6 +18,9 @@ USER_KINDS = ("message", "signal", "done", "drop", "pause", "resume", "stop")
 INJECTED = ("<system-reminder", "<command-name>", "<command-message>", "<local-command", "<task-notification",
             "<teammate-message", "<user-prompt-submit-hook", "<bash-", "Caveat:", "[Request interrupted",
             "Another Claude session", "[Engine]", "[Watch]", "[Scout]", "[Desk]", "This session is being continued")
+# Prompts the software sends as typed user text: the handoff relay boot prompt, the handoff checkpoint, the test probe.
+SOFTWARE_SENT = re.compile(r"Read \S*handoffs/\S+ and continue from where the previous session left off\."
+                           r"|Handoff checkpoint\. |Reply with the single word ok\.\s*$")
 MATCH_S = 600   # a desk message row and its transcript turn sit within this many seconds of each other
 CHANNEL_BODY = re.compile(r"^\s*<channel\b[^>]*>(.*)</channel>\s*$", re.S)
 EXACT_MAX, SAMPLES = 200000, 20000
@@ -67,7 +70,7 @@ def user_turn_text(d):
     s = c.lstrip()
     if d.get("isMeta") and (d.get("origin") or {}).get("kind") != "channel" and not s.startswith("<channel "):
         return None
-    if s.startswith(INJECTED):
+    if s.startswith(INJECTED) or SOFTWARE_SENT.match(s):
         return None
     return c
 

@@ -41,7 +41,11 @@ class Turns(unittest.TestCase):
               line("2026-11-20T10:10:00Z", "[Engine] awaiting you: docs/x.md"), line("2026-11-20T10:11:00Z", "[Watch] you have been idle 27 min"),
               line("2026-11-20T10:12:00Z", "[Scout] approved: docs/x.md"), line("2026-11-20T10:13:00Z", "[Desk] answer: free"),
               line("2026-11-20T10:14:00Z", "This session is being continued from a previous conversation", isCompactSummary=True),
-              line("2026-11-20T10:15:00Z", "<local-command-caveat>x</local-command-caveat>", isMeta=True)]
+              line("2026-11-20T10:15:00Z", "<local-command-caveat>x</local-command-caveat>", isMeta=True),
+              # software-sent prompts that arrive typed: the handoff relay boot prompt and the test probe
+              line("2026-11-20T10:16:00Z", "Read /Users/u/.local/state/agent-board/handoffs/2026-11-24-q.md and continue from where the previous session left off."),
+              line("2026-11-20T10:17:00Z", "Reply with the single word ok."),
+              line("2026-11-20T10:18:00Z", "Handoff checkpoint. Finish or pause your current work and report.")]
         got = [k2.user_turn_text(json.loads(x)) for x in ok + no]
         self.assertEqual([g is not None for g in got], [True, True] + [False] * len(no))   # mutation: drop the INJECTED check -> fails
 
