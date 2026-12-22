@@ -1,6 +1,7 @@
 'use strict';
-// Agent Board discord bridge: consumes <dir>/outbox, keeps the pinned card and threads,
-// writes <dir>/bridge-state.json, turns ab: component clicks into <dir>/events/*.json.
+// Agent Board discord bridge: consumes <dir>/outbox, keeps the pinned board (reposted on `status`; ops mode: the status
+// card) and threads, writes <dir>/bridge-state.json, turns ab: component clicks into <dir>/events/*.json.
+// The bot needs Manage Messages and Pin Messages.
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -498,8 +499,8 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   }
 
   // The pinned "Needs you" card (S4 b): one message in the home channel, sent and pinned once, then edited in place; a
-  // deleted one is sent again. An op with `repost` sends a new one instead (repostBoard). An op whose links could not all be resolved is kept in st.needs_you and drawn again after
-  // the desk cards of a tick are posted.
+  // deleted one is sent again. An op with `repost` sends a new one instead (repostBoard). An op whose links could not all
+  // be resolved is kept in st.needs_you and drawn again after the desk cards of a tick are posted.
   async function drawNeedsYou(op) {
     const ch = await home();
     const { content, unresolved } = deskLib.needsYouText(op.text, st.desk_msgs, st.guild_id, cfg().channel);
