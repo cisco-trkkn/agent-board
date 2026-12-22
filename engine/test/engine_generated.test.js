@@ -5,6 +5,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 
 const old = require("../lib/engine/strategy/spec_driven");
+const table = require("../lib/engine/strategy/table_driven");
 const { DEFAULT_RETRY, retryFor } = require("../lib/engine/policy");
 const { same, sameStored, run } = require("./strategy_compare");
 const { SEEDS, history, shape, REACH } = require("./strategy_histories");
@@ -176,6 +177,21 @@ test("the histories carry the noise of spec section 10", () => {
 
 test("the old code equals itself over every seed", () => {
   for (const seed of SEEDS) history(seed, (s, e) => same(old.decide, old.decide, s, e));
+});
+
+// The proof of spec section 10: every decision of every seed, old against new, in memory (a key holding undefined
+// differs from a missing key; a throw must be the same throw). A difference names its seed and step.
+test("the table returns what the old code returns over every seed", (t) => {
+  let decisions = 0;
+  let threw = 0;
+  for (const seed of SEEDS) {
+    const h = history(seed, (s, e) => same(old.decide, table.decide, s, e));
+    decisions += h.decisions.length;
+    threw += h.decisions.filter((d) => d.threw !== undefined).length;
+  }
+  t.diagnostic(`old against table: ${SEEDS.length} histories, ${decisions} decisions, ${threw} of them the same throw, 0 differences`);
+  assert.equal(SEEDS.length, 2000);
+  assert.ok(decisions > 40000, `${decisions} decisions`);
 });
 
 const caught = (compare) => SEEDS.some((seed) => {
