@@ -174,6 +174,47 @@ test("a string outside the shapes stops the script, which names the place and no
   assert.ok(!fs.existsSync(s.out));
 });
 
+const WHEN = 1766400000; // an epoch second, as the engine records its times
+
+test("recorded times are 0 in the fixture and null stays null", (t) => {
+  const s = scratch(t);
+  const db = new DatabaseSync(s.db);
+  db.exec(`UPDATE events SET ts=${WHEN}.5`);
+  db.exec(`UPDATE specs SET created_at=${WHEN}+position, updated_at=NULL`);
+  db.exec(`UPDATE jobs SET started_at=${WHEN}, needs_you_since=${WHEN}, needs_you_total=42`);
+  // the rows a spec_started event carries hold the same columns, nested in its detail
+  db.exec(`UPDATE events SET detail=json_set(detail, '$.rows[0].row.created_at', ${WHEN}, '$.rows[0].row.updated_at', ${WHEN}) WHERE kind='spec_started'`);
+  db.close();
+  const { fixture } = made(s);
+  const seen = {};
+  const walk = (v) => {
+    if (!v || typeof v !== "object") return;
+    for (const [k, x] of Object.entries(v)) {
+      if (/^(ts|needs_you_since)$|_at$/.test(k)) (seen[k] || (seen[k] = new Set())).add(x);
+      walk(x);
+    }
+  };
+  walk(fixture.specs);
+  assert.deepStrictEqual(Object.fromEntries(Object.entries(seen).map(([k, v]) => [k, [...v]])),
+    { created_at: [0], updated_at: [null, 0], started_at: [0], ended_at: [null], needs_you_since: [0], ts: [0] });
+  assert.strictEqual(fixture.specs[0].jobs[0].needs_you_total, 42);
+  assert.strictEqual(fixture.specs[0].events[0].detail.rows[0].row.created_at, 0);
+  storedCheck(fixture);
+});
+
+test("a number that may be a time, under any other name, stops the script", (t) => {
+  const s = scratch(t);
+  addEvent(s.db, "spec-second", "check_result", { task: 1, ok: true, lines: 999999999 });
+  made(s); // one below the limit passes
+  fs.rmSync(s.out);
+  addEvent(s.db, "spec-second", "check_result", { task: 1, ok: true, when_seen: WHEN, lines: -1000000000 });
+  const r = script(s);
+  assert.strictEqual(r.rc, 1);
+  assert.match(r.stderr, /^replay_fixture: a number that may be a recorded time: specs\[1\]\.events\[5\]\.detail\.key#\d+\nreplay_fixture: a number that may be a recorded time: specs\[1\]\.events\[5\]\.detail\.lines\nnothing written\n$/);
+  assert.ok(!(r.stdout + r.stderr).includes(String(WHEN)));
+  assert.ok(!fs.existsSync(s.out));
+});
+
 test("a database in the engine dir is refused", (t) => {
   const s = scratch(t);
   const link = path.join(os.tmpdir(), `replay-link-${process.pid}.sqlite`);

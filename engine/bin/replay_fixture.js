@@ -2,8 +2,8 @@
 "use strict";
 // replay_fixture.js <db copy> [--out <file>] [--repo <dir>] [--kept]
 // Writes the recorded replay fixture: every decide input of the engine-run specs, cleaned (lib/replay/clean.js), with
-// the old strategy's commands on the cleaned input. The file goes into a public repo and the messages may be copied
-// anywhere, so both hold no recorded text: an error names positions and seq numbers. Only --kept prints strings.
+// the old strategy's commands on the cleaned input, recorded times set to 0. The file goes into a public repo and the
+// messages may be copied anywhere, so both hold no recorded text: an error names places. Only --kept prints strings.
 
 const cp = require("node:child_process");
 const fs = require("node:fs");
@@ -78,6 +78,33 @@ function answers(input) {
   });
 }
 
+// The engine's recorded times, at any depth. The fixture is public and `decide` reads none of them: they become 0.
+// A null stays null, since whether a time is set may matter.
+const TIME_KEY = /^ts$|_at$|^needs_you_since$/;
+// An epoch time, in seconds or milliseconds, is at least this large. One left under any other name stops the script.
+const MAY_BE_A_TIME = 1e9;
+
+function zeroTimes(v) {
+  if (!v || typeof v !== "object") return;
+  for (const [k, x] of Object.entries(v)) {
+    if (TIME_KEY.test(k) && typeof x === "number") v[k] = 0;
+    else zeroTimes(x);
+  }
+}
+
+// Where `v` holds such a number. The keys are the cleaner's, so a path holds no recorded text.
+function largeNumbers(v, at, out = []) {
+  if (typeof v === "number" && Math.abs(v) >= MAY_BE_A_TIME) out.push(at);
+  else if (Array.isArray(v)) v.forEach((x, i) => largeNumbers(x, `${at}[${i}]`, out));
+  else if (v && typeof v === "object") Object.entries(v).forEach(([k, x]) => largeNumbers(x, `${at}.${k}`, out));
+  return out;
+}
+
+// One line per place; main puts the script's name before the first.
+function stopAt(what, places) {
+  if (places.length) throw new Stop(`${places.map((at) => `${what}: ${at}`).join("\nreplay_fixture: ")}\nnothing written`);
+}
+
 // Test-only switch (engine_replay.test.js): spoils the cleaned input so that the two guards below can be seen to stop.
 function spoilForTest(input, how) {
   if (how === "leak") input.spec.branch = "zqsecret";
@@ -91,6 +118,7 @@ function clean(raw, tracked) {
   const c = cleaner({ tracked: (p) => tracked.has(p) });
   const specs = raw.map((input) => {
     const out = json(c.input(input));
+    zeroTimes(out); // before the answers, so the comparison with the raw input shows that no time is read
     spoilForTest(out, process.env.REPLAY_FIXTURE_TEST_BREAK);
     return out;
   });
@@ -131,8 +159,7 @@ function build(opts) {
   const { specs, kept } = clean(raw, tracked);
   const commands = commandsOf(raw, specs);
   const outside = check(specs, { kept });
-  // one line per place; main puts the script's name before the first
-  if (outside.length) throw new Stop(`${outside.map((o) => `outside the shapes: ${o.at}`).join("\nreplay_fixture: ")}\nnothing written`);
+  stopAt("outside the shapes", outside.map((o) => o.at));
   const made = {
     decisions: commands.reduce((n, list) => n + list.length, 0),
     specs: specs.length,
@@ -143,6 +170,7 @@ function build(opts) {
   // a ref may be a private branch name: only origin/main is written as it is, any other one as the cleaner's token
   const out = specs.map((x, s) => ({ spec: x.spec, ref: raw[s].ref === PUBLISHED ? PUBLISHED : x.ref, tasks: x.tasks, jobs: x.jobs,
     retry: x.retry, events: x.events, commands: commands[s] }));
+  stopAt("a number that may be a recorded time", [...largeNumbers(made, "made"), ...largeNumbers(out, "specs")]);
   return { made, kept, text: render({ version: 1, made, kept, specs: out }) };
 }
 
