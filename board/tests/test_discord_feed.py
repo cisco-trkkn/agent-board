@@ -847,8 +847,8 @@ class TickTest(DeriveBase):
         super().setUp()
         self.prime = [fx("1.json", status="pending")]   # a non-empty list primes; an empty one does not
 
-    def tick(self, tasks, now=NOW, record=None):
-        return df.tick("proj", record or rec(), self.root, now, lead_tasks=tasks)
+    def tick(self, tasks, now=NOW, record=None, list_id=""):
+        return df.tick("proj", record or rec(), self.root, now, lead_tasks=tasks, list_id=list_id)
 
     def outbox(self):
         box = tc_env.discord_dir("proj") / "outbox"
@@ -974,13 +974,14 @@ class TickTest(DeriveBase):
         d = tc_env.discord_dir("proj")
         agent = [{"window": "w1", "state": "working"}]
         # task 1 is a queued spec, task 3 (self.run_task) the running one: its floor comes from derive, not a hand edit
-        self.tick([fx("1.json", status="pending"), self.run_task], record=rec(agents=agent))
-        self.tick([fx("1.json"), self.run_task], now=NOW + 100, record=rec(agents=agent))
+        self.tick([fx("1.json", status="pending"), self.run_task], record=rec(agents=agent), list_id="session-a")
+        self.tick([fx("1.json"), self.run_task], now=NOW + 100, record=rec(agents=agent), list_id="session-a")
         st = json.loads((d / "feed-state.json").read_text())
         floor = st["spec_floor"][st["running_thread_key"]]
         self.assertIsNotNone(floor)   # the setup has a real floor, so spec_floor below is not None by accident
         doc = json.loads((d / "lead-board.json").read_text())
         self.assertEqual(doc["ts"], NOW + 100)
+        self.assertEqual(doc["list_id"], "session-a")
         self.assertEqual(doc["tasks"][0], {"id": "1", "subject": fx("1.json")["subject"], "status": "completed", "owner": ""})
         self.assertEqual(doc["agents"], agent)
         self.assertEqual(doc["spec_floor"], floor)
