@@ -1,6 +1,8 @@
 # Engine step table: design
 
-Date: 2026-12-22. Status: draft for review. Approach A, chosen by the user on Discord (2026-12-22T16:24Z).
+Date: 2026-12-22. Status: approved by the user on Discord (2026-12-22T17:58Z, as relayed in the lead's planning brief).
+Approach A, chosen by the user on Discord (2026-12-22T16:24Z). The user also said the cleaned fixture may go in the
+public repo after the lead has read it (answer 14A, 2026-12-22T17:56Z; section 9).
 
 In this doc `L123` means `engine/lib/engine/strategy/spec_driven.js` line 123, and `core:123` means
 `engine/lib/engine/core.js` line 123, both at commit `c450b517`. Items marked **(my call)** are the designer's; **(lead's call)** are the lead's, made after the builder check.
@@ -373,7 +375,9 @@ and generates the fixture; runs the raw replay; and makes the switch commit afte
 - `decide` passes text through and never branches on it, so tokens keep the check exact, except for where long
   texts are clipped in park questions (evidence.js:11). The raw replay covers that.
 
-**Whether the fixture may be in the public repo is the user's decision.** If no: the file is written outside the repo
+**Whether the fixture may be in the public repo is the user's decision. Decided (answer 14A, 2026-12-22T17:56Z, as
+relayed in the lead's planning brief): it may be committed, after the lead has read it.** The alternative stays
+available and is not used: the file is written outside the repo
 and `ENGINE_REPLAY_FIXTURE=<file>` points the same test at it; nothing else changes. CI then loses the recorded
 replay and the recorded half of the row count. It keeps the generated histories, the table tests, the label tests
 and the existing strategy tests against both versions; rows only recorded history reaches go on the short list.
@@ -494,4 +498,5 @@ The lead's, after the builder check
 3. Strict comparison in memory against the old code; JSON round trip against stored commands (section 9).
 4. `where(state)`'s shape, labels through named changes, and 10 to 12 written-out label histories (section 9b).
 
-The user's: whether the cleaned fixture may be committed to the public repo (section 9).
+The user's: the design is approved (2026-12-22T17:58Z), and the cleaned fixture may be committed to the public repo
+after the lead has read it (answer 14A, 2026-12-22T17:56Z; section 9).
