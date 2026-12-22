@@ -16,7 +16,10 @@ NEW_W, MOD_W = 2, 1
 KINDS = ("answer", "hold", "nudge", "rescue", "drop", "message")
 USER_KINDS = ("message", "signal", "done", "drop", "pause", "resume", "stop")
 INJECTED = ("<system-reminder", "<command-name>", "<command-message>", "<local-command", "<task-notification",
-            "<teammate-message", "<user-prompt-submit-hook", "<bash-", "Caveat:", "[Request interrupted")
+            "<teammate-message", "<user-prompt-submit-hook", "<bash-", "Caveat:", "[Request interrupted",
+            "Another Claude session", "[Engine]", "[Watch]", "[Scout]", "[Desk]", "This session is being continued")
+MATCH_S = 600   # a desk message row and its transcript turn sit within this many seconds of each other
+CHANNEL_BODY = re.compile(r"^\s*<channel\b[^>]*>(.*)</channel>\s*$", re.S)
 EXACT_MAX, SAMPLES = 200000, 20000
 HEAD = re.compile(r"^- (Create|Modify):\s*`([^`]+)`", re.M)
 
@@ -49,15 +52,22 @@ def difficulty(tiers, plan_text, declared):
 # ---- B: the user's turns (group 1) -------------------------------------------------------------------------------
 
 def user_turn_text(d):
-    """The text of a transcript line when it is a turn the user typed (a Discord message included), else None."""
-    if not isinstance(d, dict) or d.get("type") != "user" or d.get("isMeta") or d.get("isSidechain") or d.get("agentName"):
+    """The text of a transcript line when it is a turn the user typed or a Discord message relayed to the lead, else None.
+    A Discord relay is isMeta with origin.kind "channel"; every other isMeta line is software, as are the INJECTED prefixes
+    and compact summaries."""
+    if not isinstance(d, dict) or d.get("type") != "user" or d.get("isSidechain") or d.get("agentName") or d.get("isCompactSummary"):
         return None
     c = (d.get("message") or {}).get("content")
     if isinstance(c, list):
         if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c):
             return None
         c = "".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
-    if not isinstance(c, str) or not c.strip() or c.lstrip().startswith(INJECTED):
+    if not isinstance(c, str) or not c.strip():
+        return None
+    s = c.lstrip()
+    if d.get("isMeta") and (d.get("origin") or {}).get("kind") != "channel" and not s.startswith("<channel "):
+        return None
+    if s.startswith(INJECTED):
         return None
     return c
 
@@ -113,10 +123,15 @@ def oldest_ts(dirs):
 
 
 def turn_matches(text, payload):
-    """True when a transcript turn is the desk message `payload` (a `message` inbox row): same Discord message id, else
-    the row's text appears in the turn."""
-    mid, body = str(payload.get("message_id") or ""), (payload.get("text") or "").strip()
-    return bool((mid and mid in text) or (body and body in text))
+    """True when a transcript turn is the desk message `payload` (a `message` inbox row): with a Discord message id, the
+    turn carries that id as its message_id attribute; without one, the turn's text (its channel body, if wrapped) equals
+    the row's text exactly. A substring never matches."""
+    mid = str(payload.get("message_id") or "")
+    if mid:
+        return f'message_id="{mid}"' in text
+    body = (payload.get("text") or "").strip()
+    m = CHANNEL_BODY.match(text)
+    return bool(body) and (m.group(1) if m else text).strip() == body
 
 
 # ---- B: the engine's rows (group 2) ------------------------------------------------------------------------------
@@ -189,7 +204,7 @@ def window_owner(ts, windows):
 def score_attention(windows, turns, rows, waits=None, engine=True):
     """({spec: interventions}, overhead). windows {spec: (lo, hi)}; turns from read_turns; rows from read_inbox.
     A row goes to its own spec when that spec has a window, else to the window holding its time, else to the overhead.
-    A turn matching a `message` row is the same action and is dropped. interventions = {"user_turns", KINDS..., "total",
+    A turn matching a `message` row (same id, or same text, within MATCH_S) is the same action and is dropped, once per row. interventions = {"user_turns", KINDS..., "total",
     "user_wait_s"}; on the baseline (engine False) only user_turns and total."""
     per = {s: {"user_turns": 0, **{k: 0 for k in KINDS}} for s in windows}
     over = {"user_turns": 0, **{k: 0 for k in KINDS}}
@@ -202,9 +217,11 @@ def score_attention(windows, turns, rows, waits=None, engine=True):
             spec = r["spec"] if r["spec"] in windows else window_owner(r["at"], windows)
             (per[spec] if spec else over)[kind] += 1
             if kind == "message":
-                msgs.append(r["payload"])
+                msgs.append((r["at"], r["payload"]))
     for ts, text in turns:
-        if any(turn_matches(text, m) for m in msgs):
+        hit = next((i for i, (at, p) in enumerate(msgs) if abs(ts - at) <= MATCH_S and turn_matches(text, p)), None)
+        if hit is not None:   # one-to-one: each desk message row absorbs at most one turn
+            msgs.pop(hit)
             continue
         spec = window_owner(ts, windows)
         (per[spec] if spec else over)["user_turns"] += 1

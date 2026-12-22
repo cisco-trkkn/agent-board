@@ -29,13 +29,19 @@ class Difficulty(unittest.TestCase):
 
 class Turns(unittest.TestCase):
     def test_filter(self):
+        disc = '<channel source="plugin:discord:discord" chat_id="1" message_id="9" user="u" ts="2026-12-07T15:06:18.879Z">\nhi</channel>'
         ok = [line("2026-11-20T10:00:00Z", "please do X"),
-              line("2026-11-20T10:01:00Z", [{"type": "text", "text": '<channel source="discord" message_id="9">hi</channel>'}])]
+              line("2026-11-20T10:01:00Z", disc, isMeta=True, origin={"kind": "channel", "server": "plugin:discord:discord"})]
         no = [line("2026-11-20T10:02:00Z", [{"type": "tool_result", "tool_use_id": "t", "content": "x"}]),
               line("2026-11-20T10:03:00Z", "<system-reminder>x</system-reminder>"),
               line("2026-11-20T10:04:00Z", '<teammate-message teammate_id="a">x</teammate-message>'),
               line("2026-11-20T10:05:00Z", "meta", isMeta=True), line("2026-11-20T10:06:00Z", "side", isSidechain=True),
-              line("2026-11-20T10:07:00Z", "   "), line("2026-11-20T10:08:00Z", "<command-name>/clear</command-name>")]
+              line("2026-11-20T10:07:00Z", "   "), line("2026-11-20T10:08:00Z", "<command-name>/clear</command-name>"),
+              line("2026-11-20T10:09:00Z", "Another Claude session sent a message:\n<teammate-message teammate_id=\"dcinv\">x</teammate-message>"),
+              line("2026-11-20T10:10:00Z", "[Engine] awaiting you: docs/x.md"), line("2026-11-20T10:11:00Z", "[Watch] you have been idle 27 min"),
+              line("2026-11-20T10:12:00Z", "[Scout] approved: docs/x.md"), line("2026-11-20T10:13:00Z", "[Desk] answer: free"),
+              line("2026-11-20T10:14:00Z", "This session is being continued from a previous conversation", isCompactSummary=True),
+              line("2026-11-20T10:15:00Z", "<local-command-caveat>x</local-command-caveat>", isMeta=True)]
         got = [k2.user_turn_text(json.loads(x)) for x in ok + no]
         self.assertEqual([g is not None for g in got], [True, True] + [False] * len(no))   # mutation: drop the INJECTED check -> fails
 
@@ -50,7 +56,9 @@ class Turns(unittest.TestCase):
 
     def test_turn_matches(self):
         self.assertTrue(k2.turn_matches('<channel message_id="77">go</channel>', {"message_id": "77", "text": "zzz"}))
-        self.assertTrue(k2.turn_matches("go on please", {"message_id": "", "text": "go on"}))
+        self.assertTrue(k2.turn_matches("go on", {"message_id": "", "text": "go on"}))
+        self.assertFalse(k2.turn_matches("go on please", {"message_id": "", "text": "go on"}))   # no substring match
+        self.assertFalse(k2.turn_matches('<channel message_id="78">go</channel>', {"message_id": "77", "text": "go"}))
         self.assertFalse(k2.turn_matches("other", {"message_id": "77", "text": "go on"}))
 
 
@@ -82,6 +90,12 @@ class Score(unittest.TestCase):
         self.assertEqual({k: per["A"][k] for k in ("answer", "hold", "message", "nudge", "rescue", "user_turns", "total", "user_wait_s")},
                          {"answer": 2, "hold": 1, "message": 1, "nudge": 1, "rescue": 1, "user_turns": 1, "total": 7, "user_wait_s": 42})
         self.assertEqual((over["nudge"], over["user_turns"]), (1, 1))   # the pause at 500 and the turn at 900 fall outside every window
+        # one-to-one: two identical "Yes" rows absorb one turn each; a turn far from both rows is a user turn
+        yes = [("A", None, "message", {"text": "Yes"}, 100), ("A", None, "message", {"text": "Yes"}, 5000)]
+        rows2 = [{"spec": s, "source": so, "kind": k, "payload": p, "at": at} for s, so, k, p, at in
+                 [(None, "user", "message", {"text": "Yes"}, 100), (None, "user", "message", {"text": "Yes"}, 5000)]]
+        per2, over2 = k2.score_attention({"A": (0, 10000)}, [(101, "Yes"), (5002, "Yes"), (9000, "Yes")], rows2)
+        self.assertEqual((per2["A"]["message"], per2["A"]["user_turns"]), (2, 1))   # the 9000 turn matches no row: a user turn
 
     def test_baseline_has_only_turns(self):
         per, over = k2.score_attention({"A": (0, 10), "B": (5, 20)}, [(3, "w"), (7, "x"), (15, "y")], [], engine=False)
