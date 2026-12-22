@@ -10,6 +10,7 @@ const inbox = require("../lib/engine/inbox");
 const store = require("../lib/questions/store");
 const questions = require("../lib/desk/questions");
 const actions = require("../lib/desk/actions");
+const text = require("../lib/questions/text");
 const desk = require("../lib/desk");
 
 const A = "docs/superpowers/specs/2026-01-01-alpha-design.md";
@@ -319,4 +320,16 @@ test("a changed answer on a held wait is copied to its row; a drop of it withdra
     questions.tick(h.dctx);
     assert.deepEqual([h.q(1).withdrawn_at, h.q(1).withdrawn_reason], [1009, "the spec was closed"]);
   } finally { h.done(); }
+});
+
+test("needsLines numbers the lines that fit the budget, each link counted as LINK_LEN, with their rows", () => {
+  const item = (id) => ({ row: { id, source: "hold", subject: "s", question: "q?", card: `c${id}`, asked_at: 1000 },
+    buttons: [{ label: "ok", style: 2, custom_id: `ab:desk:q${id}:opt:0` }] });
+  const items = [1, 2, 3].map(item);
+  const one = "1. s: q? · <t:1000:R> ";
+  const cost = one.length + text.LINK_LEN + 1; // the newline
+  const two = text.needsLines(items, 2 * cost);
+  assert.deepEqual(two.lines, [`${one}{{c1}}`, "2. s: q? · <t:1000:R> {{c2}}"]);
+  assert.deepEqual([two.shown, two.rows.map((r) => r[0].label)], [2, ["1. ok", "2. ok"]]);
+  assert.equal(text.needsLines(items, 2 * cost - 1).shown, 1);
 });

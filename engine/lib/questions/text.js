@@ -31,31 +31,41 @@ function closed(cardId, row) {
   return { id: cardId, type: "question", edit: true, text: `${cut(head(row), TEXT_MAX - 200)}\n${closedLine(row)}`, buttons: [] };
 }
 
-// items: [{row, buttons: [{label, style, custom_id}] | null}], oldest first. -> the needs_you outbox op
-function needsYou(items) {
-  if (!items.length) return { op: "needs_you", text: "Nothing needs you", rows: [] };
-  const lines = [`Needs you (${items.length})`];
-  let used = lines[0].length;
+// The characters a text takes once posted, each {{c<n>}} jump-link token counted as LINK_LEN.
+const textLength = (s) => s.replace(/\{\{c[0-9]+\}\}/g, "x".repeat(LINK_LEN)).length;
+
+// The numbered question lines, from the first, that fit `budget` characters (a newline each), with the buttons of those
+// lines. A caller words the "+N more" line for what `shown` leaves out.
+function needsLines(items, budget) {
+  const lines = [];
   const rows = [];
-  let shown = 0;
+  let used = 0;
   for (const it of items) {
-    const n = shown + 1;
+    const n = lines.length + 1;
     const link = it.row.card ? ` {{${it.row.card}}}` : "";
-    const ln = `${n}. ${cut(oneLine(it.row.subject), 40)}: ${cut(oneLine(it.row.question), SHORT)} · <t:${Math.floor(it.row.asked_at)}:R>${link}`;
-    const cost = ln.length + 1 + (link ? LINK_LEN - link.length : 0);
-    if (used + cost > BUDGET - MORE_ROOM) break;
+    const why = cut(oneLine(it.row.question), SHORT) || `waits on you: ${it.row.source}`;
+    const ln = `${n}. ${cut(oneLine(it.row.subject), 40)}: ${why} · <t:${Math.floor(it.row.asked_at)}:R>${link}`;
+    const cost = textLength(ln) + 1;
+    if (used + cost > budget) break;
     lines.push(ln);
     used += cost;
-    shown = n;
     if (it.buttons && it.buttons.length && rows.length < BUTTON_ROWS) {
       rows.push(it.buttons.slice(0, 5).map((b) => ({ label: cut(`${n}. ${b.label}`, 80), style: b.style, custom_id: b.custom_id })));
     }
   }
+  return { lines, rows, shown: lines.length };
+}
+
+// items: [{row, buttons: [{label, style, custom_id}] | null}], oldest first. -> the needs_you outbox op
+function needsYou(items) {
+  if (!items.length) return { op: "needs_you", text: "Nothing needs you", rows: [] };
+  const title = `Needs you (${items.length})`;
+  const { lines, rows, shown } = needsLines(items, BUDGET - MORE_ROOM - title.length);
   if (shown < items.length) {
     const next = items[shown].row;
     lines.push(`+${items.length - shown} more${next.card ? ` {{${next.card}}}` : ""}`);
   }
-  return { op: "needs_you", text: lines.join("\n"), rows };
+  return { op: "needs_you", text: [title, ...lines].join("\n"), rows };
 }
 
 // One mention for a burst of new open rows (an outbox post: no desk card pings).
@@ -66,4 +76,4 @@ function ping(rows) {
   return { op: "post", text: t, tier: "decision", mention_user: true };
 }
 
-module.exports = { card, closed, closedLine, needsYou, ping, TEXT_MAX, BUDGET, LINK_LEN };
+module.exports = { card, closed, closedLine, needsLines, needsYou, ping, textLength, cut, TEXT_MAX, BUDGET, LINK_LEN };

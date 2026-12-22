@@ -51,7 +51,7 @@ test("gather gives needs, doing, next and done, with needs the open rows of the 
     assert.deepEqual(Object.keys(b).sort(), ["doing", "done", "needs", "next"]);
     assert.deepEqual(b.needs, store.openRows(h.db));
     assert.equal(b.needs.length, 1);
-    assert.deepEqual(b.done, { items: [], total: 0 });
+    assert.deepEqual(b.done, { items: [], total: 0, counts: {} });
     assert.deepEqual(b.next, []);
   } finally { h.done(); }
 });
@@ -113,8 +113,8 @@ test("done is exactly the specs ended after the mark, newest first", () => {
   const h = mk();
   try {
     threeEnds(h);
-    assert.deepEqual(h.gather(1000, { seenAt: 150 }).done, { items: [{ text: "gamma: failed", ts: 300 }, { text: "beta: MR", ts: 200 }], total: 2 });
-    assert.deepEqual(h.gather(1000, { seenAt: 300 }).done, { items: [], total: 0 });
+    assert.deepEqual(h.gather(1000, { seenAt: 150 }).done, { items: [{ text: "gamma: failed", ts: 300 }, { text: "beta: MR", ts: 200 }], total: 2, counts: { failed: 1, MR: 1 } });
+    assert.deepEqual(h.gather(1000, { seenAt: 300 }).done, { items: [], total: 0, counts: {} });
   } finally { h.done(); }
 });
 
@@ -289,7 +289,7 @@ test("a failed spec that was resumed leaves Done", () => {
     h.ended("alpha", 100, "failed: tests red", "fail_spec");
     assert.deepEqual(texts(h.gather(1000, { seenAt: 0 }).done), ["alpha: failed"]);
     h.add("alpha", "running");
-    assert.deepEqual(h.gather(1000, { seenAt: 0 }).done, { items: [], total: 0 });
+    assert.deepEqual(h.gather(1000, { seenAt: 0 }).done, { items: [], total: 0, counts: {} });
   } finally { h.done(); }
 });
 
@@ -337,4 +337,126 @@ test("one other pending task is singular", () => {
   try {
     assert.deepEqual(h.gather(NOON, { lead: lead(NOON, { tasks: [task(1, "chore", "pending")] }) }).next, ["+1 other pending task"]);
   } finally { h.done(); }
+});
+
+test("done counts per word cover every entry, not only the 6 shown", () => {
+  const h = mk();
+  try {
+    for (let i = 1; i <= 7; i++) h.ended(`m${i}`, 100 + i, "merged x");
+    h.ended("f1", 50, "failed: red", "fail_spec");
+    h.ended("f2", 51, "failed: red", "fail_spec");
+    const l = lead(1000, { completed: [{ id: "1", subject: "K2", ts: 60 }] });
+    const done = h.gather(1000, { lead: l, seenAt: 0 }).done;
+    assert.deepEqual([done.total, done.counts], [10, { merged: 7, failed: 2, done: 1 }]);
+    const long = Array.from({ length: 30 }, (_, i) => `queued ${i} ${"q".repeat(80)}`);
+    const out = board.render({ needs: [], doing: [], next: long, done }, { updated: NOON });
+    assert.ok(out.text.includes("\nDone: 10, 7 merged, 2 failed\n"), out.text);
+  } finally { h.done(); }
+});
+
+// render takes gather's plain data
+const HINT = "send `status` for the full board";
+const size = (t) => t.replace(/\{\{c[0-9]+\}\}/g, "x".repeat(100)).length;
+const lines = (word, n, len = 100) => Array.from({ length: n }, (_, i) => `${word} ${i + 1} `.padEnd(len, "."));
+const doneOf = (n, len = 100) => ({ items: lines("done", Math.min(n, 6), len).map((t, i) => ({ text: t, ts: 100 - i })), total: n, counts: n ? { merged: n - 1, failed: 1 } : {} });
+const data = (o = {}) => ({ needs: [], doing: [], next: [], done: doneOf(0), ...o });
+const row = (id, o = {}) => ({ id, source: "permission", subject: `p · w${id}`, question: "Do you want to proceed?", card: `c${id}`, asked_at: 1000 + id, ...o });
+const draw = (d, o = {}) => {
+  const out = board.render(d, { updated: NOON, ...o });
+  assert.ok(size(out.text) <= 1900, `${size(out.text)} characters`);
+  return out;
+};
+const sections = (t) => t.split("\n\n");
+
+test("the board has the four sections in order", () => {
+  const button = { label: "allow", style: 2, custom_id: "ab:desk:q1:opt:0" };
+  const d = data({ needs: [row(1)], doing: ["alpha: running", "job j1"], next: ["1. beta"], done: doneOf(8, 10) });
+  const out = draw(d, { header: "engine stopped since 11:00", items: [{ row: d.needs[0], buttons: [button] }] });
+  assert.equal(out.op, "needs_you");
+  assert.equal(out.text, ["engine stopped since 11:00",
+    "Needs you (1)\n1. p · w1: Do you want to proceed? · <t:1001:R> {{c1}}",
+    "Doing\nalpha: running\njob j1",
+    "Next\n1. beta",
+    ["Done since you last wrote", ...d.done.items.map((i) => i.text), "+2 earlier"].join("\n"),
+    "updated 12:00"].join("\n\n"));
+  assert.equal(out.full, out.text);
+  assert.deepEqual(out.rows, [[{ label: "1. allow", style: 2, custom_id: "ab:desk:q1:opt:0" }]]);
+  const bare = draw(d);
+  assert.ok(bare.text.startsWith("Needs you (1)\n"), bare.text);
+  assert.deepEqual(bare.rows, []);
+});
+
+test("a board over 1,900 characters collapses Done to counts first", () => {
+  const d = data({ doing: lines("doing", 5), next: lines("next", 8), done: doneOf(9) });
+  const out = draw(d);
+  assert.ok(out.text.endsWith(`\n\nDone: 9, 8 merged, 1 failed\n\n${HINT}\nupdated 12:00`), out.text);
+  for (const l of [...d.doing, ...d.next]) assert.ok(out.text.includes(l), l);
+  assert.ok(!out.text.includes("done 1 "), out.text);
+  for (const l of [...d.doing, ...d.next, ...d.done.items.map((i) => i.text), "+3 earlier"]) assert.ok(out.full.includes(l), l);
+  assert.ok(!out.full.includes(HINT) && size(out.full) > 1900);
+});
+
+test("then Next to counts, then Doing to one line per item", () => {
+  const next = [...lines("next", 15), "+2 other pending tasks"];
+  const two = draw(data({ doing: lines("doing", 5), next, done: doneOf(9) }));
+  assert.ok(two.text.includes("\n\nNext: 15 queued, +2 other pending tasks\n\nDone: 9, "), two.text);
+  for (const l of lines("doing", 5)) assert.ok(two.text.includes(l), l);
+  const three = draw(data({ doing: lines("doing", 20), next: lines("next", 15), done: doneOf(9) }));
+  const doing = sections(three.text)[1].split("\n");
+  assert.equal(doing.length, 21);
+  assert.ok(doing.slice(1).every((l) => l.length === 60 && l.endsWith("…")), doing[1]);
+  assert.ok(three.text.includes("\n\nNext: 15 queued\n\n"), three.text);
+});
+
+test("Doing lines that still do not fit are cut from the end with +N more", () => {
+  const out = draw(data({ doing: lines("doing", 50) }));
+  const doing = sections(out.text)[1].split("\n");
+  const shown = doing.length - 2; // the title and the +N line
+  assert.ok(shown > 20 && shown < 50, String(shown));
+  assert.equal(doing.at(-1), `+${50 - shown} more`);
+  assert.ok(doing[1].startsWith("doing 1 ") && doing[shown].startsWith(`doing ${shown} `));
+  assert.ok(size(out.text) > 1900 - 62, "no more lines cut than needed");
+});
+
+test("Needs you is never collapsed", () => {
+  const needs = Array.from({ length: 8 }, (_, i) => row(i + 1, { question: "x".repeat(200) }));
+  const out = draw(data({ needs, doing: lines("doing", 9), next: lines("next", 9), done: doneOf(9) }));
+  const section = sections(out.full)[0];
+  assert.equal(section.split("\n").length, 9);
+  assert.equal(sections(out.text)[0], section);
+  assert.ok(out.text.includes(HINT));
+});
+
+test("Needs you that leaves no room for the other sections is shown whole and alone", () => {
+  const needs = Array.from({ length: 8 }, (_, i) => row(i + 1, { question: "x".repeat(200) }));
+  const header = "h".repeat(1900 - size(sections(draw(data({ needs })).full)[0]) - 70);
+  const out = draw(data({ needs, doing: lines("doing", 3), next: lines("next", 3), done: doneOf(3) }), { header });
+  assert.equal(out.text, [header, sections(out.full)[1], `${HINT}\nupdated 12:00`].join("\n\n"));
+});
+
+test('Needs you alone over the cap shows its first lines and "+N more"', () => {
+  const needs = Array.from({ length: 30 }, (_, i) => row(i + 1));
+  const items = needs.map((r) => ({ row: r, buttons: [{ label: "allow", style: 2, custom_id: `ab:desk:q${r.id}:opt:0` }] }));
+  const out = draw(data({ needs, doing: ["alpha: running"], next: ["1. beta"], done: doneOf(2) }), { items });
+  const [section, footer, ...rest] = sections(out.text);
+  assert.deepEqual([footer, rest], [`${HINT}\nupdated 12:00`, []]);
+  const l = section.split("\n");
+  const shown = l.length - 2; // the title and the +N line
+  assert.ok(shown > 5 && shown < 30, String(shown));
+  assert.equal(l[0], "Needs you (30)");
+  assert.equal(l.at(-1), `+${30 - shown} more, open the board {{c${shown + 1}}}`);
+  assert.equal(out.rows.length, 4);
+  for (let n = 1; n <= 30; n++) assert.ok(out.full.includes(`\n${n}. p · w${n}: `), `row ${n}`);
+  for (const t of ["Doing\nalpha: running", "Next\n1. beta", "Done since you last wrote"]) assert.ok(out.full.includes(t), t);
+});
+
+test("an empty question shows its source as the reason", () => {
+  const out = draw(data({ needs: [row(1, { question: "  \n " }), row(2, { question: null, source: "hold", card: null })] }));
+  assert.equal(sections(out.text)[0], "Needs you (2)\n1. p · w1: waits on you: permission · <t:1001:R> {{c1}}\n2. p · w2: waits on you: hold · <t:1002:R>");
+});
+
+test("Nothing needs you keeps the other sections", () => {
+  assert.equal(draw(data({ doing: ["alpha: running"] })).text,
+    "Nothing needs you\n\nDoing\nalpha: running\n\nNext: nothing\n\nDone since you last wrote: nothing\n\nupdated 12:00");
+  assert.ok(draw(data()).text.startsWith("Nothing needs you\n\nDoing: nothing\n\n"));
 });

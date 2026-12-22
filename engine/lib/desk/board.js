@@ -1,13 +1,14 @@
 "use strict";
-// The pinned board's sections (S4 d2 spec, "Design"): what needs the user, what is being worked on, what is next and what
-// ended since they last wrote. `gather` reads the engine database and the objects given; only the two readers touch files.
-// Its result is plain data with no Discord markup. Every time here (events.ts, `now`, `seenAt`, the lead file's `ts` and
-// `completed[].ts`) is in epoch seconds, fractions allowed.
+// The pinned board (S4 d2 spec, "Design"): what needs the user, what is being worked on, what is next and what ended
+// since they last wrote. `gather` reads the engine database and the objects given; only the two readers touch files. Its
+// result is plain data with no Discord markup, which `render` turns into the board's text. Every time here (events.ts,
+// `now`, `seenAt`, the lead file's `ts` and `completed[].ts`) is in epoch seconds, fractions allowed.
 const fs = require("node:fs");
 const path = require("node:path");
 const pause = require("../engine/pause");
 const outbox = require("../questions/outbox");
 const store = require("../questions/store");
+const text = require("../questions/text");
 const { isFailure } = require("../engine/integrate");
 const { activeAsk, queueText, slug } = require("./actions");
 
@@ -96,16 +97,18 @@ function doneList(db, now, lead, seenAt) {
   const rows = db.prepare("SELECT spec, ts, json_extract(detail, '$.outcome') AS outcome FROM events " +
     "WHERE kind IN ('spec_done','fail_spec','spec_dropped') AND spec IN (SELECT id FROM specs WHERE state='done') " +
     "AND ts > ? ORDER BY ts, seq").all(mark); // a resumed spec is no longer done
-  for (const r of rows) specs.set(r.spec, { text: `${slug(r.spec)}: ${word(r.outcome)}`, ts: r.ts });
+  for (const r of rows) specs.set(r.spec, { text: `${slug(r.spec)}: ${word(r.outcome)}`, ts: r.ts, word: word(r.outcome) });
   const ids = specIds(db);
   // a finished `Plan & run:` task of a spec in the table says nothing the spec's own line does not
   const completed = list(lead && lead.completed).filter((c) => c.ts > mark && !(isRun(c) && inTable(String(c.subject), ids)));
-  const items = [...specs.values(), ...completed.map((c) => ({ text: `${c.subject}: done`, ts: c.ts }))]
+  const items = [...specs.values(), ...completed.map((c) => ({ text: `${c.subject}: done`, ts: c.ts, word: "done" }))]
     .sort((a, b) => b.ts - a.ts);
-  return { items: items.slice(0, DONE_SHOWN), total: items.length };
+  const counts = {}; // per outcome word, over every entry
+  for (const i of items) counts[i.word] = (counts[i.word] || 0) + 1;
+  return { items: items.slice(0, DONE_SHOWN).map((i) => ({ text: i.text, ts: i.ts })), total: items.length, counts };
 }
 
-// -> {needs: open question rows, doing: [line], next: [line], done: {items: [{text, ts}], total}}
+// -> {needs: open question rows, doing: [line], next: [line], done: {items: [{text, ts}], total, counts: {word: n}}}
 // lead: readLead's object or null. seenAt: readSeen's mark or null (then Done is the last 24 h).
 function gather(db, now, { config, lead, seenAt }) {
   const ts = lead && Number.isFinite(lead.ts) ? lead.ts : null;
@@ -135,4 +138,68 @@ function readSeen(project) {
   return Number.isFinite(v) ? v : null;
 }
 
-module.exports = { gather, readLead, readSeen };
+// The board's text. CARD_MAX is board/discord_feed.py's; DOING_SHORT keeps a collapsed Doing entry on one line.
+const CARD_MAX = 1900;
+const DOING_SHORT = 60;
+const HINT = "send `status` for the full board";
+const PENDING = /^\+[0-9]+ other pending tasks?$/; // nextLines' count line
+const DONE_TITLE = "Done since you last wrote";
+
+const section = (title, entries) => (entries.length ? [title, ...entries].join("\n") : `${title}: nothing`);
+
+function doneSection({ items, total }) {
+  const earlier = total > items.length ? [`+${total - items.length} earlier`] : [];
+  return section(DONE_TITLE, [...items.map((i) => i.text), ...earlier]);
+}
+
+function doneCounts(done) {
+  if (!done.total) return doneSection(done);
+  return `Done: ${done.total}, ${done.counts.merged || 0} merged, ${done.counts.failed || 0} failed`;
+}
+
+function nextCounts(next) {
+  if (!next.length) return section("Next", next);
+  const pending = next.filter((l) => PENDING.test(l));
+  return [`Next: ${next.length - pending.length} queued`, ...pending].join(", ");
+}
+
+// The first `keep` Doing entries and a count of the rest.
+const doingCut = (doing, keep) => section("Doing", [...doing.slice(0, keep), ...(keep < doing.length ? [`+${doing.length - keep} more`] : [])]);
+
+// data: gather's result. items: [{row, buttons}] for its open rows (none given: no buttons). header: a first line.
+// updated: epoch seconds. -> the needs_you outbox op; `text` fits CARD_MAX, `full` holds everything.
+function render(data, { updated, header, items = data.needs.map((r) => ({ row: r, buttons: null })) }) {
+  const title = `Needs you (${items.length})`;
+  const all = text.needsLines(items, Infinity);
+  const needs = items.length ? [title, ...all.lines].join("\n") : "Nothing needs you";
+  const foot = `updated ${pause.fmt(updated, updated)}`;
+  const page = (sections, collapsed) => [header, ...sections, collapsed ? `${HINT}\n${foot}` : foot].filter(Boolean).join("\n\n");
+  const fits = (t) => text.textLength(t) <= CARD_MAX;
+  const op = (t, rows, full) => ({ op: "needs_you", text: t, rows, full });
+
+  const short = data.doing.map((l) => text.cut(l, DOING_SHORT));
+  const next = section("Next", data.next);
+  const full = page([needs, section("Doing", data.doing), next, doneSection(data.done)], false);
+  if (fits(full)) return op(full, all.rows, full);
+
+  // one collapse step at a time: Done, then Next, then Doing, then Doing's entries from the end
+  const steps = [
+    [section("Doing", data.doing), next, doneCounts(data.done)],
+    [section("Doing", data.doing), nextCounts(data.next), doneCounts(data.done)],
+  ];
+  for (let keep = short.length; keep >= 0; keep--) steps.push([doingCut(short, keep), nextCounts(data.next), doneCounts(data.done)]);
+  steps.push([]); // Needs you whole and alone, rather than cut to make room for counts
+  for (const rest of steps) {
+    const t = page([needs, ...rest], true);
+    if (fits(t)) return op(t, all.rows, full);
+  }
+
+  // Needs you alone is too long: its first lines and a link to the first one left out
+  const more = (n, card) => `+${n} more, open the board${card ? ` {{${card}}}` : ""}`;
+  const room = CARD_MAX - text.textLength(page([`${title}\n${more(items.length, "c1")}`], true));
+  const some = text.needsLines(items, room);
+  const hidden = items[some.shown].row;
+  return op(page([[title, ...some.lines, more(items.length - some.shown, hidden.card)].join("\n")], true), some.rows, full);
+}
+
+module.exports = { gather, readLead, readSeen, render };
