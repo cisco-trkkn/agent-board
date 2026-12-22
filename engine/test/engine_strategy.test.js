@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const strategy = require("../lib/engine/strategy/spec_driven");
+const strategy = require(`../lib/engine/strategy/${process.env.ENGINE_STRATEGY || "spec_driven"}`);
 const bounce = require("../lib/engine/bounce");
 const evidence = require("../lib/engine/evidence");
 const { DEFAULT_RETRY, retryFor, SITE_RECS } = require("../lib/engine/policy");

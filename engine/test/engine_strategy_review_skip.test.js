@@ -3,7 +3,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 
-const { decide } = require("../lib/engine/strategy/spec_driven");
+const { decide } = require(`../lib/engine/strategy/${process.env.ENGINE_STRATEGY || "spec_driven"}`);
 const { DEFAULT_RETRY, retryFor } = require("../lib/engine/policy");
 
 const RETRY = Object.fromEntries(Object.keys(DEFAULT_RETRY).map((k) => [k, retryFor({}, k)]));
