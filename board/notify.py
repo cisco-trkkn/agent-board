@@ -3,7 +3,11 @@
 Rules (spec 2026-10-28-overseer-design.md): an event fires once when its condition first appears, not again while it
 holds, again after it clears and comes back; at most one event of a kind per project every RATE_S seconds; the first
 overview, and a project's first appearance, only seed the latch (nothing "appears" at startup). TC_NOTIFY=0 turns
-banners off only; the events list and the sinks (the discord feed, TC_DISCORD_ALERTS=0 turns it off) still run. weekly_pace is latched by usage instead (PACE_STEP). The osascript call goes through an injected runner. Pure except for the runner and the clock.
+banners off only; the events list and the sinks (the discord feed, TC_DISCORD_ALERTS=0 turns it off) still run. weekly_pace
+is latched by usage instead (PACE_STEP). plan_done comes from a live task list only (a plan read from a file is never
+announced), and a named plan is announced once per board process: clearing and coming back does not announce it again, and
+one already finished at the first overview or a project's first appearance counts as announced. A list with no name follows
+the general rule. The osascript call goes through an injected runner. Pure except for the runner and the clock.
 """
 import os
 import subprocess
@@ -18,6 +22,12 @@ PACE_MARGIN = 15  # weekly usage this many points above the elapsed share of the
 PACE_STEP = 15    # after a weekly_pace ping at usage U, none again until usage reaches U + PACE_STEP or the week resets
 
 
+def finished(plan):
+    """(done, total) of a plan with every task completed, else None."""
+    total, done = plan.get("total") or 0, plan.get("done") or 0
+    return (done, total) if total and done == total else None
+
+
 def conditions(ov):
     """Every condition true in one overview: [{project, kind, key, title, text}]. Deterministic order."""
     out = []
@@ -30,8 +40,9 @@ def conditions(ov):
         for n in p.get("needs_you") or []:
             add(name, "needs_you", n["pane"], f"{name}: needs you", f"{n['window']} is waiting for you")
         plan = p.get("plan") or {}
-        total, done = plan.get("total") or 0, plan.get("done") or 0
-        if total and done == total:
+        counts = finished(plan) if plan.get("active") else None   # no live list: the view shows a plan file from disk
+        if counts:
+            done, total = counts
             add(name, "plan_done", plan.get("name") or "", f"{name}: plan finished", f"{plan.get('name') or 'plan'} · {done}/{total} done")
         r = p.get("last_run")
         if r and r.get("exit") not in (None, 0):
@@ -88,6 +99,7 @@ class Notifier:
         self._projects = None       # projects seen in the last overview; None before the first
         self._last = {}             # (project, kind) -> ts of the last event emitted
         self._pace = {}             # project -> {used, elapsed} of the last weekly_pace ping (or the startup seed); memory only
+        self._announced = set()     # (project, plan name) never to announce again; memory only
         self._seq = 0
 
     def observe(self, ov):
@@ -99,6 +111,11 @@ class Notifier:
             pace = paces.get(name)
             if pace and (pace["used"] < at["used"] or pace["elapsed"] < at["elapsed"]):
                 del self._pace[name]   # the 7-day window rolled over: a new week clears the latch
+        for p in ov.get("projects") or []:
+            plan = p.get("plan") or {}
+            seed = self._projects is None or p["project"] not in self._projects
+            if seed and plan.get("name") and finished(plan):   # a file view counts too: its list may come back
+                self._announced.add((p["project"], plan["name"]))
         events = []
         fresh = set(cur) - self._active
         for k in sorted(cur):
@@ -110,6 +127,8 @@ class Notifier:
                 if pace:
                     self._pace[c["project"]] = dict(paces[c["project"]])
                 continue   # first overview, or a project that just appeared: seed only
+            if c["kind"] == "plan_done" and (c["project"], c["key"]) in self._announced:
+                continue
             if pace and not self._pace_due(c["project"], paces[c["project"]]):
                 continue
             last = self._last.get((c["project"], c["kind"]))
@@ -118,6 +137,8 @@ class Notifier:
             self._last[(c["project"], c["kind"])] = now
             if pace:
                 self._pace[c["project"]] = dict(paces[c["project"]])
+            if c["kind"] == "plan_done" and c["key"]:
+                self._announced.add((c["project"], c["key"]))
             self._seq += 1
             events.append({"id": self._seq, "ts": now, **c})
         self._active = set(cur)
