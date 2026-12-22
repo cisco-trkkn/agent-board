@@ -95,7 +95,7 @@
   {
    "id": 11,
    "subject": "Task 12: LEAD-RUN: the switch commit",
-   "status": "pending",
+   "status": "completed",
    "description": "**Goal:** The core requires `./strategy/table_driven` in place of `./strategy/spec_driven`, in a commit of its own that changes one line.\n\n**Files:**\n- Modify: `engine/lib/engine/core.js:52`\n\n**Acceptance Criteria:**\n- [ ] before the commit: Tasks 1 to 11 are complete; the branch is pushed and its pull request's checks are green (`gh pr checks`); Task 11's line shows 0 differences\n- [ ] the commit changes exactly one line of one file: `const specDriven = require(\"./strategy/spec_driven\");` becomes `const specDriven = require(\"./strategy/table_driven\");` (`git show --stat HEAD` says `1 file changed, 1 insertion(+), 1 deletion(-)`)\n- [ ] after the commit: the engine suite passes in the worktree, run as `tmux-ctl run -t 900 tests \"(cd /Users/francisco.ruiz/agent-board/.claude/worktrees/engine-step-table && zsh tools/tests/all.zsh --suite engine); echo rc=$?\"`, verdict read from the runner's summary line; then the push, and the pull request's checks are green again\n- [ ] nothing restarts the live engine, pulls the live checkout or touches the K2 worktree. The switch takes effect only when the live checkout has the commit and the engine is restarted, on the user's word. Undo is a revert of this one commit and a restart (§11)\n- [ ] the old file stays; S3 b's plan deletes it (§11)\n\n**Verify:** `grep -c 'const specDriven = require(\"./strategy/table_driven\");' engine/lib/engine/core.js` → `1` (today `0`, exit 1)\n\n**Steps:**\n\n- [ ] **Step 1: Check the gates** of the first criterion.\n- [ ] **Step 2: Edit line 52** of `engine/lib/engine/core.js` as the second criterion says.\n- [ ] **Step 3: Run** the Verify command, then the engine suite of the third criterion.\n- [ ] **Step 4: Commit**, then push.\n\n```bash\ngit add engine/lib/engine/core.js\ngit commit -m \"feat(engine): the core runs the step table strategy\" -- engine/lib/engine/core.js\n```\n\n```json:metadata\n{\"files\": [\"engine/lib/engine/core.js\"], \"verifyCommand\": \"grep -c 'const specDriven = require(\\\"./strategy/table_driven\\\");' engine/lib/engine/core.js\", \"acceptanceCriteria\": [\"before the commit: Tasks 1 to 11 complete, the pull request's checks green, the raw replay at 0 differences\", \"the commit changes exactly one line of core.js\", \"after the commit the engine suite passes in the worktree and the pull request's checks are green again\", \"nothing restarts the live engine, pulls the live checkout or touches the K2 worktree\", \"the old file stays; S3 b's plan deletes it\"], \"modelTier\": \"mechanical\", \"leadOnly\": true}\n```",
    "blockedBy": [
     7,
@@ -105,5 +105,5 @@
    ]
   }
  ],
- "lastUpdated": "2026-12-22T20:20:39Z"
+ "lastUpdated": "2026-12-22T21:12:39Z"
 }
