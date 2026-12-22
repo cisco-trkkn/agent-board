@@ -3,7 +3,8 @@
 Date: 2026-12-22. Status: draft for review. Approach A, chosen by the user on Discord (2026-12-22T16:24Z).
 
 In this doc `L123` means `engine/lib/engine/strategy/spec_driven.js` line 123, and `core:123` means
-`engine/lib/engine/core.js` line 123, both at commit `c450b517`. Items marked **(my call)** are the designer's.
+`engine/lib/engine/core.js` line 123, both at commit `c450b517`. Items marked **(my call)** are the designer's; **(lead's call)** are the lead's, made after the builder check.
+The builder check compared all 96 rows of the first draft with the code by reading and found none that differ.
 
 ## 1. Intent and why
 
@@ -80,8 +81,8 @@ A row:
   at: "check_result",          // the point it belongs to: an event kind or a shared point such as "advance"
   when: ["task_known", "!ok"], // conditions, all must hold; none means always
   out: ["fix_for_red"],        // command builders, in order
-  set: [],                     // model changes, applied after out
-  to: "bouncing",              // the step label the task or spec gets
+  set: [],                     // model changes, applied after out; a named change may also set labels
+  to: "bouncing",              // the step label of the row's one task, or of the spec
   then: undefined }            // undefined = stop, "next" = go on to the next row, or the name of a point
 ```
 
@@ -102,7 +103,8 @@ function run(point, m, a, out) {
 ```
 
 `m` is today's model with the same fields. `a` is the scratch record of one decision: the event's fields and the
-values worked out from them (job row, kind, task, findings). `decide` is the same fold as today: new model, `run` for
+values worked out from them (job row, kind, task, findings). A row that goes to a shared point sets that point's
+inputs by name (task, kind, status, diff); a shared point never reads the event's own fields. `decide` is the same fold as today: new model, `run` for
 each earlier event, `run` for the new one, return its `out`.
 
 ## 7. How order, guards and fall-through keep today's behaviour
@@ -116,9 +118,11 @@ each earlier event, `run` for the new one, return its `out`.
 - **`out` before `set`.** When a command needs the changed model, the change goes in a note row above it.
 - **Fall-through is explicit.** Every point ends with a row that has no `when`. A table test fails otherwise. Today's
   bare `return []` lines become named rows that do nothing.
-- **Step labels are written, never read.** `to` sets `task.step` or `m.step`; `m.trace` lists the rows that fired.
-  `where(state)` returns both, for the later board design. `decide`'s commands do not depend on them. **(my call)**
-- **Errors.** A missing retry row throws today (L92). The new code throws the same message at the same input.
+- **`out` and note rows: two traps.** A note row must not share a guard that its own change makes false (see
+  `ci_red`). A value that the row's changes alter, such as the covered tasks, is worked out once in a note row above.
+- **Step labels are written, never read.** Commands never depend on them. **(my call)** Section 9b says how they are
+  set and tested.
+- **Errors.** A missing retry row throws today (L92). The new code throws the same message, `spec_driven:` prefix included, at the same input.
 
 ## 8. The rows
 
@@ -190,7 +194,7 @@ shared-config file (L54-56, L27). When it can grow, `adv.review_held` does not m
 | `done.clear_failures` | always (L227) | forget the failure count of this kind and task ↓ |
 | `done.verdict` | kind is `review`, `re_review` or `final_review` (L228) | → `after_verdict` |
 | `done.patch_no_task` | kind `self_apply`, task not in the model (L231) | nothing |
-| `done.patch_applied` | kind `self_apply`, `applied` (L232) | → `after_green` |
+| `done.patch_applied` | kind `self_apply`, `applied === true` exactly; `1` does not count (L232) | → `after_green` with the event's `changed` |
 | `done.patch_failed` | kind `self_apply` (L233-234) | mark fresh; start `implement` with `patch_failed` |
 | `done.not_worker` | kind is not a worker kind (L236, L34) | nothing |
 | `done.session` | task known, kind `implement` or `fix` (L238-242) | keep last job, last fix, and the session if fresh ↓ |
@@ -214,6 +218,7 @@ shared-config file (L54-56, L27). When it can grow, `adv.review_held` does not m
 | Row | When | Does |
 |---|---|---|
 | `verdict.read` | always (L185-187) | split findings into blocking (`critical`, `important`) and minor ↓ |
+| `review.read` | kind `review` (L189) | work out the covered tasks once, before any change ↓ |
 | `review.nobody` | kind `review`, no task covered (L190) | nothing |
 | `review.verdict` | kind `review` (L191-202) | a `deferred` log per minor; apply the verdict to each covered task → `advance` |
 | `verdict.minors` | always (L204) | a `deferred` log per minor ↓ |
@@ -249,8 +254,12 @@ not held, reviewed, fix size cleared; with findings `open` is set and `rounds` +
 | `merge.done` | else (L311) | `set_state done` with the outcome |
 | `ci.stale` | the round is not the current one, or already asked (L293-294) | nothing |
 | `ci.read` | always (L295) | keep the red result ↓ |
-| `ci.fix` | fewer than 2 `ci_fix` jobs started (`CI_FIX_MAX`, L35, L296) | count + 1; start `ci_fix`, standard, with that round and the red result's `mode`, `logs`, `url`, `checks` (L284-288) |
-| `ci.ask` | else (L297-301) | mark the round asked; park: step `ci_red:<round>`, options `approve\|fail` |
+| `ci.ask` | 2 or more `ci_fix` jobs started (`CI_FIX_MAX`, L35, L296-301) | mark the round asked; park: step `ci_red:<round>`, options `approve\|fail` |
+| `ci.count` | always (L286) | count + 1 ↓ |
+| `ci.fix` | always (L284-288, L296) | start `ci_fix`, standard: `round` = the count after the increment, plus the red result's `mode`, `logs`, `url`, `checks` |
+
+The ask is tested before the count on purpose. A count row guarded by "fewer than 2" would make its own guard false
+for the start row, and the spec would park one round early. The order above equals L296-301.
 
 **`architect_decision`** (L380-396)
 
@@ -267,7 +276,7 @@ not held, reviewed, fix size cleared; with findings `open` is set and `rounds` +
 
 | Row | When | Does |
 |---|---|---|
-| `proceed.verify_red` | case `verify_red`, task known (L318-320) | `reds` = 0 → `after_green` with an unknown diff |
+| `proceed.verify_red` | case `verify_red`, task known (L318-320) | `reds` = 0 → `after_green` with no diff, whatever `changed` the event carries (L320) |
 | `proceed.fix_rounds` | case `fix_rounds_exhausted`, task known (L322-326) | a log per open finding; clear them; mark passed → `advance` |
 | `proceed.blocked` | case `blocked`, the job is a worker (L328-329) | → `after_worker` |
 | `proceed.failed_verdict` | case `failed_twice`, the job is a reviewer (L331-333) | → `after_verdict` with a clean pass |
@@ -286,7 +295,7 @@ escalates the same case again (L350).
 | `retry.used` | already used for this kind and task (L353) | refuse |
 | `retry.top` | no tier above the job's (L354-355) | refuse |
 | `retry.mark` | always (L356) | mark used; start a command with kind, task, tier up ↓ |
-| `retry.ci_fix` | kind `ci_fix` (L358-360) | start `ci_fix` at the higher tier, same round, count unchanged |
+| `retry.ci_fix` | kind `ci_fix` (L358-360) | start `ci_fix` at the higher tier with `round` = the count; the count does not change |
 | `retry.task_note` | task known, kind `implement` or `fix` (L363-367) | a fix takes the red text if `reds` > 0, else the open findings; `reds` = 0; raise the task's tier; mark fresh ↓ |
 | `retry.batch_note` | kind `review`, more than one task covered (L369-371) | the command names `tasks` ↓ |
 | `retry.wave_note` | kind `fix_wave` (L373-375) | findings = residual if any, else the wave; keep as the wave ↓ |
@@ -298,7 +307,8 @@ escalates the same case again (L350).
 |---|---|---|
 | `signal.not_mine` | step is not `integrate`, `ci_red:…` or `architect:…` (L415) | nothing: the core's own parks |
 | `signal.approve_integrate` | step `integrate`, answer `approve` (L405) | `request_integrate` |
-| `signal.approve_ci` | step `ci_red:…`, answer `approve` (L408) | count + 1; start `ci_fix`, standard |
+| `signal.ci_count` | step `ci_red:…`, answer `approve` (L408, L286) | count + 1 ↓ |
+| `signal.approve_ci` | step `ci_red:…`, answer `approve` (L408) | start `ci_fix`, standard, `round` = the count after the increment |
 | `signal.approve_architect` | step `architect:…`, answer `approve` (L410-413) | → `proceed` with the case, task and job from the step |
 | `signal.deny` | answer `deny` (L418) | `set_state done`, `denied: <question>` (the question per step, L404, L407, L412) |
 | `signal.fail` | answer `fail` (L419) | `set_state done`, `failed — <note>` |
@@ -306,7 +316,9 @@ escalates the same case again (L350).
 
 Rules outside the rows, kept as code in `table_driven.js`: the fold and the skipped `seq` (L454-457), the two event
 forms (L439-444), an unknown event kind returns `[]` (L447-448), lead-only tasks left out of the model (L62), a task
-tier that is not one of three counts as standard (L51), and `null` fields dropped from commands (L42).
+tier that is not one of three counts as standard (L51). `null` and `undefined` fields are dropped only from the four commands `clean` is applied
+to: `start_job`, `escalate`, the `deferred` log and the `refused` log (L42-45, L350). Every other command keeps them:
+`record_ruling` with `cost_if_wrong: null` returns that key.
 
 ## 9. The replay check
 
@@ -321,30 +333,53 @@ sqlite3 <copy>.sqlite "SELECT count(*), count(DISTINCT spec) FROM events WHERE k
 By kind: `job_done` 518, `check_result` 254, `signal` 98, `integrated` 40, `job_failed` 26, `architect_decision` 26,
 `stale_result` 25, `spec_started` 25.
 
-For each decision the check rebuilds what `stateFor` gave: the job rows and events from the database, the retry table
-from the `retry_policies` rows in `spec_started`, and the tasks from the plan in git. Tasks are not recorded, so
-the plan is read from `origin/main`, else from the spec's branch.
+**Rebuilding the input.** The fixture script ports the prototype
+(`/Users/francisco.ruiz/agent-board/.claude/reports/step-table-replay-prototype.js`, not in the branch). Per spec:
+- Jobs: `SELECT * FROM jobs WHERE spec=? ORDER BY rowid`. Events: the eight input kinds in `seq` order, `detail`
+  parsed; decision *i* gets events 1 to *i*, as `stateFor` does (core:1214-1216).
+- Retry table: the `retry_policies` rows in the spec's `spec_started` event. (The prototype used the defaults.)
+- Tasks, as `plan(spec)` builds them (core:378-392): `git show <ref>:<plan>.tasks.json` through `compile`, then per
+  task `patch` (`planPatch.patchOf`) and `commit` (`planPatch.commitSubject`) from the plan text at the same ref,
+  `description` from the raw task, and `gate` from the `"userGate": true` test on it. `<ref>` is `origin/main`,
+  else the spec's branch, else `origin/<branch>`, else the newest commit on any ref that has the file.
+- **A spec whose plan is found nowhere fails the script, which names the spec. It is never skipped.** (lead's call)
+  In the prototype all 25 were found: 23 on `origin/main`, 2 elsewhere.
 
-**What counts as a difference.** For every decision: `assert.deepStrictEqual(newDecide(state, event),
-oldDecide(state, event))`. Same commands, same order, every field. If one throws, both must throw the same message.
-State and event are deep-frozen, as the strategy test does today (engine_strategy.test.js:19, :53). One difference
-fails the check.
+**What counts as a difference.** One difference fails the check. State and event are deep-frozen, as the strategy
+test does today (engine_strategy.test.js:19, :53). If one side throws, both must throw the same message.
+- **Old against new, while the old file exists:** `assert.deepStrictEqual` in memory, strict, so a key holding
+  `undefined` differs from a missing key. (lead's call)
+- **New against the stored commands:** both sides after a JSON round trip. Limit: this cannot tell a missing key from
+  an `undefined` one (`record_ruling` without `cost_if_wrong`, `set_state` with no outcome). Only the first
+  comparison sees that, so that gap opens when the old file is deleted. (lead's call)
 
-**Fixtures (my call): a cleaned fixture is committed; the raw data stays local.**
-- The repo is public and event text can hold the user's messages, so raw rows are not committed.
-- `engine/bin/replay_fixture.js` reads a database copy (opened read-only) and writes
-  `engine/test/fixtures/decide_replay.json`. It keeps structure, numbers, booleans, file paths, job ids and a short
-  allowlist of fixed words (event kinds, job kinds, tiers, reasons, cases, decisions, answers, severities, the three
-  outcomes the code tests for, step prefixes). Every other string becomes a numbered token (`text#17`), the same
-  token for the same text. A new field is tokenised by default. A test fails if a string in the fixture is neither on
-  the allowlist, a path, a job id nor a token.
-- `decide` only passes text through; it never branches on its content. Tokens keep the check exact except for how
-  long texts are clipped in park questions (evidence.js:11). The local run covers that.
-- The fixture also stores the old code's commands for each decision, so it stays useful after the old code is gone.
-- **CI covers:** the cleaned replay of all recorded decisions, the generated histories, the row count, and the
-  existing strategy tests run against both versions.
-- **Local only:** `ENGINE_REPLAY_DB=<copy> node --test engine/test/engine_replay.test.js` replays the raw copy. It is
-  skipped when the variable is unset. The builder runs it once before the switch and reports the count.
+**Who touches the database (lead's call).** Engine jobs never open it. They build and test the scripts on a small
+synthetic database made by the test. Three steps are lead-run (`leadOnly` in the plan): the lead copies the database
+and generates the fixture; runs the raw replay; and makes the switch commit after both are green.
+
+**The cleaned fixture.** `engine/bin/replay_fixture.js` reads a copy, opened read-only, and writes
+`engine/test/fixtures/decide_replay.json` with the old code's commands for each decision.
+- Kept: structure, numbers, booleans, and an allowlist of fixed words (event kinds, job kinds, tiers, reasons, cases,
+  decisions, answers, severities, `skip`, `still_red`, the three outcomes the code tests for, step prefixes). Empty
+  strings stay empty. Every other string becomes a numbered token (`text#17`), the same token for the same text. A
+  new field is tokenised by default.
+- **Paths are recognised by field name, never by shape** (`files`, `changed`). A path is kept only when it names a
+  file tracked in this repo at the plan's revision. Any other path becomes a token that keeps what the code tests:
+  its `BATCH_EXCLUDE` class (L27), test file or not (`TEST_FILE`), doc or not (`isDoc`, plan_patch.js:75), its
+  extension, and its identity, since a changed path is matched against the task's `files` (plan_patch.js:77).
+  Job ids and spec names are kept only when they belong to this repo. (lead's call)
+- A test fails if a string in the fixture is not an allowed word, a kept path in a path field, a kept id or a token.
+- **The lead reads the generated fixture before it is committed.** (lead's call)
+- `decide` passes text through and never branches on it, so tokens keep the check exact, except for where long
+  texts are clipped in park questions (evidence.js:11). The raw replay covers that.
+
+**Whether the fixture may be in the public repo is the user's decision.** If no: the file is written outside the repo
+and `ENGINE_REPLAY_FIXTURE=<file>` points the same test at it; nothing else changes. CI then loses the recorded
+replay and the recorded half of the row count. It keeps the generated histories, the table tests, the label tests
+and the existing strategy tests against both versions; rows only recorded history reaches go on the short list.
+
+**The raw replay** (lead-run): `ENGINE_REPLAY_DB=<copy> node --test engine/test/engine_replay.test.js`. Skipped when
+the variable is unset.
 
 **What it cannot cover.**
 - It compares two versions of the code, not the code against the past. A prototype replay with today's code started
@@ -356,6 +391,16 @@ fails the check.
   (measured with `node --test --experimental-test-coverage`). Never recorded: `fix_rounds_exhausted` and
   `tests_red_after_merge` (0 escalations each), self-apply, review skip, the `ci_red` ask and its approval, an
   architect `fail_spec`, a higher-tier `ci_fix`, and the failure reasons `model_limit` and `trust_dialog`.
+
+## 9b. Step labels and `where(state)` (lead's call)
+
+- `where(state)` runs the fold over the whole history and returns
+  `{ spec: "<step>", tasks: { "<n>": "<step>" }, row: "<id of the last row that fired>" }`. Lead-only tasks are absent.
+- A row sets a label with `to` when it has one subject. A row that touches several tasks (`review.verdict`:
+  some pass, some get findings) or a task and the spec (`adv.next_task`, `adv.final_review`) sets them through a
+  named change in `set`.
+- Tested with 10 to 12 written-out histories and their expected `where` result, which together use every label at
+  least once. The replay does not test labels.
 
 ## 10. Generated histories
 
@@ -383,17 +428,19 @@ lines and 87.50% of its branches.
 
 ## 11. The switch, and undoing it
 
-- The old file stays where it is, unchanged. The new code imports its constants and its two helpers (`batchable`,
-  `selfApplies`) from it, so nothing else moves.
+- The old file stays where it is, untouched. The new code imports what it exports (L461): `batchable`,
+  `selfApplies` and six constants. Six more are not exported (`WORKERS`, `VERDICTS`, `CI_FIX_MAX`, `RETRY_ALIAS`,
+  `BLOCKING`, `TESTS_RED_BEFORE`): they are copied into `step_rules.js`, and a test compares the copies with the
+  old file's source text.
 - **The switch is one line**, core:52: require `./strategy/table_driven` instead of `./strategy/spec_driven`. It is
-  its own commit, made only after the CI checks and the local raw replay are green.
+  its own commit, made by the lead, only after the CI checks and the raw replay are green.
 - It takes effect when the live checkout has the commit and the engine is restarted.
 - **No migration.** Neither version saves a position; both read the same history. A spec in flight goes on under
   either version.
 - **Undo:** revert that one commit and restart the engine. **(my call)** No environment switch and no config key: a
   key in `engine.json` would change the policy hash and make every running spec ask "engine rules changed".
 - **The old file is deleted by S3 b's plan**, when S3 b first changes behaviour on purpose. From then on the recorded
-  check compares against the commands stored in the fixture, and S3 b's intended changes show up as a reviewed
+  check compares against the commands stored in the fixture (after a JSON round trip, section 9), and S3 b's intended changes show up as a reviewed
   fixture diff. The constants move into the new files in that same step.
 
 ## 12. Found in today's code, kept as it is (follow-ups)
@@ -415,26 +462,36 @@ lines and 87.50% of its branches.
 - The `to` label of each row, from this list. Task: `waiting`, `applying`, `implementing`, `checking`, `bouncing`,
   `held`, `in_review`, `fixing`, `passed`, `architect`. Spec: `stale_check`, `refreshing`, `tasks`, `final_review`,
   `fix_wave`, `re_review`, `integrating`, `ci_fix`, `asking`, `architect`, `done`.
-- The generator's probabilities and seed count; the fixture's exact allowlist.
-- Splitting a row into note rows where `out` before `set` needs it.
+- Which named change sets which label, within section 9b.
+- The generator's probabilities and seed count; the allowlist's exact words.
 
 Not left to the builder: the row list and its order, the rule that guards do not read labels, what counts as a
-difference, and that raw recorded text is never committed.
+difference, the path rule, the three lead-run steps, and that raw recorded text is never committed.
 
 ## 14. Tests to add
 
 - `engine_step_table.test.js`: ids unique; every name in a row exists; every `then` names a point; every point ends
   with a row without `when`; the new file's `require` list is pinned as the old one's is.
-- `engine_replay.test.js`: section 9. `engine_generated.test.js`: section 10.
+- `engine_replay.test.js`: section 9, plus the fixture script on a synthetic database. `engine_generated.test.js`:
+  section 10. `engine_where.test.js`: section 9b.
 - The three existing strategy test files run against both versions.
 
-## 15. My calls, in one place
+## 15. Calls, in one place
 
+Mine
 1. Guards are today's conditions; step names are labels the rows write and nothing reads (section 7).
-2. A cleaned, tokenised fixture is committed; raw data is replayed locally only (section 9).
-3. The fixture stores the old code's commands, to outlive the old code (section 9).
-4. Coverage is counted in rows, and a row with no hit fails the test (section 10).
-5. 2,000 generated histories of at most 200 events (section 10).
-6. The switch is a one-line commit; undo is a revert; no flag (section 11).
-7. The old file stays until S3 b's plan deletes it (section 11).
-8. No live cross-check of old against new inside the running engine: it would put logging into a pure module.
+2. A cleaned, tokenised fixture, with the old code's commands stored in it (section 9).
+3. Coverage is counted in rows, and a row with no hit fails the test (section 10).
+4. 2,000 generated histories of at most 200 events (section 10).
+5. The switch is a one-line commit; undo is a revert; no flag (section 11).
+6. The old file stays until S3 b's plan deletes it (section 11).
+7. No live cross-check of old against new inside the running engine: it would put logging into a pure module.
+
+The lead's, after the builder check
+1. Only the lead opens the database; fixture, raw replay and switch commit are lead-run; a spec with no plan fails
+   the script (section 9).
+2. Paths by field name, kept only when tracked in this repo; the lead reads the fixture before the commit (section 9).
+3. Strict comparison in memory against the old code; JSON round trip against stored commands (section 9).
+4. `where(state)`'s shape, labels through named changes, and 10 to 12 written-out label histories (section 9b).
+
+The user's: whether the cleaned fixture may be committed to the public repo (section 9).
