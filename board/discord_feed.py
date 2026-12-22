@@ -147,7 +147,9 @@ def _enforce_cap(box):
         except (OSError, ValueError):
             op = {}
         infos.append((f, op))
-    for victim in ([f for f, o in infos if o.get("op") == "card"]
+    # a board replaces the one before it: all but the newest go with the cards. A repost stays for the bridge to carry over.
+    old_boards = [f for f, o in infos if o.get("op") == "needs_you"][:-1]
+    for victim in ([f for f, o in infos if o.get("op") == "card" or (f in old_boards and not o.get("repost"))]
                    + [f for f, o in infos if o.get("op") not in ("card", "thread", "archive", "prompt", "edit", "approval", "dialog", "ireply", "needs_you") and not (o.get("op") == "post" and o.get("mention_user") is True)]):
         if over <= 0:
             break

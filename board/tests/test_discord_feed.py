@@ -216,6 +216,28 @@ class OutboxTest(Base):
         self.assertEqual(len(ops), 200)
         self.assertEqual([o["op"] for o in ops if o["op"] == "needs_you"], ["needs_you"])
 
+    def test_cap_evicts_superseded_boards_not_new_posts(self):  # mutation: keep every needs_you -> the posts are deleted on write
+        for i in range(200):
+            df.outbox_write(self.dir, {"op": "needs_you", "text": f"b{i}"})
+        for i in range(5):
+            df.outbox_write(self.dir, post(f"p{i}"))
+        texts = [json.loads((self.dir / "outbox" / n).read_text())["text"] for n in self.names()]
+        self.assertEqual(len(texts), 200)
+        self.assertEqual([t for t in texts if t.startswith("p")], [f"p{i}" for i in range(5)])
+        self.assertEqual(texts[-6], "b199")
+        self.assertNotIn("b0", texts)
+
+    def test_cap_keeps_the_newest_board_and_every_repost(self):  # mutation: evict the newest, or a repost, too
+        d = self.dir / "outbox"
+        d.mkdir(parents=True)
+        boards = [{"op": "needs_you", "text": "old"}, {"op": "needs_you", "text": "asked", "repost": True}, {"op": "needs_you", "text": "newest"}]
+        for i, op in enumerate(boards):   # written by the engine, which adds `repost`
+            (d / f"{i:013d}-00000000.json").write_text(json.dumps(op))
+        for i in range(200):
+            df.outbox_write(self.dir, post(f"m{i}", tier="critical", mention=True))
+        texts = [json.loads((d / n).read_text())["text"] for n in self.names()]
+        self.assertEqual([t for t in texts if not t.startswith("m")], ["asked", "newest"])
+
     def test_cap_drops_non_mention_after_cards(self):
         for i in range(201):
             df.outbox_write(self.dir, post(f"p{i}"))

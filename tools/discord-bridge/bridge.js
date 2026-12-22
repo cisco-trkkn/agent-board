@@ -743,6 +743,26 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
 
   const reasonOf = (e) => `status ${statusOf(e) ?? '?'}: ${snip(e?.message)}`;
 
+  // A board replaces the one before it, so only the newest queued needs_you op is drawn and the older ones are removed
+  // (a bridge that was down would otherwise walk the pin through every old state). A `status` repost among them moves to
+  // the newest, written before they go, so a stop in between cannot lose it.
+  function queuedOps() {
+    const names = outbox.list(dir);
+    const boards = names.flatMap((name) => {
+      try { const op = outbox.read(dir, name); return op?.op === 'needs_you' ? [{ name, op }] : []; } catch { return []; }
+    });
+    const newest = boards.pop();
+    if (!boards.length) return names;
+    if (!newest.op.repost && boards.some((b) => b.op.repost)) {
+      const file = path.join(dir, 'outbox', newest.name);
+      fs.writeFileSync(`${file}.tmp`, JSON.stringify({ ...newest.op, repost: true }));
+      fs.renameSync(`${file}.tmp`, file);
+    }
+    const old = new Set(boards.map((b) => b.name));
+    for (const name of old) outbox.remove(dir, name);
+    return names.filter((name) => !old.has(name));
+  }
+
   async function tick() {
     if (busy) return;
     busy = true;
@@ -752,7 +772,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
         for (const n of pendingCard?.names || []) { try { outbox.moveToFailed(dir, n, reasonOf(e)); } catch { /* already gone */ } }
         pendingCard = null;
       }
-      for (const name of outbox.list(dir)) {
+      for (const name of queuedOps()) {
         if (closed) break;
         let op;
         try { op = outbox.read(dir, name); } catch (e) {

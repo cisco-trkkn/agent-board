@@ -507,3 +507,45 @@ test('board.md shows jump links and local times, never the board\'s tokens or ti
   assert.deepStrictEqual(s.attached.map((a) => a.body), [`1. a: ok? · since 14:05 <${link}>\n2. b: go? · since 2026-12-20 09:07\n${filler}last line`]);
   assert.deepStrictEqual(lines(s), [`board v2 <${link}>`]);
 });
+
+// ---- queued boards: only the newest is drawn ----
+const queue = (s, ops) => { for (const op of ops) put(s, op); };
+const boards = (n) => Array.from({ length: n }, (_, i) => board(`board v${i + 1}`));
+
+test('60 queued boards end in one draw', async () => {
+  const s = await reposting();
+  queue(s, boards(60));
+  await s.bridge.tick();
+  assert.deepStrictEqual(s.client.callsOf('edit').map((c) => c.payload.content), ['board v60']);
+  assert.deepStrictEqual([did(s, 'send'), outboxLeft(s), failedLeft(s)], [[], [], []]);
+});
+
+test('a repost among 60 queued boards still reposts, once, with the newest text', async () => {
+  const s = await reposting();
+  const ops = boards(60);
+  ops[29] = repost('board v30');
+  queue(s, ops);
+  await s.bridge.tick();
+  assert.deepStrictEqual([lines(s), did(s, 'pin').length, s.client.callsOf('edit'), s.needs.deleted], [['board v60'], 1, [], true]);
+  assert.deepStrictEqual([outboxLeft(s), failedLeft(s)], [[], []]);
+});
+
+test('a carried repost is written to the newest op before the older one goes, so a shutdown keeps it', async () => {
+  const s = await reposting();
+  queue(s, [repost('board v1'), board('board v2')]);
+  s.client.failNext('send', { status: 503, message: 'unavailable' }, 2);
+  const bridge = createBridge({ dir: s.dir, client: s.client, log: () => {}, now: () => s.clock.t, sleep: async () => { bridge.close(); } });
+  await bridge.tick();
+  const left = outboxLeft(s);
+  assert.deepStrictEqual(left.map((n) => JSON.parse(fs.readFileSync(path.join(s.dir, 'outbox', n), 'utf8'))), [repost('board v2')]);
+});
+
+test('the other ops keep their order around the dropped boards', async () => {
+  const s = await reposting();
+  const post = (text) => ({ op: 'post', text, tier: 'progress', mention_user: false });
+  queue(s, [post('A'), board('board v1'), post('B'), board('board v2'), post('C')]);
+  await s.bridge.tick();
+  const seq = s.client.calls.filter((c) => ['send', 'edit'].includes(c.method)).map((c) => c.payload.content);
+  assert.deepStrictEqual(seq, ['A', 'B', 'board v2', 'C']);
+  assert.deepStrictEqual([outboxLeft(s), failedLeft(s)], [[], []]);
+});
