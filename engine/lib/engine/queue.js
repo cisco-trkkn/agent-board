@@ -124,7 +124,7 @@ function graceOf(db, spec) {
   const w = inbox.openWaitFor(db, spec.id);
   return w && w.id === v.wait ? v : null;
 }
-// The text `engine status`, the desk's status reply and a question card use: the minutes left, never below 1.
+// The text `engine status` and a question card use: the minutes left, never below 1.
 const graceText = (g, now) => `holding the queue: moves on in ${Math.max(1, Math.ceil((g.until - now) / 60))} min`;
 // The parked spec that keeps the turn for its grace, but for the spec id `but`, or null.
 const graceHolder = (db, but) => db.prepare("SELECT * FROM specs WHERE state='awaiting_you' ORDER BY position, created_at").all()
