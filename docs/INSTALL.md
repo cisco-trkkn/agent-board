@@ -329,7 +329,7 @@ Reach a dev lead from your phone through a Discord bot. One bot per project; onl
 
    Other values: `token: missing`, `paired: none`, `policy: pairing`, `ack reaction: off`, `held by: nobody` (or `held by: another process pid <n>`), `plugin: missing`, `launcher: drift`, `watch: not loaded`. It never shows the token.
 
-**Home channel and bridge** (the bot posts a live status card, a thread per spec and alerts into one channel of your server).
+**Home channel and bridge** (the bot posts a live pinned board, a thread per spec and alerts into one channel of your server).
 
 1. In the Developer Portal OAuth2 invite, or in the channel's permissions, give the bot these eight permissions in the home channel: View, Send Messages, Send Messages in Threads, Create Public Threads, Pin Messages, Read Message History, Add Reactions, Attach Files. `status` cannot check them.
 2. Allowlist yourself first (step 5), then run `tmux-ctl discord channel <channel id>`. It writes `groups[<id>] = {"requireMention": false, "allowFrom": [every allowlisted id]}` into `access.json` and `{"channel": "<id>", "user": "<first allowlisted id>"}` into `bridge.json` (both mode 600), keeps every other key, and prints `channel: <id>`; when both files already hold exactly that it changes nothing and prints `channel: <id> (unchanged)`. With nobody allowlisted it exits 1 with `discord: pair or allow a user first`.
