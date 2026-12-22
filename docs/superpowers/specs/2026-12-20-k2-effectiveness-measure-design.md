@@ -52,7 +52,7 @@ Anti-goals
 
 - **A, cost per difficulty point:** tokens over a difficulty score computed from the plan before it runs; answers
   "harder specs", but measures cost, not the engine's reason to exist.
-- **B, the user's attention per merged spec:** interventions (answers to parks, hold approvals and denials, nudges,
+- **B, the user's attention per merged spec:** interventions (answers to parks and to holds, nudges,
   rescues, drops and skips), user minutes where measurable, and lead time from queue approval to merge.
 - **C, quality:** fix commits on the same files within 7 days of the merge, escaped defects, red CI rounds,
   review-fix waves; a veto.
@@ -80,8 +80,10 @@ database (tables `engine/lib/engine/db.js:9-37`). All rows enter through the inb
   and the card's `desk_cards.used_at` (db.js:25; 11 `confirm` cards, 51 of 88 `question` cards used). Written by the
   bridge's `onInteraction` (`tools/discord-bridge/bridge.js:1198`) via `tmux-ctl engine inbox-add`
   (`tools/discord-bridge/lib/desk.js:75`).
-- Hold approvals and denials: `inbox` `source='approval' kind='hold'` (72 rows), plus `held` (core.js:1086),
-  `hold_pass` (core.js:1202, 1424) and `hold_skipped` events and the `holds` table (db.js:24).
+- Hold approvals and denials arrive as a button tap (above) or a `user` `signal`. The `inbox` `source='approval'
+  kind='hold'` rows are not user actions: each is the engine's own hold request, written by the hold hook when a job
+  makes a held call (`engine/lib/engine/hold.js`), whether or not anyone answers it. The same holds for the `held`,
+  `hold_pass` and `hold_skipped` events and the `holds` table.
 - Answers to parks: `waits.answered_at`, `answer` (db.js:19-20); events `awaiting_you` (core.js:404), `answer_held`
   (core.js:946), `stale_wait` (core.js:1180).
 - Desk commands and Discord messages the desk handled: `inbox` `source='user' kind='message'` (151 rows, from
@@ -94,20 +96,21 @@ database (tables `engine/lib/engine/db.js:9-37`). All rows enter through the inb
   user, not attention time; printed as "waiting on the user".
 
 **The record and its filter.** The engine-side count is one `inbox` row per user action. Count a row when
-`source IN ('button','approval')`, or `source = 'user'` and `kind IN ('message','signal','done','drop','pause','resume','stop')`
-and not (`kind = 'signal'` and `payload.note = 'from Discord'`, which the desk writes for a tap or approval already
-counted). Never counted: `source IN ('worker','timer','schedule','lead')` (the engine's and the lead's own rows) and
+`source = 'button'`, or `source = 'user'` and `kind IN ('message','signal','done','drop','pause','resume','stop')`
+and not (`kind = 'signal'` and `payload.note = 'from Discord'`, which the desk writes for a tap already
+counted). Never counted: `source IN ('approval','worker','timer','schedule','lead')` (the engine's and the lead's own
+rows; amended 2026-12-22: `approval` rows were counted until the live check found them to be hold requests) and
 `kind = 'enqueue'` (queue approval, used for time only). `holds`, `waits`, `desk_cards` and events are derived and are
 read only for the typed breakdown. Of the 101 user signals, 42 carry `from Discord`, 44 carry no note and 15 carry a
 note the lead wrote ("user: approve both (Discord …)"); the last two groups are the user's answers relayed and count.
-The typed breakdown (`answer`, `hold`, `nudge`, `rescue`, `drop`, `message`) is printed beside the count.
+The typed breakdown (`answer`, `nudge`, `rescue`, `drop`, `message`) is printed beside the count.
 
 *Double count:* a free-text desk message is also the resident lead's turn (decision 2026-12-02). The engine-side
 count takes the `message` row and drops the transcript turn that matches it.
 
 *Not recorded anywhere (gaps):* the text of a Discord message the lead received (only the transcript has it, so a
-pruned transcript loses it); button taps and approvals before the rows began (earliest `button` row 2026-11-30,
-earliest `approval` row 2026-12-04); bridge inbound traffic, since `bridge.log` holds only posts, presence, connects
+pruned transcript loses it); button taps before the rows began (earliest `button` row
+2026-11-30); bridge inbound traffic, since `bridge.log` holds only posts, presence, connects
 and catch-up lines, bodies cut to 80 chars (`bridge.js:89-93`); terminal actions typed outside the lead and the
 engine (a manual `git`, a tmux pane typed into) have no source at all.
 
@@ -176,7 +179,7 @@ Back-scoring is read-only: fields appended with `backfilled: true`, as `metrics 
    reads only the run log.
 3. `approved_at`; `post_fixes` (7-day pass, filled later); `ci_red_rounds` (from `gh`; nothing records it).
 4. `files_new`, `files_modified`, `difficulty`.
-5. Discord message text to the lead and early button taps and approvals (B gaps).
+5. Discord message text to the lead and early button taps (B gaps).
 6. The `engine-c2` marker: the lead's `--config engine-c2` only (call 9).
 7. The text of Discord messages to the lead and early button taps (see B gaps).
 
@@ -261,8 +264,7 @@ L = the lead's call (2026-12-20); the rest are the drafter's.
 - Wire group 2 into `metrics record` (read-only query of the engine database) and the 7-day pass (a `backfill` step
   or part of `compare`).
 - CI rounds: the `gh` query, and what a spec merged without a PR scores.
-- Verify the filter in B on the live database: that "from Discord" signal rows pair one to one with a tap or approval
-  row.
+- Verify the filter in B on the live database: that "from Discord" signal rows pair one to one with a tap row.
 - Tests: a fixture run log with both configurations (as `board/tests/` does for `compare`), one real
   `tmux-ctl metrics compare engine-c2` on the live log, `tmux-ctl metrics gate K2` before and after.
 - Whether `metrics status` and the morning report print the B, C and A lines (queue-metrics line 200-207).

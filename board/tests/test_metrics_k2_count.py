@@ -91,8 +91,9 @@ class Score(unittest.TestCase):
             rows, waits = k2.read_inbox(db), k2.read_waits(db)
         turns = [(17.5, '<channel message_id="m1">go</channel>'), (30, "typed"), (900, "far away")]
         per, over = k2.score_attention({"A": (10, 100)}, turns, rows, waits)
-        self.assertEqual({k: per["A"][k] for k in ("answer", "hold", "message", "nudge", "rescue", "user_turns", "total", "user_wait_s")},
-                         {"answer": 2, "hold": 1, "message": 1, "nudge": 1, "rescue": 1, "user_turns": 1, "total": 7, "user_wait_s": 42})
+        self.assertEqual({k: per["A"][k] for k in ("answer", "message", "nudge", "rescue", "user_turns", "total", "user_wait_s")},
+                         {"answer": 2, "message": 1, "nudge": 1, "rescue": 1, "user_turns": 1, "total": 6, "user_wait_s": 42})
+        self.assertNotIn("hold", per["A"])   # mutation: count approval rows again -> total 7, fails
         self.assertEqual((over["nudge"], over["user_turns"]), (1, 1))   # the pause at 500 and the turn at 900 fall outside every window
         # one-to-one: two identical "Yes" rows absorb one turn each; a turn far from both rows is a user turn
         yes = [("A", None, "message", {"text": "Yes"}, 100), ("A", None, "message", {"text": "Yes"}, 5000)]

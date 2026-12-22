@@ -13,7 +13,7 @@ from pathlib import Path
 
 WEIGHTS = {"mechanical": 1, "standard": 3, "frontier": 8}
 NEW_W, MOD_W = 2, 1
-KINDS = ("answer", "hold", "nudge", "rescue", "drop", "message")
+KINDS = ("answer", "nudge", "rescue", "drop", "message")
 USER_KINDS = ("message", "signal", "done", "drop", "pause", "resume", "stop")
 INJECTED = ("<system-reminder", "<command-name>", "<command-message>", "<local-command", "<task-notification",
             "<teammate-message", "<user-prompt-submit-hook", "<bash-", "Caveat:", "[Request interrupted",
@@ -185,12 +185,11 @@ def _payload(text):
 
 
 def classify(row):
-    """The typed kind of a counted inbox row (one of KINDS), None when the row is not a user action."""
+    """The typed kind of a counted inbox row (one of KINDS), None when the row is not a user action. An `approval` row is
+    the engine's hold request (engine/lib/engine/hold.js), not the user's answer: the answering tap or signal is its own row."""
     s, k, pl = row["source"], row["kind"], row.get("payload") or {}
     if s == "button":
         return "answer"
-    if s == "approval":
-        return "hold"
     if s != "user" or k not in USER_KINDS:
         return None
     if k == "signal":

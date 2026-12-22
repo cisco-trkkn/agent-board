@@ -1,6 +1,6 @@
 # K2 live check
 
-Result: FAIL. Failed checks: `Filter check` (the B filter counts hold requests as user actions) and `Compare` (the plain command answers `unknown config engine-c2` until the branch is merged, and that run appended one `error` line to main's `runs.jsonl`). `Gate`, `Backfill dry run` and `Suites` came out as expected.
+Result: FAIL. Failed checks: `Filter check` (the B filter counted hold requests as user actions; fixed after the check, see that section) and `Compare` (the plain command answers `unknown config engine-c2` until the branch is merged, and that run appended one `error` line to main's `runs.jsonl`). `Gate`, `Backfill dry run` and `Suites` came out as expected.
 
 ## Before
 
@@ -29,6 +29,8 @@ All queries ran with `sqlite3 -readonly` on `~/.local/state/agent-board/engine/a
 How the total moves, over the whole database (before the per-spec window placement): the filter counts **438** rows; without the 86 `approval` rows it counts **352**. The engine side is overstated by 86 rows (24% above 352). Taps on hold cards number 39, on 33 distinct buttons (6 repeat taps, each counted).
 
 No recorded number is affected yet: there is no `engine-c2` spec, and the baseline has no engine rows. Nothing was edited to make this pass. It goes to the lead in this job's report.
+
+Fixed afterwards (2026-12-22, fix job): `metrics_k2.classify` no longer counts `approval` rows, and the spec's B filter is amended. The new `classify` over the live database, read-only, counts **352** rows (`answer` 152, `message` 181, `rescue` 15, `nudge` 3, `drop` 1) and skips all 86 `approval` rows. The sections below were run before the fix; the baseline has no engine rows, so their baseline numbers do not depend on it.
 
 ## Compare
 
