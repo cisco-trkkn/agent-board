@@ -8,7 +8,7 @@ Nothing private goes in a line: no session ids, prompts, agent names, absolute p
 Task log (docs/superpowers/metrics/tasks.jsonl, same rules): one line per plan task, written by `record` and by
 `backfill-tasks`; readers take the last line per (batch, spec, task_id).
 
-CLI: metrics.py [--repo DIR] <batch start|start|record|defect|append|has|runs|report|compare|backfill|backfill-tasks|analyze|recommend|weekly|gate|status> ...
+CLI: metrics.py [--repo DIR] <batch start|start|record|defect|append|has|runs|report|compare|backfill|backfill-k2|backfill-tasks|analyze|recommend|weekly|gate|status> ...
 A failing command prints one line `metrics: <sub>: <reason>` to stderr and exits 1. `tmux-ctl metrics` calls this.
 """
 import argparse
@@ -26,13 +26,14 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I does not add the script dir
+import metrics_k2  # noqa: E402
 import metrics_lead  # noqa: E402
 import metrics_tasks  # noqa: E402
 import tc_env  # noqa: E402
 import usage  # noqa: E402
 
 METRICS_DIR = Path("docs/superpowers/metrics")
-SUBS = ("batch start", "start", "record", "defect", "report", "compare", "backfill", "backfill-tasks", "analyze", "recommend", "weekly", "gate", "status", "append", "has", "runs")
+SUBS = ("batch start", "start", "record", "defect", "report", "compare", "backfill", "backfill-k2", "backfill-tasks", "analyze", "recommend", "weekly", "gate", "status", "append", "has", "runs")
 STAGE1_KINDS = ("batch", "start", "run", "defect")   # written by their own commands, never by `append`
 
 
@@ -477,31 +478,41 @@ def _fast_forward_range(repo, plan_path, plan_commit, start, why=None):
     return None
 
 
-def _own_target(repo, head):
-    """The rev arguments that exclude the target's work from head's commits, by how head reached main:
-    on main's first-parent line (fast-forwarded): none; merged into main: `^M^1`, M the oldest first-parent commit
-    of main that contains head (the recorded `merge` field is not trusted: a run merged later has null there);
-    not in main (unmerged, rebased, squashed): `^main`. `main` is refs/heads/main, else refs/remotes/origin/main
-    (a PR checkout on CI has no local branch); always the full ref, so a tag or a path named `main` cannot stand in."""
+def _landing(repo, head):
+    """(main ref, the first-parent commit of main that brought `head` in): that commit is `head` itself when head is on
+    main's first-parent line (fast-forwarded), else the oldest one that contains it (the merge). (ref, None) when head is
+    not in main (unmerged, rebased, squashed); (None, None) without a main ref. `main` is refs/heads/main, else
+    refs/remotes/origin/main (a PR checkout on CI has no local branch); always the full ref, so a tag or a path named
+    `main` cannot stand in. `head` is a full sha."""
     for main in ("refs/heads/main", "refs/remotes/origin/main"):
         if _git_try(repo, "rev-parse", "--verify", "-q", main + "^{commit}")[0] == 0:
             break
     else:
-        return []                                        # deliberate: with neither ref there is no target, so no exclusion
+        return None, None
     rc, fp = _git_try(repo, "rev-list", "--first-parent", main, "--")
     if rc != 0:
-        return []
+        return None, None
     chain = fp.split()                                   # newest first
     if head in chain:
-        return []
+        return main, head
     contains = lambda c: _git_try(repo, "merge-base", "--is-ancestor", head, c)[0] == 0
     if not chain or not contains(chain[0]):
-        return [f"^{main}"]
+        return main, None
     lo, hi = 0, len(chain)                               # chain[lo] contains head; nothing from hi on does:
     while hi - lo > 1:                                   # containment only grows along the first-parent line
         mid = (lo + hi) // 2
         lo, hi = (mid, hi) if contains(chain[mid]) else (lo, mid)
-    return [f"^{chain[lo]}^1"]
+    return main, chain[lo]
+
+
+def _own_target(repo, head):
+    """The rev arguments that exclude the target's work from head's commits, by how head reached main (see _landing):
+    fast-forwarded: none; merged into main: `^M^1` (the recorded `merge` field is not trusted: a run merged later has
+    null there); not in main: `^main`."""
+    main, at = _landing(repo, head)
+    if main is None or at == head:                       # deliberate: with no main ref there is no target, so no exclusion
+        return []
+    return [f"^{main}"] if at is None else [f"^{at}^1"]
 
 
 def _own_files(repo, base, head):
@@ -1021,7 +1032,71 @@ def build_record(repo, spec, batch, outcome, now, branch=None, conn=None, projec
     if rec["questions"] is None:
         missing.append("questions")
     rec["handoffs"] = count_handoffs(project or Path(root).name, (lo, hi))
+    rec.update(_k2_part(repo, rec, lines, batch_line, root, lo, hi, now, missing))
     return rec
+
+
+# ---- K2: attention, difficulty, post-merge fixes (board/metrics_k2.py has the logic) -----------------------------
+
+K2_NULLS = {"files_new": None, "files_modified": None, "difficulty": None, "user_turns": None, "interventions": None,
+            "approved_at": None, "k2_overhead": None}
+
+
+def engine_db(root):
+    return Path(os.environ.get("TC_ENGINE_DIR") or Path.home() / ".local/state/agent-board/engine") / f"{Path(root).name}.sqlite"
+
+
+def baseline_transcripts():
+    return Path(os.environ.get("TC_STATE") or Path.home() / ".local/state/agent-board") / "metrics/baseline-transcripts"
+
+
+def _batch_windows(lines, batch, spec, lo, hi, now):
+    """{spec: (lo, hi)}: this spec, the batch's other recorded specs (started_at..ended_at) and its started, unrecorded ones (to now)."""
+    out = {}
+    for (b, sp), run in last_runs(lines).items():
+        if b == batch and sp != spec and run.get("started_at") and run.get("ended_at"):
+            out[sp] = (_epoch(run["started_at"]), _epoch(run["ended_at"]))
+    for d in lines:
+        if d.get("kind") == "start" and d.get("batch") == batch and d.get("spec") not in (spec, *out):
+            out[d["spec"]] = (_epoch(d["at"]), now)
+    out[spec] = (lo, hi)
+    return out
+
+
+def _k2_part(repo, rec, lines, batch_line, root, lo, hi, now, missing):
+    """The K2 fields of one run line (difficulty, user_turns, interventions, approved_at, k2_overhead); a failure gives
+    nulls, every name in `missing` and one stderr line."""
+    try:
+        spec = rec["spec"]
+        out = dict(K2_NULLS)
+        plan_text = _read(repo, rec.get("head"), rec["plan"]) if rec.get("plan") else None
+        if rec.get("tiers") is not None:
+            out.update(metrics_k2.difficulty(rec["tiers"], plan_text, rec.get("declared_list")))
+        db = engine_db(root)
+        inbox, engine = metrics_k2.read_inbox(db), spec in metrics_k2.read_specs(db)
+        enq = [r["at"] for r in inbox if r["spec"] == spec and r["source"] == "user" and r["kind"] == "enqueue"]
+        out["approved_at"] = utc(min(enq)) if enq else (batch_line or {}).get("at")
+        d = Path(usage.root()) / slug_of(root)
+        floor = _epoch(batch_line["at"]) if batch_line else lo
+        windows = _batch_windows(lines, rec["batch"], spec, lo, hi, now)
+        if d.is_dir():
+            turns = [x for x in metrics_k2.read_turns([d], since=min(w[0] for w in windows.values())) if x[0] >= floor]
+            rows = [r for r in inbox if r["at"] >= floor and (r["spec"] is None or r["spec"] in windows)]   # another batch's spec is not this batch's action
+            per, over = metrics_k2.score_attention(windows, turns, rows, metrics_k2.read_waits(db), engine=engine)
+            out["interventions"], out["user_turns"], out["k2_overhead"] = per[spec], per[spec]["user_turns"], over
+        for k in ("difficulty", "user_turns", "interventions"):
+            if out[k] is None:
+                missing.append(k)
+        return out
+    except Exception as e:
+        print(f"metrics: record: K2 fields skipped: {type(e).__name__}", file=sys.stderr)
+        missing.extend(k for k in ("difficulty", "user_turns", "interventions") if k not in missing)
+        return dict(K2_NULLS)
+
+
+def _k2_overhead_line(rec):
+    over = rec.pop("k2_overhead", None)
+    return {"kind": "k2_overhead", "batch": rec["batch"], "at": rec["at"], **over} if over else None
 
 
 def _commit_time(repo):
@@ -1114,7 +1189,10 @@ def cmd_record(repo, args):
             ingest_project(conn, main_root(repo))
         rec = build_record(repo, args.spec, args.batch, args.outcome, time.time(), branch=args.branch, conn=conn, project=args.project,
                            engine_jobs=engine_jobs, budget_spec=budget_spec)
+        over = _k2_overhead_line(rec)
         append(repo, rec)
+        if over:
+            append(repo, over)
         try:   # the task half never fails the run record
             for t in task_lines_for_run(repo, rec, conn):
                 append_task(repo, t)
@@ -1537,6 +1615,11 @@ def _parser():
     bf.add_argument("--project")
     bf.add_argument("--usage-db")
     bf.add_argument("--no-ingest", action="store_true")
+    bk = sp.add_parser("backfill-k2", parents=[common])
+    bk.add_argument("--apply", action="store_true")
+    bk.add_argument("--ci", action="store_true")
+    bk.add_argument("--transcripts")
+    bk.add_argument("--log")
     return ap
 
 
@@ -1754,6 +1837,10 @@ def compare_data(repo, config):
     inc_c = [r for r in chal if _exclusion(r) is None]
     inc_b = [r for r in base if _exclusion(r) is None]
     veto, veto_lines = quality_veto(chal, base, defects)
+    if metrics_k2.is_k2(conf):
+        d = metrics_k2.evaluate(chal, base, conf, defects)
+        d.update(config=config, conf=conf, overhead=_k2_overhead(lines, chal))
+        return d
     out = {"config": config, "conf": conf, "base": base, "chal": chal, "inc_c": inc_c, "inc_b": inc_b,
            "veto": veto, "veto_lines": veto_lines, "targets": []}
     for t in conf.get("targets") or []:
@@ -1813,8 +1900,21 @@ def compare_data(repo, config):
     return out
 
 
+def _k2_overhead(lines, chal):
+    """Sum of the last k2_overhead line of each challenger batch."""
+    last = {d["batch"]: d for d in lines if d.get("kind") == "k2_overhead"}
+    tot = {}
+    for b in {r.get("batch") for r in chal}:
+        for k, v in (last.get(b) or {}).items():
+            if isinstance(v, int) and not isinstance(v, bool):
+                tot[k] = tot.get(k, 0) + v
+    return tot
+
+
 def compare_text(repo, config):
     d = compare_data(repo, config)
+    if metrics_k2.is_k2(d["conf"]):
+        return metrics_k2.render(config, d, d["overhead"])
     cache = {}
     bases = sorted({r.get("config") for r in d["base"]})
     out = [f"compare {config} (baseline: {', '.join(str(b) for b in bases)})", f"Verdict: {d['verdict']}", LIMIT_SENTENCE, ""]
@@ -2095,6 +2195,7 @@ def backfill_runs(repo, since, until, conn, project=None, now=None):
         rec = build_record(repo, spec, "backfill", "merged", now, conn=conn, project=project,
                            window=(start_ts if start_ts is not None else m["ct"], m["ct"], "derived"),
                            plan=(plan_path, "", m["second"]), merge=m, batch_base=m["first"], backfilled=True)
+        _k2_overhead_line(rec)   # drops the transient key: a backfilled run has no batch overhead
         append(repo, rec)
         have.add(spec)
         written.append(rec)
@@ -2343,6 +2444,86 @@ def cmd_backfill(repo, args):
         print(f"backfilled {len(recs)} specs")
     finally:
         LOG_OVERRIDE = None
+
+
+def _merged_at(repo, r):
+    """(commit, unix time) from which run line `r`'s post-merge fixes count, or None. A line with a merge sha: that and
+    ended_at. Without one (the engine records a run before its pull request is merged, and find_merge does not match
+    GitHub's merge subjects), a merged run's head gives the commit that landed it on main, and that commit's time."""
+    if r.get("merge"):
+        return (r["merge"], _epoch(r["ended_at"])) if r.get("ended_at") else None
+    if r.get("outcome") not in ("merged", "mr") or not r.get("head"):
+        return None
+    at = _landing(repo, r["head"])[1]
+    rc, ct = _git_try(repo, "log", "-1", "--format=%ct", at) if at else (1, "")
+    return (at, int(ct)) if rc == 0 else None
+
+
+def k2_backfill(repo, now=None, transcripts=None, gh=None):
+    """[(new run line, {field: value})] for the last run line of each baseline or engine-c2 spec that lacks a K2 field it can
+    now have: difficulty, post_fixes (merged 7 days ago or more), user_turns/interventions for a baseline spec whose whole
+    window lies inside the copied transcripts, ci_red_rounds when `gh` is given. Nothing is written here."""
+    repo, now, cache = Path(repo), now or time.time(), {}
+    lines, _ = read_log(repo)
+    last = last_runs(lines)
+    cfg = lambda r: _config_of(repo, cache, r.get("config")) or {}
+    chosen = [r for r in last.values() if cfg(r).get("baseline") is True or r.get("config") == "engine-c2"]
+    measured = [r for r in last.values() if r.get("outcome") in ("merged", "mr")]
+    hot = metrics_k2.hot_files(measured)
+    dirs = [transcripts] if transcripts and Path(transcripts).is_dir() else []
+    oldest = metrics_k2.oldest_ts(dirs) if dirs else None
+    turns = metrics_k2.read_turns(dirs) if oldest is not None else []
+    git = lambda *a: _git(repo, *a)
+    own_shas = {}   # commit sha -> specs whose branch (base..head) holds it; filled when the first merged run needs it
+    out = []
+    for r in chosen:
+        new = {}
+        if r.get("difficulty") is None and r.get("tiers") is not None:
+            plan_text = _read(repo, r.get("head"), r["plan"]) if r.get("plan") else None
+            new.update(metrics_k2.difficulty(r["tiers"], plan_text, r.get("declared_list")))
+        landed = _merged_at(repo, r) if r.get("post_fixes") is None else None
+        if landed and now >= landed[1] + metrics_k2.FIX_DAYS * 86400:
+            if not own_shas:
+                for o in measured:
+                    if o.get("base") and o.get("head"):
+                        for sha in _git_try(repo, "rev-list", f"{o['base']}..{o['head']}")[1].split():
+                            own_shas.setdefault(sha, set()).add(o["spec"])
+            others = {sha for sha, owners in own_shas.items() if owners - {r["spec"]}}
+            try:
+                fixes = metrics_k2.fixes_after(git, *landed)
+                new["post_fixes"] = metrics_k2.count_post_fixes(fixes, r.get("touched_list"), hot, others)
+            except MetricsError:   # a merge commit this checkout no longer has: left unscored
+                pass
+        if (r.get("interventions") is None and oldest is not None and cfg(r).get("baseline") is True
+                and r.get("started_at") and r.get("ended_at") and _epoch(r["started_at"]) >= oldest):
+            lo, hi = _epoch(r["started_at"]), _epoch(r["ended_at"])
+            per, _ = metrics_k2.score_attention({r["spec"]: (lo, hi)}, turns, [], engine=False)   # this run's own window
+            new["interventions"], new["user_turns"] = per[r["spec"]], per[r["spec"]]["user_turns"]
+        if gh and r.get("ci_red_rounds") is None and r.get("branch"):
+            n = metrics_k2.ci_red_rounds(r["branch"], gh)
+            if n is not None:
+                new["ci_red_rounds"] = n
+        if new:
+            out.append(({**r, **new, "k2_backfilled": True}, new))
+    return out
+
+
+def _gh(*args):
+    p = subprocess.run(["gh", *args], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise RuntimeError(p.stderr.strip()[-200:])
+    return p.stdout
+
+
+def cmd_backfill_k2(repo, args):
+    def go():
+        got = k2_backfill(repo, transcripts=args.transcripts or baseline_transcripts(), gh=_gh if args.ci else None)
+        for rec, new in got:
+            print(f"{'backfilled' if args.apply else 'would backfill'} {rec['spec']}: " + ", ".join(f"{k} {v if k != 'interventions' else v['total']}" for k, v in new.items()))
+            if args.apply:
+                append(repo, rec)
+        print(f"{len(got)} run lines {'appended' if args.apply else 'to backfill (dry run: add --apply)'}")
+    _with_log(args, go)
 
 
 def _with_log(args, fn):
@@ -2763,7 +2944,7 @@ def main(argv=None):
             args.spec = rel_spec(repo, args.spec)
         rc = {"batch": cmd_batch_start, "start": cmd_start, "defect": cmd_defect, "record": cmd_record, "report": cmd_report,
               "compare": cmd_compare, "gate": cmd_gate, "status": cmd_status, "backfill": cmd_backfill,
-              "backfill-tasks": cmd_backfill_tasks, "append": cmd_append, "has": cmd_has, "runs": cmd_runs, "analyze": cmd_analyze, "recommend": cmd_recommend, "weekly": cmd_weekly}[args.sub](repo, args)
+              "backfill-k2": cmd_backfill_k2, "backfill-tasks": cmd_backfill_tasks, "append": cmd_append, "has": cmd_has, "runs": cmd_runs, "analyze": cmd_analyze, "recommend": cmd_recommend, "weekly": cmd_weekly}[args.sub](repo, args)
         return rc or 0
     except Exception as e:  # MetricsError or anything else: one line, never a traceback
         print(f"metrics: {sub}: {e}", file=sys.stderr)
