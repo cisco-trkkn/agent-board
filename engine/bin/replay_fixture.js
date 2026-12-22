@@ -118,8 +118,11 @@ function spoilForTest(input, how) {
 function clean(raw, tracked) {
   const c = cleaner({ tracked: (p) => tracked.has(p) });
   const specs = raw.map((input) => {
-    const out = json(c.input(input));
-    zeroTimes(out); // before the answers, so the comparison with the raw input shows that no time is read
+    // Zeroed by their recorded names (the cleaner renames a key it does not know), on a copy: the raw input keeps its
+    // times, so the comparison with its answers shows that no time is read.
+    const timed = structuredClone(input);
+    zeroTimes(timed);
+    const out = json(c.input(timed));
     spoilForTest(out, process.env.REPLAY_FIXTURE_TEST_BREAK);
     return out;
   });

@@ -250,6 +250,45 @@ test("a number that may be a time, under any other name, stops the script", (t) 
   assert.ok(!fs.existsSync(s.out));
 });
 
+// Names the cleaner does not know: in the fixture they are key#<n>, so only their recorded names say they are times.
+const OTHER_TIMES = ["due_at", "fired_at", "asked_at", "answered_at", "alerted_at"];
+
+function timesEvent(s, value) {
+  const fields = Object.fromEntries(OTHER_TIMES.map((k) => [k, value]));
+  addEvent(s.db, "spec-second", "check_result", { task: 1, ok: true, ...fields, rows: [{ table: "specs", row: { ...fields } }] });
+}
+
+test("times under names the cleaner does not know are 0, and their nulls stay null", (t) => {
+  const s = scratch(t);
+  timesEvent(s, WHEN);
+  timesEvent(s, null);
+  const { fixture } = made(s);
+  const renamed = (o) => Object.entries(o).filter(([k]) => /^key#\d+$/.test(k)).map(([, v]) => v);
+  const [numbers, nulls] = fixture.specs[1].events.slice(-2).map(({ detail }) => [renamed(detail), renamed(detail.rows[0].row)]);
+  assert.deepStrictEqual(numbers, [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]);
+  assert.deepStrictEqual(nulls, [Array(5).fill(null), Array(5).fill(null)]);
+  storedCheck(fixture);
+});
+
+// The raw answers are compared with the cleaned ones to show that no decision reads a time, so the raw input must keep
+// its times. The child hands the script the real inputs() and looks at what it returned once the script is done.
+test("zeroing leaves the raw input as it was read", (t) => {
+  const s = scratch(t);
+  timesEvent(s, WHEN);
+  const child = `
+    const mod = require(process.argv[1] + "/../../lib/replay/inputs");
+    const read = mod.inputs;
+    let raw;
+    mod.inputs = (...a) => (raw = read(...a));
+    const { main } = require(process.argv[1]);
+    const before = () => JSON.stringify(read(process.argv[2], { repo: process.argv[3] }).specs);
+    const rc = main([process.argv[2], "--repo", process.argv[3], "--out", process.argv[4]]);
+    process.stderr.write("\\nVERDICT " + rc + " " + (JSON.stringify(raw.specs) === before()) + "\\n");`;
+  const r = cp.spawnSync(process.execPath, ["-e", child, SCRIPT, s.db, s.repo, s.out], { encoding: "utf8",
+    env: { ...process.env, TC_ENGINE_DIR: path.join(s.dir, "no-engine"), REPLAY_FIXTURE_TEST_BREAK: "" } });
+  assert.strictEqual((/^VERDICT .*$/m.exec(r.stderr) || [])[0], "VERDICT 0 true");
+});
+
 test("a database in the engine dir is refused", (t) => {
   const s = scratch(t);
   const link = path.join(os.tmpdir(), `replay-link-${process.pid}.sqlite`);
