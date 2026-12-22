@@ -30,7 +30,8 @@ S3 b was too big for one spec. The user agreed to three parts, in this order, th
 
 ## Non-goals
 
-- Planning by the engine (part 2). Until then a spec queued without a plan is `queued for the lead`.
+- Planning by the engine (part 2). Until then today's lead writes the plan when the spec's turn comes, and the engine
+  runs it (section 7).
 - The free-text home channel opening threads, and any deletion of lead files (S3 c).
 - Threads for specs that did not start in one. They keep posting where they post today.
 - Projects without a running bridge and engine desk: `think` does not exist there.
@@ -56,6 +57,7 @@ thread "faster board startup"
   bot:  Merge, pull request, or keep the branch?
   you:  merge
   bot:  Spec queued, 2nd in line. Thread parked, reply to reopen.
+  bot:  The lead is writing the plan
   bot:  Started, 9 tasks
   bot:  Needs you: budget reached           [Approve] [Fail]
   bot:  Merged
@@ -78,12 +80,14 @@ A thinker parks by itself after 1 hour without activity, or when its spec is que
 helpers is working. Commands match only when they are the whole message, ignoring case, except `think` and `idea`,
 which take text.
 
-After queueing, the spec's updates and buttons appear only in its thread. The pinned board in the home channel still
-counts what needs the user, and shows how many threads are active.
+After queueing, the spec's updates and buttons appear only in its thread, and a post there that needs the user mentions
+them, so the phone notifies. The pinned board in the home channel still lists what needs the user, with its buttons, and
+shows how many threads are active. The queue's report covers several specs, so it stays in the home channel. [call: the
+mention and the queue report]
 
 When something is off:
-- Engine stopped: the thread says the message is waiting; it is delivered when the engine is back. Nothing parks
-  meanwhile.
+- Engine stopped: the thread says the message is waiting, with a Start button; it is delivered when the engine is back.
+  Nothing parks meanwhile. [call: the button]
 - Thinker busy: the message gets a reaction when it is received, and is read next.
 - Thinker crashed: the thread says so; the next reply starts a fresh one from the last summary plus the messages since.
 
@@ -159,7 +163,9 @@ handoff doc of the project and could take a thinker's summary (`engine/lib/engin
   acknowledged or delivered. The file is read per message, so the lead needs no restart for a new thread.
 - The lead's launcher checks that the patch is in place. If a plugin update removed it, the launcher applies it again
   when it still fits, and otherwise warns the user and starts anyway.
-- As a second guard, `agent-board:remote-discord` gets one line: a lead never answers a message from an idea thread.
+- As a second guard, `agent-board:remote-discord` gets one line: a lead never answers a message from an idea thread, nor
+  a home-channel `think <idea>` or `idea: <text>`, which the desk handles.
+- A lead that is already running loads the patch only at its next start, so the switch-on includes one lead restart.
 - S3 c removes the patch with the lead.
 
 ### 5. The thinker session
@@ -169,10 +175,20 @@ handoff doc of the project and could take a thinker's summary (`engine/lib/engin
   agent and tool lists where a documented option allows it.
 - It carries its own marker, not `AGENT_BOARD_LEAD`. Each of the seven plugin scripts that read the lead marker gets an
   explicit answer for thinkers. Expected: `agent-name-guard`, `remote-ask-guard`, `teammate-remind` and
-  `discord-env-scrub` apply; `handoff-arm`, `lead-stop-guard` and `revise-claude-md-nudge` do not. [call]
+  `discord-env-scrub` apply; `handoff-arm`, `lead-stop-guard` and `revise-claude-md-nudge` do not. [call] Two texts
+  change for thinkers: `context-size-guard` reads no marker and tells every session to run `agent-board:handoff`, and
+  `remote-ask-guard` names the reply tool. They must name the summary step and `discord send`.
 - The board's pane snapshot gives the window the role `thinker` and its thread key. Every watchdog and swap rule states
   whether it covers thinkers. The rules written for a lead or a worker do not.
 - It may start read-only helpers, as `thinker.md` says. It never starts implementers.
+- A helper belongs to the session that started it. Today the snapshot gives the lead every teammate in the tmux session
+  (`board/panes.py:334-337`). Claude Code's team file (`~/.claude/teams/<team>/config.json`) names the leading session and
+  each member's pane, which is enough to tell them apart. A thinker's helper is not counted as the lead's: it does not
+  block the lead's context swap, and lines about it go to its thinker. A helper whose starter cannot be found is treated
+  as today, and keeps every thinker from parking.
+- Helper names start with the thread's slug, so two thinkers can each have a `recon`.
+- While any thread is active, the engine holds the Mac awake, as it does for an unfinished queue. The hold ends when the
+  last one parks, so at most about 1 hour after the last message. [call]
 - `thinker.md` changes: replies go through `discord send`, the "nothing opens a thread yet" note goes, the summary moves
   to the thread's folder, and one more `tmux-ctl engine start` is tried before the user is told (answer 10).
 - The parts of `queue-mode` that still apply, the ideas round first, move to a small skill the thinker loads on
@@ -196,20 +212,31 @@ handoff doc of the project and could take a thinker's summary (`engine/lib/engin
 
 - After the user approves the spec, the thinker asks for merge, pull request or keep, offering only what the project
   allows (answer 12), and queues the spec with its thread key.
-- The queue entry stores the key. Every engine event that reaches Discord today, every desk card, and every report for
-  that spec carries it and is posted in that thread. An entry without a key posts as today.
-- When such a spec goes to today's lead, the thread says so, and the lead-run feed posts into the same thread instead of
-  opening its own. Its archive step at the outcome is skipped for idea threads.
+- The queue entry stores the key. Every engine event that reaches Discord today and every desk card for that spec carries
+  it and is posted in that thread. An entry without a key posts as today. The mention that announces a new question goes
+  into the thread with it.
+- **The plan, until part 2.** Today an entry without a plan becomes lead-run, waits without limit for `engine done`, and
+  posts nothing. For an entry with a thread key this changes: it stays engine-run with "needs a plan". When its turn
+  comes, the engine asks today's lead for the plan only, and the thread says so. The lead writes and commits the plan on
+  the spec's branch and hands it back with one command. The engine then validates it and runs the spec like any other, so
+  updates and buttons work as described. In part 2, a planning job takes the lead's place at this same point. [call]
+- With no lead running, or no plan after 2 hours, the spec is set aside with a question in its thread (try again, or drop
+  it), and the queue goes on with the next spec. [call]
+- `agent-board:engine-queue` gets the rule for that request. It is a protected file: this spec is run by today's lead.
+- An `Entry gate:` spec stays lead-run until part 2. Its thread says so and gets a line when it starts and when it ends;
+  the lead's own questions about it come in the home channel.
 - Permission prompts from a thinker's window, or from an engine job of a spec with a key, are posted in that thread.
-- A button works in the home channel or in an idea thread, only for an allowlisted user, and only in the channel where
-  the card was posted. Any other place answers `Not authorized.`, as today.
+- A button works for an allowlisted user in the thread where its card was posted, and on the pinned board, which shows
+  the same buttons. Any other place answers `Not authorized.`, as today. The pinned board's links to a card, and the edits
+  that close a card, must follow it into the thread; today they assume the home channel.
+- An option word typed in a thread that has an open card answers the card, as in the home channel, and starts no session.
 - The thinker parks after a successful enqueue. If enqueue fails, it stays and tells the user.
 
 ## Failure cases to cover
 
 | Case | Expected |
 | --- | --- |
-| Engine restarts with threads active | records are matched to live panes; a missing pane is a crash |
+| Engine or Mac restarts with threads active | records are matched to live panes; a missing pane is a crash |
 | Bridge restarts | thread ids survive. Messages sent while it was down are fetched when it is back, or the thread says that messages from that period may be missing |
 | Mac sleeps for longer than 1 hour | sleep does not count as idle time |
 | The same Discord message arrives twice | one delivery |
@@ -231,16 +258,18 @@ From `.claude/reports/s3b-probe.md`; to fill in before approval:
 3. A fourth `think` asks which to park, and the kept idea opens after the answer.
 4. With the engine stopped, a thread message gets the "waiting" line and is delivered after the engine starts.
 5. A killed thinker is reported in the thread, and the next reply continues with the decisions made before the kill.
-6. A queued spec's updates and one button tap work in its thread, and none of its posts appear in the home channel.
+6. A spec queued from a thread is planned by today's lead and run by the engine. Its updates and one button tap work in
+   its thread, and none of its own posts appear in the home channel (the pinned board and the queue report excepted).
 7. A thinker idle for 1 hour parks (with a shortened limit in the test), and one with a live helper does not.
-8. Every failure case above has a test.
+8. Every failure case above has a test, and so do two threads whose helpers run at the same time as the lead's own.
 9. Thinker startup is measured from a real thread session and recorded next to 47.7K and 40K.
 
 ## Left to the builder
 
 - Names of the new inbox kind, table, op, window option and environment variables.
 - How the bridge learns that the engine is stopped, and how the engine detects that a typed line was taken.
-- How the lead-run feed shares the thread (an alias in the bridge's thread map, or a lookup by spec).
+- How the lead hands back a plan (a new engine command, or `enqueue` on the same entry).
+- How the new thread's id gets from the bridge to the engine (outbox operations return nothing today).
 - The exact form of the plugin patch and of the launcher's check.
 - Task order. Suggested: record and commands; inbound and outbound; the thinker's start; park and reopen; spec posts and
   buttons; the plugin patch; the end-to-end run.
