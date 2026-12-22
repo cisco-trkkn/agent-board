@@ -25,7 +25,7 @@ Example of a long reply (the shape, not text to copy):
 • Fail: stop, keep the branch
 details attached ↓ (detail.md)
 ```
-- When the project's bridge is configured (`tmux-ctl discord status` shows a channel and `bridge: running`), the bridge posts the pinned board, the spec threads, task and deliverable completions and the alerts that an agent waits on the user: do not post those yourself. When no bridge is running, post them yourself as before.
+- When the project's bridge is configured (`tmux-ctl discord status` shows a channel and `bridge: running`), the bridge posts the pinned board (only in a project with an engine database: engine started once, or a desk question asked), the spec threads, task and deliverable completions and the alerts that an agent waits on the user: do not post those yourself. When no bridge is running, post them yourself as before.
 - When the user asks for a file, a report, a log or a picture of the board from Discord, use `tmux-ctl discord send` or `snap`.
 - AskUserQuestion is not relayed. Ask in Discord as a numbered list and take the reply's number. Use
   AskUserQuestion when the user's last message came from the terminal.
