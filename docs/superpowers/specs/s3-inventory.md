@@ -47,6 +47,24 @@ One measurement ends: the comparison of the two metrics configs (`upfront-seq` a
 12. **Who posts the merge request and merges on approval?** This is the `ask` answer, "approve from the phone". Today the lead posts the request with `tmux-ctl discord merge-request` (for an engine-run spec, when the queue has finished), and your tap on Merge or Keep types a line into the lead's window (`board/discord_merge.py`), after which the lead merges the approved commit. An engine-run `ask` spec is queued as `keep`, so without a lead the branch is kept and nothing asks you. `ask` ends in a local merge, so a repo whose `engine.json` `integrations` lack `merge` (agent-board is one) does not offer it. Options: the engine posts the request and merges on your tap (S3 b work, which must also record that the answer was `ask`, because `engine enqueue` takes only `merge`, `mr` or `keep`); the spec's thinker does both (a change to its rule that it never merges); or drop `ask`, so you choose merge, MR or keep up front. The same row also has an open part about planning: no engine job writes the plan yet. Rows: queue-mode:31.
 13. **Does the `handoff` skill survive S3 c?** The spec's S3 c section deletes it, but 54 rows are homed in it, so those rules would have no home. The engine also still runs it: its context swap types `run agent-board:handoff (engine swap, no confirm)` into a lead or worker session whose context is too big (`engine/lib/engine/swap.js`), and watchdog rule 5 and the swap ask a lead to run its teammate mode for a teammate. Redaction and the save path are now also in `claude/thinker.md`. Options: keep the whole skill (the spec's delete list changes); keep only the parts the engine runs, which are teammate mode and the engine swap with its doc format (the other rows must be re-homed or ended first); or re-home all 54 and change the swap's line before S3 c. No open rows: all 54 are homed in the skill.
 
+### The user's answers (Discord, 2026-12-22)
+
+All 13 questions are answered. The rows below keep `open:` as their Home until the S3 b design gives each one its new home.
+
+- **Question 1:** the engine handles its `[Engine]` lines itself and posts to the spec's Discord thread. The rows about answering them then end.
+- **Question 2:** the parts of `queue-mode` that still apply move to a small file the thinker loads when needed.
+- **Question 3:** the thinker files `idea:` messages until S5 builds the ideas inbox.
+- **Question 4:** the nightly run is extended to keep the shared context file. To check first: that it can read a thinker's sessions.
+- **Question 5:** a thread runs the ideas round when the user writes `regroup`, until S5 replaces it.
+- **Question 6:** each spec is planned when its turn comes. No up-front planning and no clash check; a clash between two specs shows up later.
+- **Question 7:** the engine updates an outdated plan, with instructions in the job's brief and the newest `main` merged or rebased in.
+- **Question 8:** the engine runs specs with an entry gate, after it refreshes the report the gate reads.
+- **Question 9:** an engine step each for the roadmap's Status table, an uncommitted report and the awake hold.
+- **Question 10:** the thinker tries `tmux-ctl engine start` once more, then tells the user.
+- **Question 11:** the engine turns an approved Scout proposal into queued work.
+- **Question 12:** `ask` is dropped. The user picks merge, MR or keep up front; a repo without PRs loses the tap.
+- **Question 13:** the whole `handoff` skill stays, so S3 c's delete list in the spec changes.
+
 ### Open parts that are not counted above
 
 These sit inside rows or lists whose home is something else, so the open count does not include them.
