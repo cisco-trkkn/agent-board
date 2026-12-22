@@ -342,9 +342,10 @@ const busy = (db, t) => !!(db.prepare("SELECT 1 FROM desk_state WHERE key LIKE '
 // New desk inbox rows (start --preflight counts them as work).
 const pendingRows = (db) => db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE state='new' AND (source IN ('button','lead') OR (source='user' AND kind='message'))").get().n;
 
-// The core's handles: {db, now, emit, atomic, get, all, project, repo, tmuxCtl, env, effects, session, tmuxArgs}
+// The core's handles: {db, now, emit, atomic, get, all, project, repo, tmuxCtl, env, effects, session, tmuxArgs}.
+// engineRunning: the board's heartbeat and "engine stopped" header read it (questions/tick.js passes false).
 function context(o) {
-  const dctx = { ...o };
+  const dctx = { engineRunning: true, ...o };
   if (dctx.db) { beginAnswered(dctx); beginResumed(dctx); }
   return dctx;
 }

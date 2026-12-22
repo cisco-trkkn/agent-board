@@ -9,6 +9,7 @@ const dbm = require("../lib/engine/db");
 const store = require("../lib/questions/store");
 const actions = require("../lib/desk/actions");
 const board = require("../lib/desk/board");
+const outbox = require("../lib/questions/outbox");
 
 const spec = (n) => `docs/superpowers/specs/2026-01-01-${n}-design.md`;
 const NOON = new Date(2026, 11, 22, 12, 0, 0).getTime() / 1000; // local 12:00, epoch seconds
@@ -459,4 +460,27 @@ test("Nothing needs you keeps the other sections", () => {
   assert.equal(draw(data({ doing: ["alpha: running"] })).text,
     "Nothing needs you\n\nDoing\nalpha: running\n\nNext: nothing\n\nDone since you last wrote: nothing\n\nupdated 12:00");
   assert.ok(draw(data()).text.startsWith("Nothing needs you\n\nDoing: nothing\n\n"));
+});
+
+// Two renders racing (the board's question tick and a starting engine) each write a whole board: the later file wins and
+// a repeated op is an edit of the same message.
+test("the same needs_you op written twice leaves one message", async () => {
+  const e = tmpEnv();
+  try {
+    const { createBridge } = require("../../tools/discord-bridge/bridge");
+    const { FakeClient } = require("../../tools/discord-bridge/test/fake-client");
+    const dir = path.join(e.state, "discord", "p");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "bridge.json"), JSON.stringify({ channel: "C1", user: "U1" }));
+    fs.writeFileSync(path.join(dir, ".env"), "DISCORD_BOT_TOKEN=T.x.y\n");
+    const client = new FakeClient({ guildId: "G1" });
+    const bridge = createBridge({ dir, client, log: () => {}, sleep: async () => {}, heartbeat: path.join(dir, "heartbeat") });
+    const op = board.render(data({ doing: ["job j1"] }), { updated: NOON });
+    outbox.write("p", op);
+    outbox.write("p", op);
+    await bridge.tick();
+    assert.deepEqual([client.callsOf("send").length, client.callsOf("edit").length], [1, 1]);
+    assert.equal(client.callsOf("edit")[0].payload.content, op.text);
+    assert.deepEqual(fs.readdirSync(outbox.dirOf("p")).filter((n) => n.endsWith(".json")), []);
+  } finally { e.restore(); }
 });

@@ -1,7 +1,8 @@
 "use strict";
 // The desk's question loop (S4 b spec): every open wait gets its linked question row and closes it when answered, every
 // other open row gets its full card once, a closed row's card gets its closing line, a burst of new rows pings once, and
-// the pinned "Needs you" op follows the open set. Runs in afterDrain (after questionCards) and in `engine question tick`.
+// the pinned board op (S4 d2) follows what the board shows. Runs in afterDrain (after questionCards) and in
+// `engine question tick`.
 // Rows are written as `question` events (no spec); cards as `desk` events, which the feed turns into card lines.
 const crypto = require("node:crypto");
 const store = require("../questions/store");
@@ -9,9 +10,14 @@ const text = require("../questions/text");
 const outbox = require("../questions/outbox");
 const paths = require("../engine/paths");
 const actions = require("./actions");
+const board = require("./board");
+const pause = require("../engine/pause");
 
 const BURST_S = 20; // a ping waits until the newest unpinged question is this old
 const BURST_MAX_S = 120; // and never longer than this after the oldest
+const BOARD_THROTTLE_S = 30; // at most one board edit in this long
+const BOARD_HEARTBEAT_S = 600; // a running engine refreshes "updated HH:MM" this often
+const ENGINE_STOPPED_S = 600; // with no engine, the header says so once the engine's last write is older than this
 const CLOSED_WAIT = ["dropped", "closed", "job_ended", "worker_busy"]; // a wait closed with no answer: its row is withdrawn
 const firstLine = (s) => String(s ?? "").split("\n")[0];
 const isHold = (w) => String(w.step || "").startsWith("core:hold:");
@@ -124,14 +130,33 @@ function buttonsOf(db, q) {
   return String(c.options || "").split("|").filter(Boolean).map((o, i) => ({ label: o, style: 2, custom_id: `ab:desk:${c.id}:opt:${i}` }));
 }
 
+// The board (desk/board.js), written when what it shows changes, the `updated HH:MM` line aside. desk_state holds the
+// written board's hash (needs_you_hash), the time of the last write (needs_you_at) and the time of the last write by a
+// running engine (board_engine_at), which "engine stopped since" counts from.
 function needsYou(dctx) {
   const { db, now, emit } = dctx;
-  const op = text.needsYou(store.openRows(db).map((row) => ({ row, buttons: buttonsOf(db, row) })));
-  const hash = crypto.createHash("sha1").update(JSON.stringify(op)).digest("hex");
-  const last = db.prepare("SELECT value FROM desk_state WHERE key='needs_you_hash'").get();
-  if (last && last.value === hash) return;
-  outbox.write(dctx.project, op);
-  dctx.atomic(() => emit("question", { step: "q_needs_you", rows: [["desk_state", { key: "needs_you_hash", value: hash, updated_at: now() }]] }));
+  const t = now();
+  const read = (key) => (db.prepare("SELECT value FROM desk_state WHERE key=?").get(key) || {}).value;
+  const items = store.openRows(db).map((row) => ({ row, buttons: buttonsOf(db, row) }));
+  const data = board.gather(db, t, { config: dctx.config || {}, lead: board.readLead(dctx.project), seenAt: board.readSeen(dctx.project) });
+  const stored = read("board_engine_at");
+  const engineAt = stored === undefined ? null : Number(stored);
+  const stopped = dctx.engineRunning === false && engineAt !== null && t - engineAt > ENGINE_STOPPED_S;
+  const op = board.render(data, { updated: t, items, header: stopped ? `engine stopped since ${pause.fmt(engineAt, engineAt)}` : undefined });
+  const seen = JSON.stringify({ text: op.text.replace(/\nupdated [^\n]*$/, ""), rows: op.rows }); // only the last line
+  const hash = crypto.createHash("sha1").update(seen).digest("hex");
+  const at = read("needs_you_at");
+  const age = at === undefined ? Infinity : t - Number(at);
+  const due = read("needs_you_hash") === hash ? dctx.engineRunning === true && age >= BOARD_HEARTBEAT_S : age >= BOARD_THROTTLE_S;
+  const row = (key, value) => ["desk_state", { key, value, updated_at: t }];
+  const rows = [];
+  if (due) {
+    outbox.write(dctx.project, op);
+    rows.push(row("needs_you_hash", hash), row("needs_you_at", t));
+  }
+  // the first render with no engine and no engine time starts the 10 minutes
+  if ((due && dctx.engineRunning === true) || (dctx.engineRunning === false && engineAt === null)) rows.push(row("board_engine_at", t));
+  if (rows.length) dctx.atomic(() => emit("question", { step: "q_needs_you", rows }));
 }
 
 function tick(dctx) {
