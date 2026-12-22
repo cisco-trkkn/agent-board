@@ -5,7 +5,7 @@
 // the same token) or with literals of its own (WORDS).
 
 const { BATCH_EXCLUDE } = require("../engine/strategy/spec_driven");
-const { TEST_FILE, isDoc } = require("../plan_patch");
+const { TEST_FILE } = require("../plan_patch");
 const { specSlug } = require("../engine/paths");
 
 const list = (s) => Object.freeze([...new Set(s.trim().split(/\s+/))]);
@@ -41,6 +41,10 @@ const KEYS = list(`
   implement fix fix_wave refresh ci_fix self_apply final_review re_review architect fix_round
 `);
 
+// The only extensions a path token keeps. An extension is recorded text like any other (`notes/john.smith`), and
+// `decide` asks for none but `.md`: every other one becomes `.x`.
+const EXTENSIONS = list(`js ts py go md json yml yaml sh zsh sql txt css html toml`);
+
 const words = new Set(WORDS);
 const keys = new Set(KEYS);
 const PATH_KEYS = new Set(["files", "changed"]);
@@ -48,7 +52,7 @@ const ID_KEYS = new Set(["id", "job", "spec", "architect_job"]);
 
 const TEXT_TOKEN = /^text#\d+$/;
 const KEY_TOKEN = /^key#\d+$/;
-const PATH_TOKEN = /^(docs\/|claude\/)?(config\/)?p[0-9]+(\.test)?(\.[a-z0-9]{1,8})?$/;
+const PATH_TOKEN = new RegExp(`^(docs/|claude/)?(config/)?p[0-9]+(\\.test)?(\\.(${[...EXTENSIONS, "x"].join("|")}))?$`);
 const JOB_ID = /^([^:]+):([a-z_]+?)\d*:\d+$/;
 const PART = /^(.*)#part-\d+$/;
 
@@ -63,24 +67,33 @@ function fieldOf(key, specRow) {
   return key === "step" ? "step" : null;
 }
 
-// Whether `rest` (what follows `core:`) is words, digits and ids joined by colons. An id may hold colons itself.
+// The ids in `rest` (what follows `core:`) when it is words, digits and ids joined by colons, else null. An id may
+// hold colons itself. `isId` only asks: the ids of a split that fails must not be recorded.
 function coreParts(rest, isId) {
   const parts = rest.split(":");
   const from = (i) => {
     for (let j = i + 1; j <= parts.length; j++) {
       const piece = parts.slice(i, j).join(":");
-      if ((words.has(piece) || /^\d+$/.test(piece) || isId(piece)) && (j === parts.length || from(j))) return true;
+      const plain = words.has(piece) || /^\d+$/.test(piece);
+      if (!plain && !isId(piece)) continue;
+      const tail = j === parts.length ? [] : from(j);
+      if (tail) return plain ? tail : [piece, ...tail];
     }
-    return false;
+    return null;
   };
   return from(0);
 }
 
 // The step with every part checked, or null when it has no accepted shape. `jobPart` answers for the job of an
-// architect step: the string to put there, or null.
-function stepShape(s, isId, jobPart) {
+// architect step: the string to put there, or null. `record` takes each id of an accepted `core:` step.
+function stepShape(s, isId, jobPart, record = () => {}) {
   if (s === "integrate" || /^ci_red:\d+$/.test(s)) return s;
-  if (s.startsWith("core:")) return coreParts(s.slice(5), isId) ? s : null;
+  if (s.startsWith("core:")) {
+    const found = coreParts(s.slice(5), isId);
+    if (!found) return null;
+    found.forEach(record);
+    return s;
+  }
   const [head, kase, n, ...rest] = s.split(":");
   if (head !== "architect" || !rest.length || !words.has(kase) || !/^\d*$/.test(n)) return null;
   const job = rest.join(":");
@@ -113,29 +126,31 @@ function cleaner({ tracked }) {
   const pathToken = (p) => token(paths, p, (n) => {
     const top = p.startsWith("claude/") ? "claude/" : p.startsWith("docs/") ? "docs/" : "";
     const excluded = BATCH_EXCLUDE.test(p) ? "config/" : "";
-    const m = /\.([a-z0-9]{1,8})$/.exec(p.slice(p.lastIndexOf("/") + 1));
+    const m = /\.([^.]+)$/.exec(p.slice(p.lastIndexOf("/") + 1));
     const test = TEST_FILE.test(p);
-    const ext = m ? `.${m[1]}` : test ? ".x" : isDoc(p) && !top ? ".md" : "";
+    const ext = m ? `.${EXTENSIONS.includes(m[1]) ? m[1] : "x"}` : test ? ".x" : "";
     return `${top}${excluded}p${n}${test ? ".test" : ""}${ext}`;
   });
 
   const keep = (s) => { kept.add(s); return s; };
 
-  // A spec id or plan path of a tracked plan, or a job id of such a spec; null for anything else.
+  // A spec id or plan path of a tracked plan, or a job id of such a spec.
+  const isPlanId = (s) => {
+    const part = PART.exec(s);
+    return tracked(s) || (part !== null && tracked(part[1]));
+  };
+  const isJobId = (s) => {
+    const m = JOB_ID.exec(s);
+    return m !== null && slugs.has(m[1]) && words.has(m[2]);
+  };
+  const isKeepable = (s) => ids.has(s) || isPlanId(s) || isJobId(s);
+  // Keeps such an id and returns it; null for anything else.
   const keptId = (s) => {
     if (ids.has(s)) return s;
-    const plan = tracked(s) ? s : (PART.exec(s) || [])[1];
-    if (plan !== undefined && (plan === s || tracked(plan))) {
-      slugs.add(specSlug(s));
-      ids.add(s);
-      return keep(s);
-    }
-    const m = JOB_ID.exec(s);
-    if (m && slugs.has(m[1]) && words.has(m[2])) {
-      ids.add(s);
-      return keep(s);
-    }
-    return null;
+    if (isPlanId(s)) slugs.add(specSlug(s));
+    else if (!isJobId(s)) return null;
+    ids.add(s);
+    return keep(s);
   };
   const idValue = (s) => (words.has(s) || blank(s) ? s : keptId(s) || text(s));
 
@@ -143,7 +158,7 @@ function cleaner({ tracked }) {
     if (blank(s)) return s;
     if (field === "step") {
       // an architect step's job is a kept id or a token, never a word or a blank
-      const out = stepShape(s, (p) => keptId(p) !== null, (p) => keptId(p) || text(p));
+      const out = stepShape(s, isKeepable, (p) => keptId(p) || text(p), keptId);
       if (out === null) return words.has(s) ? s : text(s);
       return words.has(out) ? out : keep(out);
     }
@@ -207,23 +222,32 @@ function check(specInputs, { kept }) {
       v.forEach((x, i) => walk(x, field === "paths" && typeof x === "string" ? "path" : null, `${at}[${i}]`));
       return;
     }
-    for (const [k, x] of Object.entries(v)) {
-      if (!keys.has(k) && !KEY_TOKEN.test(k)) out.push({ at: `${at}.${k}`, value: k });
+    Object.entries(v).forEach(([k, x], i) => {
+      // `at` is printed: a key outside the shapes is recorded text, so its index stands for it
+      const known = keys.has(k) || KEY_TOKEN.test(k);
+      const here = `${at}.${known ? k : `<key ${i}>`}`;
+      if (!known) out.push({ at: here, value: k });
       const row = /^specs\[\d+\]$/.test(at) && k === "spec";
-      walk(x, row ? "specRow" : fieldOf(k, field === "specRow"), `${at}.${k}`);
-    }
+      walk(x, row ? "specRow" : fieldOf(k, field === "specRow"), here);
+    });
   }
 
   specInputs.forEach((s, i) => walk(s, null, `specs[${i}]`));
   return out;
 }
 
-// The shape of a decision, without its free text.
+// The shape of a decision, without its free text: a string that is no engine word becomes "?". `core` is the head
+// of the core's own steps.
 function skeleton(result) {
   if (result.threw !== undefined) return ["threw"];
-  const at = (v) => (v === undefined ? null : v);
-  return result.cmds.map((c) => [c.type, at(c.kind), at(c.case), at(c.task), at(c.tasks), at(c.tier), at(c.state),
-    typeof c.step === "string" ? c.step.split(":")[0] : null]);
+  const bare = (v) => {
+    if (v === undefined || v === null) return null;
+    if (typeof v === "number" || typeof v === "boolean") return v;
+    if (Array.isArray(v)) return v.map(bare);
+    return words.has(v) || v === "core" ? v : "?";
+  };
+  return result.cmds.map((c) => [c.type, c.kind, c.case, c.task, c.tasks, c.tier, c.state,
+    typeof c.step === "string" ? c.step.split(":")[0] : null].map(bare));
 }
 
 module.exports = { WORDS, KEYS, cleaner, check, skeleton };

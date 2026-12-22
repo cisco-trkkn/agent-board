@@ -20,7 +20,9 @@ const TRACKED = new Set([PLAN, PLAN2, "src/app.js", "test/app.test.js", "docs/a.
 const make = () => cleaner({ tracked: (p) => TRACKED.has(p) });
 const words = new Set(WORDS);
 const TEXT = /^text#\d+$/;
-const PTOKEN = /^(docs\/|claude\/)?(config\/)?p[0-9]+(\.test)?(\.[a-z0-9]{1,8})?$/;
+// the extensions a path token may keep; any other one becomes `.x`
+const EXTENSIONS = "js ts py go md json yml yaml sh zsh sql txt css html toml".split(" ");
+const PTOKEN = new RegExp(`^(docs/|claude/)?(config/)?p[0-9]+(\\.test)?(\\.(${EXTENSIONS.join("|")}|x))?$`);
 
 // one spec input with `detail` as the only event's detail
 const wrap = (detail, spec = { id: PLAN, plan: PLAN }) =>
@@ -172,12 +174,12 @@ const AWKWARD = [".github/workflows/test.yml", "config/a.json", "docs/b.md", "do
 test("a path token keeps its class", () => {
   const c = make();
   const out = cleanDetail({ files: AWKWARD }, c).files;
-  const ext = (p) => { const m = /\.([a-z0-9]{1,8})$/.exec(p.slice(p.lastIndexOf("/") + 1)); return m ? m[1] : null; };
+  const ext = (p) => { const m = /\.([^.]+)$/.exec(p.slice(p.lastIndexOf("/") + 1)); return m ? m[1] : null; };
   const props = (p) => [old.BATCH_EXCLUDE.test(p), planPatch.TEST_FILE.test(p), planPatch.isDoc(p), p.startsWith("claude/")];
   AWKWARD.forEach((p, i) => {
     assert.match(out[i], PTOKEN, p);
     assert.deepStrictEqual(props(out[i]), props(p), `${p} -> ${out[i]}`);
-    if (ext(p)) assert.equal(ext(out[i]), ext(p), `${p} -> ${out[i]}`);
+    if (ext(p)) assert.equal(ext(out[i]), EXTENSIONS.includes(ext(p)) ? ext(p) : "x", `${p} -> ${out[i]}`);
   });
   assert.equal(new Set(out).size, AWKWARD.length);
 });
@@ -201,7 +203,14 @@ test("check finds a planted string", () => {
 
 test("check finds a planted key", () => {
   assert.deepStrictEqual(planted((d) => { d["leaked words"] = 1; }),
-    [{ at: "specs[0].events[0].detail.leaked words", value: "leaked words" }]);
+    [{ at: "specs[0].events[0].detail.<key 2>", value: "leaked words" }]);
+});
+
+test("check puts no raw key into `at`, also not for what lies under the key", () => {
+  const found = planted((d) => { d.status.zqsecret = { zqsecret: "zqsecret words" }; });
+  assert.deepStrictEqual(found.map((o) => o.at), ["specs[0].events[0].detail.status.<key 1>",
+    "specs[0].events[0].detail.status.<key 1>.<key 0>", "specs[0].events[0].detail.status.<key 1>.<key 0>"]);
+  assert.deepStrictEqual(found.map((o) => o.value), ["zqsecret", "zqsecret", "zqsecret words"]);
 });
 
 test("check takes a path, id or step only from the shapes it belongs to and only when it is in kept", () => {
@@ -224,6 +233,27 @@ test("kept() lists the sorted distinct strings kept as they are and not in WORDS
   c.input(wrap({ files: ["test/app.test.js", "src/app.js", "src/app.js", "src/invented.js"], step: "ci_red:1", text: "x", reason: "blocked" }));
   c.input(wrap({ step: "integrate" }));
   assert.deepStrictEqual(c.kept(), ["alpha:implement1:1", "ci_red:1", PLAN, "src/app.js", "test/app.test.js"].sort());
+});
+
+test("kept() does not list a part of a step that was not kept", () => {
+  const c = make();
+  const detail = cleanDetail({ step: "core:src/app.js:zqsecret" }, c);
+  assert.match(detail.step, TEXT);
+  assert.deepStrictEqual(c.kept(), ["alpha:implement1:1", PLAN]);
+  // nor does a refused step make another plan's job ids acceptable
+  assert.match(cleanDetail({ step: `core:${PLAN2}:zqsecret`, job: "beta:implement1:1" }, c).job, TEXT);
+  assert.ok(!c.kept().includes(PLAN2));
+  // a step that is kept lists its ids
+  cleanDetail({ step: "core:failed_twice:src/app.js" }, c);
+  assert.ok(c.kept().includes("src/app.js"));
+});
+
+test("skeleton replaces a string that is no engine word, in every field", () => {
+  const free = "zqsecret words";
+  assert.deepStrictEqual(skeleton({ cmds: [
+    { type: free, kind: free, case: free, task: free, tasks: [1, free, { zqsecret: 1 }], tier: free, state: free, step: `${free}:1` },
+    { type: "park", task: { zqsecret: 1 }, step: "core:budget:cap" },
+  ] }), [["?", "?", "?", "?", [1, "?", "?"], "?", "?", "?"], ["park", null, null, "?", null, null, null, "core"]]);
 });
 
 test("skeleton holds the shape of the commands and no free text", () => {
@@ -249,6 +279,23 @@ test("bypass: the same string in files with tracked false", () => {
   const out = cleanDetail({ files: [SECRET] }).files[0];
   assert.match(out, PTOKEN);
   assert.ok(!out.includes("secret") && !out.includes("customer"));
+});
+
+test("bypass: a marker in the file extension", () => {
+  const files = ["a.zqsecret", "notes/john.zqsecret", "claude/x.zqsecret", "tests/a.zqsecret", "docs/a.test.zqsecret",
+    "config/.zqsecret", "a.ZQSECRET", "a.zqsecretlongerthan8", "mail jane@zqsecret.com"];
+  const out = cleanDetail({ files, changed: files });
+  assert.ok(!/zqsecret|\.com/i.test(JSON.stringify(out)), JSON.stringify(out));
+  for (const token of out.files) assert.match(token, /\.x$/);
+  const listed = cleanDetail({ files: EXTENSIONS.map((e) => `invented/zqsecret.${e}`) }).files;
+  assert.deepStrictEqual(listed.map((t) => t.slice(t.lastIndexOf(".") + 1)), EXTENSIONS);
+});
+
+test("bypass: check refuses a path token with a marker in the extension", () => {
+  const bad = ["p1.zqsecret", "claude/config/p4155551234.test.acmecorp", "docs/p2.com", "p3.test.zqsecret", "p4.jsx", "p5.MD"];
+  assert.deepStrictEqual(check([{ files: bad }], { kept: [] }).map((o) => o.value), bad);
+  const good = [...EXTENSIONS, "x"].map((e, i) => `p${i}.${e}`).concat("p1", "p1.test.x", "docs/config/p9");
+  assert.deepStrictEqual(check([{ files: good }], { kept: [] }), []);
 });
 
 test("bypass: a tracked path in a field named log", () => {
@@ -418,6 +465,8 @@ test("cleaning does not change a decision's shape", () => {
   const seen = new Set();
   raw.forEach((s, n) => s.events.forEach((e, i) => {
     const before = answer(s, i);
+    // every value the old code puts into these fields is an engine word
+    assert.ok(!JSON.stringify(before).includes('"?"'), `spec ${n} event ${i}: ${JSON.stringify(before)}`);
     assert.deepStrictEqual(answer(cleaned[n], i), before, `spec ${n} event ${i} (${e.kind})`);
     for (const cmd of before) seen.add(`${cmd[0]}:${cmd[1] || cmd[2] || cmd[6] || ""}`);
   }));
