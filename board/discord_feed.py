@@ -255,6 +255,33 @@ def spec_floor(project):
     return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
+LEAD_BOARD_KEEP = 50
+LEAD_BOARD_DAYS = 7
+
+
+def lead_board_update(prev, record, lead_tasks, floor, now):
+    """The next lead-board.json document. `prev` is the file as the last tick wrote it ({} when none)."""
+    tasks = [{"id": str(t.get("id", "")), "subject": str(t.get("subject", "")), "status": str(t.get("status", "")),
+              "owner": str(t.get("owner") or "")} for t in (lead_tasks or []) if isinstance(t, dict)]
+    snap = prev.get("snapshot") if isinstance(prev.get("snapshot"), dict) else {}
+    kept = [c for c in prev.get("completed", []) if isinstance(c, dict) and now - c.get("ts", 0) <= LEAD_BOARD_DAYS * 86400]
+    for t in tasks:
+        if t["id"] in snap and t["status"] == "completed" and snap[t["id"]] != "completed":
+            kept.append({"id": t["id"], "subject": t["subject"], "ts": now})
+    agents = [{"window": str(a.get("window", "?")), "state": str(a.get("state", ""))}
+              for a in (record.get("agents") or []) if isinstance(a, dict)]
+    return {"ts": now, "tasks": tasks, "agents": agents, "spec_floor": floor,
+            "snapshot": {t["id"]: t["status"] for t in tasks}, "completed": kept[-LEAD_BOARD_KEEP:]}
+
+
+def write_lead_board(d, doc):
+    """tmp-and-rename, like feed-state.json."""
+    p = Path(d) / "lead-board.json"
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, p)
+
+
 def _queue(lead_tasks, floor=None):
     runs = sorted((t for t in lead_tasks if str(t.get("subject", "")).startswith(_PLAN_RUN)), key=_tid)
     for k, t in enumerate(runs, 1):
@@ -720,6 +747,11 @@ def tick(project, record, root, now, lead_tasks=None, list_id="", live=None, lim
                     pres_written = True
             except ValueError as e:
                 print(f"discord_feed: skipped bad op ({project}): {e}", file=sys.stderr, flush=True)
+        try:
+            write_lead_board(d, lead_board_update(_load(d / "lead-board.json"), record, lead_tasks or [],
+                                                  st.get("spec_floor", {}).get(st.get("running_thread_key")), now))
+        except (OSError, ValueError) as e:
+            print(f"discord_feed: lead-board.json not written ({project}): {e}", file=sys.stderr, flush=True)
         if card:
             st["card_text"], st["card_ts"] = text, now
         if pres_written:

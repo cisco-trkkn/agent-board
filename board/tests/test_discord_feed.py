@@ -958,6 +958,12 @@ class TickTest(DeriveBase):
         self.assertEqual([o["op"] for o in self.outbox()].count("card"), 1)
         self.assertIn("boom", "".join(c[0][0] for c in err.write.call_args_list))
 
+    def test_lead_board_write_error_never_stops_tick(self):
+        with mock.patch.object(df, "write_lead_board", side_effect=OSError("disk full")), mock.patch("sys.stderr") as err:
+            self.assertIsNotNone(self.tick(self.prime))
+        self.assertIn("disk full", "".join(c[0][0] for c in err.write.call_args_list))
+        self.assertTrue((tc_env.discord_dir("proj") / "feed-state.json").exists())
+
     def test_held_lock_skips_tick(self):
         d = tc_env.discord_dir("proj")
         d.mkdir(parents=True)
@@ -1150,3 +1156,40 @@ class FailedRunLogTest(DeriveBase):
         self.attach("r1").unlink()
         self.assertEqual(self.derive([done], st)[0], [])
         self.assertFalse(self.attach("r1").exists())
+
+
+class LeadBoardTest(unittest.TestCase):
+    TASKS = [{"id": "1", "subject": "Plan & run: a.md", "status": "in_progress", "owner": ""},
+             {"id": "2", "subject": "do x", "status": "pending", "owner": "bob"}]
+
+    def test_lead_board_lists_tasks_and_agents(self):
+        doc = df.lead_board_update({}, {"agents": [{"window": "w1", "state": "working"}]}, self.TASKS, 1, 1000.0)
+        self.assertEqual(doc["ts"], 1000.0)
+        self.assertEqual(doc["tasks"][1], {"id": "2", "subject": "do x", "status": "pending", "owner": "bob"})
+        self.assertEqual(doc["agents"], [{"window": "w1", "state": "working"}])
+        self.assertEqual(doc["spec_floor"], 1)
+
+    def test_first_tick_records_no_completion(self):
+        done = [dict(self.TASKS[1], status="completed")]
+        self.assertEqual(df.lead_board_update({}, {}, done, None, 1000.0)["completed"], [])
+
+    def test_completion_between_ticks_is_recorded_once(self):
+        first = df.lead_board_update({}, {}, self.TASKS, None, 1000.0)
+        done = [self.TASKS[0], dict(self.TASKS[1], status="completed")]
+        second = df.lead_board_update(first, {}, done, None, 1010.0)
+        self.assertEqual(second["completed"], [{"id": "2", "subject": "do x", "ts": 1010.0}])
+        third = df.lead_board_update(second, {}, done, None, 1020.0)
+        self.assertEqual(len(third["completed"]), 1)
+
+    def test_completed_list_is_capped_and_aged(self):
+        old = {"snapshot": {}, "completed": [{"id": str(i), "subject": "s", "ts": 1000.0} for i in range(60)]}
+        doc = df.lead_board_update(old, {}, [], None, 1000.0 + 8 * 86400)
+        self.assertEqual(doc["completed"], [])
+        fresh = {"snapshot": {}, "completed": [{"id": str(i), "subject": "s", "ts": 1000.0} for i in range(60)]}
+        self.assertEqual(len(df.lead_board_update(fresh, {}, [], None, 2000.0)["completed"]), 50)
+
+    def test_lead_board_file_is_written_by_rename(self):
+        with tempfile.TemporaryDirectory() as d:
+            df.write_lead_board(Path(d), {"ts": 1.0})
+            self.assertEqual(sorted(os.listdir(d)), ["lead-board.json"])
+            self.assertEqual(json.loads((Path(d) / "lead-board.json").read_text())["ts"], 1.0)
