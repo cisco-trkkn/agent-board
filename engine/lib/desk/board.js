@@ -163,7 +163,7 @@ function readSeen(project) {
   return Number.isFinite(v) ? v : null;
 }
 
-// The board's text. CARD_MAX is board/discord_feed.py's; DOING_SHORT keeps a collapsed Doing entry on one line.
+// The board's text. CARD_MAX leaves room under Discord's 2000 characters a message; DOING_SHORT keeps a collapsed Doing entry on one line.
 const CARD_MAX = 1900;
 const DOING_SHORT = 60;
 const HINT = "send `status` for the full board";

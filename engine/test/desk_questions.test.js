@@ -405,6 +405,22 @@ test("the engine's desk context says the engine runs, the question tick's says i
   try { assert.equal(tickContext(h.db, "p", () => 1).dctx.engineRunning, false); } finally { h.done(); }
 });
 
+test("a hold on the pinned board names the file and why, and its row keeps the full question", () => {
+  const h = mk();
+  try {
+    const question = "Write: /Users/francisco.ruiz/agent-board/.claude/worktrees/k2-effectiveness-measure/docs/superpowers/metrics/gates/K2.md";
+    h.wait({ id: "w3", spec: A, step: "core:hold:h1", question });
+    h.emit("awaiting_you", { spec: A, step: "core:hold:h1", stored: { call_hash: "abc", rule: "improve_protected:0" } });
+    h.wait({ id: "w4", spec: "docs/superpowers/specs/2026-01-01-beta-design.md", step: "core:hold:h2", question: "Edit: /r/proj/claude/worker.md" });
+    h.emit("test_seed", { rows: [["settings", { key: "repo", value: "/r/proj/.git", updated_at: 1 }]] });
+    questions.tick(h.dctx);
+    const [op] = h.pinned();
+    assert.match(op.text, /: approve write to docs\/superpowers\/metrics\/gates\/K2\.md \(protected file\) · /);
+    assert.match(op.text, /: approve edit of claude\/worker\.md · /);
+    assert.equal(h.db.prepare("SELECT question FROM questions WHERE wait='w3'").get().question, question);
+  } finally { h.done(); }
+});
+
 test("a hold row's pinned buttons are its card's own, and a used card gives none", () => {
   const h = mk();
   try {

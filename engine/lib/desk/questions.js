@@ -9,6 +9,7 @@ const store = require("../questions/store");
 const text = require("../questions/text");
 const outbox = require("../questions/outbox");
 const paths = require("../engine/paths");
+const repo = require("../engine/repo");
 const actions = require("./actions");
 const board = require("./board");
 
@@ -138,7 +139,9 @@ function draw(dctx) {
   const { db, now } = dctx;
   const t = now();
   const read = (key) => (db.prepare("SELECT value FROM desk_state WHERE key=?").get(key) || {}).value;
-  const items = store.openRows(db).map((row) => ({ row, buttons: buttonsOf(db, row) }));
+  const common = repo.stored(db);
+  const items = store.openRows(db).map((row) => ({ row, buttons: buttonsOf(db, row), repo: common && repo.shown(common),
+    rule: row.source === "hold" && row.wait ? actions.holdRule(db, db.prepare("SELECT * FROM waits WHERE id=?").get(row.wait)) : null }));
   const data = board.gather(db, t, { config: dctx.config || {}, lead: board.readLead(dctx.project), seenAt: board.readSeen(dctx.project) });
   const stored = read("board_engine_at");
   const engineAt = stored === undefined ? null : Number(stored);

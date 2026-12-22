@@ -551,3 +551,24 @@ test("a spec whose stored answer waits for its turn stands in Next before the qu
     assert.match(op.text, /^Next: 3 queued$/m);
   } finally { h.done(); }
 });
+
+const HOLD = (question) => ({ id: 1, source: "hold", subject: "k2", question, asked_at: 1000, card: null });
+const needsLine = (question, o = {}) => board.render({ needs: [HOLD(question)], doing: [], next: [], done: { items: [], total: 0, counts: {} } },
+  { updated: NOON, items: [{ row: HOLD(question), buttons: null, ...o }] }).text.split("\n")[1];
+const K2_PATH = "/Users/francisco.ruiz/agent-board/.claude/worktrees/k2-effectiveness-measure/docs/superpowers/metrics/gates/K2.md";
+
+test("a hold's line says what it asks, with the worktree or repo prefix off its path", () => {
+  assert.equal(needsLine(`Write: ${K2_PATH}`, { rule: "improve_protected:0" }),
+    "1. k2: approve write to docs/superpowers/metrics/gates/K2.md (protected file) · <t:1000:R>");
+  assert.equal(needsLine("Edit: /r/agent-board/claude/worker.md", { rule: "write_outside", repo: "/r/agent-board" }),
+    "1. k2: approve edit of claude/worker.md (outside the worktree) · <t:1000:R>");
+  assert.equal(needsLine("Bash: git push origin main", { rule: "git_push" }), "1. k2: approve git push origin main (git push) · <t:1000:R>");
+  assert.equal(needsLine("Bash: cat /x/.claude/worktrees/w1/a/b.txt", { rule: "config:2" }), "1. k2: approve cat a/b.txt (config hold) · <t:1000:R>");
+  assert.equal(needsLine(`Write: ${K2_PATH}`), "1. k2: approve write to docs/superpowers/metrics/gates/K2.md · <t:1000:R>");
+});
+
+test("a path still too long for the line loses its start, not its file name", () => {
+  const deep = `Write: /Users/someone/${"a-long-directory-name/".repeat(5)}gates/K2.md`;
+  assert.equal(needsLine(deep, { rule: "write_outside" }),
+    "1. k2: approve write to …/a-long-directory-name/gates/K2.md (outside the worktree) · <t:1000:R>");
+});

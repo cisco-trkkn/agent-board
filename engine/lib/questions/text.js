@@ -34,6 +34,38 @@ function closed(cardId, row) {
 // The characters a text takes once posted, each {{c<n>}} jump-link token counted as LINK_LEN.
 const textLength = (s) => s.replace(/\{\{c[0-9]+\}\}/g, "x".repeat(LINK_LEN)).length;
 
+// A hold's question is `<tool>: <command or path>` (engine/hold.js). Its line says what approving does, with the
+// worktree and repo prefixes off so the file and the rule's reason survive the cut.
+const WORKTREE = /(?<![\w.~-])~?\/[^\s'"=]*\/\.claude\/worktrees\/[^/\s'"]+\//g;
+const VERBS = { Write: "write to", Edit: "edit of", MultiEdit: "edit of", NotebookEdit: "edit of" };
+const reason = (rule) => {
+  const id = String(rule).split(":")[0];
+  const words = { write_outside: "outside the worktree", improve_protected: "protected file", config: "config hold" };
+  return words[id] || id.replace(/_/g, " ");
+};
+
+// A path of at most `n` characters: whole, else `…/` and its longest tail that fits. The file name is never cut.
+function shortPath(p, n) {
+  if (p.length <= n || !p.includes("/")) return p;
+  const parts = p.split("/");
+  let tail = parts.pop();
+  while (parts.length && tail.length + parts.at(-1).length + 3 <= n) tail = `${parts.pop()}/${tail}`;
+  return `…/${tail}`;
+}
+
+// -> the line's text for a hold row, or null when its question is not `<tool>: <what>`
+function holdAsk({ row, rule, repo }) {
+  const m = /^([^\s:]+): (.*)$/.exec(oneLine(row.question));
+  if (!m) return null;
+  const [, tool, what] = m;
+  let bare = what.replace(WORKTREE, "");
+  if (repo) bare = bare.split(`${repo}/`).join("");
+  const why = rule ? ` (${reason(rule)})` : "";
+  const verb = VERBS[tool] ? `approve ${VERBS[tool]} ` : tool === "Bash" ? "approve " : `approve ${tool}: `;
+  const room = SHORT - verb.length - why.length;
+  return `${verb}${VERBS[tool] ? shortPath(bare, room) : cut(bare, room)}${why}`;
+}
+
 // The numbered question lines, from the first, that fit `budget` characters (a newline each), with the buttons of those
 // lines. A caller words the "+N more" line for what `shown` leaves out.
 function needsLines(items, budget) {
@@ -43,7 +75,7 @@ function needsLines(items, budget) {
   for (const it of items) {
     const n = lines.length + 1;
     const link = it.row.card ? ` {{${it.row.card}}}` : "";
-    const why = cut(oneLine(it.row.question), SHORT) || `waits on you: ${it.row.source}`;
+    const why = (it.row.source === "hold" && holdAsk(it)) || cut(oneLine(it.row.question), SHORT) || `waits on you: ${it.row.source}`;
     const ln = `${n}. ${cut(oneLine(it.row.subject), 40)}: ${why} · <t:${Math.floor(it.row.asked_at)}:R>${link}`;
     const cost = textLength(ln) + 1;
     if (used + cost > budget) break;
@@ -56,7 +88,8 @@ function needsLines(items, budget) {
   return { lines, rows, shown: lines.length };
 }
 
-// items: [{row, buttons: [{label, style, custom_id}] | null}], oldest first. -> the needs_you outbox op
+// items: [{row, buttons: [{label, style, custom_id}] | null, rule?, repo?}], oldest first; rule and repo shape a hold's
+// line. -> the needs_you outbox op
 function needsYou(items) {
   if (!items.length) return { op: "needs_you", text: "Nothing needs you", rows: [] };
   const title = `Needs you (${items.length})`;
