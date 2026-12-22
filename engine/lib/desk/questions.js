@@ -15,6 +15,7 @@ const board = require("./board");
 const BURST_S = 20; // a ping waits until the newest unpinged question is this old
 const BURST_MAX_S = 120; // and never longer than this after the oldest
 const BOARD_THROTTLE_S = 30; // at most one board edit in this long
+const BOARD_REPOST_S = 30; // a `status` this soon after the last repost edits that board in place
 const BOARD_HEARTBEAT_S = 600; // a running engine writes again once its last write is this old
 const ENGINE_STOPPED_S = 600; // with no engine, the header says so once the engine's last write is older than this
 const CLOSED_WAIT = ["dropped", "closed", "job_ended", "worker_busy"]; // a wait closed with no answer: its row is withdrawn
@@ -129,11 +130,12 @@ function buttonsOf(db, q) {
   return String(c.options || "").split("|").filter(Boolean).map((o, i) => ({ label: o, style: 2, custom_id: `ab:desk:${c.id}:opt:${i}` }));
 }
 
-// The board (desk/board.js), written when what it shows changes, the `updated HH:MM` line aside. desk_state holds the
-// written board's hash (needs_you_hash), the time of the last write (needs_you_at) and the time of the last write by a
-// running engine (board_engine_at), which "engine stopped since" counts from.
-function needsYou(dctx) {
-  const { db, now, emit } = dctx;
+// The board (desk/board.js) as it is now, from the database and the files. desk_state holds the written board's hash
+// (needs_you_hash, the `updated HH:MM` line aside), the time of the last write (needs_you_at), the time of the last write
+// by a running engine (board_engine_at), which "engine stopped since" counts from, and the last repost's time
+// (board_repost_at). `record` gives the rows for a write of this board, or for none (wrote false).
+function draw(dctx) {
+  const { db, now } = dctx;
   const t = now();
   const read = (key) => (db.prepare("SELECT value FROM desk_state WHERE key=?").get(key) || {}).value;
   const items = store.openRows(db).map((row) => ({ row, buttons: buttonsOf(db, row) }));
@@ -144,20 +146,37 @@ function needsYou(dctx) {
   const op = board.render(data, { updated: t, items, header: stopped ? `engine stopped since ${board.since(engineAt, t)}` : undefined });
   const seen = JSON.stringify({ text: op.text.replace(/\nupdated [^\n]*$/, ""), rows: op.rows }); // only the last line
   const hash = crypto.createHash("sha1").update(seen).digest("hex");
+  const row = (key, value) => ["desk_state", { key, value, updated_at: t }];
+  const record = (wrote) => [
+    ...(wrote ? [row("needs_you_hash", hash), row("needs_you_at", t)] : []),
+    // the first render with no engine and no engine time starts the 10 minutes
+    ...((wrote && dctx.engineRunning === true) || (dctx.engineRunning === false && engineAt === null) ? [row("board_engine_at", t)] : []),
+  ];
+  return { t, op, hash, engineAt, read, row, record };
+}
+
+// The tick's write: only when what the board shows changes, or for the heartbeat.
+function needsYou(dctx) {
+  const { t, op, hash, engineAt, read, record } = draw(dctx);
   const at = read("needs_you_at");
   const age = at === undefined ? Infinity : t - Number(at);
   // the heartbeat counts from the engine's own last write: a write with no engine does not put it off
   const beat = dctx.engineRunning === true && (engineAt === null || t - engineAt >= BOARD_HEARTBEAT_S);
   const due = age >= BOARD_THROTTLE_S && (beat || read("needs_you_hash") !== hash);
-  const row = (key, value) => ["desk_state", { key, value, updated_at: t }];
-  const rows = [];
-  if (due) {
-    outbox.write(dctx.project, op);
-    rows.push(row("needs_you_hash", hash), row("needs_you_at", t));
-  }
-  // the first render with no engine and no engine time starts the 10 minutes
-  if ((due && dctx.engineRunning === true) || (dctx.engineRunning === false && engineAt === null)) rows.push(row("board_engine_at", t));
-  if (rows.length) dctx.atomic(() => emit("question", { step: "q_needs_you", rows }));
+  if (due) outbox.write(dctx.project, op);
+  const rows = record(due);
+  if (rows.length) dctx.atomic(() => dctx.emit("question", { step: "q_needs_you", rows }));
+}
+
+// `status`: the board is written now, whatever the hash and the throttle, as a repost (a fresh copy at the bottom of the
+// channel), or in place when the last repost is under 30 s old.
+function repost(dctx) {
+  const { t, op, read, row, record } = draw(dctx);
+  const last = read("board_repost_at");
+  const again = last === undefined || t - Number(last) >= BOARD_REPOST_S;
+  outbox.write(dctx.project, again ? { ...op, repost: true } : op);
+  const rows = [...record(true), ...(again ? [row("board_repost_at", t)] : [])];
+  dctx.atomic(() => dctx.emit("question", { step: "q_needs_you", rows }));
 }
 
 function tick(dctx) {
@@ -170,4 +189,4 @@ function tick(dctx) {
   }
 }
 
-module.exports = { tick, linkWaits, fullCards, closedCards, ping, needsYou, buttonsOf, BURST_S, BURST_MAX_S };
+module.exports = { tick, linkWaits, fullCards, closedCards, ping, needsYou, repost, buttonsOf, BURST_S, BURST_MAX_S };

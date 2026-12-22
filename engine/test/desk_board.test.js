@@ -260,7 +260,7 @@ test("a spec that holds the queue has a Doing line with the time it moves on, go
   } finally { h.done(); }
 });
 
-test("doing shows the on-demand lead after the job lines, as statusText words it", () => {
+test("doing shows the on-demand lead after the job lines, cut to 80 characters", () => {
   const h = mk();
   try {
     h.job("j1", "running", "w1");
@@ -268,7 +268,6 @@ test("doing shows the on-demand lead after the job lines, as statusText words it
     dbm.put(h.db, "lead_asks", { id: "a1", ask, state: "running", created_at: 1 });
     dbm.put(h.db, "lead_asks", { id: "a0", ask: "older but ended", state: "done", created_at: 0 });
     const line = `on-demand lead: running: ${ask.slice(0, 80)}`;
-    assert.ok(actions.statusText(h.db, NOON, OFF).split("\n").includes(line));
     const l = lead(NOON, { tasks: [task(1, "lead doing", "in_progress")] });
     assert.deepEqual(h.gather(NOON, { lead: l }).doing, ["job j1 (w1)", line, "lead doing"]);
     assert.deepEqual(h.gather(NOON).doing, ["job j1 (w1)", line, "lead side unknown"]);

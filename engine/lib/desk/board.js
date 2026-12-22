@@ -21,7 +21,7 @@ const DAY_S = 86400;
 const list = (v) => (Array.isArray(v) ? v : []);
 const isRun = (t) => String(t.subject).startsWith(PLAN_RUN);
 const num = (id) => (/^[0-9]+$/.test(String(id)) ? Number(id) : null);
-const oneLine = (s) => String(s).replace(/\s+/g, " "); // no trim: statusText does not either
+const oneLine = (s) => String(s).replace(/\s+/g, " "); // no trim: the ask keeps its own ends
 // pause.fmt dates only a time a day or more ahead; this one is in the past
 const since = (ts, now) => pause.fmt(ts, now - ts >= DAY_S ? ts - DAY_S : now);
 const byId = (a, b) => (num(a.id) ?? Infinity) - (num(b.id) ?? Infinity);
@@ -55,7 +55,7 @@ function doingLines(db, now, config, lead, tasks) {
     out.push(`job ${j.id}${j.window ? ` (${j.window})` : ""}`);
   }
   const ask = activeAsk(db);
-  if (ask) out.push(`on-demand lead: ${ask.state}: ${oneLine(ask.ask).slice(0, 80)}`); // as actions.js statusText words it
+  if (ask) out.push(`on-demand lead: ${ask.state}: ${oneLine(ask.ask).slice(0, 80)}`); // the ask's first 80 characters
   out.push(...tasks.filter((t) => t.status === "in_progress" && !isRun(t)).map((t) => String(t.subject)));
   const mates = list(lead && lead.agents).map((a) => `${a.window} ${a.state === "working" ? "busy" : "idle"}`);
   if (mates.length) out.push(`teammates: ${mates.join(", ")}`);

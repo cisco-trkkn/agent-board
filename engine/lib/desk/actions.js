@@ -12,8 +12,6 @@ const { loadConfig, integrationRefusal } = require("../engine/policy");
 const { NEVER_REPLY } = require("./schema");
 
 const SKIPPED = "failed — skipped by the user";
-const OUTCOME_MAX = 120; // one spec's outcome in the status card
-const DONE_SHOWN = 5; // done specs listed in the status card, the newest ones; the rest are a count
 const slug = (id) => (String(id).startsWith("lead:") ? "on-demand lead" : paths.specSlug(id));
 const min = (s) => Math.max(0, Math.round(s / 60));
 const parse = (s) => { if (s && typeof s === "object") return s; try { return JSON.parse(s); } catch (_) { return null; } };
@@ -39,26 +37,6 @@ const mergedAlready = (db, s) => {
 };
 const tooLate = (id) => `${slug(id)} has merged already; it finishes on its own`;
 
-const clip = (s) => (s.length > OUTCOME_MAX ? `${s.slice(0, OUTCOME_MAX - 1)}…` : s);
-
-// What is going on comes first: the card is cut at its end (cards.js), and the list of specs only grows.
-function statusText(db, now = Date.now() / 1000, config = {}) {
-  const specs = db.prepare("SELECT * FROM specs ORDER BY position, created_at").all();
-  const out = [...pause.describe(db, now, config), `${specs.length} spec${specs.length === 1 ? "" : "s"}`];
-  const job = db.prepare("SELECT * FROM jobs WHERE state='running' ORDER BY rowid LIMIT 1").get();
-  if (job) out.push(`running: ${job.id}${job.window ? ` (${job.window})` : ""}`);
-  const next = db.prepare("SELECT id FROM specs WHERE state='queued' ORDER BY position, created_at LIMIT 1").get();
-  out.push(`next: ${next ? slug(next.id) : "-"}`);
-  const ask = activeAsk(db);
-  if (ask) out.push(`on-demand lead: ${ask.state}: ${ask.ask.slice(0, 80)}`);
-  const held = (s) => { const g = queue.graceOf(db, s); return g ? `, ${queue.graceText(g, now)}` : ""; };
-  const line = (s) => `${slug(s.id)}  ${s.state}${held(s)}  ${clip(String(s.outcome || "-"))}`;
-  const ended = specs.filter((s) => s.state === "done").sort((a, b) => b.updated_at - a.updated_at || b.position - a.position);
-  out.push(...specs.filter((s) => s.state !== "done").map(line), ...ended.slice(0, DONE_SHOWN).map(line));
-  if (ended.length > DONE_SHOWN) out.push(`… and ${ended.length - DONE_SHOWN} more done`);
-  return out.join("\n");
-}
-
 function queueText(db) {
   const q = db.prepare("SELECT id FROM specs WHERE state='queued' ORDER BY position, created_at").all();
   return q.length ? q.map((s, i) => `${i + 1}. ${slug(s.id)}`).join("\n") : "nothing queued";
@@ -76,8 +54,7 @@ function whyText(db, spec, now) {
   return `${slug(spec)} waits ${min(now - w.asked_at)} min: ${w.question}\noptions: ${w.options}`;
 }
 
-function readText(db, action, args, now, config) {
-  if (action === "status") return statusText(db, now, config);
+function readText(db, action, args, now) {
   if (action === "queue") return queueText(db);
   if (action === "events") return eventsText(db, args.spec);
   if (action === "why") return whyText(db, args.spec, now);
@@ -218,4 +195,4 @@ function run(dctx, action, args, src) {
   throw new Error(`not a change action: ${action}`);
 }
 
-module.exports = { SKIPPED, stopLine, stopLineDue, mergedAlready, tooLate, paused, activeAsk, slug, queueText, readText, statusText, stateKey, summary, run, enqueueCheck, holdHash, holdTag, holdRule };
+module.exports = { SKIPPED, stopLine, stopLineDue, mergedAlready, tooLate, paused, activeAsk, slug, queueText, readText, stateKey, summary, run, enqueueCheck, holdHash, holdTag, holdRule };

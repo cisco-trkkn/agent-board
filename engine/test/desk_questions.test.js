@@ -323,6 +323,24 @@ test("an engine that returns refreshes its time with nothing changed, so a secon
   } finally { h.done(); }
 });
 
+// mutation: stamp board_engine_at on every repost -> the engine time moves to 1700 and the next header is gone
+test("status with no engine still reposts, under the stopped header", () => {
+  const h = mk();
+  try {
+    const seen = [];
+    step(h, seen, 1000);
+    h.dctx.engineRunning = false;
+    for (const t of [1700, 1800]) {
+      h.clock.t = t;
+      questions.repost(h.dctx);
+      const [op] = fresh(h, seen);
+      assert.equal(op.repost, true);
+      assert.ok(op.text.startsWith(`engine stopped since ${hm(1000)}\n\n`), op.text);
+    }
+    assert.equal(state(h, "board_engine_at"), 1000);
+  } finally { h.done(); }
+});
+
 test("a stop a day old or more shows its date", () => {
   const h = mk();
   try {
