@@ -132,4 +132,18 @@ function syntheticDb(dir) {
   return { db: file, repo };
 }
 
-module.exports = { syntheticDb, git };
+// The committed fixture, or the file ENGINE_REPLAY_FIXTURE names.
+const FIXTURE = process.env.ENGINE_REPLAY_FIXTURE || path.join(__dirname, "fixtures", "decide_replay.json");
+
+// Every decision of `specInputs`, rebuilt or read from a fixture: event i with the events 0 to i, as core.js
+// stateFor gives them. `spec` is the spec's position; `stored` the fixture's commands, else undefined.
+function* decisions(specInputs) {
+  for (const [spec, input] of specInputs.entries()) {
+    for (const [i, event] of input.events.entries()) {
+      const state = { spec: input.spec, tasks: input.tasks, jobs: input.jobs, events: input.events.slice(0, i + 1), retry: input.retry };
+      yield { spec, seq: event.seq, state, event, stored: input.commands && input.commands[i] };
+    }
+  }
+}
+
+module.exports = { syntheticDb, git, FIXTURE, decisions };

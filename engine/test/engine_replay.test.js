@@ -1,0 +1,228 @@
+"use strict";
+// The fixture script (bin/replay_fixture.js) and the recorded replay: a cleaned fixture against the old strategy.
+// The fixture goes into a public repo, so a failure here names positions and seq numbers, never a string of it.
+const { test } = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const cp = require("node:child_process");
+const { DatabaseSync } = require("node:sqlite");
+const { syntheticDb, git, FIXTURE, decisions } = require("./replay_helpers");
+const { sameStored } = require("./strategy_compare");
+const { check } = require("../lib/replay/clean");
+const old = require("../lib/engine/strategy/spec_driven");
+
+const SCRIPT = path.join(__dirname, "..", "bin", "replay_fixture.js");
+const SUMMARY = /^replay_fixture: (\d+) decisions, (\d+) specs, (\d+) plans from origin\/main, (\d+) elsewhere; retry rows recorded for (\d+) specs, defaults for (\d+); wrote (.+) \((\d+) bytes\)$/;
+
+// A scratch dir with the synthetic repo and database. The script writes only where --out says.
+function scratch(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "replay-fixture-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return { dir, ...syntheticDb(dir), out: path.join(dir, "fixture.json") };
+}
+
+function script(s, { args = [], env = {}, db = s.db, out = s.out } = {}) {
+  const r = cp.spawnSync(process.execPath, [SCRIPT, db, "--repo", s.repo, "--out", out, ...args], { encoding: "utf8",
+    env: { ...process.env, TC_ENGINE_DIR: path.join(s.dir, "no-engine"), REPLAY_FIXTURE_TEST_BREAK: "", ...env } });
+  return { rc: r.status, stdout: r.stdout, stderr: r.stderr.replace(/^.*ExperimentalWarning.*\n(.*--trace-warnings.*\n)?/gm, "") };
+}
+
+function made(s, opts) {
+  const r = script(s, opts);
+  assert.strictEqual(r.rc, 0, r.stderr);
+  return { ...r, fixture: JSON.parse(fs.readFileSync(s.out, "utf8")) };
+}
+
+function addEvent(file, spec, kind, detail) {
+  const db = new DatabaseSync(file);
+  // a plain insert: a detail may hold a `kind` of its own
+  db.prepare("INSERT INTO events(ts, spec, kind, detail) VALUES (1000, ?, ?, ?)").run(spec, kind, JSON.stringify(detail));
+  db.close();
+}
+
+function count(value, seen = { strings: 0, keys: 0 }) {
+  if (typeof value === "string") seen.strings += 1;
+  else if (value && typeof value === "object") {
+    if (!Array.isArray(value)) seen.keys += Object.keys(value).length;
+    Object.values(value).forEach((v) => count(v, seen));
+  }
+  return seen;
+}
+
+// The string check of a fixture's inputs. `ref` is checked apart: the script writes origin/main there as it is.
+function stringCheck(t, fixture) {
+  const inputs = fixture.specs.map(({ commands, ref, ...input }) => input);
+  const badRefs = fixture.specs.map((s, i) => (s.ref === "origin/main" || /^text#\d+$/.test(s.ref) ? null : `specs[${i}].ref`)).filter(Boolean);
+  const seen = count(inputs);
+  assert.ok(seen.strings > 0 && seen.keys > 0, "the string check looked at nothing");
+  assert.deepStrictEqual([...badRefs, ...check(inputs, { kept: fixture.kept }).map((o) => o.at)], []);
+  t.diagnostic(`string check: ${seen.strings} strings, ${seen.keys} keys, 0 outside the shapes`);
+}
+
+function storedCheck(fixture) {
+  let n = 0;
+  for (const d of decisions(fixture.specs)) {
+    try {
+      sameStored(old.decide, d.state, d.event, d.stored);
+    } catch (_) {
+      assert.fail(`the old code does not return the stored commands: specs[${d.spec}] seq ${d.seq}`);
+    }
+    n += 1;
+  }
+  assert.ok(n > 0, "no decision was compared");
+  assert.strictEqual(n, fixture.made.decisions);
+}
+
+test("the script writes a fixture from a synthetic database", (t) => {
+  const s = scratch(t);
+  const r = made(s);
+  const lines = r.stdout.trimEnd().split("\n");
+  assert.strictEqual(lines.length, 1);
+  const m = SUMMARY.exec(lines[0]);
+  assert.ok(m, lines[0]);
+  assert.deepStrictEqual(m.slice(1), ["10", "2", "1", "1", "1", "1", s.out, String(fs.statSync(s.out).size)]);
+  const f = r.fixture;
+  assert.deepStrictEqual(Object.keys(f), ["version", "made", "kept", "specs"]);
+  assert.strictEqual(f.version, 1);
+  assert.deepStrictEqual(f.made, { decisions: 10, specs: 2, max_seq: 14, refs: { "origin/main": 1, other: 1 }, retry: { recorded: 1, default: 1 } });
+  for (const x of f.specs) {
+    assert.deepStrictEqual(Object.keys(x), ["spec", "ref", "tasks", "jobs", "retry", "events", "commands"]);
+    assert.strictEqual(x.commands.length, x.events.length);
+  }
+  assert.strictEqual(f.made.decisions, f.specs.reduce((n, x) => n + x.events.length, 0));
+  assert.strictEqual(f.specs[0].ref, "origin/main");
+  assert.match(f.specs[1].ref, /^text#\d+$/);
+  // one line per task, job, event and command list
+  const text = fs.readFileSync(s.out, "utf8").split("\n").map((l) => l.replace(/,$/, "").replace(/\]+\}?$/, ""));
+  for (const x of f.specs) {
+    for (const item of [...x.tasks, ...x.jobs, ...x.events, ...x.commands]) {
+      const json = JSON.stringify(item).replace(/\]+\}?$/, "");
+      assert.ok(text.includes(json), "an item is not on a line of its own");
+    }
+  }
+});
+
+test("the fixture passes the string check", (t) => {
+  stringCheck(t, made(scratch(t)).fixture);
+});
+
+test("the old code returns the stored commands", (t) => {
+  storedCheck(made(scratch(t)).fixture);
+});
+
+test("two runs give the same bytes", (t) => {
+  const s = scratch(t);
+  made(s);
+  const first = fs.readFileSync(s.out);
+  made(s);
+  assert.ok(first.equals(fs.readFileSync(s.out)));
+  assert.ok(!first.includes(os.hostname()));
+});
+
+test("a path is kept only when origin/main lists exactly it", (t) => {
+  const s = scratch(t);
+  addEvent(s.db, "spec-first", "check_result", { task: 1, ok: true,
+    changed: ["src/teapot.js", "src", ":(glob)**", "docs/superpowers/plans/second.md"] });
+  const f = made(s).fixture;
+  const { changed } = f.specs[0].events.at(-1).detail;
+  assert.strictEqual(changed[0], "src/teapot.js");
+  for (const p of changed.slice(1)) assert.match(p, /^(docs\/)?p\d+(\.md)?$/);
+  // the second plan is on a local branch only
+  assert.deepStrictEqual(f.kept.filter((k) => /second/.test(k)), []);
+  assert.ok(f.kept.includes("docs/superpowers/plans/first.md"));
+});
+
+test("a repo without origin/main stops the script", (t) => {
+  const s = scratch(t);
+  git(s.repo, "update-ref", "-d", "refs/remotes/origin/main");
+  const r = script(s);
+  assert.strictEqual(r.rc, 1);
+  assert.match(r.stderr, /^replay_fixture: no origin\/main in /);
+  assert.ok(!fs.existsSync(s.out));
+});
+
+test("a cleaning that changes a decision stops the script", (t) => {
+  const s = scratch(t);
+  addEvent(s.db, "spec-second", "job_done", { kind: "final_review", status: { findings: [{ severity: "critical", text: "the lid is off", task: 1 }] } });
+  // spec-second has the default retry rows: the old code answers it instead of throwing
+  made(s); // without the switch the same database passes
+  fs.rmSync(s.out);
+  const r = script(s, { env: { REPLAY_FIXTURE_TEST_BREAK: "severity" } });
+  assert.strictEqual(r.rc, 1);
+  assert.strictEqual(r.stderr, "replay_fixture: cleaning changes a decision: specs[1] seq 15; nothing written\n");
+  assert.ok(!fs.existsSync(s.out));
+});
+
+test("a string the comparison cannot see through stops the script", (t) => {
+  const s = scratch(t);
+  // the finding's task goes into the answer: raw and cleaned skeleton would both say "?"
+  addEvent(s.db, "spec-second", "job_done", { kind: "final_review", status: { findings: [{ severity: "low", text: "a chip", task: "spout" }] } });
+  const r = script(s);
+  assert.strictEqual(r.rc, 1);
+  assert.strictEqual(r.stderr, "replay_fixture: a decision holds an unknown string, so it cannot be compared: specs[1] seq 15; nothing written\n");
+  assert.ok(!fs.existsSync(s.out));
+});
+
+test("a string outside the shapes stops the script, which names the place and not the text", (t) => {
+  const s = scratch(t);
+  const r = script(s, { env: { REPLAY_FIXTURE_TEST_BREAK: "leak" } });
+  assert.strictEqual(r.rc, 1);
+  assert.strictEqual(r.stderr, "replay_fixture: outside the shapes: specs[0].spec.branch\nreplay_fixture: outside the shapes: specs[1].spec.branch\nnothing written\n");
+  assert.ok(!(r.stdout + r.stderr).includes("zqsecret"));
+  assert.ok(!fs.existsSync(s.out));
+});
+
+test("a database in the engine dir is refused", (t) => {
+  const s = scratch(t);
+  const link = path.join(os.tmpdir(), `replay-link-${process.pid}.sqlite`);
+  fs.symlinkSync(s.db, link);
+  t.after(() => fs.rmSync(link, { force: true }));
+  // the second is no file at all: refused before anything is opened
+  for (const db of [s.db, path.join(s.dir, "absent.sqlite"), link]) {
+    const r = script(s, { db, env: { TC_ENGINE_DIR: s.dir } });
+    assert.strictEqual(r.rc, 2);
+    assert.strictEqual(r.stderr, "replay_fixture: give a copy, not the live database\n");
+    assert.ok(!fs.existsSync(s.out));
+  }
+});
+
+test("a spec with no plan stops the script", (t) => {
+  const s = scratch(t);
+  git(s.repo, "branch", "-q", "-D", "work/second");
+  const r = script(s);
+  assert.strictEqual(r.rc, 1);
+  // by its row, created_at order: the id and the plan are recorded text
+  assert.strictEqual(r.stderr, "replay_fixture: replay: no plan for spec in row 1 (engine-run specs by created_at, from 0); nothing written\n");
+  assert.ok(!fs.existsSync(s.out));
+});
+
+test("an error from the database is named by its code only", (t) => {
+  const s = scratch(t);
+  fs.writeFileSync(path.join(s.dir, "not.sqlite"), "zqsecret, not a database, and long enough to be read as a header");
+  const r = script(s, { db: path.join(s.dir, "not.sqlite") });
+  assert.strictEqual(r.rc, 1);
+  assert.match(r.stderr, /^replay_fixture: failed \([A-Z_]+\); nothing written\n$/);
+});
+
+test("--kept lists the kept strings", (t) => {
+  const s = scratch(t);
+  const r = made(s, { args: ["--kept"] });
+  const [summary, ...kept] = r.stdout.trimEnd().split("\n");
+  assert.match(summary, SUMMARY);
+  assert.ok(kept.length > 0);
+  assert.deepStrictEqual(kept, r.fixture.kept);
+});
+
+test("the committed fixture: string check and stored commands", (t) => {
+  if (!fs.existsSync(FIXTURE)) return t.skip("no fixture yet: Task 6 commits it");
+  let fixture;
+  try {
+    fixture = JSON.parse(fs.readFileSync(FIXTURE, "utf8"));
+  } catch (_) {
+    assert.fail("the fixture is not JSON"); // the parser's message quotes the text
+  }
+  stringCheck(t, fixture);
+  storedCheck(fixture);
+});
