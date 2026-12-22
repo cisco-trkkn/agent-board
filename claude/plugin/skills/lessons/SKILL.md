@@ -1,6 +1,6 @@
 ---
 name: "lessons"
-description: "Rules from past failures no short rule file carries. Load when a thinker or helper rule points here, or before restarting a session, using git in a shared checkout, running tests or killing processes."
+description: "Rules from past failures no short rule file carries. Load when a thinker or helper rule points here, or before restarting a session, using git in a shared checkout or running tests."
 ---
 
 # Lessons
@@ -36,6 +36,7 @@ Each rule guards against a failure. The sha in parentheses is the commit behind 
 - Finishing a branch: `finishing-a-development-branch`, offering only the `integrations` of `docs/superpowers/engine.json` when it has them (PR is the push consent for that branch). (9f9bf6b2)
 - The user asked to push, open an MR, merge or check a pipeline: `gitlab-ci-loop` (if installed). Never push to `main`/`master`. (9f9bf6b2)
 - Bug, failing test or odd behaviour: its owner runs `systematic-debugging` before any fix. (9f9bf6b2)
+- Review findings: the implementer that gets them uses `receiving-code-review`. (9f9bf6b2)
 - A `Plan & run:` task is never created with `metadata`: superpowers' task gate refuses a TaskCreate that carries `metadata` without a `modelTier`, and a queue task has no tier. Create the task first, then add `metadata.queue`, `metadata.worktree`, `metadata.branch` and the rest with TaskUpdate. This also holds when a resumed or handed-off session recreates each pending `Plan & run:` task from the answers its handoff doc lists: TaskCreate without `metadata`, then TaskUpdate. (5494a4cb)
 - Pinned merge approval: the Merge button sends `[Discord] merge approved for <spec> @ <sha>`, where `<sha>` is the full SHA it just checked. Before merging, run `git rev-parse <branch>` for that spec's branch. When it equals `<sha>`, run `finishing-a-development-branch` with `merge` of `<sha>` itself (`git merge <sha>`, never the branch name, so a commit that lands after the check is not merged) and record `metadata.outcome = "merged <merge sha>"`. When it differs, do not merge: run `tmux-ctl discord merge-request` again with the same flags (fresh evidence) and keep `metadata.outcome = "awaiting merge approval <branch>"`. A `[Discord] merge approved for <spec>` line without ` @ <sha>` (a card posted before this rule) is not pinned: re-request the same way and never merge on it. (461da154)
 - Before a step that depends on branch state, re-check it against the live base (`git merge-base --is-ancestor`). (6bba1fe1)

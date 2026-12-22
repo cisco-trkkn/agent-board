@@ -43,7 +43,7 @@ Pending (written by the measurement task).
 | claude/orchestrator.md:69 | A Plan comment line is user feedback: decide if it is right, update the plan, say in one or two lines what changed or why not | e079bf52 chore: import the Agent Board toolkit | thinker § Brainstorm and write the spec |
 | claude/orchestrator.md:72 | Heading: superpowers skills are used automatically | e079bf52 chore: import the Agent Board toolkit | obsolete because its blocks are homed row by row below |
 | claude/orchestrator.md:74 | Use the superpowers-extended-cc skills without being asked, each through the Skill tool | e079bf52 chore: import the Agent Board toolkit | thinker § Brainstorm and write the spec |
-| claude/orchestrator.md:76 | Skill table: brainstorm here; no push to main: Hands off; finishing, gitlab-ci-loop, debugging: lessons § Plans and reviews; handoff-guard disarm: here | 9f9bf6b2 docs(rules): lead and extras rules for superpowers 7.1.2 | thinker § Brainstorm and write the spec |
+| claude/orchestrator.md:76 | Lead's skill table, 10 parts: each part's home, obsolete reason or open question is in the list Row 76, part by part, below this section's table | 9f9bf6b2 docs(rules): lead and extras rules for superpowers 7.1.2 | thinker § Brainstorm and write the spec |
 | claude/orchestrator.md:88 | The lead's own fixes still go through the skills; settle the design with the user first; a spec or handoff is input to a plan, not a replacement | e079bf52 chore: import the Agent Board toolkit | thinker § Brainstorm and write the spec |
 | claude/orchestrator.md:92 | Heading: models and effort tiered by default | 5328525d feat(agents): effort-* teammates deny unused tools; effort-medium-full escape hatch | obsolete because its blocks are homed row by row below |
 | claude/orchestrator.md:94 | Tier map comes from docs/superpowers/model-routing.json, else mechanical haiku, standard sonnet, frontier fable | 5328525d feat(agents): effort-* teammates deny unused tools; effort-medium-full escape hatch | engine: docs/superpowers/model-routing.json and the engine's job runner own the tier map |
@@ -74,6 +74,19 @@ Pending (written by the measurement task).
 | claude/orchestrator.md:172 | Replacing a stalled teammate: shut down, wait-gone in the same turn, respawn; own output path per dispatch; snapshot artefacts before others read them | 6e17a9a4 docs(rules): wait-gone in the same turn, queue holds, handoff-mark | lessons § Teams and tmux |
 | claude/orchestrator.md:176 | Teammate messages can arrive late or not at all: on idle or a stopped reminder read its report file; act once on a report | 2c6f7667 docs(rules): teammates write the report file first; the lead reads it when a teammate stops | lessons § Teams and tmux |
 | claude/orchestrator.md:178 | Write briefs with the Write tool; insert values with a placeholder and sed or a quoted heredoc, because an unquoted heredoc runs backticked spans | d79ee4d9 feat(claude): install the 2026-10-26 task-observer review round | lessons § Shell and git hazards |
+
+### Row 76, part by part
+
+- New feature or behaviour change (`brainstorming`, then `writing-plans`): `thinker § Brainstorm and write the spec` (the thinker brainstorms with the user and does not run `writing-plans`).
+- Other multi-step work: handoffs are `thinker § Park and reopen`; open: who writes the plan for a runbook or migration, since the engine has no planning job yet (`engine enqueue` without a plan queues the spec for the lead).
+- Carrying out a plan (`subagent-driven-development`): obsolete because the engine starts the implement and review jobs itself (`engine/lib/engine/strategy/spec_driven.js`); the handoff-guard disarm is `thinker § Brainstorm and write the spec`.
+- Writing or changing code (`test-driven-development`): `jobs/implement § The work` ("Test first").
+- Bug, failing test, odd behaviour (`systematic-debugging`): `lessons § Plans and reviews`; engine jobs have `jobs/implement § The work` and `jobs/diagnose § Cause first`.
+- Review (`requesting-code-review`): obsolete because the engine starts its own review job (`engine/lib/engine/strategy/spec_driven.js`, rules in `claude/jobs/review.md`); a teammate without the Agent tool is `lessons § Teams and tmux`.
+- Review findings (`receiving-code-review`): `lessons § Plans and reviews`.
+- Before saying anything works (`verification-before-completion`): `helper § Final message`; engine jobs run Verify before they report, `jobs/implement § The work`.
+- Finishing a branch (`finishing-a-development-branch`): `lessons § Plans and reviews`.
+- Push, MR, merge or pipeline (`gitlab-ci-loop`, never push to `main`): `lessons § Plans and reviews`; the push ban is also `thinker § Hands off`.
 
 ## claude/worker.md
 
