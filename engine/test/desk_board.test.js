@@ -529,3 +529,25 @@ test("a lead plan named by path shows its slug, and one the table has is not lis
     assert.deepEqual(h.gather(NOON, { lead: lead(NOON, { tasks }) }).doing, ["alpha: running", "cart-p2: running"]);
   } finally { h.done(); }
 });
+
+const parked = (h, name, o = {}) => {
+  h.add(name, "awaiting_you", { runner: "engine" });
+  dbm.put(h.db, "waits", { id: `w-${name}`, spec: spec(name), step: "core:park:1", kind: "needs_you", question: "go?",
+    options: "approve|deny|fail", recommendation: JSON.stringify({ option: "approve", why: "w", confidence: "low" }), asked_at: 1, answered_at: null, answer: null, ...o });
+};
+
+test("a spec whose stored answer waits for its turn stands in Next before the queued specs, unnumbered", () => {
+  const h = mk();
+  try {
+    h.add("alpha", "running", { runner: "engine" });
+    parked(h, "beta", { answered_at: 5, answer: "approve" });
+    parked(h, "gamma", { answered_at: 4, answer: "worker_busy" }); // closed without the user
+    parked(h, "delta"); // still open
+    h.add("eps", "queued");
+    const b = h.gather(NOON);
+    assert.deepEqual(b.next, ["gamma: resumes when its turn comes", "beta: answered approve, resumes when its turn comes", "1. eps"]);
+    assert.deepEqual(b.doing.slice(0, 1), ["alpha: running"]);
+    const op = board.render({ ...b, doing: Array.from({ length: 80 }, (_, i) => `doing ${i} ${"x".repeat(60)}`) }, { updated: NOON, items: [] });
+    assert.match(op.text, /^Next: 3 queued$/m);
+  } finally { h.done(); }
+});

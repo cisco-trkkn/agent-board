@@ -6,7 +6,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const pause = require("../engine/pause");
-const { graceOf } = require("../engine/queue");
+const { graceOf, held, ENDED_AT_PROMPT } = require("../engine/queue");
 const outbox = require("../questions/outbox");
 const store = require("../questions/store");
 const text = require("../questions/text");
@@ -93,7 +93,12 @@ const planName = (subject) => {
 };
 
 function nextLines(db, tasks) {
-  const out = db.prepare("SELECT 1 FROM specs WHERE state='queued' LIMIT 1").get() ? queueText(db).split("\n") : [];
+  // a parked spec whose answer is stored until another spec gives up the turn: no question is open for it any more
+  const out = held(db).map(({ spec, wait }) => {
+    const answered = ENDED_AT_PROMPT.includes(wait.answer) ? "" : ` answered ${wait.answer},`;
+    return `${slug(spec.id)}:${answered} resumes when its turn comes`;
+  });
+  if (db.prepare("SELECT 1 FROM specs WHERE state='queued' LIMIT 1").get()) out.push(...queueText(db).split("\n"));
   const ids = specIds(db);
   const pending = tasks.filter((t) => t.status === "pending");
   out.push(...pending.filter((t) => isRun(t) && !inTable(String(t.subject), ids)).sort(byId).map((t) => String(t.subject)));
