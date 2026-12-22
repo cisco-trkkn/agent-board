@@ -6,7 +6,98 @@ Homes: `thinker § <heading>` (`claude/thinker.md`), `helper § <heading>` (`cla
 
 ## Summary
 
-Pending (written by the last task of the plan).
+S3 a deleted nothing: every source file is unchanged, and this table only says where each rule would live after S3 c. It has 300 rows. 26 of them are open questions for you and 56 say the rule ends. A row is referred to below as `file:line`, where `orchestrator` and `worker` are `claude/orchestrator.md` and `claude/worker.md`, and every other name is the `SKILL.md` of that skill under `claude/plugin/skills/`.
+
+### Rows per home
+
+Each row is counted once, by its Home cell.
+
+| Home | Rows |
+| --- | --- |
+| `thinker` (`claude/thinker.md`) | 35 |
+| `helper` (`claude/helper.md`) | 14 |
+| `lessons` (the on-demand lessons skill) | 14 |
+| `jobs/implement` (the engine's implement job rules) | 9 |
+| `skill:handoff` | 54 |
+| `skill:remote-discord` | 31 |
+| `skill:tmux-orchestrator` | 33 |
+| `skill:engine-queue` | 27 |
+| `engine` (engine code or config) | 1 |
+| `obsolete` (the rule ends) | 56 |
+| `open` (you decide) | 26 |
+| total | 300 |
+
+No row is homed in `jobs/review`, `jobs/diagnose`, `skill:queue-mode` or `skill:resume-lead`.
+
+### Open questions (26 rows, 10 questions)
+
+1. **How should the `engine-queue` skill get loaded once the lead's rules are gone?** Today the lead's rules tell it to load `engine-queue` on any `[Engine]` line, or when a handoff doc says `Engine: running`. Nothing replaces that trigger before S3 c. The choice is between putting it in the engine's job rules and relying on the skill's own description. Rows: orchestrator:12.
+2. **Is the `queue-mode` skill's own description enough to load it at the right moments?** The lead's rules load it at a Next steps round, on `regroup`, when two or more `Plan & run:` tasks are pending, at a spec boundary and on `[Scout]` lines. Nothing replaces those triggers before S3 c, and the question is whether the description alone would still start the Next steps round. Rows: orchestrator:13.
+3. **Should the thinker keep filing `idea:` messages until S5 builds the ideas inbox?** Today a message that starts with `idea:` is saved with `tmux-ctl idea`, answered with "noted for later" and not acted on, and the ideas file is not read during a plan. The design spec already says `idea:` messages file in the home channel, so what is open is whether a thinker also carries this rule. Rows: orchestrator:49.
+4. **Who curates the shared context file once threads replace the lead?** Today only the lead adds, lints, prunes and searches it with `tmux-ctl context`, while teammates only propose items in their reports, and it is never copied into briefs or handoffs. Rows: orchestrator:57.
+5. **Who owns the ideas rounds (`regroup` and the Next steps round)?** In these rounds the lead reads the open ideas, groups them, asks you per group whether to work on it, park it or drop it, brainstorms the chosen groups into approved specs, queues them and marks the ideas as taken or dropped, never deleting one. A thinker can brainstorm one group into a spec, but no thread or engine path reads the ideas file and picks the groups. Would the S5 ideas inbox take this over, or should a thread do it? Rows: queue-mode:13, queue-mode:14, queue-mode:15, queue-mode:16, queue-mode:17, queue-mode:18, queue-mode:19, queue-mode:20, queue-mode:21, queue-mode:22, queue-mode:23, queue-mode:24, queue-mode:25.
+6. **Who plans all queued specs up front and keeps those plans fresh?** In a repo with the `upfront-seq` config the lead plans every pending spec without an entry gate before running the next one. It runs `tmux-ctl registry analyse` and a cross-plan relations agent, refreshes a stale plan once, and lets no failing registry command block the queue. The design spec says the engine runs the up-front planner as a job in S3 b, but no owner is confirmed for the registry analyse, relations, stale and refresh steps. Rows: queue-mode:35, queue-mode:37, queue-mode:40, queue-mode:42, queue-mode:46.
+7. **Who checks a spec's entry gate?** A spec with an `Entry gate:` line is planned only after `tmux-ctl registry report` runs and `tmux-ctl metrics gate` exits 0; otherwise it is marked failed with the gate's output. `engine enqueue` accepts a `--gate` flag, but today the lead runs the check. Rows: queue-mode:44.
+8. **Who does the parts of the morning report that the engine does not write?** The engine writes the report, including the list of killed runs (Seen), and turns the awake hold off. The metrics section, the registry report, the roadmap status update and the Sleep section have no new owner. Rows: queue-mode:51.
+9. **What happens when `tmux-ctl engine start` fails?** Today any exit other than 0 or 4 makes the lead run the whole queue by hand, and after S3 c there is no lead to do that. Rows: queue-mode:59.
+10. **What turns an approved Scout proposal into queued work?** Today the lead turns each approval into a `Plan & run:` task, marks the line in `approved.jsonl` consumed, asks you nothing, and posts a decision line first when the spec changes protected files. It is undecided whether the engine inbox (`engine/lib/engine/inbox.js`) or a thread should do this. Rows: queue-mode:67.
+
+### Open parts that are not counted above
+
+These sit inside rows or lists whose home is something else, so the open count does not include them.
+
+- **Which engine watchdog fails a spec that is stuck on a permission prompt?** The lead's rule records a teammate prompt that waits more than 10 minutes and fails the spec as blocked if it cannot go on. The row queue-mode:49 is counted as obsolete, because the engine already marks a failed job and goes on to the next spec, but this 10-minute clause is open. A search of `engine/lib/engine/watchdog/` for permission and dialog handling found no rule that fails a spec for this.
+- **Who writes the plan for other multi-step work, such as a runbook or a migration?** The engine has no planning job yet, and `engine enqueue` without a plan queues the spec for the lead. This is the open part in the list "Row 76, part by part" (orchestrator:76, homed in `thinker`).
+- **A dependency to keep in mind.** `claude/thinker.md` says "The engine plans". That holds only once S3 b adds a planning job; until then the lead still plans.
+
+### Rules that end (56 rows)
+
+Each group gives the reason once, then every row in it with what the rule says today.
+
+**The lead's rule file or lead-only skill text goes away, replaced by `claude/thinker.md` and the engine.** (3 rows)
+
+- orchestrator:1: Title: this file is the lead's rule set for a dev session.
+- queue-mode:8: Lead only: these rules left the lead prompt so the lead loads them only when a queue or ideas round is in play.
+- resume-lead:8: Lead only: these rules left the lead prompt so a lead that does not start from a handoff does not pay for them.
+
+**Teams of implementers and reviewers end, because the engine runs implementing, reviewing and queue work as jobs (`engine/lib/engine/core.js`).** (9 rows)
+
+- orchestrator:5: The lead splits work across an agent team by default so the user need not ask.
+- orchestrator:26: Heading: default is an agent team.
+- orchestrator:28: Any multi-step task gets an agent team without being asked, one tmux window per teammate.
+- orchestrator:39: Team of 2-3 teammates, at most 4; skip the team only for quick questions and say so.
+- orchestrator:41: The lead assigns deliverables, reports one summary with evidence, does not do teammates' work, no two teammates edit the same files.
+- orchestrator:96: Plan tasks run on their modelTier; reviewers at standard; other agents pick a tier by role and state it.
+- orchestrator:121: Rule 2: name the skills by full name; design is settled so no brainstorming and no asking the user.
+- orchestrator:130: Rule 4: a Decided block lists each foreseeable choice with its answer.
+- orchestrator:132: Rule 5: end the prompt with the pointer to worker.md and do not repeat its rules.
+
+**The engine gives each job its own brief (`engine/lib/engine/core.js`), and the part about asking the lead is kept in the row for worker:105.** (1 row)
+
+- worker:96: The lead prompt gives role, files, skills and rule 3; the teammate section replaces Decide, don't ask because the lead can answer.
+
+**The engine takes, orders, runs, integrates and reports queued specs itself (`engine/lib/engine/queue.js`, `core.js`, `integrate.js`, `wake.js`).** (6 rows)
+
+- queue-mode:30: Step 1: ask once up front (default integration, exceptions, push consent), store metadata.queue, set awake hold, start metrics batch.
+- queue-mode:31: Step 2: run each spec in order: worktree, writing-plans, SDD, finish with stored option, merge-request card, metrics, spec boundary handoff.
+- queue-mode:49: A failed spec is skipped not asked about: keep branch, record failed, go on; user-gate tasks wait; a permission prompt over 10 min fails the spec as blocked.
+- queue-mode:55: Engine queue: with an engine-c1 config and TC_ENGINE not 0, split the queue after up-front answers and hand it to the engine, which writes the morning report.
+- queue-mode:57: Engine steps: metrics batch start with both configs, engine enqueue per spec with runner, integration, push, batch, gate; ask becomes keep; then engine start.
+- queue-mode:65: On the engine path the batch start of step (1) replaces the seq-sdd and up-front batch starts; the engine writes metrics start for engine-run specs.
+
+**No lead handoff is needed between specs, because the engine starts each job in a fresh pane (`engine/lib/engine/panes.js`).** (2 rows)
+
+- queue-mode:50: Queue handoffs relay without asking, one at every spec boundary, doc says Queue mode: on and lists each queued spec.
+- queue-mode:71: In queue mode hand off at every spec boundary on the hook message, after outcome, metrics record, ledger archive; Not now cases still win.
+
+**These rows are only headings or titles; the rules under each one have their own rows.** (35 rows)
+
+- orchestrator:8, orchestrator:47, orchestrator:55, orchestrator:67, orchestrator:72, orchestrator:92, orchestrator:110, orchestrator:138, orchestrator:146, orchestrator:153.
+- worker:1, worker:14, worker:29, worker:43, worker:56, worker:65, worker:85, worker:94.
+- handoff:11, handoff:19, handoff:34, handoff:42, handoff:60, handoff:101, handoff:105, handoff:118.
+- queue-mode:6, queue-mode:11, queue-mode:27, queue-mode:33, queue-mode:69.
+- resume-lead:6.
+- engine-queue:6, engine-queue:17, engine-queue:32.
 
 ## Startup measurement
 

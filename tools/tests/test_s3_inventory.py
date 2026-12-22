@@ -29,7 +29,7 @@ DONE["claude/plugin/skills/resume-lead/SKILL.md"] = 19
 DONE["claude/plugin/skills/engine-queue/SKILL.md"] = 44
 DONE["claude/plugin/skills/remote-discord/SKILL.md"] = 76
 DONE["claude/plugin/skills/tmux-orchestrator/SKILL.md"] = 101
-COMPLETE = False
+COMPLETE = True
 DESTS = {
     "thinker": "claude/thinker.md",
     "helper": "claude/helper.md",
