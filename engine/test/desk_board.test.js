@@ -8,6 +8,8 @@ const { tmpEnv } = require("./engine_helpers");
 const dbm = require("../lib/engine/db");
 const store = require("../lib/questions/store");
 const actions = require("../lib/desk/actions");
+const inbox = require("../lib/engine/inbox");
+const pause = require("../lib/engine/pause");
 const board = require("../lib/desk/board");
 const outbox = require("../lib/questions/outbox");
 
@@ -235,6 +237,26 @@ test("doing lists every spec that is not queued, done or awaiting_you, a state o
     h.add("zeta", "running");
     assert.deepEqual(h.gather(NOON, { lead: lead(NOON, { spec_floor: 0, tasks: [task(1, "one", "completed")] }) }).doing,
       ["alpha: integrating", "eps: final_review", "zeta: tasks 1/1"]);
+  } finally { h.done(); }
+});
+
+// mutation: word the line with graceText's minutes left -> the two gathers differ
+test("a spec that holds the queue has a Doing line with the time it moves on, gone after the grace", () => {
+  const h = mk();
+  try {
+    h.add("alpha", "running");
+    h.add("beta", "awaiting_you", { runner: "engine" });
+    h.add("eps", "awaiting_you", { runner: "engine" }); // waits on the user and holds nothing: Needs you only
+    h.add("zeta", "integrating");
+    const wait = inbox.openWait(h.db, { spec: spec("beta"), step: "core:step:k", question: "rerun?", kind: "cannot_tell", recommendation: { option: "approve", why: "w", confidence: "low" } }, NOON);
+    const until = NOON + 1800;
+    h.set(`turn_hold:${spec("beta")}`, JSON.stringify({ wait: wait.id, until }));
+    const line = `beta: holding the queue, moves on at ${pause.fmt(until, until)}`;
+    const doing = ["alpha: running", line, "zeta: integrating", "lead side unknown"];
+    assert.deepEqual(h.gather(NOON + 60).doing, doing);
+    assert.deepEqual(h.gather(NOON + 180).doing, doing);
+    h.set(`turn_hold:${spec("beta")}`, null); // the core's tick ends the grace
+    assert.deepEqual(h.gather(until + 5).doing, ["alpha: running", "zeta: integrating", "lead side unknown"]);
   } finally { h.done(); }
 });
 

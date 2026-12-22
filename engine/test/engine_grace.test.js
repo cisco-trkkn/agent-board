@@ -242,7 +242,7 @@ test("a park in final_review keeps the turn for the grace", async (t) => {
 });
 
 const cli = require("../lib/engine/cli");
-const actions = require("../lib/desk/actions");
+const board = require("../lib/desk/board");
 
 async function statusOf(h, ...args) {
   const out = [];
@@ -250,7 +250,7 @@ async function statusOf(h, ...args) {
   return out;
 }
 
-test("engine status, --waiting and the desk's status say the spec holds the queue and for how long", async (t) => {
+test("engine status, --waiting and the desk's board say the spec holds the queue and for how long", async (t) => {
   const h = mk(t, { t0: Math.floor(Date.now() / 1000) });
   await h.parkA();
   const line = /holding the queue: moves on in (29|30|31) min/; // the clock is the ticks, the CLI reads real time
@@ -258,7 +258,8 @@ test("engine status, --waiting and the desk's status say the spec holds the queu
   assert.match(list.find((l) => l.startsWith(A)), line);
   assert.doesNotMatch(list.find((l) => l.startsWith(B)), line);
   assert.match((await statusOf(h, "--waiting")).join("\n"), line);
-  assert.match(actions.readText(h.eng.db, "status", {}, h.clock.t, {}), line);
+  const doing = board.gather(h.eng.db, h.clock.t, { config: {}, lead: null, seenAt: null }).doing;
+  assert.match(doing.join("\n"), /^[^\n:]+: holding the queue, moves on at \d\d:\d\d$/m);
   h.signal(A);
   await h.step();
   assert.doesNotMatch((await statusOf(h)).join("\n"), /holding the queue/);

@@ -6,6 +6,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const pause = require("../engine/pause");
+const { graceOf } = require("../engine/queue");
 const outbox = require("../questions/outbox");
 const store = require("../questions/store");
 const text = require("../questions/text");
@@ -39,9 +40,14 @@ function doingLines(db, now, config, lead, tasks) {
   if (paused.length) out.push(paused.join("; "));
   // the lead's floor belongs to the spec the lead runs, never to one the engine runs
   const counts = lead && progress(tasks, lead.spec_floor);
-  // queued is Next's, done is Done's, and an awaiting_you spec's question is in Needs you
-  const working = db.prepare("SELECT id, runner, state FROM specs WHERE state NOT IN ('queued','done','awaiting_you') ORDER BY position, created_at").all();
-  for (const s of working) {
+  // queued is Next's, done is Done's, and an awaiting_you spec's question is in Needs you: it has a line here only while it
+  // holds the queue, with the time it moves on (a countdown would change the board every minute)
+  for (const s of db.prepare("SELECT * FROM specs WHERE state NOT IN ('queued','done') ORDER BY position, created_at").all()) {
+    if (s.state === "awaiting_you") {
+      const g = graceOf(db, s);
+      if (g) out.push(`${slug(s.id)}: holding the queue, moves on at ${pause.fmt(g.until, now)}`);
+      continue;
+    }
     const tasksDone = s.state === "running" && s.runner === "lead" && counts;
     out.push(`${slug(s.id)}: ${tasksDone ? `tasks ${counts.done}/${counts.total}` : s.state}`);
   }
