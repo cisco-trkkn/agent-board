@@ -105,9 +105,10 @@ function stopAt(what, places) {
   if (places.length) throw new Stop(`${places.map((at) => `${what}: ${at}`).join("\nreplay_fixture: ")}\nnothing written`);
 }
 
-// Test-only switch (engine_replay.test.js): spoils the cleaned input so that the two guards below can be seen to stop.
+// Test-only switch (engine_replay.test.js): spoils the cleaned input so that the guards below can be seen to stop.
 function spoilForTest(input, how) {
   if (how === "leak") input.spec.branch = "zqsecret";
+  if (how === "throw") input.retry = {};
   if (how !== "severity") return;
   for (const event of input.events) {
     for (const f of (event.detail.status && event.detail.status.findings) || []) f.severity = "text#999999";
@@ -131,11 +132,13 @@ function commandsOf(raw, specs) {
     const before = answers(raw[s]);
     return answers(input).map((after, i) => {
       const where = `specs[${s}] seq ${raw[s].events[i].seq}; nothing written`;
+      // a throw answers nothing: two different ones would compare equal, and the message may quote the input
+      if (before[i].threw !== undefined) throw new Stop(`the old code throws on the recorded input: ${where}`);
       const was = JSON.stringify(skeleton(before[i]));
       // "?" stands for any unknown string, so two that differ would compare equal
       if (was.includes('"?"')) throw new Stop(`a decision holds an unknown string, so it cannot be compared: ${where}`);
       if (was !== JSON.stringify(skeleton(after))) throw new Stop(`cleaning changes a decision: ${where}`);
-      return json(after.threw === undefined ? after.cmds : after);
+      return json(after.cmds); // neither side threw: a throw on one side only is a different skeleton
     });
   });
 }

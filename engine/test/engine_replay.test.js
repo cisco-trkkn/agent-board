@@ -12,15 +12,32 @@ const { syntheticDb, git, FIXTURE, decisions } = require("./replay_helpers");
 const { sameStored } = require("./strategy_compare");
 const { check } = require("../lib/replay/clean");
 const old = require("../lib/engine/strategy/spec_driven");
+const policy = require("../lib/engine/policy");
 
 const SCRIPT = path.join(__dirname, "..", "bin", "replay_fixture.js");
 const SUMMARY = /^replay_fixture: (\d+) decisions, (\d+) specs, (\d+) plans from origin\/main, (\d+) elsewhere; retry rows recorded for (\d+) specs, defaults for (\d+); wrote (.+) \((\d+) bytes\)$/;
 
 // A scratch dir with the synthetic repo and database. The script writes only where --out says.
-function scratch(t) {
+function bare(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "replay-fixture-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return { dir, ...syntheticDb(dir), out: path.join(dir, "fixture.json") };
+}
+
+// spec-first records two retry rows only, so the old code throws on its job_failed. The script refuses a throw: here
+// its spec_started gets the rows of the other kinds.
+function scratch(t) {
+  const s = bare(t);
+  const db = new DatabaseSync(s.db);
+  const row = db.prepare("SELECT seq, detail FROM events WHERE spec='spec-first' AND kind='spec_started'").get();
+  const detail = JSON.parse(row.detail);
+  const recorded = new Set(detail.rows.map((r) => r.row.kind));
+  for (const [kind, r] of Object.entries(policy.DEFAULT_RETRY)) {
+    if (!recorded.has(kind)) detail.rows.push({ table: "retry_policies", row: { ...r, kind, backoff_s: JSON.stringify(r.backoff_s), no_retry_on: JSON.stringify(r.no_retry_on) } });
+  }
+  db.prepare("UPDATE events SET detail=? WHERE seq=?").run(JSON.stringify(detail), row.seq);
+  db.close();
+  return s;
 }
 
 function script(s, { args = [], env = {}, db = s.db, out = s.out } = {}) {
@@ -146,7 +163,6 @@ test("a repo without origin/main stops the script", (t) => {
 test("a cleaning that changes a decision stops the script", (t) => {
   const s = scratch(t);
   addEvent(s.db, "spec-second", "job_done", { kind: "final_review", status: { findings: [{ severity: "critical", text: "the lid is off", task: 1 }] } });
-  // spec-second has the default retry rows: the old code answers it instead of throwing
   made(s); // without the switch the same database passes
   fs.rmSync(s.out);
   const r = script(s, { env: { REPLAY_FIXTURE_TEST_BREAK: "severity" } });
@@ -162,6 +178,25 @@ test("a string the comparison cannot see through stops the script", (t) => {
   const r = script(s);
   assert.strictEqual(r.rc, 1);
   assert.strictEqual(r.stderr, "replay_fixture: a decision holds an unknown string, so it cannot be compared: specs[1] seq 15; nothing written\n");
+  assert.ok(!fs.existsSync(s.out));
+});
+
+test("a decision the old code throws on stops the script, which keeps the message to itself", (t) => {
+  const s = bare(t);
+  const db = new DatabaseSync(s.db, { readOnly: true });
+  const { seq } = db.prepare("SELECT seq FROM events WHERE spec='spec-first' AND kind='job_failed'").get();
+  db.close();
+  const r = script(s);
+  assert.strictEqual(r.rc, 1);
+  assert.strictEqual(r.stderr, `replay_fixture: the old code throws on the recorded input: specs[0] seq ${seq}; nothing written\n`);
+  assert.ok(!fs.existsSync(s.out));
+});
+
+test("a throw on the cleaned input alone stops the script", (t) => {
+  const s = scratch(t);
+  const r = script(s, { env: { REPLAY_FIXTURE_TEST_BREAK: "throw" } });
+  assert.strictEqual(r.rc, 1);
+  assert.match(r.stderr, /^replay_fixture: cleaning changes a decision: specs\[0\] seq \d+; nothing written\n$/);
   assert.ok(!fs.existsSync(s.out));
 });
 
