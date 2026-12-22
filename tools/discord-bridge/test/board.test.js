@@ -492,3 +492,18 @@ test('a failed pin never says the old board stays when it was already deleted by
   await draw(s, repost('board v2'));
   assert.deepStrictEqual([lines(s), alive(s)], [['board v2', 'board v2'], [s.st().needs_you_msg]]);
 });
+
+test('board.md shows jump links and local times, never the board\'s tokens or time codes', async () => {
+  const s = await reposting();
+  s.clock.t = new Date(2026, 11, 22, 15, 30).getTime();
+  fs.writeFileSync(path.join(s.dir, 'bridge-state.json'), JSON.stringify({ needs_you_msg: s.needs.id, desk_msgs: { 900: 'c1' } }));
+  const bridge = createBridge({ dir: s.dir, client: s.client, log: () => {}, now: () => s.clock.t, sleep: async () => {} });
+  const today = Math.floor(new Date(2026, 11, 22, 14, 5).getTime() / 1000);
+  const older = Math.floor(new Date(2026, 11, 20, 9, 7).getTime() / 1000);
+  const filler = 'done: a spec that ended\n'.repeat(100);
+  put(s, repost('board v2 {{c1}}', { full: `1. a: ok? · <t:${today}:R> {{c1}}\n2. b: go? · <t:${older}:R> {{c2}}\n${filler}last line` }));
+  await bridge.tick();
+  const link = 'https://discord.com/channels/G1/C1/900';
+  assert.deepStrictEqual(s.attached.map((a) => a.body), [`1. a: ok? · since 14:05 <${link}>\n2. b: go? · since 2026-12-20 09:07\n${filler}last line`]);
+  assert.deepStrictEqual(lines(s), [`board v2 <${link}>`]);
+});

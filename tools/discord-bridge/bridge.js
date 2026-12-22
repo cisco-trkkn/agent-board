@@ -21,6 +21,7 @@ const BACKOFF_CAP = 60000;
 const TICK_MS = 2000;
 const BODY_MAX = 80;
 const UNKNOWN_MESSAGE = 10008;
+const DAY_MS = 24 * 3600 * 1000;
 const PIN_NOTICE_TYPE = 6; // discord.js MessageType.ChannelPinnedMessage
 const PIN_NOTICE_WAIT_MS = 1000;
 const PIN_FAILED_LINE = "couldn't pin the board; the old one stays";
@@ -449,6 +450,19 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     say(`${what} failed: ${snip(e?.message)}`);
   };
 
+  // board.md is a file, where Discord renders neither the card tokens nor time codes: each token becomes its jump link
+  // (or goes), each <t:…:R> a local time. One token at a time, so needsYouText's message cut never touches the file.
+  function fileText(text) {
+    const two = (n) => String(n).padStart(2, '0');
+    return text
+      .replace(/ ?\{\{c[0-9]{1,9}\}\}/g, (token) => deskLib.needsYouText(token, st.desk_msgs, st.guild_id, cfg().channel).content)
+      .replace(/<t:([0-9]+):R>/g, (_, secs) => {
+        const d = new Date(secs * 1000);
+        const day = now() - d.getTime() >= DAY_MS ? `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ` : '';
+        return `since ${day}${two(d.getHours())}:${two(d.getMinutes())}`;
+      });
+  }
+
   // The op's whole text as board.md, when the board had to leave lines out. done() removes it once the send has settled.
   function fullFile(op) {
     const full = String(op.full ?? '');
@@ -456,7 +470,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const tmp = path.join(dir, 'tmp', `${now()}-${crypto.randomBytes(4).toString('hex')}`);
     fs.mkdirSync(tmp, { recursive: true });
     const file = path.join(tmp, 'board.md');
-    fs.writeFileSync(file, full);
+    fs.writeFileSync(file, fileText(full));
     return { files: [file], done() { fs.rmSync(tmp, { recursive: true, force: true }); } };
   }
 
