@@ -69,12 +69,25 @@ class FakeClient extends EventEmitter {
       react: async (e) => { this._record('react', msg.id, e); reactionEntry(msg.reactions.cache, e, msg.id, this.user.id, (m, t, p) => this._record(m, t, p)); },
       edit: async (p) => { this._record('edit', msg.id, p); this._maybeFail('edit'); this._gone(msg); msg.payload = p; if (p?.content !== undefined) msg.content = p.content; return msg; },
       reply: async (p) => { this._record('reply', msg.id, p); this._maybeFail('reply'); this._gone(msg); return this._makeMessage(channelId, p); },
-      pin: async () => { this._record('pin', msg.id); this._maybeFail('pin'); msg.pinned = true; },
+      pin: async () => { this._record('pin', msg.id); this._maybeFail('pin'); msg.pinned = true; this._pinNotice(msg); },
+      unpin: async () => { this._record('unpin', msg.id); this._maybeFail('unpin'); this._gone(msg); msg.pinned = false; },
       delete: async () => { this._record('delete', msg.id); this._maybeFail('delete'); this._gone(msg); msg.deleted = true; },
     };
     this.messages.set(msg.id, msg);
     return msg;
   }
+
+  // Discord posts a "pinned a message" system notice (type 6) after each pin; it lands in the channel's history.
+  // pinNotice: 'now' (default), 'late' (only after flushNotices()) or 'never'.
+  _pinNotice(msg) {
+    if (this.pinNotice === 'never') return;
+    const n = { id: `${msg.id}.notice`, type: 6, author: { id: this.user.id, bot: true }, reference: { messageId: msg.id } };
+    n.delete = async () => { this._record('delete', n.id); this._maybeFail('deleteNotice'); n.deleted = true; };
+    const post = () => (this.chans.get(msg.channelId).history ||= []).push(n);
+    if (this.pinNotice === 'late') (this.pendingNotices ||= []).push(post); else post();
+  }
+
+  flushNotices() { for (const post of (this.pendingNotices || []).splice(0)) post(); }
 
   _gone(msg) {
     if (msg.deleted) { const e = new Error('Unknown Message'); e.status = 404; e.code = 10008; throw e; }

@@ -308,3 +308,187 @@ test('ready keeps the id of a card it cannot delete and logs that once', async (
   assert.deepStrictEqual([did(s, 'delete').length, s.st().card_message_id], [2, s.card.id]);
   assert.strictEqual(s.logs.filter((l) => l.startsWith('old card delete failed')).length, 1, s.logs.join('|'));
 });
+
+// ---- `status`: a repost puts a fresh board at the bottom of the channel ----
+const repost = (text, extra = {}) => ({ ...board(text), repost: true, ...extra });
+const STAYS = "couldn't pin the board; the old one stays";
+// A home channel with S4 b's board (withBoard, default), no old status card, and a recorder of every attached file.
+async function reposting({ withBoard = true, onSleep } = {}) {
+  const s = setup();
+  const ch = await s.client.channels.fetch('C1');
+  const needs = withBoard ? await ch.send({ content: 'old board' }) : null;
+  fs.writeFileSync(path.join(s.dir, 'bridge-state.json'), JSON.stringify(needs ? { needs_you_msg: needs.id } : {}));
+  const attached = [];
+  const send = ch.send;
+  ch.send = async (p) => { for (const f of p.files || []) attached.push({ file: f, name: path.basename(f), body: fs.readFileSync(f, 'utf8') }); return send(p); };
+  const logs = []; const sleeps = [];
+  const sleep = async (ms) => { sleeps.push(ms); if (onSleep) onSleep(s); };
+  const bridge = createBridge({ dir: s.dir, client: s.client, log: (l) => logs.push(l), now: () => s.clock.t, sleep });
+  s.client.calls.length = 0;
+  return { ...s, bridge, ch, needs, logs, sleeps, attached };
+}
+const draw = async (s, op) => { put(s, op); await s.bridge.tick(); };
+const lines = (s) => s.client.callsOf('send').map((c) => c.payload.content);
+const alive = (s) => [...s.client.messages.values()].filter((m) => !m.deleted && m.content.startsWith('board')).map((m) => m.id);
+const tmpLeft = (s) => { try { return fs.readdirSync(path.join(s.dir, 'tmp')); } catch { return []; } };
+
+test('a repost sends, pins, records, then unpins and deletes the old board', async () => {
+  const s = await reposting();
+  let recorded;
+  const del = s.needs.delete;
+  s.needs.delete = async () => { recorded = s.st().needs_you_msg; return del(); };
+  await draw(s, repost('board v2', { rows: [[{ label: 'A', custom_id: 'ab:desk:q1:opt:0' }]] }));
+  const id = s.st().needs_you_msg;
+  assert.notStrictEqual(id, s.needs.id);
+  const order = s.client.calls.filter((c) => ['send', 'pin', 'unpin', 'delete'].includes(c.method)).map((c) => `${c.method} ${c.target}`);
+  assert.deepStrictEqual(order, ['send C1', `pin ${id}`, `unpin ${s.needs.id}`, `delete ${s.needs.id}`, `delete ${id}.notice`]);
+  assert.strictEqual(recorded, id);
+  const [sent] = s.client.callsOf('send');
+  assert.deepStrictEqual([sent.payload.allowedMentions, sent.payload.components.length, sent.payload.files], [{ parse: [] }, 1, undefined]);
+  assert.deepStrictEqual([s.client.callsOf('edit'), s.logs, failedLeft(s), s.sleeps], [[], [], [], []]);
+});
+
+test('the pin notice is deleted and a stranger\'s message in the same window is not', async () => {
+  const s = await reposting();
+  const other = (id, type, ref, author) => ({ id, type, reference: ref ? { messageId: ref } : null, author: { id: author }, delete: async () => { s.client.calls.push({ method: 'delete', target: id }); } });
+  s.ch.history = [other('z1', 0, null, 'U9'), other('z2', 6, 'm999', 'U9'), other('z3', 0, null, 'BOT')];
+  const pinned = s.client._pinNotice.bind(s.client);
+  s.client._pinNotice = (m) => { pinned(m); s.ch.history.push(other('z4', 19, m.id, 'BOT')); };
+  await draw(s, repost('board v2'));
+  const id = s.st().needs_you_msg;
+  assert.deepStrictEqual(did(s, 'delete'), [s.needs.id, `${id}.notice`]);
+  assert.deepStrictEqual(s.client.callsOf('fetchMessages').map((c) => c.target), [{ after: id, limit: 5 }]);
+});
+
+test('a pin notice that arrives late is looked for once more', async () => {
+  const s = await reposting({ onSleep: (x) => x.client.flushNotices() });
+  s.client.pinNotice = 'late';
+  await draw(s, repost('board v2'));
+  assert.deepStrictEqual(did(s, 'delete'), [s.needs.id, `${s.st().needs_you_msg}.notice`]);
+  assert.deepStrictEqual([s.sleeps, s.client.callsOf('fetchMessages').length], [[1000], 2]);
+});
+
+test('a pin notice that never arrives is given up without a log line', async () => {
+  const s = await reposting();
+  s.client.pinNotice = 'never';
+  await draw(s, repost('board v2'));
+  assert.deepStrictEqual([s.sleeps, s.client.callsOf('fetchMessages').length, did(s, 'delete'), s.logs], [[1000], 2, [s.needs.id], []]);
+});
+
+test('a failed pin deletes the new message and keeps the old board', async () => {
+  const s = await reposting();
+  s.client.failNext('pin', { status: 403, code: 30003, message: 'Maximum number of pins reached' }, 2);
+  await draw(s, repost('board v2', { rows: [[{ label: 'A', custom_id: 'ab:desk:q1:opt:0' }]] }));
+  const made = s.client.callsOf('pin')[0].target;
+  assert.deepStrictEqual([did(s, 'delete'), did(s, 'edit'), s.st().needs_you_msg], [[made], [s.needs.id], s.needs.id]);
+  assert.deepStrictEqual([s.needs.content, s.needs.payload.components.length, lines(s)], ['board v2', 1, ['board v2', STAYS]]);
+  assert.deepStrictEqual([s.client.callsOf('unpin'), s.client.callsOf('fetchMessages'), failedLeft(s), outboxLeft(s)], [[], [], [], []]);
+  await draw(s, repost('board v3'));
+  assert.strictEqual(s.logs.filter((l) => l.startsWith('pin failed')).length, 1, s.logs.join('|'));
+});
+
+test('a failed pin whose message cannot be deleted keeps the old id and logs once', async () => {
+  const s = await reposting();
+  s.client.failNext('pin', { status: 403, message: 'Missing Permissions' }, 2);
+  s.client.failNext('delete', { status: 403, message: 'Missing Permissions' }, 2);
+  await draw(s, repost('board v2'));
+  await draw(s, repost('board v3'));
+  assert.deepStrictEqual([s.st().needs_you_msg, s.needs.content, failedLeft(s)], [s.needs.id, 'board v3', []]);
+  assert.strictEqual(s.logs.filter((l) => l.startsWith('unpinned board delete failed')).length, 1, s.logs.join('|'));
+});
+
+test('a failed pin with no old board keeps the new one', async () => {
+  const s = await reposting({ withBoard: false });
+  s.client.failNext('pin', { status: 403, message: 'Missing Permissions' });
+  await draw(s, repost('board v2'));
+  assert.deepStrictEqual([did(s, 'delete'), lines(s), alive(s)], [[], ['board v2'], [s.st().needs_you_msg]]);
+});
+
+test('a repost processed twice leaves one board', async () => {
+  const s = await reposting();
+  await draw(s, repost('board v2'));
+  await draw(s, repost('board v2'));
+  assert.deepStrictEqual(alive(s), [s.st().needs_you_msg]);
+});
+
+test('a repost with no old board sends and pins only', async () => {
+  const s = await reposting({ withBoard: false });
+  await draw(s, repost('board v2'));
+  const id = s.st().needs_you_msg;
+  assert.deepStrictEqual([did(s, 'send'), did(s, 'pin'), did(s, 'unpin'), did(s, 'delete')], [['C1'], [id], [], [`${id}.notice`]]);
+});
+
+test('a missing old message does not fail it', async () => {
+  const s = await reposting();
+  s.needs.deleted = true;
+  await draw(s, repost('board v2'));
+  assert.deepStrictEqual([s.logs, failedLeft(s), alive(s)], [[], [], [s.st().needs_you_msg]]);
+});
+
+test('an old board or notice it may not delete is logged once each and the repost stands', async () => {
+  const s = await reposting();
+  const denied = { status: 403, code: 50013, message: 'Missing Permissions' };
+  s.client.failNext('unpin', denied, 2);
+  s.client.failNext('delete', denied);
+  s.client.failNext('deleteNotice', denied, 2);
+  await draw(s, repost('board v2'));
+  const second = s.st().needs_you_msg;
+  assert.notStrictEqual(second, s.needs.id);
+  s.client.failNext('delete', denied);
+  await draw(s, repost('board v3'));
+  assert.notStrictEqual(s.st().needs_you_msg, second);
+  assert.deepStrictEqual([failedLeft(s), lines(s)], [[], ['board v2', 'board v3']]);
+  for (const what of ['old board delete failed', 'pin notice delete failed']) assert.strictEqual(s.logs.filter((l) => l.startsWith(what)).length, 1, s.logs.join('|'));
+});
+
+test('an unpin that fails still lets the old board be deleted', async () => {
+  const s = await reposting();
+  s.client.failNext('unpin', { status: 403, message: 'Missing Permissions' });
+  await draw(s, repost('board v2'));
+  assert.deepStrictEqual([s.needs.deleted, s.logs], [true, []]);
+});
+
+test('a repost still deletes the old status card', async () => {
+  const s = await reposting();
+  const card = await s.ch.send({ content: 'old card' });
+  fs.writeFileSync(path.join(s.dir, 'bridge-state.json'), JSON.stringify({ needs_you_msg: s.needs.id, card_message_id: card.id }));
+  const bridge = createBridge({ dir: s.dir, client: s.client, log: () => {}, now: () => s.clock.t, sleep: async () => {} });
+  put(s, repost('board v2'));
+  await bridge.tick();
+  assert.deepStrictEqual([card.deleted, s.st().card_message_id], [true, null]);
+});
+
+test('full text is attached as board.md', async () => {
+  const s = await reposting();
+  await draw(s, repost('board v2', { full: 'board v2 and every line behind it' }));
+  assert.deepStrictEqual(s.attached.map((a) => [a.name, a.body]), [['board.md', 'board v2 and every line behind it']]);
+  assert.deepStrictEqual([fs.existsSync(s.attached[0].file), tmpLeft(s)], [false, []]);
+});
+
+test('a full that is not longer than the text sends no attachment', async () => {
+  const s = await reposting();
+  await draw(s, repost('board v2', { full: 'board v2' }));
+  await draw(s, repost('board v3'));
+  assert.deepStrictEqual([s.attached, tmpLeft(s)], [[], []]);
+});
+
+test('the attached file is removed when the send fails', async () => {
+  const s = await reposting();
+  s.client.failNext('send', { status: 403, message: 'Missing Access' });
+  await draw(s, repost('board v2', { full: 'board v2 and much more behind it' }));
+  assert.deepStrictEqual([s.attached.length, tmpLeft(s), s.st().needs_you_msg, failedLeft(s).length], [1, [], s.needs.id, 2]);
+});
+
+test('an op without repost edits in place and attaches nothing', async () => {
+  const s = await reposting();
+  await draw(s, { ...board('board v2'), full: 'board v2 and much more behind it' });
+  assert.deepStrictEqual([did(s, 'send'), did(s, 'edit'), s.attached], [[], [s.needs.id], []]);
+});
+
+test('a failed pin never says the old board stays when it was already deleted by hand', async () => {
+  const s = await reposting();
+  s.needs.deleted = true;
+  s.client.failNext('pin', { status: 403, message: 'Missing Permissions' }, 2);
+  await draw(s, repost('board v2'));
+  assert.deepStrictEqual([lines(s), alive(s)], [['board v2', 'board v2'], [s.st().needs_you_msg]]);
+});

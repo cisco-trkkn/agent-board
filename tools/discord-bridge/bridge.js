@@ -20,6 +20,9 @@ const BACKOFF_CAP = 60000;
 const TICK_MS = 2000;
 const BODY_MAX = 80;
 const UNKNOWN_MESSAGE = 10008;
+const PIN_NOTICE_TYPE = 6; // discord.js MessageType.ChannelPinnedMessage
+const PIN_NOTICE_WAIT_MS = 1000;
+const PIN_FAILED_LINE = "couldn't pin the board; the old one stays";
 const HELD = Symbol('held');
 const PROMPT_MAX = 1500;
 const PROMPTS_KEEP = 200;
@@ -437,27 +440,89 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     save();
   }
 
+  // A repost's clean-up runs after the new board is recorded: a failure is logged once per kind and never undoes it.
+  const warned = new Set();
+  const warnOnce = (what, e) => {
+    if (e?.code === UNKNOWN_MESSAGE || warned.has(what)) return;
+    warned.add(what);
+    say(`${what} failed: ${snip(e?.message)}`);
+  };
+
+  // The op's whole text as board.md, when the board had to leave lines out. done() removes it once the send has settled.
+  function fullFile(op) {
+    const full = String(op.full ?? '');
+    if (full.length <= String(op.text ?? '').length) return { files: [], done() {} };
+    const tmp = path.join(dir, 'tmp', `${now()}-${crypto.randomBytes(4).toString('hex')}`);
+    fs.mkdirSync(tmp, { recursive: true });
+    const file = path.join(tmp, 'board.md');
+    fs.writeFileSync(file, full);
+    return { files: [file], done() { fs.rmSync(tmp, { recursive: true, force: true }); } };
+  }
+
+  // Each pin posts a "pinned a message" system notice, sometimes a moment late: look twice, then leave it.
+  async function dropPinNotice(ch, id) {
+    try {
+      for (let tries = 0; tries < 2; tries++) {
+        if (tries) await sleep(PIN_NOTICE_WAIT_MS);
+        const after = await ch.messages.fetch({ after: id, limit: 5 });
+        const notices = [...after.values()].filter((m) => m.type === PIN_NOTICE_TYPE && m.reference?.messageId === id);
+        for (const m of notices) await m.delete();
+        if (notices.length) return;
+      }
+    } catch (e) { warnOnce('pin notice delete', e); }
+  }
+
+  // `status`: a fresh board at the bottom of the channel. Send and pin, record it, then remove the old one and the pin
+  // notice. false: the pin failed and there is an old board, which the caller edits in place instead.
+  async function repostBoard(ch, payload, op) {
+    const old = st.needs_you_msg;
+    const attach = fullFile(op);
+    let msg;
+    try { msg = await sendOwn(ch, attach.files.length ? { ...payload, files: attach.files } : payload); } finally { attach.done(); }
+    let pinned = true;
+    try { await msg.pin(); } catch (e) { pinned = false; pinFailed(e); }
+    if (!pinned && old) {
+      try { await msg.delete(); } catch (e) { warnOnce('unpinned board delete', e); }
+      return false;
+    }
+    st.needs_you_msg = String(msg.id); save();
+    if (old) {
+      try {
+        const m = await ch.messages.fetch(old);
+        try { await m.unpin(); } catch { /* the delete takes the pin with it */ }
+        await m.delete();
+      } catch (e) { warnOnce('old board delete', e); }
+    }
+    if (pinned) await dropPinNotice(ch, String(msg.id));
+    return true;
+  }
+
   // The pinned "Needs you" card (S4 b): one message in the home channel, sent and pinned once, then edited in place; a
-  // deleted one is sent again. An op whose links could not all be resolved is kept in st.needs_you and drawn again after
+  // deleted one is sent again. An op with `repost` sends a new one instead (repostBoard). An op whose links could not all be resolved is kept in st.needs_you and drawn again after
   // the desk cards of a tick are posted.
   async function drawNeedsYou(op) {
     const ch = await home();
     const { content, unresolved } = deskLib.needsYouText(op.text, st.desk_msgs, st.guild_id, cfg().channel);
     const payload = { content, allowedMentions: { parse: [] }, components: toRows(Array.isArray(op.rows) ? op.rows : []) };
+    const before = st.needs_you_msg;
+    const reposted = op.repost ? await repostBoard(ch, payload, op) : false;
     let msg = null;
-    if (st.needs_you_msg) {
+    if (!reposted && st.needs_you_msg) {
       try { msg = await ch.messages.fetch(st.needs_you_msg); await msg.edit(payload); } catch (e) {
         if (e?.code !== UNKNOWN_MESSAGE) throw e;
         msg = null;
       }
     }
-    if (!msg) {
+    if (!reposted && !msg) {
       msg = await sendOwn(ch, payload);
       st.needs_you_msg = String(msg.id); save();
       try { await msg.pin(); } catch (e) { pinFailed(e); }
     }
     st.needs_you = unresolved ? { text: op.text, rows: op.rows || [] } : null;
     save();
+    if (op.repost && !reposted && msg?.id === before) { // said after the edit, so a retried edit cannot say it twice
+      try { await sendOwn(ch, { content: PIN_FAILED_LINE, allowedMentions: { parse: [] } }); } catch (e) { say(`pin failure line not sent: ${snip(e?.message)}`); }
+    }
     await dropOldCard(ch);
   }
 
