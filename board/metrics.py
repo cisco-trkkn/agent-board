@@ -2449,8 +2449,6 @@ def k2_backfill(repo, now=None, transcripts=None, gh=None):
     hot = metrics_k2.hot_files(measured)
     dirs = [transcripts] if transcripts and Path(transcripts).is_dir() else []
     oldest = metrics_k2.oldest_ts(dirs) if dirs else None
-    base_windows = {r["spec"]: (_epoch(r["started_at"]), _epoch(r["ended_at"])) for r in last.values()
-                    if cfg(r).get("baseline") is True and r.get("started_at") and r.get("ended_at")}
     turns = metrics_k2.read_turns(dirs) if oldest is not None else []
     git = lambda *a: _git(repo, *a)
     own_shas = {}   # commit sha -> specs whose branch (base..head) holds it; filled when the first merged run needs it
@@ -2473,8 +2471,9 @@ def k2_backfill(repo, now=None, transcripts=None, gh=None):
             except MetricsError:   # a merge commit this checkout no longer has: left unscored
                 pass
         if (r.get("interventions") is None and oldest is not None and cfg(r).get("baseline") is True
-                and r["spec"] in base_windows and base_windows[r["spec"]][0] >= oldest):
-            per, _ = metrics_k2.score_attention(base_windows, turns, [], engine=False)
+                and r.get("started_at") and r.get("ended_at") and _epoch(r["started_at"]) >= oldest):
+            lo, hi = _epoch(r["started_at"]), _epoch(r["ended_at"])
+            per, _ = metrics_k2.score_attention({r["spec"]: (lo, hi)}, turns, [], engine=False)   # this run's own window
             new["interventions"], new["user_turns"] = per[r["spec"]], per[r["spec"]]["user_turns"]
         if gh and r.get("ci_red_rounds") is None and r.get("branch"):
             n = metrics_k2.ci_red_rounds(r["branch"], gh)
