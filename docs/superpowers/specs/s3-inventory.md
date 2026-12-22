@@ -98,24 +98,24 @@ Each group gives the reason once, then every row in it with what the rule says t
 
 ## Startup measurement
 
-This is an estimate, not a measurement. Baseline: today's lead starts at 47,657 tokens (first assistant request: input + cache_creation + cache_read; `.claude/reports/recon-s3.md`, "Lead startup cost", 2026-12-15). That report has three lead sessions, from 47,657 to 48,163 tokens; with the highest, the trimmed estimate below would be 39,750, a margin of 250 instead of 756. The target is under 40,000.
+This is an estimate, not a measurement. Baseline: today's lead starts at 47,657 tokens (first assistant request: input + cache_creation + cache_read; `.claude/reports/recon-s3.md`, "Lead startup cost", 2026-12-15). That report has three lead sessions, from 47,657 to 48,163 tokens; with the highest, the trimmed estimate below would be 39,998, a margin of 2 instead of 508. The target is under 40,000.
 
 Bytes (`wc -c`):
 
 | File | Bytes | Tokens (estimated, about 4 bytes per token) |
 | --- | --- | --- |
 | `claude/orchestrator.md` | 13,984 | about 3,500 (leaves the baseline) |
-| `claude/thinker.md` | 6,108 | about 1,527 (joins it) |
+| `claude/thinker.md` | 7,101 | about 1,775 (joins it) |
 | `claude/helper.md` | 3,063 | not counted: helpers start as their own sessions |
 
-Formula: 47,657 − 3,500 + 1,527 + 60. The 60 is the `lessons` skill's description line (approximate); its body loads only on demand.
+Formula: 47,657 − 3,500 + 1,775 + 60. The 60 is the `lessons` skill's description line (approximate); its body loads only on demand.
 
 | Estimate | Tokens | Against 47,657 | Against 40,000 |
 | --- | --- | --- | --- |
-| Rules saving alone | 45,744 | 1,913 lower | 5,744 over: does not meet it |
-| With the S3 b trims (a further −6,500) | 39,244 | 8,413 lower | 756 under: meets it |
+| Rules saving alone | 45,992 | 1,665 lower | 5,992 over: does not meet it |
+| With the S3 b trims (a further −6,500) | 39,492 | 8,165 lower | 508 under: meets it |
 
-To meet 40,000 the thinker launcher of S3 b must also trim what it loads: shared context (about −2,000), skill and agent lists (about −3,000) and MCP servers (about −1,500 or more). These three figures are the recon report's approximations, not measurements. The margin of 756 is small: the target is missed if the trims deliver less than about 5,750 of the 6,500.
+To meet 40,000 the thinker launcher of S3 b must also trim what it loads: shared context (about −2,000), skill and agent lists (about −3,000) and MCP servers (about −1,500 or more). These three figures are the recon report's approximations, not measurements. The margin of 508 is small: the target is missed if the trims deliver 5,992 or less of the 6,500. With the highest baseline there is almost no margin (2 tokens): the target is then met only if every trim lands in full, since the trims must deliver more than 6,498 of the 6,500.
 
 Measured: pending. The lead runs it after the merge, from the checkout that has `claude/thinker.md`: start a throwaway session with `claude --model opus --settings claude/session-settings.json --plugin-dir claude/plugin --append-system-prompt-file claude/thinker.md` (the flags `bin/claude-orchestrator` gives a lead, with the thinker file in place of the lead's rules), send one message, and read the first assistant usage (input + cache_creation + cache_read) from `~/.claude/projects/*/*.jsonl`. The launcher's `--channels plugin:discord@claude-plugins-official`, added when the project has a Discord token, is left out so the throwaway session does not take the live bot.
 
