@@ -47,7 +47,7 @@ BULLET = re.compile(r"^\s*(?:[-*]|\d+\.)\s")
 ROW_KEY = re.compile(r"^(\S+):(\d+)$")
 HOME_DEST = re.compile(r"^(" + "|".join(re.escape(d) for d in DESTS) + r") § (.+)$")
 HOME_REASON = re.compile(r"^(?:engine: |obsolete because |open: )(.{10,})$")
-CITED_PATH = re.compile(r"(?<![\w./~-])(?:[\w-]+/)+[\w.-]+\.(?:json|js|py|md|sh|zsh)\b")
+CITED_PATH = re.compile(r"(?<![\w./~-])(?:bin|board|claude|docs|engine|tools)/(?:[\w.-]+/)*[\w-]+(?:\.[\w-]+)*")
 # Skills the spec's S3 c section deletes; no row may be homed in the first two. The handoff skill is on that list too,
 # and whether it stays is the user's open decision: rows may sit there only while the Summary says so.
 DELETED_HOMES = ("skill:queue-mode", "skill:resume-lead")
