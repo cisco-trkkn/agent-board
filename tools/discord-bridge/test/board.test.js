@@ -58,6 +58,16 @@ test('status, queue, why and events do not move user_seen_at', async () => {
   }
 });
 
+test('free text that only starts with a command word, and a command that writes, move user_seen_at', async () => {
+  const s = setup();
+  let n = 0;
+  for (const text of ['why is this red?', 'status of the build?', 'pause']) {
+    n += 1;
+    await s.bridge.onMessage(msg({ id: `220000${n}`, text, at: T + n * 1000 }));
+    assert.strictEqual(s.seen(), 1700000100 + n, text);
+  }
+});
+
 test('a message in a spec thread counts; one in another channel, from a stranger or from a bot does not', async () => {
   const s = setup();
   await s.bridge.onMessage(msg({ id: '2000001', text: 'hello', at: T, channel: 'T1', parent: 'C1' }));

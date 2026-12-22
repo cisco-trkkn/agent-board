@@ -1123,8 +1123,9 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (ts <= (st.user_seen_at ?? 0)) return;
     st.user_seen_at = ts; save();
   }
-  // The first word decides, not deskMatch.match: with no spec ids it cannot resolve `why <spec>` or `events <spec>`.
-  const readOnly = (text) => READ_ONLY.has(text.split(/\s+/)[0].toLowerCase());
+  // A desk command by match() and a read-only word. match() alone cannot do it: with no spec ids it answers `why <spec>`
+  // with an error, not an action. Free text that only starts with such a word ("status of the build?") is null there.
+  const readOnly = (text) => deskMatch.match(text, { specs: [], replyCard: null }) !== null && READ_ONLY.has(text.split(/\s+/)[0].toLowerCase());
   // An allowlisted user's own message in the home channel or one of its threads.
   function noteSeen(msg) {
     if (!desk || ops || !allowFrom().has(String(msg.author?.id)) || !isPlain(msg)) return;
