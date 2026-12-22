@@ -49,7 +49,7 @@ These sit inside rows or lists whose home is something else, so the open count d
 
 - **Is parking right when a spec is stuck on a permission prompt?** The lead's rule fails such a spec as blocked after 10 minutes. The engine instead parks the spec with a question to you after the same 10 minutes (`engine/lib/engine/core.js`), so queue-mode:49 is counted as obsolete. The options are to keep parking, or to fail the spec so the queue's report shows it as failed.
 - **Who writes the plan for other multi-step work, such as a runbook or a migration?** The engine has no planning job yet, and `engine enqueue` without a plan queues the spec for the lead. This is the open part in the list "Row 76, part by part" (orchestrator:76, homed in `thinker`).
-- **A dependency to keep in mind.** `claude/thinker.md` says "The engine plans". That holds only once S3 b adds a planning job; until then the lead still plans.
+- **A dependency to keep in mind.** `claude/thinker.md` says "The engine plans". That holds only once S3 b adds a planning job; until then the lead still plans, and a spec a thinker queues with no plan is `queued for the lead`, which the thinker tells you.
 
 ### Rules that end (52 rows)
 
@@ -98,24 +98,24 @@ Each group gives the reason once, then every row in it with what the rule says t
 
 ## Startup measurement
 
-This is an estimate, not a measurement. Baseline: today's lead starts at 47,657 tokens (first assistant request: input + cache_creation + cache_read; `.claude/reports/recon-s3.md`, "Lead startup cost", 2026-12-15). That report has three lead sessions, from 47,657 to 48,163 tokens; with the highest, the trimmed estimate below would be 39,998, a margin of 2 instead of 508. The target is under 40,000.
+This is an estimate, not a measurement. Baseline: today's lead starts at 47,657 tokens (first assistant request: input + cache_creation + cache_read; `.claude/reports/recon-s3.md`, "Lead startup cost", 2026-12-15). That report has three lead sessions, from 47,657 to 48,163 tokens; with the highest, the trimmed estimate below would be 39,981, a margin of 19 instead of 525. The target is under 40,000.
 
 Bytes (`wc -c`):
 
 | File | Bytes | Tokens (estimated, about 4 bytes per token) |
 | --- | --- | --- |
 | `claude/orchestrator.md` | 13,984 | about 3,500 (leaves the baseline) |
-| `claude/thinker.md` | 7,101 | about 1,775 (joins it) |
+| `claude/thinker.md` | 7,032 | about 1,758 (joins it) |
 | `claude/helper.md` | 3,063 | not counted: helpers start as their own sessions |
 
-Formula: 47,657 − 3,500 + 1,775 + 60. The 60 is the `lessons` skill's description line (approximate); its body loads only on demand.
+Formula: 47,657 − 3,500 + 1,758 + 60. The 60 is the `lessons` skill's description line (approximate); its body loads only on demand.
 
 | Estimate | Tokens | Against 47,657 | Against 40,000 |
 | --- | --- | --- | --- |
-| Rules saving alone | 45,992 | 1,665 lower | 5,992 over: does not meet it |
-| With the S3 b trims (a further −6,500) | 39,492 | 8,165 lower | 508 under: meets it |
+| Rules saving alone | 45,975 | 1,682 lower | 5,975 over: does not meet it |
+| With the S3 b trims (a further −6,500) | 39,475 | 8,182 lower | 525 under: meets it |
 
-To meet 40,000 the thinker launcher of S3 b must also trim what it loads: shared context (about −2,000), skill and agent lists (about −3,000) and MCP servers (about −1,500 or more). These three figures are the recon report's approximations, not measurements. The margin of 508 is small: the target is missed if the trims deliver 5,992 or less of the 6,500. With the highest baseline there is almost no margin (2 tokens): the target is then met only if every trim lands in full, since the trims must deliver more than 6,498 of the 6,500.
+To meet 40,000 the thinker launcher of S3 b must also trim what it loads: shared context (about −2,000), skill and agent lists (about −3,000) and MCP servers (about −1,500 or more). These three figures are the recon report's approximations, not measurements. The margin of 525 is small: the target is missed if the trims deliver 5,975 or less of the 6,500. With the highest baseline there is almost no margin (19 tokens): the target is then met only if every trim lands in full, since the trims must deliver more than 6,481 of the 6,500.
 
 Measured: pending. The lead runs it after the merge, from the checkout that has `claude/thinker.md`: start a throwaway session with `claude --model opus --settings claude/session-settings.json --plugin-dir claude/plugin --append-system-prompt-file claude/thinker.md` (the flags `bin/claude-orchestrator` gives a lead, with the thinker file in place of the lead's rules), send one message, and read the first assistant usage (input + cache_creation + cache_read) from `~/.claude/projects/*/*.jsonl`. The launcher's `--channels plugin:discord@claude-plugins-official`, added when the project has a Discord token, is left out so the throwaway session does not take the live bot.
 
@@ -197,7 +197,7 @@ Measured: pending. The lead runs it after the merge, from the checkout that has 
 
 ### Row 96, part by part
 
-- Plan tasks run on their `modelTier`, reviewers at `standard`, the final review high: obsolete because the engine picks each job's tier (`engine/lib/engine/strategy/spec_driven.js`).
+- Plan tasks run on their `modelTier`, reviewers at `standard`, the final whole-plan review on the lead session's own model: obsolete because the engine picks each job's tier, `frontier` for the final review (`engine/lib/engine/strategy/spec_driven.js`).
 - Other agents: pick a tier from the role and state it: `thinker § Helpers` (a thinker starts its own helpers).
 
 ## claude/worker.md
@@ -361,7 +361,7 @@ Measured: pending. The lead runs it after the merge, from the checkout that has 
 | claude/plugin/skills/queue-mode/SKILL.md:50 | Queue handoffs relay without asking, one at every spec boundary, doc says Queue mode: on and lists each queued spec | 5494a4cb feat(lead): queue mode runs queued specs without asking | obsolete because the engine starts a fresh pane per job so no lead handoff is needed between specs (engine/lib/engine/panes.js) |
 | claude/plugin/skills/queue-mode/SKILL.md:51 | Morning report: outcomes, Ruling lines, metrics, registry report, roadmap update, artifact; plus Seen, Sleep sections and awake off before leaving queue mode | 5494a4cb feat(lead): queue mode runs queued specs without asking | open: who updates the roadmap document's Status table after a queue; the engine writes the rest of the report (engine/lib/engine/queue_report.js) |
 | claude/plugin/skills/queue-mode/SKILL.md:55 | Engine queue: with an engine-c1 config and TC_ENGINE not 0, split the queue after up-front answers and hand it to the engine, which writes the morning report | 67b55a5b docs(rules): Queue mode hands the queue to the engine | obsolete because the engine runs the queue (engine/lib/engine/queue.js, engine/lib/engine/core.js) and integrates per spec (engine/lib/engine/integrate.js) |
-| claude/plugin/skills/queue-mode/SKILL.md:57 | Queue steps: metrics batch start, engine enqueue with runner, integration, push, batch and gate (ask becomes keep), then engine start | 67b55a5b docs(rules): Queue mode hands the queue to the engine | thinker § Brainstorm and write the spec |
+| claude/plugin/skills/queue-mode/SKILL.md:57 | Queue steps: batch start, enqueue (ask becomes keep), engine start; the split between two metrics configs ends with queue mode | 67b55a5b docs(rules): Queue mode hands the queue to the engine | thinker § Brainstorm and write the spec |
 | claude/plugin/skills/queue-mode/SKILL.md:59 | Exit 0 or 4 from engine start means the engine has the queue; on any other exit the lead runs the queue itself as steps 2 to 5 | 67b55a5b docs(rules): Queue mode hands the queue to the engine | open: what a thinker does when engine start exits other than 0 or 4; the launchd keep-alive retries only where installed (engine/lib/engine/launchd.js) |
 | claude/plugin/skills/queue-mode/SKILL.md:61 | A lead starting while engine status --unfinished exits 0 skips enqueueing and loads engine-queue | 67b55a5b docs(rules): Queue mode hands the queue to the engine | skill:engine-queue § The engine runs the queue |
 | claude/plugin/skills/queue-mode/SKILL.md:63 | Once the engine has the queue, answer its Engine lines as engine-queue says | 67b55a5b docs(rules): Queue mode hands the queue to the engine | skill:engine-queue § `[Engine]` lines |
