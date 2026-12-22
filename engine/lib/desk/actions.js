@@ -218,4 +218,4 @@ function run(dctx, action, args, src) {
   throw new Error(`not a change action: ${action}`);
 }
 
-module.exports = { SKIPPED, stopLine, stopLineDue, mergedAlready, tooLate, paused, activeAsk, readText, statusText, stateKey, summary, run, enqueueCheck, holdHash, holdTag, holdRule };
+module.exports = { SKIPPED, stopLine, stopLineDue, mergedAlready, tooLate, paused, activeAsk, slug, queueText, readText, statusText, stateKey, summary, run, enqueueCheck, holdHash, holdTag, holdRule };
