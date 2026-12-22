@@ -47,6 +47,12 @@ BULLET = re.compile(r"^\s*(?:[-*]|\d+\.)\s")
 ROW_KEY = re.compile(r"^(\S+):(\d+)$")
 HOME_DEST = re.compile(r"^(" + "|".join(re.escape(d) for d in DESTS) + r") § (.+)$")
 HOME_REASON = re.compile(r"^(?:engine: |obsolete because |open: )(.{10,})$")
+CITED_PATH = re.compile(r"(?<![\w./~-])(?:[\w-]+/)+[\w.-]+\.(?:json|js|py|md|sh|zsh)\b")
+# Skills the spec's S3 c section deletes; no row may be homed in the first two. The handoff skill is on that list too,
+# and whether it stays is the user's open decision: rows may sit there only while the Summary says so.
+DELETED_HOMES = ("skill:queue-mode", "skill:resume-lead")
+HANDOFF_CONFLICT = "S3 c deletes the `handoff` skill"
+ROW_REF = r"[a-z-]+:\d+"
 
 
 def units(text):
@@ -95,6 +101,30 @@ def read_rows():
             continue
         rows.append((m.group(1), int(m.group(2)), cells[1], cells[2], cells[3]))
     return rows, malformed
+
+
+def ref(path, n):
+    """A row's short name in the Summary: the file's stem, or the skill's directory name for a SKILL.md."""
+    p = Path(path)
+    return f"{p.parent.name if p.name == 'SKILL.md' else p.stem}:{n}"
+
+
+def kind(home):
+    if home.startswith("obsolete because "):
+        return "obsolete"
+    if home.startswith(("engine: ", "open: ")):
+        return home.split(":")[0]
+    return home.split(" § ")[0]
+
+
+def summary():
+    text = INVENTORY.read_text()
+    return text.split("\n## Summary\n", 1)[1].split("\n## ", 1)[0]
+
+
+def part(title):
+    """The text under the Summary's `### <title>…` heading."""
+    return summary().split(f"\n### {title}", 1)[1].split("\n### ", 1)[0]
 
 
 def headings(path):
@@ -151,6 +181,61 @@ class Inventory(unittest.TestCase):
             elif not HOME_REASON.match(home):
                 bad.append(f"{path}:{n} home '{home[:50]}'")
         self.assertEqual(bad, [])
+
+    def test_cited_paths_exist(self):
+        rows, _ = read_rows()
+        cited, bad = 0, []
+        for path, n, _rule, _enc, home in rows:
+            if not HOME_REASON.match(home):
+                continue
+            for p in CITED_PATH.findall(home):
+                cited += 1
+                if not (ROOT / p).exists():
+                    bad.append(f"{path}:{n} cites {p}")
+        self.assertGreater(cited, 0)
+        self.assertEqual(bad, [])
+
+    def test_summary_lists_the_open_rows(self):
+        rows, _ = read_rows()
+        want = sorted(ref(p, n) for p, n, _r, _e, home in rows if kind(home) == "open")
+        lines = [l for l in part("Open questions").split("\n") if re.match(r"\d+\. ", l)]
+        got = sorted(r for l in lines if "Rows: " in l for r in re.findall(ROW_REF, l.split("Rows: ", 1)[1]))
+        self.assertEqual(got, want)
+        head = re.search(r"### Open questions \((\d+) rows, (\d+) questions\)", summary())
+        self.assertEqual((int(head[1]), int(head[2])), (len(want), len(lines)))
+        self.assertEqual([int(l.split(".")[0]) for l in lines], list(range(1, len(lines) + 1)))
+
+    def test_summary_lists_the_rows_that_end(self):
+        rows, _ = read_rows()
+        want = sorted(ref(p, n) for p, n, _r, _e, home in rows if kind(home) == "obsolete")
+        text = part("Rules that end")
+        groups = re.split(r"(?m)^(?=\*\*)", text)[1:]
+        got = []
+        for group in groups:
+            here = [r for m in re.finditer(rf"(?m)^- ((?:{ROW_REF}(?:, )?)+)", group) for r in re.findall(ROW_REF, m[1])]
+            self.assertEqual(len(here), int(re.search(r"\((\d+) rows?\)", group.split("\n")[0])[1]), group.split("\n")[0])
+            got += here
+        self.assertEqual(sorted(got), want)
+        self.assertIn(f"### Rules that end ({len(want)} rows)", summary())
+
+    def test_summary_counts_match_the_rows(self):
+        rows, _ = read_rows()
+        want = {}
+        for *_, home in rows:
+            want[kind(home)] = want.get(kind(home), 0) + 1
+        table = part("Rows per home")
+        got = {m[1]: int(m[2]) for m in re.finditer(r"(?m)^\| `([^`]+)`[^|]*\| (\d+) \|$", table)}
+        self.assertEqual(got, want)
+        self.assertIn(f"| total | {len(rows)} |", table)
+        self.assertIn(f"It has {len(rows)} rows. {want.get('open', 0)} of them are open questions for you and "
+                      f"{want.get('obsolete', 0)} say the rule ends.", summary())
+
+    def test_no_row_is_homed_in_a_skill_that_is_deleted(self):
+        rows, _ = read_rows()
+        self.assertEqual([ref(p, n) for p, n, _r, _e, home in rows if kind(home) in DELETED_HOMES], [])
+        kept = sum(kind(home) == "skill:handoff" for *_, home in rows)
+        if kept:
+            self.assertIn(HANDOFF_CONFLICT, summary(), f"{kept} rows are homed in the handoff skill")
 
     def test_new_files_stay_in_their_size_targets(self):
         for name, cap in MAX_BYTES.items():

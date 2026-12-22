@@ -6,7 +6,7 @@ Homes: `thinker § <heading>` (`claude/thinker.md`), `helper § <heading>` (`cla
 
 ## Summary
 
-S3 a deleted nothing: every source file is unchanged, and this table only says where each rule would live after S3 c. It has 300 rows. 25 of them are open questions for you and 52 say the rule ends. A row is referred to below as `file:line`, where `orchestrator` and `worker` are `claude/orchestrator.md` and `claude/worker.md`, and every other name is the `SKILL.md` of that skill under `claude/plugin/skills/`.
+S3 a deleted nothing: every source file is unchanged, and this table only says where each rule would live after S3 c. It has 300 rows. 26 of them are open questions for you and 51 say the rule ends. A row is referred to below as `file:line`, where `orchestrator` and `worker` are `claude/orchestrator.md` and `claude/worker.md`, and every other name is the `SKILL.md` of that skill under `claude/plugin/skills/`.
 
 ### Rows per home
 
@@ -14,34 +14,38 @@ Each row is counted once, by its Home cell.
 
 | Home | Rows |
 | --- | --- |
-| `thinker` (`claude/thinker.md`) | 40 |
+| `thinker` (`claude/thinker.md`) | 41 |
 | `helper` (`claude/helper.md`) | 14 |
 | `lessons` (the on-demand lessons skill) | 14 |
 | `jobs/implement` (the engine's implement job rules) | 9 |
 | `skill:handoff` | 54 |
 | `skill:remote-discord` | 31 |
 | `skill:tmux-orchestrator` | 33 |
-| `skill:engine-queue` | 27 |
+| `skill:engine-queue` | 26 |
 | `engine` (engine code or config) | 1 |
-| `obsolete` (the rule ends) | 52 |
-| `open` (you decide) | 25 |
+| `obsolete` (the rule ends) | 51 |
+| `open` (you decide) | 26 |
 | total | 300 |
 
-No row is homed in `jobs/review`, `jobs/diagnose`, `skill:queue-mode` or `skill:resume-lead`.
+No row is homed in `jobs/review` or `jobs/diagnose`. None is homed in `skill:queue-mode` or `skill:resume-lead`, which S3 c deletes. That does not make the other homes safe: the spec says S3 c deletes the `handoff` skill too, and 54 rows are homed in it (question 13).
 
-### Open questions (25 rows, 11 questions)
+One measurement ends: the comparison of the two metrics configs (`upfront-seq` against `engine-c1`) stops with queue mode, because a thinker starts its batch with `engine-c1` only (queue-mode:57).
 
-1. **Is the `engine-queue` skill's own description enough to load it?** The lead's rules say to load it on any `[Engine]` line, or when a handoff doc says `Engine: running`. The skill's description already names both. The options are to rely on the description, or to also put the trigger in the engine's job rules. Rows: orchestrator:12.
-2. **Is the `queue-mode` skill's own description enough to load it at the right moments?** The lead's rules load it at a Next steps round, on `regroup`, when two or more `Plan & run:` tasks are pending, at a spec boundary and on `[Scout]` lines. The skill's description already names these. The options are to rely on the description, or to add a trigger to the thinker's rules for the moments that still exist after S3 c. Rows: orchestrator:13.
+### Open questions (26 rows, 13 questions)
+
+1. **Who receives the engine's `[Engine]` lines once there is no lead?** The engine types them into the lead's window, and 26 rows about answering them are homed in the `engine-queue` skill, which is written for the lead. After S3 c there is no lead and no home thinker. The skill also sends its reader to text S3 c deletes: queue-mode step 2 for `[Engine] your turn` and for the merge request, queue-mode step 5 for a missing report, and `agent-board:handoff teammate <name>` for watchdog rule 5. Options: the thinker of the spec's thread gets the lines (S3 b must deliver them there and the skill must be rewritten); the engine handles them itself and posts to the spec's Discord thread (those rows then end); or a lead stays for them (S3 c cannot delete the lead). Rows: orchestrator:12.
+2. **What should load the `queue-mode` rules once S3 c deletes that skill?** The lead's rules load it at a Next steps round, on `regroup`, when two or more `Plan & run:` tasks are pending, at a spec boundary and on `[Scout]` lines. S3 c deletes the skill, so its description stops working then. Options: add a trigger and the steps to the thinker's rules for the moments that still exist, or let them end. Rows: orchestrator:13.
 3. **Should the thinker file `idea:` messages until S5 builds the ideas inbox?** Today a message that starts with `idea:` is saved with `tmux-ctl idea`, answered with "noted for later" and not acted on. The desk already files a Discord message written `idea <text>` (`engine/lib/desk/actions.js`), but not one with the colon, and nothing files a terminal message. The options are a line in the thinker's rules, or leaving it to the desk and accepting the gap. Rows: orchestrator:49.
-4. **Who curates the shared context file once threads replace the lead?** Today only the lead adds, lints, prunes and searches it with `tmux-ctl context`, while teammates only propose items in their reports. I found nothing in `engine/lib` or `engine/bin` that curates it. The options are the thinker, an engine job, or you. Rows: orchestrator:57.
+4. **Who curates the shared context file once threads replace the lead?** Today the lead adds, lints and prunes it with `tmux-ctl context`, and teammates only propose items in their reports. The nightly dream run (`board/dream.py`, `tmux-ctl context dream`) already condenses it: it moves entries to the archive, merges true duplicates and adds at most five new entries from ledgers, reports and the lead's sessions. It does not merge each `Context learned` item when a report arrives, or prune entries when a branch finishes. I did not check that it would read a thinker's sessions. Options for that rest: the thinker, an engine job, or you. Rows: orchestrator:57.
 5. **Who owns the ideas rounds (`regroup` and the Next steps round)?** In these rounds the lead reads the open ideas, groups them, asks you per group whether to work on it, park it or drop it, brainstorms the chosen groups into approved specs, queues them and marks the ideas as taken or dropped, never deleting one. A thinker can brainstorm one group into a spec, but in `engine/lib` only the desk touches ideas, and it only files them. The options are the S5 ideas inbox, or a thread that runs the round. Rows: queue-mode:13, queue-mode:14, queue-mode:15, queue-mode:16, queue-mode:17, queue-mode:18, queue-mode:19, queue-mode:20, queue-mode:21, queue-mode:22, queue-mode:23, queue-mode:24, queue-mode:25.
 6. **Should specs still be planned all at once before the first one runs?** Today, in a repo set up for it, the lead writes the plans for all waiting specs before it runs the next one, and an extra agent looks for clashes between those plans. The engine does neither yet; the S3 design says the engine will run the planning in S3 b. The options are: build both into S3 b, build only the planning and drop the clash check, or plan each spec when its turn comes. Rows: queue-mode:35, queue-mode:37, queue-mode:40.
 7. **Who tells the engine's refresh job how to update a plan that has gone out of date?** The engine already checks whether the files a plan relies on have changed and starts a refresh job, but the job's brief contains no instructions about refreshing, and the branch is not rebased onto `main` first. The options are to add the instructions and the rebase in S3 b, or to stop the check and accept older plans. Rows: queue-mode:42.
 8. **Who runs a spec that waits on an entry gate?** A spec with an `Entry gate:` line is queued for the lead: the engine checks the gate and marks the spec failed if it does not pass, but then hands a passing spec to the lead, who will not exist after S3 c. The lead also runs `tmux-ctl registry report` before the gate, and the engine runs that report only when the queue ends. The options are to let the engine run gated specs (and run the report first), or to drop entry gates. Rows: queue-mode:44.
-9. **Who updates the roadmap's Status table after a queue?** The engine writes the rest of the morning report itself (metrics, registry report, Seen and Sleep), and turns the awake hold off when no spec was lead-run or kept. Only the roadmap update has no owner. The options are an engine step, or a thinker doing it when you ask. Rows: queue-mode:51.
+9. **Who does what is left after a queue?** The engine writes the morning report (metrics, registry report, Seen and Sleep) and normally commits it. It turns the awake hold off only when no spec was lead-run or `keep`. Three things have no owner: the roadmap's Status table, committing a report the engine left uncommitted (`report_uncommitted`), and turning the awake hold off after a queue with a `keep` or lead-run spec. The merge request for an `ask` spec is question 12. Options: an engine step for each, or a thinker doing them when you ask. Rows: queue-mode:51.
 10. **What should a thinker do when the engine does not start?** After queueing a spec, `tmux-ctl engine start` should exit 0 (started) or 4 (already running). Today on any other exit the lead runs the queue by hand, which a thinker never does. The options are: tell you the error and stop; try once more and then tell you; or rely on the background job that retries every minute, where it is installed. Rows: queue-mode:59.
 11. **What turns an approved Scout proposal into queued work?** Today the lead turns each approval into a `Plan & run:` task, marks the line in `approved.jsonl` consumed, asks you nothing, and posts a decision line first when the spec changes protected files. Nothing in `engine/lib` reads that file. The options are the engine or a thread. Rows: queue-mode:67.
+12. **Who posts the merge request and merges on approval?** This is the `ask` answer, "approve from the phone". Today the lead posts the request with `tmux-ctl discord merge-request`, and your tap on Merge or Keep types a line into the lead's window (`board/discord_merge.py`), after which the lead merges the approved commit. An engine-run `ask` spec is queued as `keep`: the branch is kept and nothing asks you. Options: the engine posts the request and merges on your tap (S3 b work); the spec's thinker does both (a change to its rule that it never merges); or drop `ask`, so you choose merge, MR or keep up front. The same row also waits on the planning job (question 6). Rows: queue-mode:31.
+13. **Does the `handoff` skill survive S3 c?** The spec's S3 c section deletes it, but 54 rows are homed in it, so those rules would have no home. Redaction and the save path are now also in `claude/thinker.md`. Options: keep the whole skill (the spec's delete list changes); keep only its teammate mode, which watchdog rule 5 uses (the other rows must be re-homed or ended first); or re-home all 54 before S3 c. No open rows: all 54 are homed in the skill.
 
 ### Open parts that are not counted above
 
@@ -51,7 +55,7 @@ These sit inside rows or lists whose home is something else, so the open count d
 - **Who writes the plan for other multi-step work, such as a runbook or a migration?** The engine has no planning job yet, and `engine enqueue` without a plan queues the spec for the lead. This is the open part in the list "Row 76, part by part" (orchestrator:76, homed in `thinker`).
 - **A dependency to keep in mind.** `claude/thinker.md` says "The engine plans". That holds only once S3 b adds a planning job; until then the lead still plans, and a spec a thinker queues with no plan is `queued for the lead`, which the thinker tells you.
 
-### Rules that end (52 rows)
+### Rules that end (51 rows)
 
 Each group gives the reason once, then every row in it with what the rule says today.
 
@@ -73,10 +77,9 @@ Each group gives the reason once, then every row in it with what the rule says t
 
 - worker:96: The lead prompt gives role, files, skills and rule 3; the teammate section replaces Decide, don't ask because the lead can answer.
 
-**The engine takes, orders, runs, integrates and reports queued specs itself (`engine/lib/engine/queue.js`, `core.js`, `integrate.js`, `wake.js`).** (6 rows)
+**The engine takes, orders, runs, integrates and reports queued specs itself (`engine/lib/engine/queue.js`, `core.js`, `integrate.js`, `watchdog/rule10.js`).** (5 rows)
 
 - queue-mode:30: Step 1: ask once up front (default integration, exceptions, push consent), store metadata.queue, set awake hold, start metrics batch.
-- queue-mode:31: Step 2: run each spec in order: worktree, writing-plans, SDD, finish with stored option, merge-request card, metrics, spec boundary handoff.
 - queue-mode:46: A failing registry command never blocks the queue: note its error, plan just in time, skip stale check.
 - queue-mode:49: A failed spec is skipped, not asked about; user-gate tasks wait; a permission prompt over 10 min fails the spec (the engine parks it instead).
 - queue-mode:55: Engine queue: with an engine-c1 config and TC_ENGINE not 0, split the queue after up-front answers and hand it to the engine, which writes the morning report.
@@ -96,26 +99,40 @@ Each group gives the reason once, then every row in it with what the rule says t
 - resume-lead:6.
 - engine-queue:6, engine-queue:17, engine-queue:32.
 
+### Before S3 c deletes anything
+
+The spec's S3 c section deletes these, with their tests and references:
+
+- `claude/orchestrator.md` and `claude/worker.md`.
+- The `handoff` (question 13), `queue-mode` and `resume-lead` skills.
+- The desk's free-form path.
+
+Re-point these three pointers in the `lessons` skill first:
+
+- "Load `agent-board:resume-lead`…" under Starting and restarting sessions.
+- "rules 1–5 of `claude/orchestrator.md`" under Teams and tmux.
+- "points to `worker.md` for the rest", in the same rule.
+
 ## Startup measurement
 
-This is an estimate, not a measurement. Baseline: today's lead starts at 47,657 tokens (first assistant request: input + cache_creation + cache_read; `.claude/reports/recon-s3.md`, "Lead startup cost", 2026-12-15). That report has three lead sessions, from 47,657 to 48,163 tokens; with the highest, the trimmed estimate below would be 39,981, a margin of 19 instead of 525. The target is under 40,000.
+This is an estimate, not a measurement. Baseline: today's lead starts at 47,657 tokens (first assistant request: input + cache_creation + cache_read; `.claude/reports/recon-s3.md`, "Lead startup cost", 2026-12-15). That report has three lead sessions, from 47,657 to 48,163 tokens; with the highest, the trimmed estimate below would be 40,129, which is 129 over the target. The target is under 40,000.
 
 Bytes (`wc -c`):
 
 | File | Bytes | Tokens (estimated, about 4 bytes per token) |
 | --- | --- | --- |
 | `claude/orchestrator.md` | 13,984 | about 3,500 (leaves the baseline) |
-| `claude/thinker.md` | 7,032 | about 1,758 (joins it) |
+| `claude/thinker.md` | 7,623 | about 1,906 (joins it) |
 | `claude/helper.md` | 3,063 | not counted: helpers start as their own sessions |
 
-Formula: 47,657 − 3,500 + 1,758 + 60. The 60 is the `lessons` skill's description line (approximate); its body loads only on demand.
+Formula: 47,657 − 3,500 + 1,906 + 60. The 60 is the `lessons` skill's description line (approximate); its body loads only on demand.
 
 | Estimate | Tokens | Against 47,657 | Against 40,000 |
 | --- | --- | --- | --- |
-| Rules saving alone | 45,975 | 1,682 lower | 5,975 over: does not meet it |
-| With the S3 b trims (a further −6,500) | 39,475 | 8,182 lower | 525 under: meets it |
+| Rules saving alone | 46,123 | 1,534 lower | 6,123 over: does not meet it |
+| With the S3 b trims (a further −6,500) | 39,623 | 8,034 lower | 377 under: meets it |
 
-To meet 40,000 the thinker launcher of S3 b must also trim what it loads: shared context (about −2,000), skill and agent lists (about −3,000) and MCP servers (about −1,500 or more). These three figures are the recon report's approximations, not measurements. The margin of 525 is small: the target is missed if the trims deliver 5,975 or less of the 6,500. With the highest baseline there is almost no margin (19 tokens): the target is then met only if every trim lands in full, since the trims must deliver more than 6,481 of the 6,500.
+To meet 40,000 the thinker launcher of S3 b must also trim what it loads: shared context (about −2,000), skill and agent lists (about −3,000) and MCP servers (about −1,500 or more). These three figures are the recon report's approximations, not measurements. The margin of 377 is small: the target is missed if the trims deliver 6,123 or less of the 6,500. With the highest baseline the upper estimate does not pass the target: it needs trims of more than 6,629, which is more than the 6,500 listed.
 
 Measured: pending. The lead runs it after the merge, from the checkout that has `claude/thinker.md`: start a throwaway session with `claude --model opus --settings claude/session-settings.json --plugin-dir claude/plugin --append-system-prompt-file claude/thinker.md` (the flags `bin/claude-orchestrator` gives a lead, with the thinker file in place of the lead's rules), send one message, and read the first assistant usage (input + cache_creation + cache_read) from `~/.claude/projects/*/*.jsonl`. The launcher's `--channels plugin:discord@claude-plugins-official`, added when the project has a Discord token, is left out so the throwaway session does not take the live bot.
 
@@ -124,12 +141,12 @@ Measured: pending. The lead runs it after the merge, from the checkout that has 
 | Source | Rule | Encodes | Home |
 | --- | --- | --- | --- |
 | claude/orchestrator.md:1 | Title: this file is the lead's rule set for a dev session | afa12a59 docs(rules): engine line, desk words are the desk's | obsolete because the lead file is replaced by claude/thinker.md and the engine under spec 2026-12-15-s3-thinking-threads-design.md |
-| claude/orchestrator.md:3 | A line from the engine outranks every workflow rule; run engine commands one per call, unchained | afa12a59 docs(rules): engine line, desk words are the desk's | skill:engine-queue § `[Engine]` lines |
+| claude/orchestrator.md:3 | A line from the engine outranks every workflow rule; run engine commands one per call, unchained | afa12a59 docs(rules): engine line, desk words are the desk's | thinker § Processes and git |
 | claude/orchestrator.md:5 | The lead splits work across an agent team by default so the user need not ask | e079bf52 chore: import the Agent Board toolkit | obsolete because thinkers do not run teams; implementing and review are engine jobs per spec 2026-12-15-s3-thinking-threads-design.md |
 | claude/orchestrator.md:8 | Heading: lead skills load when their moment comes | d2bcc7f1 refactor(rules): move the queue and Discord rules into lead skills | obsolete because its blocks are homed row by row below |
 | claude/orchestrator.md:10 | Load each lead skill with the Skill tool every time its moment comes; do not work from memory | d2bcc7f1 refactor(rules): move the queue and Discord rules into lead skills | lessons § Plans and reviews |
-| claude/orchestrator.md:12 | Load engine-queue on any [Engine] line or a handoff saying Engine: running | d2bcc7f1 refactor(rules): move the queue and Discord rules into lead skills | open: no replacing mechanism until S3 c; decide whether engine job rules or skill descriptions carry the [Engine] trigger |
-| claude/orchestrator.md:13 | Load queue-mode at the Next steps round, regroup, two pending Plan and run tasks, spec boundary, Scout lines | d2bcc7f1 refactor(rules): move the queue and Discord rules into lead skills | open: no replacing mechanism until S3 c; decide whether the queue-mode skill description alone triggers the Next steps round |
+| claude/orchestrator.md:12 | Load engine-queue on any [Engine] line or a handoff saying Engine: running | d2bcc7f1 refactor(rules): move the queue and Discord rules into lead skills | open: who receives the engine's [Engine] lines once there is no lead, and so what loads the engine-queue rules |
+| claude/orchestrator.md:13 | Load queue-mode at the Next steps round, regroup, two pending Plan and run tasks, spec boundary, Scout lines | d2bcc7f1 refactor(rules): move the queue and Discord rules into lead skills | open: S3 c deletes the queue-mode skill; what triggers the Next steps round after that, if anything |
 | claude/orchestrator.md:16 | Load remote-discord when a Discord message arrives or a permission prompt waits while the user is remote | d2bcc7f1 refactor(rules): move the queue and Discord rules into lead skills | skill:remote-discord § Remote: Discord |
 | claude/orchestrator.md:18 | Load resume-lead when the first prompt reads a handoff doc; load it before reading the doc | 5fe5a756 Resume lean (see recon-s3.md) | lessons § Starting and restarting sessions |
 | claude/orchestrator.md:20 | Run agent-board:handoff yourself at a guard warning, heavy context at a boundary, or a spec boundary | d2bcc7f1 refactor(rules): move the queue and Discord rules into lead skills | thinker § Park and reopen |
@@ -347,8 +364,8 @@ Measured: pending. The lead runs it after the merge, from the checkout that has 
 | claude/plugin/skills/queue-mode/SKILL.md:25 | Next steps step 4: mark taken ideas as done with the spec path, dropped as dropped; never delete an idea | d2bcc7f1 refactor(rules): move the queue and Discord rules into lead skills | open: no thread or engine path owns the ideas rounds yet (S5 ideas inbox?); the user decides where idea grouping lives |
 | claude/plugin/skills/queue-mode/SKILL.md:27 | Heading: queue mode | d2bcc7f1 refactor(rules): move the queue and Discord rules into lead skills | obsolete because its blocks are homed row by row below |
 | claude/plugin/skills/queue-mode/SKILL.md:29 | Queue mode runs overnight; a queue task gets no TaskCreate metadata: create, then TaskUpdate (open rows 13-25, 67). Queue part: engine/lib/engine/queue.js | 5494a4cb feat(lead): queue mode runs queued specs without asking | lessons § Plans and reviews |
-| claude/plugin/skills/queue-mode/SKILL.md:30 | Step 1: ask once up front (default integration, exceptions, push consent), store metadata.queue, set awake hold, start metrics batch | 5494a4cb feat(lead): queue mode runs queued specs without asking | obsolete because engine enqueue takes runner, integration and push per spec (engine/lib/engine/queue.js, engine/lib/engine/integrate.js) and the engine holds the machine awake (engine/lib/engine/wake.js) |
-| claude/plugin/skills/queue-mode/SKILL.md:31 | Step 2: run each spec in order: worktree, writing-plans, SDD, finish with stored option, merge-request card, metrics, spec boundary handoff | 5494a4cb feat(lead): queue mode runs queued specs without asking | obsolete because the engine runs one spec at a time with its own pane lifecycle, integration and metrics (engine/lib/engine/core.js, engine/lib/engine/integrate.js) |
+| claude/plugin/skills/queue-mode/SKILL.md:30 | Step 1: ask once up front (default integration, exceptions, push consent), store metadata.queue, set awake hold, start metrics batch | 5494a4cb feat(lead): queue mode runs queued specs without asking | obsolete because engine enqueue takes runner, integration and push per spec (engine/lib/engine/queue.js, engine/lib/engine/integrate.js) and the engine takes the awake hold again when it has dropped (engine/lib/engine/watchdog/rule10.js) |
+| claude/plugin/skills/queue-mode/SKILL.md:31 | Step 2: run each spec in order: worktree, plan, SDD, finish, merge request for ask, metrics, spec handoff (parts below this section's table) | 5494a4cb feat(lead): queue mode runs queued specs without asking | open: who posts the merge request for an `ask` spec and merges it on approval, and who plans a spec until the engine has a planning job |
 | claude/plugin/skills/queue-mode/SKILL.md:33 | Step 2 additions apply before and at the start of each spec run | 338b5823 docs(rules): up-front planning, stale check, entry gates, manifest rule | obsolete because its blocks are homed row by row below |
 | claude/plugin/skills/queue-mode/SKILL.md:35 | Up-front planning: in a repo with upfront-seq config, plan all pending ungated specs before running the next | 338b5823 docs(rules): up-front planning, stale check, entry gates, manifest rule | open: engine/lib has no up-front planning job (no match for writing-plans, upfront or planner); the S3 design gives it to the engine in S3 b |
 | claude/plugin/skills/queue-mode/SKILL.md:37 | Quoted rule: plan every pending ungated Plan and run spec up front before running the next spec | 338b5823 docs(rules): up-front planning, stale check, entry gates, manifest rule | open: same as the Up-front planning row: engine/lib has no planning job yet |
@@ -359,16 +376,27 @@ Measured: pending. The lead runs it after the merge, from the checkout that has 
 | claude/plugin/skills/queue-mode/SKILL.md:48 | Pinned merge approval: merge the approved sha, never the branch name, only if the head matches, else re-request (engine integrate.js has no pin check) | 461da154 docs(lead): merge approval merges the pinned sha only | lessons § Plans and reviews |
 | claude/plugin/skills/queue-mode/SKILL.md:49 | A failed spec is skipped, not asked about; user-gate tasks wait; a permission prompt over 10 min fails the spec (the engine parks it instead) | 5494a4cb feat(lead): queue mode runs queued specs without asking | obsolete because the engine marks a failed job and goes on, and parks a spec whose job waits 600 s at a permission prompt (engine/lib/engine/core.js) |
 | claude/plugin/skills/queue-mode/SKILL.md:50 | Queue handoffs relay without asking, one at every spec boundary, doc says Queue mode: on and lists each queued spec | 5494a4cb feat(lead): queue mode runs queued specs without asking | obsolete because the engine starts a fresh pane per job so no lead handoff is needed between specs (engine/lib/engine/panes.js) |
-| claude/plugin/skills/queue-mode/SKILL.md:51 | Morning report: outcomes, Ruling lines, metrics, registry report, roadmap update, artifact; plus Seen, Sleep sections and awake off before leaving queue mode | 5494a4cb feat(lead): queue mode runs queued specs without asking | open: who updates the roadmap document's Status table after a queue; the engine writes the rest of the report (engine/lib/engine/queue_report.js) |
+| claude/plugin/skills/queue-mode/SKILL.md:51 | Morning report: outcomes, Ruling lines, metrics, registry report, roadmap update, artifact; plus Seen, Sleep sections and awake off before leaving queue mode | 5494a4cb feat(lead): queue mode runs queued specs without asking | open: who updates the roadmap's Status table, commits an uncommitted report and turns the awake hold off after a keep queue (engine/lib/engine/queue_report.js) |
 | claude/plugin/skills/queue-mode/SKILL.md:55 | Engine queue: with an engine-c1 config and TC_ENGINE not 0, split the queue after up-front answers and hand it to the engine, which writes the morning report | 67b55a5b docs(rules): Queue mode hands the queue to the engine | obsolete because the engine runs the queue (engine/lib/engine/queue.js, engine/lib/engine/core.js) and integrates per spec (engine/lib/engine/integrate.js) |
 | claude/plugin/skills/queue-mode/SKILL.md:57 | Queue steps: batch start, enqueue (ask becomes keep), engine start; the split between two metrics configs ends with queue mode | 67b55a5b docs(rules): Queue mode hands the queue to the engine | thinker § Brainstorm and write the spec |
 | claude/plugin/skills/queue-mode/SKILL.md:59 | Exit 0 or 4 from engine start means the engine has the queue; on any other exit the lead runs the queue itself as steps 2 to 5 | 67b55a5b docs(rules): Queue mode hands the queue to the engine | open: what a thinker does when engine start exits other than 0 or 4; the launchd keep-alive retries only where installed (engine/lib/engine/launchd.js) |
 | claude/plugin/skills/queue-mode/SKILL.md:61 | A lead starting while engine status --unfinished exits 0 skips enqueueing and loads engine-queue | 67b55a5b docs(rules): Queue mode hands the queue to the engine | skill:engine-queue § The engine runs the queue |
 | claude/plugin/skills/queue-mode/SKILL.md:63 | Once the engine has the queue, answer its Engine lines as engine-queue says | 67b55a5b docs(rules): Queue mode hands the queue to the engine | skill:engine-queue § `[Engine]` lines |
-| claude/plugin/skills/queue-mode/SKILL.md:65 | On the engine path the batch start of step (1) replaces the seq-sdd and up-front batch starts; the engine writes metrics start for engine-run specs | 67b55a5b docs(rules): Queue mode hands the queue to the engine | obsolete because the engine runs the queue (engine/lib/engine/queue.js, engine/lib/engine/core.js) and integrates per spec (engine/lib/engine/integrate.js) |
+| claude/plugin/skills/queue-mode/SKILL.md:65 | On the engine path the batch start of step (1) replaces the seq-sdd and up-front batch starts; the engine writes metrics start for engine-run specs | 67b55a5b docs(rules): Queue mode hands the queue to the engine | obsolete because the engine writes metrics start itself for engine-run specs (engine/lib/engine/core.js) and the one batch start left is in claude/thinker.md |
 | claude/plugin/skills/queue-mode/SKILL.md:67 | Scout approvals: turn an approved line into a queued Plan and run task, mark it consumed, ask nothing; protected specs post a decision line | e8c37ecf docs(scout): lead rule for scout approvals, README and INSTALL | open: scout approvals feed a lead-created queue task; whether the engine inbox (engine/lib/engine/inbox.js) or a thread consumes approved.jsonl is undecided |
 | claude/plugin/skills/queue-mode/SKILL.md:69 | Heading: spec boundary handoff | d2bcc7f1 refactor(rules): move the queue and Discord rules into lead skills | obsolete because its blocks are homed row by row below |
 | claude/plugin/skills/queue-mode/SKILL.md:71 | In queue mode hand off at every spec boundary on the hook message, after outcome, metrics record, ledger archive; Not now cases still win | d2bcc7f1 refactor(rules): move the queue and Discord rules into lead skills | obsolete because the engine runs each spec in a fresh pane (engine/lib/engine/panes.js) so no lead spec-boundary handoff exists |
+
+### Row 31, part by part
+
+- Awake hold before each spec: obsolete because the engine takes it again when it has dropped (`engine/lib/engine/watchdog/rule10.js`).
+- Branch and worktree off `main`: `thinker § Brainstorm and write the spec`.
+- `writing-plans`, then `metadata.plan`: open: no planning job in `engine/lib`.
+- `subagent-driven-development`: obsolete because the engine starts the implement and review jobs itself (`engine/lib/engine/strategy/spec_driven.js`).
+- `finishing-a-development-branch` with the stored option: obsolete because the engine integrates each spec (`engine/lib/engine/integrate.js`).
+- The `ask` flow (`tmux-ctl discord merge-request`, "awaiting merge approval", `[Discord] merge approved` and `[Discord] keep branch`): open: nothing in `engine/lib` posts the request or acts on the answer; `board/discord_merge.py` types the answer into the lead's window. The pinned-SHA rule is `lessons § Plans and reviews`.
+- Task outcome, `metrics record` and its commit: obsolete because the engine records and commits them for engine-run specs (`engine/lib/engine/integrate.js`, `engine/lib/engine/queue_report.js`).
+- Spec boundary handoff: obsolete because the engine starts each job in a fresh pane (`engine/lib/engine/panes.js`).
 
 ### Row 40, part by part
 
@@ -395,7 +423,7 @@ Measured: pending. The lead runs it after the merge, from the checkout that has 
 |---|---|---|---|
 | claude/plugin/skills/resume-lead/SKILL.md:6 | Title: starting from a handoff is lead-only rules | 6bba1fe1 refactor(orchestrator): handoff-start rules into resume-lead, Not now into handoff | obsolete because its blocks are homed row by row below |
 | claude/plugin/skills/resume-lead/SKILL.md:8 | Lead only: these rules left the lead prompt so a lead that does not start from a handoff does not pay for them | 6bba1fe1 refactor(orchestrator): handoff-start rules into resume-lead, Not now into handoff | obsolete because the lead prompt is replaced by claude/thinker.md and the engine owns queue running |
-| claude/plugin/skills/resume-lead/SKILL.md:11 | Re-check branch (lessons); respawn obsolete: S3 b reopen; load queue-mode § Queue mode or engine-queue § The engine runs the queue; awake on stays there | 6bba1fe1 refactor(orchestrator): handoff-start rules into resume-lead, Not now into handoff | lessons § Plans and reviews |
+| claude/plugin/skills/resume-lead/SKILL.md:11 | Re-check branch (lessons); respawn obsolete: S3 b reopen; engine: engine-queue § The engine runs the queue; awake: watchdog rule 10; S3 c drops queue-mode | 6bba1fe1 refactor(orchestrator): handoff-start rules into resume-lead, Not now into handoff | lessons § Plans and reviews |
 | claude/plugin/skills/resume-lead/SKILL.md:19 | Resume lean: act on the handoff doc's next step, read no ledger, plan, spec or source, short status commands only, brief teammates with paths | 6bba1fe1 refactor(orchestrator): handoff-start rules into resume-lead, Not now into handoff | thinker § Park and reopen |
 
 ## claude/plugin/skills/engine-queue/SKILL.md
