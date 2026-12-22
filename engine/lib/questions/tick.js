@@ -27,7 +27,7 @@ function context(db, project, now) {
     });
   }
   const within = (fn) => { inTx = true; try { return fn(); } finally { inTx = false; } };
-  return { dctx: { db, now, emit, atomic, project, effects: [], config: {} }, within };
+  return { dctx: { db, now, emit, atomic, project, effects: [], config: {}, engineRunning: false }, within };
 }
 
 // -> "desk off" | "engine running" | "no questions" | "ticked"

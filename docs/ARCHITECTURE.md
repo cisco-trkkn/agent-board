@@ -331,9 +331,9 @@ Keys: `ts` (float epoch seconds), `project`, `spec` (spec basename), `kind`, `ti
 | `spec_outcome` `failed — …` | critical | task outcome |
 | `plan_done`, `task_done`, `plan_written`, `review`, `spec_started`, `report_written` | progress | task list, ledger |
 | `spec_outcome` merged / mr / kept | progress | task outcome |
-| `context`, `usage` | routine | notifier (status card only, never a post) |
+| `context`, `usage` | routine | notifier (never sent) |
 
-`critical` and `decision` events become a home-channel post that mentions the user; `progress` events go to the spec's thread; `routine` events only change the status card. The bridge's spool and state files are listed under [State files](#state-files).
+`critical` and `decision` events become a home-channel post that mentions the user; `progress` events go to the spec's thread; `routine` events send nothing. The bridge's spool and state files are listed under [State files](#state-files).
 
 ## Engine
 

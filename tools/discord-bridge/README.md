@@ -9,13 +9,19 @@ What it does:
 - Sends `<dir>/outbox/<ts>-<id>.json` files in name order and deletes each only after Discord accepted it.
   4xx errors move the file to `outbox/failed/` with a `<name>.err`; 5xx and network errors retry with
   backoff (1 s doubling to 60 s) without sending later files first.
-- Keeps the pinned status card (`card` op, at most one edit per 30 s), one public thread per key
-  (`thread`, `archive`), and posts (`post`, with optional mention, deep link and files).
+- Keeps one pinned board in the project's home channel (`needs_you` op): sent and pinned once, then edited in place,
+  with no mention. When the user types `status` the op carries `repost: true`: the bridge sends a fresh board at the
+  bottom of the channel and pins it, unpins and deletes the old one and deletes Discord's "pinned a message" notice; a
+  text too long for the board comes attached as `board.md`. If the pin fails, the old board stays (edited in place) and
+  one line says so. In project mode a `card` op is dropped and the old status card is deleted (after the first board
+  draw, or once the client is ready when there is no board); in ops mode the status
+  card stays (`card` op, at most one edit per 30 s). The bot needs **Manage Messages** and **Pin Messages**.
+- Keeps one public thread per key (`thread`, `archive`), and posts (`post`, with optional mention, deep link and files).
 - `post` `files` (absolute paths): at most 10 per post and 25 MB each. A missing file is dropped and the text gains
   `<name> not found`; a bigger one gains `<name> too large (<size>)`; beyond 10, `<k> more files not sent (10 max)`
   (the post still goes). `delete_files: true` unlinks, after a successful send only, each listed file that resolves
   inside `<dir>/tmp/`; any other path is kept and logged. A failed send keeps the files.
-- Writes `<dir>/bridge-state.json` atomically (`card_message_id`, `threads`, `guild_id`, `connected`, `ts`).
+- Writes `<dir>/bridge-state.json` atomically (`needs_you_msg`, `card_message_id`, `threads`, `guild_id`, `connected`, `ts`).
 - Ops added for the controls: `prompt` `{key, window, tool, lines, mention_user}` posts
   `<@user> 🔐 <window> wants to run <tool>` with the lines in a code block and `Allow once` / `Deny` buttons
   (`ab:perm:<key>:allow|deny`; over 1500 characters the text is cut and only `Deny` stays) and keeps

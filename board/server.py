@@ -587,7 +587,7 @@ def read_limits(now):
 
 
 def feed_tick(records, now, live=None, limits=None):
-    """The discord feed for each project with a channel: tick (derive, spool, card), then the controls step (inbound events); the dialog scan runs once before them.
+    """The discord feed for each project with a channel: tick (derive, spool, presence, lead-board.json), then the controls step (inbound events); the dialog scan runs once before them.
     A failure in one project is logged and never breaks the overview or the next project."""
     home = HOME / ".claude"
     ops_on = discord_ops.configured()

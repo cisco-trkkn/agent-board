@@ -10,7 +10,10 @@ const inbox = require("../lib/engine/inbox");
 const store = require("../lib/questions/store");
 const questions = require("../lib/desk/questions");
 const actions = require("../lib/desk/actions");
+const text = require("../lib/questions/text");
 const desk = require("../lib/desk");
+const pause = require("../lib/engine/pause");
+const { context: tickContext } = require("../lib/questions/tick");
 
 const A = "docs/superpowers/specs/2026-01-01-alpha-design.md";
 const PERM = { source: "permission", subject: "demo · w1", key: "p12-abc", question: "Do you want to proceed?", options: ["allow", "deny"] };
@@ -31,7 +34,7 @@ function mk() {
     for (const [table, row] of rows) dbm.put(db, table, row);
     dbm.event(db, { ...extra, kind, rows: rows.map(([table, row]) => ({ table, row })), ts: clock.t });
   });
-  const dctx = { db, now: () => clock.t, emit, atomic, project: "p", effects: [] };
+  const dctx = { db, now: () => clock.t, emit, atomic, project: "p", effects: [], engineRunning: true, config: {} };
   const ops = () => { const dir = path.join(e.state, "discord", "p", "outbox"); let n = []; try { n = fs.readdirSync(dir); } catch (_) { /* none yet */ }
     return n.filter((x) => x.endsWith(".json")).sort().map((x) => JSON.parse(fs.readFileSync(path.join(dir, x), "utf8"))); };
   const pings = () => ops().filter((o) => o.op === "post");
@@ -182,12 +185,18 @@ test("a steady trickle is pinged by 120 s", () => {
   } finally { h.done(); }
 });
 
+const hm = (t) => pause.fmt(t, t);
+// the board of a database with nothing but its open questions
+const boardText = (needs, t) => `${needs}\n\nDoing\nlead side unknown\n\nNext: nothing\n\nDone since you last wrote: nothing\n\nupdated ${hm(t)}`;
+
 test("the Needs you op follows the open set and is written only on change", () => {
   const h = mk();
   try {
     const seen = [];
     questions.tick(h.dctx);
-    assert.deepEqual(fresh(h, seen), [{ op: "needs_you", text: "Nothing needs you", rows: [] }]);
+    const empty = boardText("Nothing needs you", 1000);
+    assert.deepEqual(fresh(h, seen), [{ op: "needs_you", text: empty, rows: [], full: empty }]);
+    h.clock.t = 1031;
     questions.tick(h.dctx);
     assert.deepEqual(fresh(h, seen), []);
     store.create(h.db, PERM, 1000);
@@ -197,9 +206,218 @@ test("the Needs you op follows the open set and is written only on change", () =
     assert.ok(op.text.startsWith("Needs you (1)"));
     assert.deepEqual(op.rows, [[{ label: "1. allow", style: 2, custom_id: "ab:desk:q1:opt:0" },
       { label: "1. deny", style: 2, custom_id: "ab:desk:q1:opt:1" }]]);
-    store.save(h.db, "answered", store.answered(h.q(1), "allow", "<@77>", 1001), 1001);
+    store.save(h.db, "answered", store.answered(h.q(1), "allow", "<@77>", 1031), 1031);
+    h.clock.t = 1062;
     questions.tick(h.dctx);
-    assert.deepEqual(fresh(h, seen).map((o) => o.text), ["Nothing needs you"]);
+    assert.deepEqual(fresh(h, seen).map((o) => o.text), [boardText("Nothing needs you", 1062)]);
+  } finally { h.done(); }
+});
+
+// The board ops one tick at t writes
+const step = (h, seen, t) => { h.clock.t = t; questions.tick(h.dctx); return fresh(h, seen); };
+const state = (h, key) => Number((h.db.prepare("SELECT value FROM desk_state WHERE key=?").get(key) || {}).value);
+
+test("a change inside 30 s waits for the first tick after it", () => {
+  const h = mk();
+  try {
+    const seen = [];
+    assert.equal(step(h, seen, 1000).length, 1); // the first ever write is immediate
+    store.create(h.db, PERM, 1000);
+    assert.deepEqual(step(h, seen, 1001), []);
+    assert.deepEqual(step(h, seen, 1029), []);
+    const [op, ...more] = step(h, seen, 1030);
+    assert.deepEqual(more, []);
+    assert.ok(op.text.startsWith("Needs you (1)"), op.text);
+    assert.equal(state(h, "needs_you_at"), 1030);
+    assert.deepEqual(step(h, seen, 1070), []);
+  } finally { h.done(); }
+});
+
+test("no change, no op: the updated line is not part of the change, a line with the word updated is", () => {
+  const h = mk();
+  try {
+    const seen = [];
+    store.create(h.db, { ...PERM, question: "keep the updated file?" }, 1000);
+    assert.equal(step(h, seen, 1000).length, 1);
+    assert.deepEqual(step(h, seen, 1100), []);
+    store.save(h.db, "asked", { ...h.q(1), question: "drop the updated file?" }, 1100);
+    const [op] = step(h, seen, 1140);
+    assert.ok(op && op.text.includes("drop the updated file?"), JSON.stringify(op));
+  } finally { h.done(); }
+});
+
+// mutation: drop the heartbeat branch -> the 1600 assertion fails
+test("a heartbeat every 10 minutes while the engine runs", () => {
+  const h = mk();
+  try {
+    const seen = [];
+    step(h, seen, 1000);
+    assert.deepEqual(step(h, seen, 1599), []);
+    assert.deepEqual(step(h, seen, 1600).map((o) => o.text), [boardText("Nothing needs you", 1600)]);
+    assert.deepEqual([state(h, "needs_you_at"), state(h, "board_engine_at")], [1600, 1600]);
+    assert.deepEqual(step(h, seen, 2199), []);
+    assert.equal(step(h, seen, 2200).length, 1);
+  } finally { h.done(); }
+});
+
+test("a minute of aging writes nothing", () => {
+  const h = mk();
+  try {
+    const seen = [];
+    store.create(h.db, PERM, 1000);
+    const [op] = step(h, seen, 1000);
+    assert.ok(op.text.includes("<t:1000:R>"), op.text);
+    for (const t of [1060, 1180]) assert.deepEqual(step(h, seen, t), [], String(t));
+  } finally { h.done(); }
+});
+
+// mutations: compare >= 5 minutes -> the 1600 assertion fails; header from needs_you_at -> the three later ticks write
+test("with no engine the header says engine stopped after 10 minutes, once", () => {
+  const h = mk();
+  try {
+    const seen = [];
+    store.create(h.db, PERM, 1000);
+    step(h, seen, 1000);
+    h.dctx.engineRunning = false;
+    for (const t of [1300, 1600]) assert.deepEqual(step(h, seen, t), [], `not before 10 minutes: ${t}`);
+    const header = `engine stopped since ${hm(1000)}\n\n`;
+    const [op, ...more] = step(h, seen, 1601);
+    assert.deepEqual(more, []);
+    assert.ok(op.text.startsWith(`${header}Needs you (1)`), op.text);
+    for (const t of [1700, 2300, 3000]) assert.deepEqual(step(h, seen, t), [], String(t));
+    store.save(h.db, "answered", store.answered(h.q(1), "allow", "<@77>", 3000), 3000);
+    const [later, ...rest] = step(h, seen, 3040);
+    assert.deepEqual(rest, []);
+    assert.equal(later.text, header + boardText("Nothing needs you", 3040));
+    // a change with no engine is throttled too
+    store.create(h.db, { ...PERM, key: "k2" }, 3040);
+    assert.deepEqual(step(h, seen, 3050), []);
+    assert.ok(step(h, seen, 3070)[0].text.startsWith(`${header}Needs you (1)`));
+    assert.equal(state(h, "board_engine_at"), 1000);
+    // the engine is back: its first tick drops the header, after the throttle
+    h.dctx.engineRunning = true;
+    assert.deepEqual(step(h, seen, 3080), []);
+    const [back] = step(h, seen, 3100);
+    assert.ok(back.text.startsWith("Needs you (1)"), back.text);
+    assert.equal(state(h, "board_engine_at"), 3100);
+  } finally { h.done(); }
+});
+
+// mutation: heartbeat from needs_you_at -> the engine's return writes nothing
+test("an engine that returns refreshes its time with nothing changed, so a second stop names it", () => {
+  const h = mk();
+  try {
+    const seen = [];
+    const min = (m) => 1000 + m * 60;
+    step(h, seen, min(0));
+    h.dctx.engineRunning = false;
+    store.create(h.db, PERM, min(9));
+    assert.equal(step(h, seen, min(9)).length, 1);
+    h.dctx.engineRunning = true;
+    assert.equal(step(h, seen, min(10)).length, 1);
+    assert.equal(state(h, "board_engine_at"), min(10));
+    h.dctx.engineRunning = false;
+    for (const m of [18, 19, 20]) assert.deepEqual(step(h, seen, min(m)), [], `no header yet: ${m}`);
+    const [op] = step(h, seen, min(20) + 1);
+    assert.ok(op.text.startsWith(`engine stopped since ${hm(min(10))}\n\n`), op.text);
+  } finally { h.done(); }
+});
+
+// mutation: stamp board_engine_at on every repost -> the engine time moves to 1700 and the next header is gone
+test("status with no engine still reposts, under the stopped header", () => {
+  const h = mk();
+  try {
+    const seen = [];
+    step(h, seen, 1000);
+    h.dctx.engineRunning = false;
+    for (const t of [1700, 1800]) {
+      h.clock.t = t;
+      questions.repost(h.dctx);
+      const [op] = fresh(h, seen);
+      assert.equal(op.repost, true);
+      assert.ok(op.text.startsWith(`engine stopped since ${hm(1000)}\n\n`), op.text);
+    }
+    assert.equal(state(h, "board_engine_at"), 1000);
+  } finally { h.done(); }
+});
+
+test("a stop a day old or more shows its date", () => {
+  const h = mk();
+  try {
+    const seen = [];
+    step(h, seen, 1000);
+    h.dctx.engineRunning = false;
+    const [op] = step(h, seen, 1000 + 86400);
+    const dated = pause.fmt(1000, 1000 - 86400);
+    assert.notEqual(dated, hm(1000));
+    assert.ok(op.text.startsWith(`engine stopped since ${dated}\n\n`), op.text);
+  } finally { h.done(); }
+});
+
+// mutation: leave the catch silent -> no line
+test("a board that cannot be written prints one line with the error and the tick goes on", (t) => {
+  const h = mk();
+  try {
+    fs.mkdirSync(path.join(h.e.state, "discord", "p"), { recursive: true });
+    fs.writeFileSync(path.join(h.e.state, "discord", "p", "outbox"), "a file where the folder goes");
+    const err = [];
+    const spy = t.mock.method(process.stderr, "write", (s) => { err.push(String(s)); return true; });
+    try { questions.tick(h.dctx); } finally { spy.mock.restore(); }
+    assert.equal(err.length, 1, err.join(""));
+    assert.match(err[0], /^engine: desk: board not written: .*(EEXIST|ENOTDIR).*\n$/);
+  } finally { h.done(); }
+});
+
+test("with no engine and no engine time yet, the 10 minutes start at the first render", () => {
+  const h = mk();
+  try {
+    const seen = [];
+    h.dctx.engineRunning = false;
+    assert.ok(step(h, seen, 1000)[0].text.startsWith("Nothing needs you"));
+    assert.equal(state(h, "board_engine_at"), 1000);
+    assert.deepEqual(step(h, seen, 1600), []);
+    assert.ok(step(h, seen, 1601)[0].text.startsWith(`engine stopped since ${hm(1000)}\n\n`));
+  } finally { h.done(); }
+});
+
+test("the board shows the lead file and the mark, and a garbled one never stops it", () => {
+  const h = mk();
+  try {
+    const seen = [];
+    const file = (name, body) => { const dir = path.join(h.e.state, "discord", "p"); fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, name), body); };
+    file("lead-board.json", JSON.stringify({ ts: 1000, tasks: [{ id: "1", subject: "tidy the docs", status: "in_progress" }],
+      agents: [], spec_floor: null, completed: [{ subject: "old work", ts: 500 }, { subject: "new work", ts: 900 }] }));
+    file("bridge-state.json", JSON.stringify({ user_seen_at: 600 }));
+    const [op] = step(h, seen, 1000);
+    assert.ok(op.text.includes("Doing\ntidy the docs\n"), op.text);
+    assert.ok(op.text.includes("new work: done") && !op.text.includes("old work"), op.text);
+    file("lead-board.json", "{not json");
+    file("bridge-state.json", "[");
+    const [next] = step(h, seen, 1040);
+    assert.ok(next.text.includes("Doing\nlead side unknown\n"), next.text);
+  } finally { h.done(); }
+});
+
+test("the engine's desk context says the engine runs, the question tick's says it does not", () => {
+  assert.equal(desk.context({}).engineRunning, true);
+  assert.equal(desk.context({ engineRunning: false }).engineRunning, false);
+  const h = mk();
+  try { assert.equal(tickContext(h.db, "p", () => 1).dctx.engineRunning, false); } finally { h.done(); }
+});
+
+test("a hold on the pinned board names the file and why, and its row keeps the full question", () => {
+  const h = mk();
+  try {
+    const question = "Write: /Users/francisco.ruiz/agent-board/.claude/worktrees/k2-effectiveness-measure/docs/superpowers/metrics/gates/K2.md";
+    h.wait({ id: "w3", spec: A, step: "core:hold:h1", question });
+    h.emit("awaiting_you", { spec: A, step: "core:hold:h1", stored: { call_hash: "abc", rule: "improve_protected:0" } });
+    h.wait({ id: "w4", spec: "docs/superpowers/specs/2026-01-01-beta-design.md", step: "core:hold:h2", question: "Edit: /r/proj/claude/worker.md" });
+    h.emit("test_seed", { rows: [["settings", { key: "repo", value: "/r/proj/.git", updated_at: 1 }]] });
+    questions.tick(h.dctx);
+    const [op] = h.pinned();
+    assert.match(op.text, /: approve write to docs\/superpowers\/metrics\/gates\/K2\.md \(protected file\) · /);
+    assert.match(op.text, /: approve edit of claude\/worker\.md · /);
+    assert.equal(h.db.prepare("SELECT question FROM questions WHERE wait='w3'").get().question, question);
   } finally { h.done(); }
 });
 
@@ -216,6 +434,7 @@ test("a hold row's pinned buttons are its card's own, and a used card gives none
     assert.deepEqual(fresh(h, seen)[0].rows.flat().map((b) => b.custom_id), [`ab:desk:c3:hold:approve:${tag}`, `ab:desk:c3:hold:deny:${tag}`]);
     const c = h.db.prepare("SELECT * FROM desk_cards WHERE id='c3'").get();
     h.emit("test_seed", { rows: [["desk_cards", { ...c, used_at: 1001 }]] });
+    h.clock.t = 1031;
     questions.tick(h.dctx);
     const [op] = fresh(h, seen);
     assert.deepEqual(op.rows, []);
@@ -319,4 +538,16 @@ test("a changed answer on a held wait is copied to its row; a drop of it withdra
     questions.tick(h.dctx);
     assert.deepEqual([h.q(1).withdrawn_at, h.q(1).withdrawn_reason], [1009, "the spec was closed"]);
   } finally { h.done(); }
+});
+
+test("needsLines numbers the lines that fit the budget, each link counted as LINK_LEN, with their rows", () => {
+  const item = (id) => ({ row: { id, source: "hold", subject: "s", question: "q?", card: `c${id}`, asked_at: 1000 },
+    buttons: [{ label: "ok", style: 2, custom_id: `ab:desk:q${id}:opt:0` }] });
+  const items = [1, 2, 3].map(item);
+  const one = "1. s: q? · <t:1000:R> ";
+  const cost = one.length + text.LINK_LEN + 1; // the newline
+  const two = text.needsLines(items, 2 * cost);
+  assert.deepEqual(two.lines, [`${one}{{c1}}`, "2. s: q? · <t:1000:R> {{c2}}"]);
+  assert.deepEqual([two.shown, two.rows.map((r) => r[0].label)], [2, ["1. ok", "2. ok"]]);
+  assert.equal(text.needsLines(items, 2 * cost - 1).shown, 1);
 });

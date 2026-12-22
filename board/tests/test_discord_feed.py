@@ -1,4 +1,4 @@
-"""discord_feed core: spool writer, feed file, status card, audit. Every test runs on a TC_STATE temp dir."""
+"""discord_feed core: spool writer, feed file, audit. Every test runs on a TC_STATE temp dir."""
 import hashlib
 import json
 import os
@@ -216,6 +216,28 @@ class OutboxTest(Base):
         self.assertEqual(len(ops), 200)
         self.assertEqual([o["op"] for o in ops if o["op"] == "needs_you"], ["needs_you"])
 
+    def test_cap_evicts_superseded_boards_not_new_posts(self):  # mutation: keep every needs_you -> the posts are deleted on write
+        for i in range(200):
+            df.outbox_write(self.dir, {"op": "needs_you", "text": f"b{i}"})
+        for i in range(5):
+            df.outbox_write(self.dir, post(f"p{i}"))
+        texts = [json.loads((self.dir / "outbox" / n).read_text())["text"] for n in self.names()]
+        self.assertEqual(len(texts), 200)
+        self.assertEqual([t for t in texts if t.startswith("p")], [f"p{i}" for i in range(5)])
+        self.assertEqual(texts[-6], "b199")
+        self.assertNotIn("b0", texts)
+
+    def test_cap_keeps_the_newest_board_and_every_repost(self):  # mutation: evict the newest, or a repost, too
+        d = self.dir / "outbox"
+        d.mkdir(parents=True)
+        boards = [{"op": "needs_you", "text": "old"}, {"op": "needs_you", "text": "asked", "repost": True}, {"op": "needs_you", "text": "newest"}]
+        for i, op in enumerate(boards):   # written by the engine, which adds `repost`
+            (d / f"{i:013d}-00000000.json").write_text(json.dumps(op))
+        for i in range(200):
+            df.outbox_write(self.dir, post(f"m{i}", tier="critical", mention=True))
+        texts = [json.loads((d / n).read_text())["text"] for n in self.names()]
+        self.assertEqual([t for t in texts if not t.startswith("m")], ["asked", "newest"])
+
     def test_cap_drops_non_mention_after_cards(self):
         for i in range(201):
             df.outbox_write(self.dir, post(f"p{i}"))
@@ -275,20 +297,15 @@ def task(i, subject, status="pending", owner="", tier=None):
 
 
 NOW = 1700000000.0
-HHMM = __import__("time").strftime("%H:%M", __import__("time").localtime(NOW))
 
 
-class CardTest(unittest.TestCase):
+class QueueTest(unittest.TestCase):
     def test_idle(self):
-        t = df.render_card(rec(), [], NOW)
-        self.assertTrue(t.startswith("```\n") and t.endswith("\n```"))
-        self.assertIn("queue: idle", t)
-        self.assertIn("waiting on you: none", t)
-        self.assertIn(f"updated {HHMM}", t)
+        self.assertEqual(df._queue([]), "queue: idle")
 
     def test_paused(self):
         lead = [task(1, "Plan & run: docs/superpowers/specs/a.md")]
-        self.assertIn("queue: paused", df.render_card(rec(), lead, NOW))
+        self.assertEqual(df._queue(lead), "queue: paused")
 
     def test_running_k_of_n(self):
         lead = [task(1, "Plan & run: docs/superpowers/specs/a.md", "completed"),
@@ -297,47 +314,7 @@ class CardTest(unittest.TestCase):
                 task(4, "Task 1: feed core", "completed", tier="standard"),
                 task(5, "Task 2: node bridge", "in_progress", "bv-node", "frontier"),
                 task(6, "Task 3: docs")]
-        t = df.render_card(rec(), lead, NOW, floor=0)
-        self.assertIn("queue: running 2026-11-16-b (tasks 1/3 · spec 2 of 3)", t)
-        self.assertIn("✓ Task 1: feed core", t)
-        self.assertRegex(t, r"▶ Task 2: node bridge .*bv-node.*frontier")
-        self.assertIn("· Task 3: docs", t)
-        self.assertNotIn("Plan & run: docs", t.split("\n", 2)[2])
-
-    def test_agents_and_needs(self):
-        ag = [{"window": "bv-node", "pane": "%1", "state": "working"}, {"window": "bv-py", "pane": "%2", "state": "ready"}]
-        ne = [{"window": "lead", "pane": "%0", "kind": "permission", "reason": "r"}]
-        t = df.render_card(rec(needs=ne, agents=ag), [], NOW)
-        self.assertIn("bv-node busy", t)
-        self.assertIn("bv-py idle", t)
-        self.assertIn("waiting on you:", t)
-        self.assertIn("lead", t.split("waiting on you:")[1])
-        self.assertNotIn("none", t.split("waiting on you:")[1])
-
-    def test_cap(self):
-        lead = [task(1, "Plan & run: s.md", "in_progress")] + [task(i + 10, f"Task {i}: " + "w" * 30, "pending") for i in range(60)]
-        t = df.render_card(rec(), lead, NOW)
-        self.assertLessEqual(len(t), 1900)
-        self.assertTrue(t.endswith("\n```"))
-        self.assertTrue([l for l in t.split("\n") if __import__("re").fullmatch(r"… \d+ more", l)])
-        self.assertIn(f"updated {HHMM}", t)
-
-    def test_floor_limits_task_lines_to_the_running_spec(self):
-        # real-shaped list: #2 completed fix wave from before the spec, #17.. the spec's tasks
-        lead = [task(1, "Plan & run: a.md", "completed"), task(2, "EA part 1: final-review fix wave", "completed"),
-                task(3, "Plan & run: b.md", "in_progress"), task(17, "BV Task 1", "in_progress", "bv-zsh"), task(18, "BV Task 2", "completed"),
-                task(19, "BV Task 3")]
-        t = df.render_card(rec(), lead, NOW, floor=16)
-        self.assertNotIn("EA part 1", t)
-        for s in ("▶ BV Task 1", "✓ BV Task 2", "· BV Task 3"):
-            self.assertIn(s, t)
-        nofloor = df.render_card(rec(), lead, NOW)   # no floor known: only tasks that are not completed
-        self.assertNotIn("EA part 1", nofloor)
-        self.assertNotIn("BV Task 2", nofloor)
-        self.assertIn("BV Task 1", nofloor)
-
-    def test_small_not_cut(self):
-        self.assertNotIn("more", df.render_card(rec(), [], NOW))
+        self.assertEqual(df._queue(lead, 0), "queue: running 2026-11-16-b (tasks 1/3 · spec 2 of 3)")
 
 
 class SpecProgressTest(Base):
@@ -354,13 +331,11 @@ class SpecProgressTest(Base):
     def test_progress_none_without_floor(self):
         self.assertIsNone(df.spec_progress(self.lead(), None))
 
-    def test_card_shows_tasks_and_spec(self):
-        t = df.render_card(rec(), self.lead(), NOW, floor=13)
-        self.assertIn("queue: running s2 (tasks 2/6 · spec 1 of 12)", t)
+    def test_queue_shows_tasks_and_spec(self):
+        self.assertEqual(df._queue(self.lead(), 13), "queue: running s2 (tasks 2/6 · spec 1 of 12)")
 
-    def test_card_without_floor(self):
-        t = df.render_card(rec(), self.lead(), NOW)
-        self.assertIn("queue: running s2 (spec 1 of 12)", t)
+    def test_queue_without_floor(self):
+        self.assertEqual(df._queue(self.lead()), "queue: running s2 (spec 1 of 12)")
 
     def test_spec_floor_reads_feed_state(self):
         self.dir.mkdir(parents=True)
@@ -447,15 +422,6 @@ class IreplyCheckTest(unittest.TestCase):
                    {"op": "ireply", "iid": "1", "content": "hi", "private": "yes"}):
             with self.assertRaises(ValueError, msg=str(op)):
                 df._check(op)
-
-
-class DueTest(unittest.TestCase):
-    def test_due(self):
-        st = {"card_text": "a", "card_ts": 1000.0}
-        self.assertIsNone(df.card_op_due(st, "a", 1300.0))
-        self.assertIsNone(df.card_op_due(st, "b", 1029.0))
-        self.assertEqual(df.card_op_due(st, "b", 1030.0), {"op": "card", "text": "b"})
-        self.assertEqual(df.card_op_due({}, "b", NOW), {"op": "card", "text": "b"})
 
 
 class AuditTest(Base):
@@ -681,10 +647,7 @@ class DedupeTest(DeriveBase):
         lead = self.real_list()   # plan file has 3 "### Task" headings in this fixture root
         _, st = self.derive(lead, {})
         self.assertEqual(st["spec_floor"], {"3": 21})   # the 3 highest ids: 22, 23, 24
-        card = df.render_card(rec(), lead, NOW, st["spec_floor"]["3"])
-        self.assertNotIn("EA fix wave", card)
-        self.assertIn("BV Task 7", card)
-        self.assertNotIn("BV Task 1\n", card)
+        self.assertEqual(df.spec_progress(lead, st["spec_floor"]["3"])[1], 3)
         _, st2 = self.derive(lead + [fx("19.json", id="30")], st)
         self.assertEqual(st2["spec_floor"], {"3": 21})   # stable afterwards
 
@@ -693,17 +656,13 @@ class DedupeTest(DeriveBase):
         lead = self.real_list()
         _, st = self.derive(lead, {})
         self.assertEqual(st["spec_floor"], {"3": 16})
-        card = df.render_card(rec(), lead, NOW, 16)
-        self.assertNotIn("EA fix wave", card)
-        self.assertEqual(card.count("BV Task"), 8)
+        self.assertEqual(df.spec_progress(lead, st["spec_floor"]["3"])[1], 8)
 
     def test_no_plan_metadata_means_no_floor_on_first_sight(self):
         lead = self.real_list()
         lead[2]["metadata"].pop("plan")
         _, st = self.derive(lead, {})
         self.assertEqual(st["spec_floor"], {"3": None})
-        card = df.render_card(rec(), lead, NOW, None)
-        self.assertNotIn("EA fix wave", card)
         _, st = self.derive(lead, st)
         self.assertEqual(st["spec_floor"], {"3": None})   # not replaced by a max-id floor later
 
@@ -847,14 +806,14 @@ class TickTest(DeriveBase):
         super().setUp()
         self.prime = [fx("1.json", status="pending")]   # a non-empty list primes; an empty one does not
 
-    def tick(self, tasks, now=NOW, record=None):
-        return df.tick("proj", record or rec(), self.root, now, lead_tasks=tasks)
+    def tick(self, tasks, now=NOW, record=None, list_id=""):
+        return df.tick("proj", record or rec(), self.root, now, lead_tasks=tasks, list_id=list_id)
 
     def outbox(self):
         box = tc_env.discord_dir("proj") / "outbox"
         return [json.loads(p.read_text()) for p in sorted(box.glob("*.json"))] if box.exists() else []
 
-    def test_tick_writes_feed_outbox_card(self):
+    def test_tick_writes_feed_outbox(self):
         self.tick(self.prime)  # primes
         self.tick([self.run_task, self.sub], now=NOW + 100)
         ev, _ = df.read_events("proj", 0)
@@ -862,10 +821,15 @@ class TickTest(DeriveBase):
         ops = self.outbox()
         self.assertEqual([o["op"] for o in ops].count("thread"), 1)
         self.assertEqual([o["op"] for o in ops].count("post"), 3)
-        self.assertGreaterEqual([o["op"] for o in ops].count("card"), 1)
         st = json.loads((tc_env.discord_dir("proj") / "feed-state.json").read_text())
         self.assertEqual(st["running_thread_key"], "3")
-        self.assertIn("card_text", st)
+
+    def test_old_card_keys_in_feed_state_do_not_break_a_tick(self):
+        sp = tc_env.discord_dir("proj") / "feed-state.json"
+        sp.parent.mkdir(parents=True)
+        sp.write_text(json.dumps({"card_text": "```\nqueue: idle\n```", "card_ts": NOW - 100}))
+        self.assertIsNotNone(self.tick(self.prime))
+        self.assertIn("primed", json.loads(sp.read_text()))
 
     def test_events_from_others_flow_through(self):
         self.tick(self.prime)
@@ -882,11 +846,11 @@ class TickTest(DeriveBase):
         self.tick(self.prime)
         self.tick([self.run_task, self.sub], now=NOW + 100)
         n_feed = len(df.read_events("proj", 0)[0])
-        n_out = len([o for o in self.outbox() if o["op"] != "card"])   # a card op may follow: "updated HH:MM" moves
+        n_out = len(self.outbox())
         df = importlib.reload(df)  # a fresh process: nothing but feed-state.json survives
         self.tick([self.run_task, self.sub], now=NOW + 200)
         self.assertEqual(len(df.read_events("proj", 0)[0]), n_feed)
-        self.assertEqual(len([o for o in self.outbox() if o["op"] != "card"]), n_out)
+        self.assertEqual(len(self.outbox()), n_out)
 
     def test_malformed_foreign_event_is_skipped_and_offset_moves(self):
         self.tick(self.prime)
@@ -905,7 +869,7 @@ class TickTest(DeriveBase):
         with mock.patch("sys.stderr"):
             self.tick([self.run_task], now=NOW + 200)
         self.assertEqual(len(df.read_events("proj", 0)[0]), feed_n)   # nothing re-derived or re-appended
-        self.assertEqual(len([o for o in self.outbox() if o["op"] != "card"]), len([o for o in self.outbox()[:n] if o["op"] != "card"]))
+        self.assertEqual(len(self.outbox()), n)
 
     def presence(self):
         return [o for o in self.outbox() if o["op"] == "presence"]
@@ -943,20 +907,51 @@ class TickTest(DeriveBase):
         st = json.loads((tc_env.discord_dir("proj") / "feed-state.json").read_text())
         self.assertNotIn("presence_text", st)
 
-    def test_bad_presence_op_is_logged_and_does_not_block_card(self):
+    def test_bad_presence_op_is_logged_and_does_not_block_the_tick(self):
         # mutation: save presence_text although the write raised -> presence_text in state
         with mock.patch("ticker.project_line", return_value=""), mock.patch("sys.stderr") as err:
             df.tick("proj", rec(), self.root, NOW, lead_tasks=self.prime, live=[], limits=None)
         self.assertEqual(self.presence(), [])
-        self.assertEqual([o["op"] for o in self.outbox()].count("card"), 1)
+        self.assertTrue((tc_env.discord_dir("proj") / "lead-board.json").exists())
         st = json.loads((tc_env.discord_dir("proj") / "feed-state.json").read_text())
         self.assertNotIn("presence_text", st)
 
-    def test_line_failure_never_stops_card(self):
+    def test_line_failure_never_stops_tick(self):
         with mock.patch("ticker.project_line", side_effect=RuntimeError("boom")), mock.patch("sys.stderr") as err:
             df.tick("proj", rec(), self.root, NOW, lead_tasks=self.prime, live=[], limits=None)
-        self.assertEqual([o["op"] for o in self.outbox()].count("card"), 1)
+        self.assertTrue((tc_env.discord_dir("proj") / "lead-board.json").exists())
+        self.assertTrue((tc_env.discord_dir("proj") / "feed-state.json").exists())
         self.assertIn("boom", "".join(c[0][0] for c in err.write.call_args_list))
+
+    def test_lead_board_write_error_never_stops_tick(self):
+        with mock.patch.object(df, "write_lead_board", side_effect=OSError("disk full")), mock.patch("sys.stderr") as err:
+            self.assertIsNotNone(self.tick(self.prime))
+        self.assertIn("disk full", "".join(c[0][0] for c in err.write.call_args_list))
+        self.assertTrue((tc_env.discord_dir("proj") / "feed-state.json").exists())
+
+    def test_lead_board_computation_error_never_stops_tick(self):
+        with mock.patch.object(df, "lead_board_update", side_effect=TypeError("bad ts")), mock.patch("sys.stderr") as err:
+            self.assertIsNotNone(self.tick(self.prime))
+        self.assertIn("bad ts", "".join(c[0][0] for c in err.write.call_args_list))
+        self.assertTrue((tc_env.discord_dir("proj") / "feed-state.json").exists())
+
+    def test_lead_board_file_content_across_ticks(self):
+        d = tc_env.discord_dir("proj")
+        agent = [{"window": "w1", "state": "working"}]
+        # task 1 is a queued spec, task 3 (self.run_task) the running one: its floor comes from derive, not a hand edit
+        self.tick([fx("1.json", status="pending"), self.run_task], record=rec(agents=agent), list_id="session-a")
+        self.tick([fx("1.json"), self.run_task], now=NOW + 100, record=rec(agents=agent), list_id="session-a")
+        st = json.loads((d / "feed-state.json").read_text())
+        floor = st["spec_floor"][st["running_thread_key"]]
+        self.assertIsNotNone(floor)   # the setup has a real floor, so spec_floor below is not None by accident
+        doc = json.loads((d / "lead-board.json").read_text())
+        self.assertEqual(doc["ts"], NOW + 100)
+        self.assertEqual(doc["list_id"], "session-a")
+        self.assertEqual(doc["tasks"][0], {"id": "1", "subject": fx("1.json")["subject"], "status": "completed", "owner": ""})
+        self.assertEqual(doc["agents"], agent)
+        self.assertEqual(doc["spec_floor"], floor)
+        self.assertEqual([(c["id"], c["ts"]) for c in doc["completed"]], [("1", NOW + 100)])
+        self.assertEqual([p.name for p in d.iterdir() if p.name.startswith("lead-board")], ["lead-board.json"])
 
     def test_held_lock_skips_tick(self):
         d = tc_env.discord_dir("proj")
@@ -1150,3 +1145,53 @@ class FailedRunLogTest(DeriveBase):
         self.attach("r1").unlink()
         self.assertEqual(self.derive([done], st)[0], [])
         self.assertFalse(self.attach("r1").exists())
+
+
+class LeadBoardTest(unittest.TestCase):
+    TASKS = [{"id": "1", "subject": "Plan & run: a.md", "status": "in_progress", "owner": ""},
+             {"id": "2", "subject": "do x", "status": "pending", "owner": "bob"}]
+
+    def test_lead_board_lists_tasks_and_agents(self):
+        doc = df.lead_board_update({}, {"agents": [{"window": "w1", "state": "working"}]}, self.TASKS, 1, 1000.0)
+        self.assertEqual(doc["ts"], 1000.0)
+        self.assertEqual(doc["tasks"][1], {"id": "2", "subject": "do x", "status": "pending", "owner": "bob"})
+        self.assertEqual(doc["agents"], [{"window": "w1", "state": "working"}])
+        self.assertEqual(doc["spec_floor"], 1)
+
+    def test_first_tick_records_no_completion(self):
+        done = [dict(self.TASKS[1], status="completed")]
+        self.assertEqual(df.lead_board_update({}, {}, done, None, 1000.0)["completed"], [])
+
+    def test_completion_between_ticks_is_recorded_once(self):
+        first = df.lead_board_update({}, {}, self.TASKS, None, 1000.0)
+        done = [self.TASKS[0], dict(self.TASKS[1], status="completed")]
+        second = df.lead_board_update(first, {}, done, None, 1010.0)
+        self.assertEqual(second["completed"], [{"id": "2", "subject": "do x", "ts": 1010.0}])
+        third = df.lead_board_update(second, {}, done, None, 1020.0)
+        self.assertEqual(len(third["completed"]), 1)
+
+    def test_completed_list_is_capped_and_aged(self):
+        old = {"snapshot": {}, "completed": [{"id": str(i), "subject": "s", "ts": 1000.0} for i in range(60)]}
+        doc = df.lead_board_update(old, {}, [], None, 1000.0 + 8 * 86400)
+        self.assertEqual(doc["completed"], [])
+        fresh = {"snapshot": {}, "completed": [{"id": str(i), "subject": "s", "ts": 1000.0} for i in range(60)]}
+        self.assertEqual(len(df.lead_board_update(fresh, {}, [], None, 2000.0)["completed"]), 50)
+
+    def test_snapshot_is_compared_only_within_one_task_list(self):
+        first = df.lead_board_update({}, {}, self.TASKS, None, 1000.0, "A")
+        old = dict(first, completed=[{"id": "9", "subject": "s", "ts": 1000.0}])
+        done = [self.TASKS[0], dict(self.TASKS[1], status="completed")]
+        other = df.lead_board_update(old, {}, done, None, 1010.0, "B")   # a new lead session reuses id "2"
+        self.assertEqual(other["list_id"], "B")
+        self.assertEqual(other["completed"], [{"id": "9", "subject": "s", "ts": 1000.0}])
+        same = df.lead_board_update(old, {}, done, None, 1010.0, "A")
+        self.assertEqual(same["completed"], [{"id": "9", "subject": "s", "ts": 1000.0}, {"id": "2", "subject": "do x", "ts": 1010.0}])
+
+    def test_null_completed_reads_as_empty(self):
+        self.assertEqual(df.lead_board_update({"completed": None}, {}, [], None, 1000.0)["completed"], [])
+
+    def test_lead_board_file_is_written_by_rename(self):
+        with tempfile.TemporaryDirectory() as d:
+            df.write_lead_board(Path(d), {"ts": 1.0})
+            self.assertEqual(sorted(os.listdir(d)), ["lead-board.json"])
+            self.assertEqual(json.loads((Path(d) / "lead-board.json").read_text())["ts"], 1.0)

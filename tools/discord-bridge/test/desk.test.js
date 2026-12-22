@@ -599,8 +599,14 @@ function scratchServer(e, serverEnv = {}) {
 }
 const needsServer = { skip: !(found('zsh') && found('tmux') && found('git') && sqlite) };
 const statusRow = (id, text = 'status') => ({ source: 'user', source_id: id, payload: { text, message_id: id, author_id: '1', reply_card: null } });
+// the board op a `status` wrote into the scratch project's outbox, or undefined
+const repostOp = (dir) => {
+  let names = [];
+  try { names = fs.readdirSync(path.join(dir, 'outbox')).filter((n) => n.endsWith('.json')); } catch { /* none yet */ }
+  return names.map((n) => JSON.parse(fs.readFileSync(path.join(dir, 'outbox', n), 'utf8'))).find((o) => o.op === 'needs_you' && o.repost);
+};
 
-test('real run: start opens one engine on a scratch tmux server, a second start is success (exit 4), and its card reaches the feed', needsServer, async () => {
+test('real run: start opens one engine on a scratch tmux server, a second start is success (exit 4), and its board reaches the outbox', needsServer, async () => {
   const e = scratchEnv();
   const srv = scratchServer(e);
   try {
@@ -615,8 +621,7 @@ test('real run: start opens one engine on a scratch tmux server, a second start 
     assert.ok(pid && srv.alive(pid), 'the engine holds its lock');
     await d.start();
     assert.deepStrictEqual(exits, [0, 4]);
-    const card = await srv.until(() => deskLib.readCards(deskLib.feedFile(e.dir), 0).cards[0]);
-    assert.strictEqual(card?.card.type, 'reply');
+    assert.ok(await srv.until(() => repostOp(e.dir)), 'status reposted the board');
     assert.deepStrictEqual(await d.add(statusRow('2000002', 'queue')), { running: true });
   } finally { await srv.stop(); e.restore(); }
 });
@@ -632,13 +637,13 @@ test('real run: with TC_DESK=0 in the tmux server and unset in the bridge, the s
     const d = deskLib.real({ dir: e.dir, tmuxCtl: REAL_CTL });
     await d.add(statusRow('2000001'));
     await d.start().catch(() => {}); // an engine that drops the row ends at once; the row and the card below tell
-    const card = await srv.until(() => deskLib.readCards(deskLib.feedFile(e.dir), 0).cards[0]);
+    const board = await srv.until(() => repostOp(e.dir));
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(path.join(e.root, 'engine', 'deskrt.sqlite'));
     const row = { ...db.prepare('SELECT state, reason FROM inbox').get() };
     db.close();
     assert.notStrictEqual(row.state, 'dropped', row.reason);
-    assert.strictEqual(card?.card.type, 'reply');
+    assert.ok(board, 'status reposted the board');
   } finally { await srv.stop(); e.restore(); }
 });
 

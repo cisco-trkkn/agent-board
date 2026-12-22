@@ -53,11 +53,32 @@ function post(dctx, step, build, row = {}, extra = {}) {
 }
 const reply = (dctx, step, text, extra = {}, react = {}) => post(dctx, step, (id) => cards.reply(id, text, react), {}, extra);
 
+// `status` reposts the pinned board and posts no card. With no project (a bare desk pass) there is no board to repost, so
+// the reply holds its full text. A board that cannot be drawn or written is answered too, never left silent.
+function status(dctx, a, srcRow) {
+  const row = { row: srcRow, action: a.action, args: a.args };
+  try {
+    if (!dctx.project) {
+      const board = require("./board");
+      const data = board.gather(dctx.db, dctx.now(), { config: dctx.config || {}, lead: null, seenAt: null });
+      return reply(dctx, "action", board.render(data, { updated: dctx.now() }).full, row);
+    }
+    require("./questions").repost(dctx); // here: questions.js requires this file
+  } catch (e) {
+    const why = String(e && e.message).split("\n")[0];
+    process.stderr.write(`engine: desk: status: ${why}\n`);
+    return reply(dctx, "action", `the board could not be drawn: ${why.slice(0, 120)}`, row);
+  }
+  dctx.emit("desk", { step: "action", ...row });
+  return undefined;
+}
+
 // A read answers now; a change gets a Confirm card bound to {action, args} (pass.js).
 function respond(dctx, a, srcRow) {
   const def = ACTIONS[a.action];
+  if (a.action === "status") return status(dctx, a, srcRow);
   if (def.kind === "read") {
-    const text = actions.readText(dctx.db, a.action, a.args, dctx.now(), dctx.config);
+    const text = actions.readText(dctx.db, a.action, a.args, dctx.now());
     return reply(dctx, "action", text, { row: srcRow, action: a.action, args: a.args });
   }
   const hash = pass.hashOf(a.action, a.args);
@@ -342,9 +363,10 @@ const busy = (db, t) => !!(db.prepare("SELECT 1 FROM desk_state WHERE key LIKE '
 // New desk inbox rows (start --preflight counts them as work).
 const pendingRows = (db) => db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE state='new' AND (source IN ('button','lead') OR (source='user' AND kind='message'))").get().n;
 
-// The core's handles: {db, now, emit, atomic, get, all, project, repo, tmuxCtl, env, effects, session, tmuxArgs}
+// The core's handles: {db, now, emit, atomic, get, all, project, repo, tmuxCtl, env, effects, session, tmuxArgs}.
+// engineRunning: the board's heartbeat and "engine stopped" header read it (questions/tick.js passes false).
 function context(o) {
-  const dctx = { ...o };
+  const dctx = { engineRunning: true, ...o };
   if (dctx.db) { beginAnswered(dctx); beginResumed(dctx); }
   return dctx;
 }

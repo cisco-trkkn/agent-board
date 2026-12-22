@@ -14,6 +14,7 @@ const paths = require("../lib/engine/paths");
 const queue = require("../lib/engine/queue");
 const rebuild = require("../lib/engine/rebuild");
 const desk = require("../lib/desk");
+const outbox = require("../lib/questions/outbox");
 const lead = require("../lib/engine/lead");
 
 const A = "docs/superpowers/specs/2026-01-01-alpha-design.md";
@@ -26,6 +27,16 @@ const TASKS = { tasks: [{ subject: "T1", description: "Do T1.\n\n```json:metadat
 // file. This puts them back together.
 const whole = (c) => { const [head, ...rest] = c.text.split("\n"); return [head.replace(/^ℹ️ /, ""), ...[...rest.filter((l) => l !== "details attached ↓ (detail.md)"),
   ...(c.files ? c.files[0].text.replace(/\n$/, "").split("\n") : [])].map((l) => l.replace(/^• /, ""))].join("\n"); };
+// The board ops in the outbox that `seen` has not had yet (file names within one millisecond have no order)
+function boards(seen) {
+  let names = [];
+  try { names = fs.readdirSync(outbox.dirOf("demo")).filter((n) => n.endsWith(".json")).sort(); } catch (_) { /* none yet */ }
+  return names.filter((n) => !seen.has(n) && seen.add(n)).map((n) => JSON.parse(fs.readFileSync(path.join(outbox.dirOf("demo"), n), "utf8")))
+    .filter((o) => o.op === "needs_you");
+}
+// a board's text without its `updated HH:MM` line, which the fake clock sets
+const body = (t) => t.replace(/\nupdated [^\n]*$/, "");
+const mark = (h, key) => Number((h.db.prepare("SELECT value FROM desk_state WHERE key=?").get(key) || {}).value);
 const count = (h, table) => h.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
 const steps = (h) => h.db.prepare("SELECT detail FROM events WHERE kind='desk' ORDER BY seq").all().map((e) => JSON.parse(e.detail).step);
 
@@ -71,11 +82,107 @@ test("status is answered at once from the database", async () => {
     h.spec(A, { position: 0 }); h.spec(B, { position: 1, state: "done", outcome: "merged abc" });
     h.say("status");
     await h.eng.tick();
-    const c = h.last();
-    assert.equal(c.type, "reply");
-    assert.match(whole(c), /^paused: by you\n2 specs\nnext: alpha\nalpha queued -\nbeta done merged abc\n?$/);
-    const ev = h.db.prepare("SELECT detail FROM events WHERE kind='desk' ORDER BY seq").all().map((e) => JSON.parse(e.detail).step);
-    assert.deepEqual(ev, ["message", "action"]);
+    const [op, ...more] = boards(new Set());
+    assert.deepEqual(more, []);
+    assert.equal(body(op.full), "Nothing needs you\n\nDoing\npaused: by you\nlead side unknown\n\nNext\n1. alpha\n\nDone since you last wrote: nothing\n");
+    const ev = h.db.prepare("SELECT detail FROM events WHERE kind='desk' ORDER BY seq").all().map((e) => JSON.parse(e.detail));
+    assert.deepEqual(ev.map((e) => e.step), ["message", "action"]);
+    assert.equal(ev[1].action, "status");
+    assert.equal(h.db.prepare("SELECT state FROM inbox").get().state, "done");
+  } finally { h.done(); }
+});
+
+// mutation: keep the reply card -> this test fails
+test("status writes a repost op and no reply card", async () => {
+  const h = mk();
+  try {
+    h.say("status");
+    await h.eng.tick();
+    const [op, ...more] = boards(new Set());
+    assert.deepEqual(more, [], "the same tick's board step has nothing left to write");
+    assert.deepEqual({ op: op.op, repost: op.repost }, { op: "needs_you", repost: true });
+    assert.equal(op.full, op.text);
+    assert.deepEqual(op.rows, []);
+    assert.deepEqual(h.cardsOut(), []);
+    assert.equal(count(h, "desk_cards"), 0);
+    assert.deepEqual(["board_repost_at", "needs_you_at", "board_engine_at"].map((k) => mark(h, k)), [1000, 1000, 1000]);
+  } finally { h.done(); }
+});
+
+// mutation: drop the 30 s check -> the second op carries repost and this fails
+test("a second status inside 30 s edits in place", async () => {
+  const h = mk();
+  try {
+    const seen = new Set();
+    h.say("status");
+    await h.eng.tick();
+    boards(seen);
+    h.clock.t = 1029;
+    h.spec(A);
+    h.say("status");
+    await h.eng.tick();
+    const [op, ...more] = boards(seen);
+    assert.deepEqual(more, []);
+    assert.equal(op.repost, undefined);
+    assert.ok(op.full.includes("Next\n1. alpha"), "rendered fresh: the throttle of the tick does not hold it back");
+    assert.deepEqual([mark(h, "board_repost_at"), mark(h, "needs_you_at")], [1000, 1029]);
+  } finally { h.done(); }
+});
+
+// mutation: move board_repost_at on every status -> the status at 1031 edits in place and this fails
+test("a status 31 s later reposts again", async () => {
+  const h = mk();
+  try {
+    const seen = new Set();
+    for (const t of [1000, 1020]) {
+      h.clock.t = t;
+      h.say("status");
+      await h.eng.tick();
+    }
+    boards(seen);
+    h.clock.t = 1031;
+    h.say("status");
+    await h.eng.tick();
+    const [op, ...more] = boards(seen);
+    assert.deepEqual(more, []);
+    assert.equal(op.repost, true);
+    assert.equal(mark(h, "board_repost_at"), 1031);
+  } finally { h.done(); }
+});
+
+// mutation: drop the catch in respond -> the drain fails and no card is posted
+test("a board that cannot be drawn is answered with one line, and the message is not retried", async (t) => {
+  const h = mk();
+  try {
+    fs.mkdirSync(path.dirname(outbox.dirOf("demo")), { recursive: true });
+    fs.writeFileSync(outbox.dirOf("demo"), "a file where the folder goes");
+    const spy = t.mock.method(process.stderr, "write", () => true);
+    try { h.say("status"); await h.eng.tick(); await h.eng.tick(); } finally { spy.mock.restore(); }
+    assert.deepEqual(h.cardsOut().map((c) => [c.type, c.buttons.length]), [["reply", 0]]);
+    assert.match(h.last().text, /^ℹ️ the board could not be drawn: [^\n]*$/);
+    assert.equal(h.db.prepare("SELECT state FROM inbox").get().state, "done");
+    assert.ok(Number.isNaN(mark(h, "board_repost_at")));
+  } finally { h.done(); }
+});
+
+// mutation: reply with the op's collapsed text -> the last spec is missing
+test("status without a project replies with the board's full text", () => {
+  const h = mk();
+  try {
+    for (let i = 0; i < 80; i++) h.spec(`docs/superpowers/specs/2026-03-01-n${i}-${"x".repeat(30)}-design.md`, { position: i });
+    const atomic = (fn) => fn();
+    const emit = (kind, { rows = [], ...extra } = {}) => dbm.tx(h.db, () => {
+      for (const [table, row] of rows) dbm.put(h.db, table, row);
+      dbm.event(h.db, { ...extra, kind, rows: rows.map(([table, row]) => ({ table, row })) });
+    });
+    const dctx = desk.context({ db: h.db, now: () => 1000, emit, atomic, config: {} });
+    desk.respond(dctx, { action: "status", args: {} }, null);
+    const card = JSON.parse(h.db.prepare("SELECT detail FROM events WHERE kind='desk' ORDER BY seq DESC LIMIT 1").get().detail).card;
+    assert.equal(card.type, "reply");
+    assert.ok(whole(card).startsWith("Nothing needs you"), card.text);
+    assert.ok(whole(card).includes(`80. n79-${"x".repeat(30)}`), "the whole board, not the collapsed one");
+    assert.deepEqual(boards(new Set()), []);
+    assert.ok(Number.isNaN(mark(h, "board_repost_at")));
   } finally { h.done(); }
 });
 
@@ -188,6 +295,7 @@ test("every desk table matches its replay (engine rebuild --check)", async () =>
     h.spec(A); h.spec(B, { position: 1 });
     for (const t of ["status", "skip beta", "pause"]) h.say(t);
     await h.eng.tick();
+    assert.equal(mark(h, "board_repost_at"), 1000); // a repost is among what the replay has to match
     for (const c of h.cardsOut().filter((x) => x.type === "confirm")) h.tap(c.buttons[0].custom_id);
     await h.eng.tick();
     h.eng.stop();
@@ -609,8 +717,8 @@ for (const [what, askSpec, lines] of [["another spec's on-demand lead is active"
   });
 }
 
-// mutation: list the specs before the running/next/lead lines, drop the clip, or list every done spec -> this fails
-test("status keeps running, next and the lead line in the card whatever has piled up", async () => {
+// mutation: list Done before Doing, or every ended spec -> this fails
+test("status keeps running, next and the lead line on the board whatever has piled up", async () => {
   const h = mk();
   const id = (name) => `docs/superpowers/specs/2026-02-01-${name}-design.md`;
   try {
@@ -618,6 +726,7 @@ test("status keeps running, next and the lead line in the card whatever has pile
     for (let i = 0; i < 40; i++) {
       const n = String(i).padStart(2, "0");
       h.spec(id(`d${n}`), { position: i, state: "done", outcome: long, updated_at: 100 + i });
+      dbm.event(h.db, { kind: "spec_done", spec: id(`d${n}`), ts: 100 + i, outcome: long });
     }
     h.spec(A, { position: 40, runner: "engine", state: "running" });
     h.spec(B, { position: 41, state: "queued" });
@@ -626,24 +735,25 @@ test("status keeps running, next and the lead line in the card whatever has pile
     h.seed("lead_asks", { id: "L1", ask: "write the policies spec", state: "running", created_at: 1 });
     h.say("status");
     await h.eng.tick();
-    const rows = whole(h.last()).split("\n");
-    assert.deepEqual(rows.slice(0, 7), ["paused: by you", "42 specs", "running: alpha:implement1:1 (alpha·implement1)", "next: beta",
-      "on-demand lead: running: write the policies spec", "alpha running -", "beta queued -"]);
-    const clipped = `${long.slice(0, 119)}…`;
-    assert.deepEqual(rows.slice(7), [...[39, 38, 37, 36, 35].map((i) => `d${i} done ${clipped}`), "… and 35 more done"]);
-    assert.equal(clipped.length, 120);
+    const op = boards(new Set()).find((o) => o.repost);
+    const done = ["Done since you last wrote", ...[39, 38, 37, 36, 35, 34].map((i) => `d${i}: failed`), "+34 earlier"].join("\n");
+    assert.equal(body(op.full), ["Nothing needs you",
+      "Doing\npaused: by you\nalpha: running\njob alpha:implement1:1 (alpha·implement1)\non-demand lead: running: write the policies spec\nlead side unknown",
+      "Next\n1. beta", done, ""].join("\n\n").replace(/\n\n$/, "\n"));
+    assert.equal(op.text, op.full); // it fits: nothing collapsed
   } finally { h.done(); }
 });
 
-// An outcome of exactly 120 characters is shown whole, and five done specs need no count line.
-test("status shows a 120-character outcome whole and counts nothing for five done specs", async () => {
+// An outcome can be long free text: the board names its word only.
+test("status names an ended spec by its outcome word", async () => {
   const h = mk();
   try {
-    const exact = "m".repeat(120);
-    h.spec(A, { state: "done", outcome: exact });
+    h.spec(A, { state: "done", outcome: `kept ${"m".repeat(120)}` });
+    dbm.event(h.db, { kind: "spec_done", spec: A, ts: 500, outcome: `kept ${"m".repeat(120)}` });
     h.say("status");
     await h.eng.tick();
-    assert.equal(whole(h.last()), `paused: by you\n1 spec\nnext: -\nalpha done ${exact}`);
+    const op = boards(new Set()).find((o) => o.repost);
+    assert.ok(op.full.includes("\nNext: nothing\n\nDone since you last wrote\nalpha: kept\n\nupdated "), op.full);
   } finally { h.done(); }
 });
 
@@ -779,7 +889,7 @@ test("a command word still acts and a card option word still answers its card", 
   try {
     h.say("status");
     await h.eng.tick();
-    assert.match(h.last().text, /^ℹ️ paused: by you/);
+    assert.match(boards(new Set()).find((o) => o.repost).full, /^Nothing needs you\n\nDoing\npaused: by you\n/);
     h.spec(A, { runner: "engine", state: "awaiting_you" });
     inbox.openWait(h.db, { spec: A, step: "core:step:k1", question: "rerun the lint step?", kind: "cannot_tell", recommendation: REC }, h.clock.t);
     await h.eng.tick();

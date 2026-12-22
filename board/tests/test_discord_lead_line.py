@@ -27,7 +27,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        env = mock.patch.dict(os.environ, {"TC_STATE": tmp.name})
+        env = mock.patch.dict(os.environ, {"TC_STATE": tmp.name, "TC_ENGINE_DIR": tmp.name})   # questions.tick reads no real database
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("TC_DESK", None)

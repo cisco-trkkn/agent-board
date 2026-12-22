@@ -31,31 +31,79 @@ function closed(cardId, row) {
   return { id: cardId, type: "question", edit: true, text: `${cut(head(row), TEXT_MAX - 200)}\n${closedLine(row)}`, buttons: [] };
 }
 
-// items: [{row, buttons: [{label, style, custom_id}] | null}], oldest first. -> the needs_you outbox op
-function needsYou(items) {
-  if (!items.length) return { op: "needs_you", text: "Nothing needs you", rows: [] };
-  const lines = [`Needs you (${items.length})`];
-  let used = lines[0].length;
+// The characters a text takes once posted, each {{c<n>}} jump-link token counted as LINK_LEN.
+const textLength = (s) => s.replace(/\{\{c[0-9]+\}\}/g, "x".repeat(LINK_LEN)).length;
+
+// A hold's question is `<tool>: <command or path>` (engine/hold.js). Its line says what approving does. A file tool's
+// path loses its worktree or repo prefix, so the file and the rule's reason survive the cut; a command is shown as
+// written, because `rm -rf <repo>/` without the prefix would name no target.
+const WORKTREE = /^~?\/.*?\/\.claude\/worktrees\/[^/]+\//;
+const VERBS = { Write: "write to", Edit: "edit of", MultiEdit: "edit of", NotebookEdit: "edit of" };
+const reason = (rule) => {
+  const id = String(rule).split(":")[0];
+  const words = { write_outside: "outside the worktree", improve_protected: "protected file", config: "config hold" };
+  return words[id] || id.replace(/_/g, " ");
+};
+
+// A path of at most `n` characters: whole, else `…/` and its longest tail that fits. The file name is never cut.
+function shortPath(p, n) {
+  if (p.length <= n || !p.includes("/")) return p;
+  const parts = p.split("/");
+  let tail = parts.pop();
+  while (parts.length && tail.length + parts.at(-1).length + 3 <= n) tail = `${parts.pop()}/${tail}`;
+  return `…/${tail}`;
+}
+
+// -> the line's text for a hold row, or null when its question is not `<tool>: <what>`
+function holdAsk({ row, rule, repo }) {
+  const m = /^([^\s:]+): (.*)$/.exec(oneLine(row.question));
+  if (!m) return null;
+  const [, tool, what] = m;
+  const file = VERBS[tool];
+  let bare = what;
+  if (file) {
+    bare = what.replace(WORKTREE, "");
+    if (repo && bare.startsWith(`${repo}/`)) bare = bare.slice(repo.length + 1);
+  }
+  const why = rule ? ` (${reason(rule)})` : "";
+  const verb = file ? `approve ${file} ` : tool === "Bash" ? "approve " : `approve ${tool}: `;
+  const room = SHORT - verb.length - why.length;
+  return `${verb}${file ? shortPath(bare, room) : cut(bare, room)}${why}`;
+}
+
+// The numbered question lines, from the first, that fit `budget` characters (a newline each), with the buttons of those
+// lines. A caller words the "+N more" line for what `shown` leaves out.
+function needsLines(items, budget) {
+  const lines = [];
   const rows = [];
-  let shown = 0;
+  let used = 0;
   for (const it of items) {
-    const n = shown + 1;
+    const n = lines.length + 1;
     const link = it.row.card ? ` {{${it.row.card}}}` : "";
-    const ln = `${n}. ${cut(oneLine(it.row.subject), 40)}: ${cut(oneLine(it.row.question), SHORT)} · <t:${Math.floor(it.row.asked_at)}:R>${link}`;
-    const cost = ln.length + 1 + (link ? LINK_LEN - link.length : 0);
-    if (used + cost > BUDGET - MORE_ROOM) break;
+    const why = (it.row.source === "hold" && holdAsk(it)) || cut(oneLine(it.row.question), SHORT) || `waits on you: ${it.row.source}`;
+    const ln = `${n}. ${cut(oneLine(it.row.subject), 40)}: ${why} · <t:${Math.floor(it.row.asked_at)}:R>${link}`;
+    const cost = textLength(ln) + 1;
+    if (used + cost > budget) break;
     lines.push(ln);
     used += cost;
-    shown = n;
     if (it.buttons && it.buttons.length && rows.length < BUTTON_ROWS) {
       rows.push(it.buttons.slice(0, 5).map((b) => ({ label: cut(`${n}. ${b.label}`, 80), style: b.style, custom_id: b.custom_id })));
     }
   }
+  return { lines, rows, shown: lines.length };
+}
+
+// items: [{row, buttons: [{label, style, custom_id}] | null, rule?, repo?}], oldest first; rule and repo shape a hold's
+// line. -> the needs_you outbox op
+function needsYou(items) {
+  if (!items.length) return { op: "needs_you", text: "Nothing needs you", rows: [] };
+  const title = `Needs you (${items.length})`;
+  const { lines, rows, shown } = needsLines(items, BUDGET - MORE_ROOM - title.length);
   if (shown < items.length) {
     const next = items[shown].row;
     lines.push(`+${items.length - shown} more${next.card ? ` {{${next.card}}}` : ""}`);
   }
-  return { op: "needs_you", text: lines.join("\n"), rows };
+  return { op: "needs_you", text: [title, ...lines].join("\n"), rows };
 }
 
 // One mention for a burst of new open rows (an outbox post: no desk card pings).
@@ -66,4 +114,4 @@ function ping(rows) {
   return { op: "post", text: t, tier: "decision", mention_user: true };
 }
 
-module.exports = { card, closed, closedLine, needsYou, ping, TEXT_MAX, BUDGET, LINK_LEN };
+module.exports = { card, closed, closedLine, needsLines, needsYou, ping, textLength, cut, TEXT_MAX, BUDGET, LINK_LEN };

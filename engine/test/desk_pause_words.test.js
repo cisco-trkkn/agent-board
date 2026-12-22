@@ -10,6 +10,7 @@ const dbm = require("../lib/engine/db");
 const pause = require("../lib/engine/pause");
 const { match } = require("../lib/desk/match");
 const actions = require("../lib/desk/actions");
+const board = require("../lib/desk/board");
 
 // 2026-01-15 12:00 in New York (17:00Z)
 const NOON = Date.UTC(2026, 0, 15, 17, 0, 0) / 1000;
@@ -95,11 +96,12 @@ test("the confirm summary and state key follow the pause", (t) => {
   assert.equal(new Set(keys).size, 4, "each change moves the key");
 });
 
-// mutation: drop the describe lines from statusText -> this test fails
-test("status starts with the pause and threshold lines", (t) => {
+// mutation: drop the pause lines from gather's doing -> this test fails
+test("the board's Doing starts with the pause line, which status shows", (t) => {
   const h = mk(t);
   const config = { usage_thresholds: { weekly: 65 } };
-  assert.match(actions.readText(h.db, "status", {}, NOON, {}), /^0 specs\n/);
+  const doing = (c) => board.gather(h.db, NOON, { config: c, lead: null, seenAt: null }).doing;
+  assert.deepEqual(doing({}), ["lead side unknown"]);
   h.run("pause until 07:00");
-  assert.match(actions.readText(h.db, "status", {}, NOON, config), /^paused: by you until 07:00\nthresholds: weekly 65%\n0 specs\n/);
+  assert.deepEqual(doing(config), ["paused: by you until 07:00", "lead side unknown"]);
 });

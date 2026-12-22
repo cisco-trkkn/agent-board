@@ -33,6 +33,7 @@ import tc_env
 import usage
 
 CARD_MAX = 1900
+CARD_EVERY = 30
 QUEUE_MAX = 1800
 MIRRORED_KEEP = 2000
 CONFIRM_S = 60
@@ -259,6 +260,15 @@ def _usage_line(records, limits):
         else f"usage: 5h {_pct(limits.get('five_hour'))} · week {_pct(limits.get('seven_day'))} · today $—"
 
 
+def card_op_due(state, text, now):
+    """A card op when text changed and at least CARD_EVERY seconds passed since state['card_ts'], else None."""
+    if text == state.get("card_text"):
+        return None
+    if now - state.get("card_ts", 0) < CARD_EVERY:
+        return None
+    return {"op": "card", "text": text}
+
+
 def render_card(records, tasks_by_project, links, limits, now, floors=None):
     """Plain text (no code block, so links render), at most CARD_MAX characters; overflow cut with '… <n> more'."""
     head = _usage_line(records, limits)
@@ -441,7 +451,7 @@ def tick(records, tasks_by_project, limits, now, add_line, live=None, lead_sids=
         except Exception as e:   # noqa: BLE001 -- a bad setup record never stops the card
             print(f"discord_ops: newproject tick skipped: {type(e).__name__}", file=sys.stderr, flush=True)
         text = render_card(records, tasks_by_project, links, limits, now, floors)
-        card = discord_feed.card_op_due(st, text, now)
+        card = card_op_due(st, text, now)
         if card:
             discord_feed.outbox_write(d, card)
             st["card_text"], st["card_ts"] = text, now

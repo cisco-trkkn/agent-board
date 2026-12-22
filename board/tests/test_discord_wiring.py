@@ -140,6 +140,22 @@ class FeedTickWiringTest(Base):
         raw.assert_called_once_with(server.HOME / ".claude", "sid", 5, 6)
         self.assertEqual(tick.call_args[1], {"lead_tasks": tasks, "list_id": "session-sid", "live": None, "limits": mock.ANY, "lead_sid": "sid"})
 
+    def test_tick_writes_no_card_op(self):
+        # the real discord_feed.tick. mutation: write a card op in tick again -> fails
+        d = self.configure("p")
+        tasks = [{"id": "1", "subject": "s", "status": "pending"}]
+        record = dict(rec("p"), path=self.tmp.name)
+        with mock.patch.object(server.planview, "lead_entry", return_value=("sid", 5, 6)), \
+             mock.patch.object(server.planview, "raw_live_list", return_value=("session-sid", tasks)), \
+             mock.patch.object(server.discord_dialogs, "scan"), mock.patch.object(server.discord_controls, "step"), \
+             mock.patch.object(server.engine_lines, "tick"), mock.patch.object(server, "_gates"), \
+             mock.patch.object(server.tc_env, "desk_on", return_value=False):
+            server.feed_tick([record], 1000.0, live=[], limits={})
+        ops = [json.loads(f.read_text())["op"] for f in sorted((d / "outbox").glob("*.json"))]
+        self.assertNotIn("card", ops)
+        self.assertEqual(ops.count("presence"), 1)
+        self.assertEqual(json.loads((d / "lead-board.json").read_text())["list_id"], "session-sid")
+
     def test_tick_and_ops_get_live_limits_and_lead_ids(self):
         self.configure("p")
         live = [{"session_id": "s1"}]

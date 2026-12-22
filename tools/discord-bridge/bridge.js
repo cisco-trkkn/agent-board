@@ -1,6 +1,7 @@
 'use strict';
-// Agent Board discord bridge: consumes <dir>/outbox, keeps the pinned card and threads,
-// writes <dir>/bridge-state.json, turns ab: component clicks into <dir>/events/*.json.
+// Agent Board discord bridge: consumes <dir>/outbox, keeps the pinned board (reposted on `status`; ops mode: the status
+// card) and threads, writes <dir>/bridge-state.json, turns ab: component clicks into <dir>/events/*.json.
+// The bot needs Manage Messages and Pin Messages.
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -20,6 +21,10 @@ const BACKOFF_CAP = 60000;
 const TICK_MS = 2000;
 const BODY_MAX = 80;
 const UNKNOWN_MESSAGE = 10008;
+const DAY_MS = 24 * 3600 * 1000;
+const PIN_NOTICE_TYPE = 6; // discord.js MessageType.ChannelPinnedMessage
+const PIN_NOTICE_WAIT_MS = 1000;
+const PIN_FAILED_LINE = "couldn't pin the board; the old one stays";
 const HELD = Symbol('held');
 const PROMPT_MAX = 1500;
 const PROMPTS_KEEP = 200;
@@ -43,6 +48,8 @@ const DESK_REACT = { '🛑': 'pause', '▶': 'resume', '⏭': 'skip' }; // with 
 const SOURCE_RE = /^source:\s+\S/;
 const SOURCE_TEXT_MAX = 600;
 const SCOUT_PROMPTS = 'scout-prompts.json';
+// Desk commands that only read: typing one is not "writing", or the board's repost would empty the list it shows.
+const READ_ONLY = new Set(['status', 'queue', 'why', 'events']);
 
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
 
@@ -419,27 +426,119 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     }
   }
 
+  // The board replaces the old status card (S4 d2, project mode): once the board's id is saved, delete the card and forget
+  // it. A delete that fails for any reason but a gone message keeps the id for the next draw.
+  let oldCardWarned = false;
+  async function dropOldCard(ch) {
+    if (ops || !st.card_message_id) return;
+    try { await (await ch.messages.fetch(st.card_message_id)).delete(); } catch (e) {
+      if (e?.code !== UNKNOWN_MESSAGE) {
+        if (!oldCardWarned) { oldCardWarned = true; say(`old card delete failed: ${snip(e?.message)}`); }
+        return;
+      }
+    }
+    st.card_message_id = null;
+    delete st.card_pinned;
+    save();
+  }
+
+  // A repost's clean-up runs after the new board is recorded: a failure is logged once per kind and never undoes it.
+  const warned = new Set();
+  const warnOnce = (what, e) => {
+    if (e?.code === UNKNOWN_MESSAGE || warned.has(what)) return;
+    warned.add(what);
+    say(`${what} failed: ${snip(e?.message)}`);
+  };
+
+  // board.md is a file, where Discord renders neither the card tokens nor time codes: each token becomes its jump link
+  // (or goes), each <t:…:R> a local time. One token at a time, so needsYouText's message cut never touches the file.
+  function fileText(text) {
+    const two = (n) => String(n).padStart(2, '0');
+    return text
+      .replace(/ ?\{\{c[0-9]{1,9}\}\}/g, (token) => deskLib.needsYouText(token, st.desk_msgs, st.guild_id, cfg().channel).content)
+      .replace(/<t:([0-9]+):R>/g, (_, secs) => {
+        const d = new Date(secs * 1000);
+        const day = now() - d.getTime() >= DAY_MS ? `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ` : '';
+        return `since ${day}${two(d.getHours())}:${two(d.getMinutes())}`;
+      });
+  }
+
+  // The op's whole text as board.md, when the board had to leave lines out. done() removes it once the send has settled.
+  function fullFile(op) {
+    const full = String(op.full ?? '');
+    if (full.length <= String(op.text ?? '').length) return { files: [], done() {} };
+    const tmp = path.join(dir, 'tmp', `${now()}-${crypto.randomBytes(4).toString('hex')}`);
+    fs.mkdirSync(tmp, { recursive: true });
+    const file = path.join(tmp, 'board.md');
+    fs.writeFileSync(file, fileText(full));
+    return { files: [file], done() { fs.rmSync(tmp, { recursive: true, force: true }); } };
+  }
+
+  // Each pin posts a "pinned a message" system notice, sometimes a moment late: look twice, then leave it.
+  async function dropPinNotice(ch, id) {
+    try {
+      for (let tries = 0; tries < 2; tries++) {
+        if (tries) await sleep(PIN_NOTICE_WAIT_MS);
+        const after = await ch.messages.fetch({ after: id, limit: 5 });
+        const notices = [...after.values()].filter((m) => m.type === PIN_NOTICE_TYPE && m.reference?.messageId === id);
+        for (const m of notices) await m.delete();
+        if (notices.length) return;
+      }
+    } catch (e) { warnOnce('pin notice delete', e); }
+  }
+
+  // `status`: a fresh board at the bottom of the channel. Send and pin, record it, then remove the old one and the pin
+  // notice. false: the pin failed and there is an old board, which the caller edits in place instead.
+  async function repostBoard(ch, payload, op) {
+    const old = st.needs_you_msg;
+    const attach = fullFile(op);
+    let msg;
+    try { msg = await sendOwn(ch, attach.files.length ? { ...payload, files: attach.files } : payload); } finally { attach.done(); }
+    let pinned = true;
+    try { await msg.pin(); } catch (e) { pinned = false; pinFailed(e); }
+    if (!pinned && old) {
+      try { await msg.delete(); } catch (e) { warnOnce('unpinned board delete', e); }
+      return false;
+    }
+    st.needs_you_msg = String(msg.id); save();
+    if (old) {
+      try {
+        const m = await ch.messages.fetch(old);
+        try { await m.unpin(); } catch { /* the delete takes the pin with it */ }
+        await m.delete();
+      } catch (e) { warnOnce('old board delete', e); }
+    }
+    if (pinned) await dropPinNotice(ch, String(msg.id));
+    return true;
+  }
+
   // The pinned "Needs you" card (S4 b): one message in the home channel, sent and pinned once, then edited in place; a
-  // deleted one is sent again. An op whose links could not all be resolved is kept in st.needs_you and drawn again after
-  // the desk cards of a tick are posted.
+  // deleted one is sent again. An op with `repost` sends a new one instead (repostBoard). An op whose links could not all
+  // be resolved is kept in st.needs_you and drawn again after the desk cards of a tick are posted.
   async function drawNeedsYou(op) {
     const ch = await home();
     const { content, unresolved } = deskLib.needsYouText(op.text, st.desk_msgs, st.guild_id, cfg().channel);
     const payload = { content, allowedMentions: { parse: [] }, components: toRows(Array.isArray(op.rows) ? op.rows : []) };
+    const before = st.needs_you_msg;
+    const reposted = op.repost ? await repostBoard(ch, payload, op) : false;
     let msg = null;
-    if (st.needs_you_msg) {
+    if (!reposted && st.needs_you_msg) {
       try { msg = await ch.messages.fetch(st.needs_you_msg); await msg.edit(payload); } catch (e) {
         if (e?.code !== UNKNOWN_MESSAGE) throw e;
         msg = null;
       }
     }
-    if (!msg) {
+    if (!reposted && !msg) {
       msg = await sendOwn(ch, payload);
       st.needs_you_msg = String(msg.id); save();
       try { await msg.pin(); } catch (e) { pinFailed(e); }
     }
     st.needs_you = unresolved ? { text: op.text, rows: op.rows || [] } : null;
     save();
+    if (op.repost && !reposted && msg?.id === before) { // said after the edit, so a retried edit cannot say it twice
+      try { await sendOwn(ch, { content: PIN_FAILED_LINE, allowedMentions: { parse: [] } }); } catch (e) { say(`pin failure line not sent: ${snip(e?.message)}`); }
+    }
+    await dropOldCard(ch);
   }
 
   // Presence: the bot's custom status. The last text is re-applied on every (re)connect.
@@ -624,7 +723,10 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     try { await sendOwn(await home(), { content: sp.content, allowedMentions: { parse: [] }, ...(sp.files.length ? { files: sp.files } : {}) }); } finally { sp.done(); }
   }
 
-  const handlers = { needs_you: drawNeedsYou, liveness_reply: opLivenessReply, liveness: opLiveness, create_channel: opCreateChannel, channel_overwrite: opChannelOverwrite, ireply: opIreply, presence: opPresence, approval: opApproval, dialog: opDialog, prompt: opPrompt, edit: opEdit, post: opPost, card: opCard, thread: opThread, archive: opArchive };
+  // Project mode has no status card: a `card` op is consumed and nothing is sent.
+  const dropCard = () => {};
+
+  const handlers = { needs_you: drawNeedsYou, liveness_reply: opLivenessReply, liveness: opLiveness, create_channel: opCreateChannel, channel_overwrite: opChannelOverwrite, ireply: opIreply, presence: opPresence, approval: opApproval, dialog: opDialog, prompt: opPrompt, edit: opEdit, post: opPost, card: ops ? opCard : dropCard, thread: opThread, archive: opArchive };
 
   // Run fn until it succeeds; 5xx/network backs off 1s,2s,4s… capped at 60s. Throws on 4xx.
   async function withRetry(fn) {
@@ -641,6 +743,26 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
 
   const reasonOf = (e) => `status ${statusOf(e) ?? '?'}: ${snip(e?.message)}`;
 
+  // A board replaces the one before it, so only the newest queued needs_you op is drawn and the older ones are removed
+  // (a bridge that was down would otherwise walk the pin through every old state). A `status` repost among them moves to
+  // the newest, written before they go, so a stop in between cannot lose it.
+  function queuedOps() {
+    const names = outbox.list(dir);
+    const boards = names.flatMap((name) => {
+      try { const op = outbox.read(dir, name); return op?.op === 'needs_you' ? [{ name, op }] : []; } catch { return []; }
+    });
+    const newest = boards.pop();
+    if (!boards.length) return names;
+    if (!newest.op.repost && boards.some((b) => b.op.repost)) {
+      const file = path.join(dir, 'outbox', newest.name);
+      fs.writeFileSync(`${file}.tmp`, JSON.stringify({ ...newest.op, repost: true }));
+      fs.renameSync(`${file}.tmp`, file);
+    }
+    const old = new Set(boards.map((b) => b.name));
+    for (const name of old) outbox.remove(dir, name);
+    return names.filter((name) => !old.has(name));
+  }
+
   async function tick() {
     if (busy) return;
     busy = true;
@@ -650,7 +772,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
         for (const n of pendingCard?.names || []) { try { outbox.moveToFailed(dir, n, reasonOf(e)); } catch { /* already gone */ } }
         pendingCard = null;
       }
-      for (const name of outbox.list(dir)) {
+      for (const name of queuedOps()) {
         if (closed) break;
         let op;
         try { op = outbox.read(dir, name); } catch (e) {
@@ -843,6 +965,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     try { ch = await home(); } catch (e) { say(`ready: home channel fetch failed: ${snip(e?.message)}`); }
     st.connected = true; save();
     await register(ch);
+    if (ch && !st.needs_you_msg) await dropOldCard(ch); // a project with no engine gets no board draw to do it
     try { applyPresence(); } catch (e) { say(`presence failed: ${snip(e?.message)}`); }
     say('connected');
     await catchUp(snapshot);
@@ -1114,11 +1237,30 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   }
   const isHome = (msg) => !ops && String(msg.channel?.id ?? msg.channelId ?? '') === String(cfg().channel ?? '');
 
+  // The mark behind the board's "Done since you last wrote": st.user_seen_at, epoch seconds, never moving backwards.
+  // Delivery semantics: the value is a max, so a repeated, caught-up or out-of-order delivery is harmless.
+  function markSeen(ms) {
+    const ts = (Number.isFinite(ms) ? ms : now()) / 1000;
+    if (ts <= (st.user_seen_at ?? 0)) return;
+    st.user_seen_at = ts; save();
+  }
+  // A desk command by match() and a read-only word. match() alone cannot do it: with no spec ids it answers `why <spec>`
+  // with an error, not an action. Free text that only starts with such a word ("status of the build?") is null there.
+  const readOnly = (text) => deskMatch.match(text, { specs: [], replyCard: null }) !== null && READ_ONLY.has(text.split(/\s+/)[0].toLowerCase());
+  // An allowlisted user's own message in the home channel or one of its threads.
+  function noteSeen(msg) {
+    if (!desk || ops || !allowFrom().has(String(msg.author?.id)) || !isPlain(msg)) return;
+    if (!isHome(msg) && !(cfg().channel && msg.channel?.parentId === cfg().channel)) return;
+    const text = String(msg.content ?? '').trim();
+    if (text && !readOnly(text)) markSeen(msg.createdTimestamp);
+  }
+
   // A reply to an armed dialog message by an allowlisted user becomes one reply event; the message is disarmed.
   async function onMessage(msg) {
     if (msg?.id !== undefined) { seen.add(String(msg.id)); if (seen.size > DIALOGS_KEEP) seen.delete(seen.values().next().value); }
     track(msg);
     if (!msg || msg.author?.bot) return;
+    noteSeen(msg); // here, before the routing: thread text goes to onSourceMessage, an armed reply returns below
     const ref = msg.reference?.messageId;
     if (!ref || !Object.hasOwn(st.reply_armed, ref)) return desk && isHome(msg) ? onDeskMessage(msg) : onSourceMessage(msg);
     const uid = String(msg.author?.id);
@@ -1146,6 +1288,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     }
     if (startTap) return onDeskStart(i, startTap[1], startTap[2]);
     if (deskTap) { // a desk card's button: one engine inbox row (source button), keyed by the interaction id
+      markSeen(i.createdTimestamp);
       try { await i.deferUpdate(); } catch (e) { say(`ack failed: ${snip(e?.message)}`); }
       // a q tap needs no engine: the board's question tick drains it (engine question tick)
       await deskAdd({ source: 'button', source_id: String(i.id), payload: { custom_id: id, message_id: String(i.message?.id ?? ''), author_id: String(i.user?.id) } }, { prompt: !qTap });

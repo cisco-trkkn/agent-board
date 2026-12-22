@@ -1,6 +1,6 @@
 source "${0:A:h}/lib.zsh"
 # The engine desk end to end on a scratch tmux server (-f /dev/null), as production runs it: free
-# text and two command words written through `engine inbox-add` with no engine running, `engine start`, a status reply,
+# text and two command words written through `engine inbox-add` with no engine running, `engine start`, a board repost for `status`,
 # a Confirm tap, and `engine stop`. The free text is the resident lead's: no desk reply, no card, no reading, no
 # lead ask, nothing typed into window claude. Then one read-only check against the real engine database.
 # Spec 2026-12-01-ab-s0-quick-fixes-design.md.
@@ -26,6 +26,9 @@ for l in open(sys.argv[1]):
     o=json.loads(l)
     if o.get("kind")=="card": print(o["card"]["type"] + "|" + o["card"]["text"].split("\n")[0])' "$FEED" 2>/dev/null }
 sql() { node -e 'const {DatabaseSync}=require("node:sqlite"); const d=new DatabaseSync(process.argv[1],{readOnly:true}); const r=d.prepare(process.argv[2]).get(); console.log(r?Object.values(r).join("|"):"")' "$TC_ENGINE_DIR/tt.sqlite" "$1" 2>/dev/null }
+# how many board ops in the scratch project's outbox are reposts (what a `status` leaves there)
+reposts() { python3 -c 'import glob,json,sys
+print(sum(1 for f in glob.glob(sys.argv[1] + "/*.json") for o in [json.load(open(f))] if o.get("op") == "needs_you" and o.get("repost") is True))' "$TC_STATE/discord/tt/outbox" 2>/dev/null }
 # the desk steps of one inbox row, in order, by its source id
 steps() { sql "SELECT group_concat(json_extract(detail, '\$.step'), ' ') FROM (SELECT detail FROM events WHERE kind='desk' AND json_extract(detail, '\$.row') = (SELECT id FROM inbox WHERE source_id='$1') ORDER BY seq)" }
 paused() { [[ "$(sql "SELECT value FROM desk_state WHERE key='paused'")" == 1 ]] }
@@ -49,36 +52,40 @@ check "the free text is handled" wait_for 30 handled
 "$CTL" engine stop >/dev/null
 check "engine stop ends it" wait_for 60 engine_done
 check "status was answered at once"        test "$(steps 1000000002)" = "message action"
-check "the status reply is the first card" test "$(cards | head -1)" = "reply|ℹ️ 0 specs"
+check "status reposted the board"          test "$(reposts)" = 1
+check "status posted no card: the pause Confirm is the first" test "${$(cards | head -1)%%|*}" = confirm
 check "free text: only its message event"  test "$(steps 1000000001)" = message
 check "free text: its row was handled"     test "$(sql "SELECT state FROM inbox WHERE source_id='1000000001'")" = done
-check "free text: no card beside the command words' three" test "$(cards | wc -l | tr -d ' ')" = 3
+check "free text: no card beside the pause word's two" test "$(cards | wc -l | tr -d ' ')" = 2
 check "free text: no lead ask, no reading" test "$(sql "SELECT (SELECT COUNT(*) FROM lead_asks), (SELECT COUNT(*) FROM desk_reads)")" = "0|0"
 check "window claude is at its shell"      at_shell
 check "leak check: no tt database in the real engine dir" test ! -e "$HOME/.local/state/agent-board/engine/tt.sqlite"
 check "replay matches the live tables"     env TC_PROJECT=tt "$CTL" engine rebuild --check --project tt
 
-# real state, read-only: a VACUUM INTO copy of the live engine database. The desk's status text accounts for each spec in
-# it: every spec not done has its own line, at most 5 done ones do, and "… and N more done" counts the rest.
+# real state, read-only: a VACUUM INTO copy of the live engine database. The board `status` reposts accounts for each
+# spec in it: a queued spec is a line in Next, a spec at work (or holding the queue) has its line in Doing, and Done counts
+# the ended specs that have an end event, showing at most 6.
 REAL="$HOME/.local/state/agent-board/engine/agent-board.sqlite"
 if [[ -f "$REAL" ]]; then
   res="$(node -e '
-const {DatabaseSync}=require("node:sqlite"); const [src, dst, lib, paths] = process.argv.slice(1);
-new DatabaseSync(src, {readOnly: true}).exec(`VACUUM INTO '"'"'${dst}'"'"'`);
-const db = new DatabaseSync(dst); const specs = db.prepare("SELECT id, state FROM specs").all();
-for (const t of ["desk_cards","desk_reads","desk_state","lead_asks"]) db.exec(`CREATE TABLE IF NOT EXISTS ${t}(id TEXT, key TEXT, value TEXT, state TEXT, ask TEXT, created_at REAL)`);
-const lines = require(lib).statusText(db).split("\n"); const {specSlug} = require(paths);
-const head = new RegExp(`^(paused · )?${specs.length} specs?$`).test(lines[0]);
-const rest = lines.slice(1).filter((l) => !/^(running: |next: |on-demand lead: )/.test(l));
-const more = Number((rest.map((l) => /^… and (\d+) more done$/.exec(l)).find(Boolean) || [0, 0])[1]);
-const left = rest.filter((l) => !/^… and \d+ more done$/.test(l));
-const take = (s) => { const i = left.findIndex((l) => l.startsWith(`${specSlug(s.id)}  ${s.state}  `)); if (i >= 0) left.splice(i, 1); return i >= 0; };
-const open = specs.filter((s) => s.state !== "done"); const done = specs.filter((s) => s.state === "done");
-const o = open.filter(take).length; const d = done.filter(take).length;
-const ok = head && o === open.length && d <= 5 && d + more === done.length && left.length === 0;
-console.log(`${specs.length} specs: ${ok ? "ok" : `header ${head}, open ${o}/${open.length}, done ${d}+${more}/${done.length}, stray lines ${left.length}`}`);
-' "$REAL" "$TT_DIR/real-copy.sqlite" "$TT_REPO/engine/lib/desk/actions.js" "$TT_REPO/engine/lib/engine/paths.js" 2>/dev/null)"
-  check "real engine db: status lists or counts each spec ($res)" test "${res#*: }" = ok
+const {DatabaseSync}=require("node:sqlite"); const [src, lib] = process.argv.slice(1);
+const dbm = require(`${lib}/engine/db`); const paths = require(`${lib}/engine/paths`); const queue = require(`${lib}/engine/queue`);
+const board = require(`${lib}/desk/board`); const {textLength} = require(`${lib}/questions/text`);
+new DatabaseSync(src, {readOnly: true}).exec(`VACUUM INTO '"'"'${paths.dbPath("real-copy")}'"'"'`);
+const db = dbm.open("real-copy"); const specs = db.prepare("SELECT * FROM specs ORDER BY position, created_at").all();
+const now = Date.now() / 1000; const data = board.gather(db, now, {config: {}, lead: null, seenAt: 0});
+const left = [...data.doing];
+const take = (s) => { const i = left.findIndex((l) => l.startsWith(`${paths.specSlug(s.id)}: `)); if (i >= 0) left.splice(i, 1); return i >= 0; };
+const open = specs.filter((s) => s.state !== "queued" && s.state !== "done" && (s.state !== "awaiting_you" || queue.graceOf(db, s)));
+const o = open.filter(take).length;
+const queued = specs.filter((s) => s.state === "queued").map((s, i) => `${i + 1}. ${paths.specSlug(s.id)}`);
+const q = queued.filter((l) => data.next.includes(l)).length;
+const ended = db.prepare("SELECT COUNT(DISTINCT spec) AS n FROM events WHERE kind IN (\x27spec_done\x27,\x27fail_spec\x27,\x27spec_dropped\x27) AND spec IN (SELECT id FROM specs WHERE state=\x27done\x27) AND ts > 0").get().n;
+const fits = textLength(board.render(data, {updated: now}).text) <= 1900;
+const ok = o === open.length && q === queued.length && data.done.total === ended && data.done.items.length === Math.min(6, ended) && fits;
+console.log(`${specs.length} specs: ${ok ? "ok" : `open ${o}/${open.length}, queued ${q}/${queued.length}, done ${data.done.items.length} of ${data.done.total}/${ended}, fits ${fits}`}`);
+' "$REAL" "$TT_REPO/engine/lib" 2>/dev/null)"
+  check "real engine db: the board accounts for each spec ($res)" test "${res#*: }" = ok
 else
   print "SKIP real engine db: $REAL not found"
 fi
