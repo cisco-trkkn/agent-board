@@ -6,11 +6,13 @@
 // the old file's: a model built fresh for the call, every earlier event of state.events run through the table (a row
 // with the new event's own seq is skipped), then the new event; only the new event's commands are returned.
 //
+// where(state) is the same fold over the whole history. It answers with the step labels the rows wrote on the way.
+//
 // Kept as code here, outside the rows: the fold, the two forms of an event, an unknown event kind answers nothing,
 // lead-only tasks are not in the model, and a task tier that is not one of the three counts as standard.
 
 const old = require("./spec_driven");
-const { WHEN, OUTS, SETS } = require("./step_rules");
+const { WHEN, OUTS, SETS, TASK_LABELS, SPEC_LABELS } = require("./step_rules");
 const { TABLE } = require("./step_table");
 
 const { batchable, selfApplies, BOUNCE_MAX_LINES, BATCH_MAX, BATCH_EXCLUDE, RESUME_FIX_ROUNDS, SMALL_FIX, TIERS, CASES } = old;
@@ -46,6 +48,7 @@ function newModel(state) {
     // the ci_fix jobs whose job_done was seen
     ciFix: 0, ciRed: null, ciParked: null, ciDone: new Set(),
     trace: [], // the ids of the rows that fired, in order
+    steps: { spec: null, tasks: new Map([...tasks.keys()].map((n) => [n, "waiting"])) }, // the step labels, for where()
   };
 }
 
@@ -53,8 +56,12 @@ function newModel(state) {
 
 const holds = (when, m, a) => (when || []).every((name) => (name[0] === "!" ? !WHEN[name.slice(1)](m, a) : !!WHEN[name](m, a)));
 
-// The step label of a row (`to`). No row has one yet, and nothing reads a label.
-function label() {}
+// The step label of a row (`to`): the row's task when it is a task label and the row has a task, else the spec.
+// Labels are written here and in the label_ changes, and read by where() only.
+function label(m, a, to) {
+  if (TASK_LABELS.includes(to) && m.tasks.has(a.task)) m.steps.tasks.set(a.task, to);
+  else if (SPEC_LABELS.includes(to)) m.steps.spec = to;
+}
 
 function run(point, m, a, out) {
   for (const row of TABLE[point]) {
@@ -94,6 +101,14 @@ function fold(state, event) {
   return { m, out: step(m, cur), from };
 }
 
+// Where the spec and each task stand after the whole history, and the id of the last row that fired.
+function where(state) {
+  const m = newModel(state);
+  for (const row of state.events || []) step(m, normalise(row));
+  const tasks = Object.fromEntries([...m.steps.tasks].map(([n, to]) => [String(n), to]));
+  return { spec: m.steps.spec, tasks, row: m.trace.length ? m.trace[m.trace.length - 1] : null };
+}
+
 function decide(state, event) {
   return fold(state, event).out;
 }
@@ -104,4 +119,4 @@ function fired(state, event) {
   return m.trace.slice(from);
 }
 
-module.exports = { decide, fired, batchable, selfApplies, BOUNCE_MAX_LINES, BATCH_MAX, BATCH_EXCLUDE, RESUME_FIX_ROUNDS, SMALL_FIX, TIERS, CASES };
+module.exports = { decide, fired, where, batchable, selfApplies, BOUNCE_MAX_LINES, BATCH_MAX, BATCH_EXCLUDE, RESUME_FIX_ROUNDS, SMALL_FIX, TIERS, CASES };

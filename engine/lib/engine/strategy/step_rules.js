@@ -26,6 +26,15 @@ const VERDICTS = ["review", "re_review", "final_review"];
 const RETRY_ALIAS = { fix_wave: "fix", re_review: "final_review" };
 const TESTS_RED_BEFORE = "project tests are red before the merge";
 
+// The step labels (spec section 13). A label is written beside the commands and read by where(state) only: no
+// condition reads one.
+const TASK_LABELS = ["waiting", "applying", "implementing", "checking", "bouncing", "held", "in_review", "fixing", "passed", "architect"];
+const SPEC_LABELS = ["stale_check", "refreshing", "tasks", "final_review", "fix_wave", "re_review", "integrating", "ci_fix", "asking",
+  "architect", "done"];
+// the label of a task, or of the spec, that a started job of this kind leaves behind
+const TASK_JOB_LABELS = { self_apply: "applying", implement: "implementing", fix: "fixing", review: "in_review" };
+const SPEC_JOB_LABELS = { refresh: "refreshing", final_review: "final_review", fix_wave: "fix_wave", re_review: "re_review" };
+
 // ---- helpers -------------------------------------------------------------------------------------------------------
 
 // null and undefined fields are dropped from four commands only: start_job, escalate, the deferred and refused logs
@@ -322,9 +331,48 @@ const OUTS = {
   done_failed_note: (m, a) => [done(`failed — ${a.d.note === undefined || a.d.note === null ? "" : a.d.note}`)],
 };
 
+// ---- step labels ---------------------------------------------------------------------------------------------------
+
+// only a task the model has gets a label
+function labelTask(m, n, to) {
+  if (m.tasks.has(n)) m.steps.tasks.set(n, to);
+}
+// a task-level job or check was started: the task's label, and the spec is on its tasks
+function started(m, n, to) {
+  labelTask(m, n, to);
+  m.steps.spec = "tasks";
+}
+
 // ---- model changes -------------------------------------------------------------------------------------------------
 
 const SETS = {
+  // step labels, for the rows that touch a task and the spec, or several tasks. The label_next_ ones go before
+  // mark_next_started, which changes which task is next.
+  label_next_applying: (m) => started(m, nextTask(m).n, "applying"),
+  label_next_implementing: (m) => started(m, nextTask(m).n, "implementing"),
+  label_held_in_review: (m) => { for (const t of heldTasks(m)) started(m, t.n, "in_review"); },
+  label_implementing: (m, a) => started(m, a.task, "implementing"),
+  label_checking: (m, a) => started(m, a.task, "checking"),
+  label_in_review: (m, a) => started(m, a.task, "in_review"),
+  label_fixing: (m, a) => started(m, a.task, "fixing"),
+  // goes after apply_verdict: a task with findings waits for its fix round, the others have passed
+  label_verdict: (m, a) => { for (const t of a.covered) labelTask(m, t.n, t.open ? "fixing" : "passed"); },
+  label_architect: (m, a) => {
+    labelTask(m, a.task, "architect");
+    m.steps.spec = "architect";
+  },
+  // goes after start_retry: the label says what was just started
+  label_retry: (m, a) => {
+    const { kind, task, tasks, findings } = a.cmd;
+    if (Object.hasOwn(SPEC_JOB_LABELS, kind)) {
+      m.steps.spec = SPEC_JOB_LABELS[kind];
+    } else if (Object.hasOwn(TASK_JOB_LABELS, kind)) {
+      // a fix that carries the red check's text is a bounce, one that carries review findings is a fix round
+      const label = kind === "fix" && typeof findings === "string" ? "bouncing" : TASK_JOB_LABELS[kind];
+      for (const n of tasks || [task]) started(m, n, label);
+    }
+  },
+
   // inputs by name, from the event
   task_of_event: (m, a) => { a.task = a.d.task; },
   diff_of_event: (m, a) => { a.diff = a.d.changed; },
@@ -454,4 +502,4 @@ const SETS = {
   },
 };
 
-module.exports = { WHEN, OUTS, SETS, WORKERS, VERDICTS, CI_FIX_MAX, RETRY_ALIAS, BLOCKING, TESTS_RED_BEFORE };
+module.exports = { WHEN, OUTS, SETS, TASK_LABELS, SPEC_LABELS, WORKERS, VERDICTS, CI_FIX_MAX, RETRY_ALIAS, BLOCKING, TESTS_RED_BEFORE };

@@ -1,7 +1,8 @@
 // tier: fast
 "use strict";
 // The step table (spec 2026-12-22-engine-step-table-design, sections 6 to 8): its 99 rows and their order, that every
-// name a row uses exists, the four traps the builder check found, and that decide keeps nothing between calls.
+// name a row uses exists, the step labels (section 9b), the four traps the builder check found, and that decide keeps
+// nothing between calls.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -120,6 +121,86 @@ test("table_driven exports the old file's names with the old file's values", () 
   }
   assert.equal(typeof table.decide, "function");
   assert.equal(typeof table.fired, "function");
+});
+
+// ---- step labels ---------------------------------------------------------------------------------------------------
+
+// Spec section 13.
+const TASK_LABELS = ["waiting", "applying", "implementing", "checking", "bouncing", "held", "in_review", "fixing", "passed", "architect"];
+const SPEC_LABELS = ["stale_check", "refreshing", "tasks", "final_review", "fix_wave", "re_review", "integrating", "ci_fix", "asking",
+  "architect", "done"];
+
+// The rows that add a command and write no label, each with why.
+const NO_LABEL = {
+  "green.forced_note": "only logs; green.hold below it labels the task",
+  "verdict.minors": "only logs the minor findings; the verdict rows below it label",
+  "arch.proceed": "only records the ruling; the proceed rows label what happens next",
+  "arch.retry": "only records the ruling; the retry_higher rows label what happens next",
+  "proceed.verify_red": "only logs the parked finding; the after_green rows label",
+  "proceed.blocked": "only logs the parked finding; the after_worker rows label",
+  "proceed.failed_verdict": "only logs the parked finding; the after_verdict rows label",
+  "proceed.failed_worker": "only logs the parked finding; the after_worker rows label",
+  "proceed.failed_other": "only logs the parked finding; nothing is started, the labels stay",
+};
+
+const labelChanges = (r) => (r.set || []).filter((name) => name.startsWith("label_"));
+
+// What one label_ change writes, found by running it on models built for the purpose.
+function written(name) {
+  const tasks = [];
+  const specs = [];
+  const cmds = [{ kind: "implement", task: 1 }, { kind: "self_apply", task: 1 }, { kind: "fix", task: 1, findings: "red" },
+    { kind: "fix", task: 1, findings: [] }, { kind: "review", tasks: [1, 2] }, { kind: "refresh" }, { kind: "final_review" },
+    { kind: "re_review" }, { kind: "fix_wave" }];
+  for (const cmd of cmds) {
+    const records = [{ n: 1, started: false, held: true, open: null }, { n: 2, started: false, held: true, open: [{}] }];
+    const m = { tasks: new Map(records.map((t) => [t.n, t])), steps: { spec: null, tasks: new Map() } };
+    rules.SETS[name](m, { task: 1, covered: records, cmd });
+    tasks.push(...m.steps.tasks.values());
+    if (m.steps.spec !== null) specs.push(m.steps.spec);
+  }
+  return { tasks, specs };
+}
+
+test("the labels written are the two lists of spec section 13, all of them and no other", () => {
+  // mutation: `to: "asked"` on ci.ask → the first loop fails
+  assert.deepStrictEqual(rules.TASK_LABELS, TASK_LABELS);
+  assert.deepStrictEqual(rules.SPEC_LABELS, SPEC_LABELS);
+  const tasks = new Set(["waiting"]); // every task starts with it
+  const specs = new Set();
+  for (const r of rows()) {
+    if (r.to === undefined) continue;
+    assert.ok(TASK_LABELS.includes(r.to) || SPEC_LABELS.includes(r.to), `${r.id}: to ${r.to}`);
+    // "architect" is in both lists: a row that sets it with `to` has no task
+    if (SPEC_LABELS.includes(r.to)) specs.add(r.to);
+    else tasks.add(r.to);
+  }
+  for (const name of new Set(rows().flatMap(labelChanges))) {
+    const got = written(name);
+    for (const label of got.tasks) tasks.add(label);
+    for (const label of got.specs) specs.add(label);
+  }
+  assert.deepStrictEqual([...tasks].sort(), [...TASK_LABELS].sort());
+  assert.deepStrictEqual([...specs].sort(), [...SPEC_LABELS].sort());
+});
+
+test("every row that adds a command writes a label, but the ones listed with a reason", () => {
+  // mutation: remove `to` from check.red_fix → the deepEqual fails
+  const bare = rows().filter((r) => (r.out || []).length && r.to === undefined && !labelChanges(r).length).map((r) => r.id);
+  assert.deepStrictEqual(bare.sort(), Object.keys(NO_LABEL).sort());
+  for (const [id, why] of Object.entries(NO_LABEL)) assert.ok(why.length > 10, id);
+});
+
+test("no condition reads a label: the labels record is not named up to the end of the conditions", () => {
+  // mutation: `stale: (m, a) => !!a.d.stale || m.steps.spec === "tasks"` → fails
+  const text = source("step_rules.js");
+  const from = text.indexOf("// ---- helpers");
+  const to = text.indexOf("// ---- command builders");
+  assert.ok(from > 0 && to > from);
+  const conditions = text.slice(from, to);
+  assert.match(conditions, /^const WHEN = \{$/m);
+  assert.doesNotMatch(conditions, /\bsteps\b/);
+  for (const [name, fn] of Object.entries(rules.WHEN)) assert.doesNotMatch(String(fn), /\bsteps\b/, name);
 });
 
 // ---- the four traps ------------------------------------------------------------------------------------------------
@@ -250,6 +331,17 @@ test("the two rows no generated history reaches answer as the old code does", ()
     { type: "log", kind: "deferred", text: "parked (failed_twice): self_apply failed twice (undefined)", task: 1 },
   ]);
   assert.deepStrictEqual(table.fired(stateOf(tasks, [], jobs), proceed), ["arch.read", "arch.proceed", "proceed.failed_other"]);
+});
+
+// A project's config can set these: blocked is not retried, and the job parks instead of going to the architect.
+test("a blocked job that is not retried and does not go to the architect answers nothing", () => {
+  // mutation: remove exhausted_to_architect from failed.no_retry_blocked → the table escalates, the old code does not
+  const retry = { ...RETRY, implement: { ...RETRY.implement, on_exhausted: "park", no_retry_on: ["blocked"] } };
+  const jobs = [{ id: "s:implement1:1", spec: "s", kind: "implement", task: 1, tier: "standard", state: "failed" }];
+  const state = { ...stateOf([T(1, "standard")], [], jobs), retry };
+  const failed = row(1, "job_failed", { kind: "implement", task: 1, reason: "blocked" }, "s:implement1:1");
+  assert.deepStrictEqual(both(state, failed), []);
+  assert.deepStrictEqual(table.fired(state, failed), ["failed.read", "failed.no_retry"]);
 });
 
 // ---- decide and fired ----------------------------------------------------------------------------------------------
