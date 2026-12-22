@@ -138,6 +138,7 @@ test("done words, one line per spec at its latest event, and lead completions", 
     h.ended("delta", 103, "dropped by the user", "spec_dropped");
     h.ended("eps", 104, "failed — gate x", "fail_spec");
     dbm.event(h.db, { kind: "spec_done", spec: spec("eps"), ts: 106, outcome: "merged def456" });
+    h.add("zeta", "done"); // done, but with no ending event: 'integrated' is not one
     dbm.event(h.db, { kind: "integrated", spec: spec("zeta"), ts: 107, outcome: "merged x" });
     const l = lead(1000, { completed: [{ id: "1", subject: "early", ts: 50 }, { id: "2", subject: "at the mark", ts: 60 }, { id: "3", subject: "K2", ts: 105 }] });
     assert.deepEqual(texts(h.gather(1000, { lead: l, seenAt: 60 }).done),
@@ -289,5 +290,51 @@ test("a failed spec that was resumed leaves Done", () => {
     assert.deepEqual(texts(h.gather(1000, { seenAt: 0 }).done), ["alpha: failed"]);
     h.add("alpha", "running");
     assert.deepEqual(h.gather(1000, { seenAt: 0 }).done, { items: [], total: 0 });
+  } finally { h.done(); }
+});
+
+test("a Plan & run task named by a ~/ path is the spec with that path", () => {
+  const h = mk();
+  try {
+    const id = "/Users/someone/second-brain/docs/superpowers/plans/2026-11-24-stage-1.md";
+    h.add("sb", "done", { id });
+    dbm.event(h.db, { kind: "spec_done", spec: id, ts: NOON - 60, outcome: "merged a" });
+    const subject = "Plan & run: ~/second-brain/docs/superpowers/plans/2026-11-24-stage-1.md";
+    const l = lead(NOON, { tasks: [task(1, subject, "pending")], completed: [{ id: "1", subject, ts: NOON - 30 }] });
+    const b = h.gather(NOON, { lead: l });
+    assert.deepEqual(b.next, []);
+    assert.equal(b.done.total, 1); // the spec's own line only
+  } finally { h.done(); }
+});
+
+test("a lead file a day or more old shows the date in 'lead side unknown since'", () => {
+  const h = mk();
+  try {
+    const last = (now) => h.gather(now, { lead: lead(NOON) }).doing.at(-1);
+    assert.equal(last(NOON + 86399), "lead side unknown since 12:00");
+    assert.equal(last(NOON + 86400), "lead side unknown since 2026-12-22 12:00");
+  } finally { h.done(); }
+});
+
+test("every doing, next and done entry is one line", () => {
+  const h = mk();
+  try {
+    dbm.put(h.db, "lead_asks", { id: "a1", ask: "look\nat\n\nthis", state: "running", created_at: 1 });
+    const l = lead(NOON, {
+      tasks: [task(1, "doing\nthis", "in_progress"), task(2, "Plan & run: a\nb", "pending")],
+      agents: [{ window: "re\nv", state: "working" }],
+      completed: [{ id: "3", subject: "done\nthat", ts: NOON - 1 }],
+    });
+    const b = h.gather(NOON, { lead: l });
+    assert.deepEqual(b.doing, ["on-demand lead: running: look at this", "doing this", "teammates: re v busy"]);
+    assert.deepEqual(b.next, ["Plan & run: a b"]);
+    assert.deepEqual(texts(b.done), ["done that: done"]);
+  } finally { h.done(); }
+});
+
+test("one other pending task is singular", () => {
+  const h = mk();
+  try {
+    assert.deepEqual(h.gather(NOON, { lead: lead(NOON, { tasks: [task(1, "chore", "pending")] }) }).next, ["+1 other pending task"]);
   } finally { h.done(); }
 });

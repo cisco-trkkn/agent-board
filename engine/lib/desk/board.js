@@ -19,6 +19,9 @@ const DAY_S = 86400;
 const list = (v) => (Array.isArray(v) ? v : []);
 const isRun = (t) => String(t.subject).startsWith(PLAN_RUN);
 const num = (id) => (/^[0-9]+$/.test(String(id)) ? Number(id) : null);
+const oneLine = (s) => String(s).replace(/\s+/g, " "); // no trim: statusText does not either
+// pause.fmt dates only a time a day or more ahead; this one is in the past
+const since = (ts, now) => pause.fmt(ts, now - ts >= DAY_S ? ts - DAY_S : now);
 const byId = (a, b) => (num(a.id) ?? Infinity) - (num(b.id) ?? Infinity);
 
 // board/discord_feed.py spec_progress: the running spec's own tasks are the ones with a numeric id above the floor that
@@ -45,7 +48,7 @@ function doingLines(db, now, config, lead, tasks) {
     out.push(`job ${j.id}${j.window ? ` (${j.window})` : ""}`);
   }
   const ask = activeAsk(db);
-  if (ask) out.push(`on-demand lead: ${ask.state}: ${ask.ask.slice(0, 80)}`); // as actions.js statusText words it
+  if (ask) out.push(`on-demand lead: ${ask.state}: ${oneLine(ask.ask).slice(0, 80)}`); // as actions.js statusText words it
   out.push(...tasks.filter((t) => t.status === "in_progress" && !isRun(t)).map((t) => String(t.subject)));
   const mates = list(lead && lead.agents).map((a) => `${a.window} ${a.state === "working" ? "busy" : "idle"}`);
   if (mates.length) out.push(`teammates: ${mates.join(", ")}`);
@@ -59,7 +62,10 @@ const titleKey = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replac
 function inTable(subject, ids) {
   const rest = subject.slice(PLAN_RUN.length);
   const m = /[^\s`'"(]+\.md(#[A-Za-z0-9._-]+)?/.exec(rest);
-  if (m) return ids.some((id) => id === m[0] || id.endsWith(`/${m[0]}`) || m[0].endsWith(`/${id}`));
+  if (m) {
+    const named = m[0].replace(/^~\//, ""); // a path under home, which the row holds in full
+    return ids.some((id) => id === named || id.endsWith(`/${named}`) || named.endsWith(`/${id}`));
+  }
   return ids.some((id) => titleKey(slug(id)) === titleKey(rest));
 }
 
@@ -71,7 +77,7 @@ function nextLines(db, tasks) {
   const pending = tasks.filter((t) => t.status === "pending");
   out.push(...pending.filter((t) => isRun(t) && !inTable(String(t.subject), ids)).sort(byId).map((t) => String(t.subject)));
   const rest = pending.filter((t) => !isRun(t)).length;
-  if (rest) out.push(`+${rest} other pending tasks`);
+  if (rest) out.push(`+${rest} other pending task${rest === 1 ? "" : "s"}`);
   return out;
 }
 
@@ -106,8 +112,10 @@ function gather(db, now, { config, lead, seenAt }) {
   const fresh = ts !== null && now - ts <= LEAD_STALE_S ? lead : null; // a stale file shows nothing of the lead's side
   const tasks = list(fresh && fresh.tasks);
   const doing = doingLines(db, now, config, fresh, tasks);
-  if (!fresh) doing.push(ts === null ? "lead side unknown" : `lead side unknown since ${pause.fmt(ts, now)}`);
-  return { needs: store.openRows(db), doing, next: nextLines(db, tasks), done: doneList(db, now, fresh, seenAt) };
+  if (!fresh) doing.push(ts === null ? "lead side unknown" : `lead side unknown since ${since(ts, now)}`);
+  const done = doneList(db, now, fresh, seenAt);
+  return { needs: store.openRows(db), doing: doing.map(oneLine), next: nextLines(db, tasks).map(oneLine),
+    done: { ...done, items: done.items.map((i) => ({ ...i, text: oneLine(i.text) })) } };
 }
 
 // One JSON object from the project's Discord dir; null on any read error.
