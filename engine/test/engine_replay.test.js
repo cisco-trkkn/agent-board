@@ -1,17 +1,20 @@
 "use strict";
-// The fixture script (bin/replay_fixture.js) and the recorded replay: a cleaned fixture against the old strategy.
-// The fixture goes into a public repo, so a failure here names positions and seq numbers, never a string of it.
+// The fixture script (bin/replay_fixture.js), the recorded replay (a cleaned fixture against the old strategy and the
+// step table) and the raw replay of a database copy (ENGINE_REPLAY_DB). The fixture goes into a public repo and a raw
+// database holds private text, so a failure here names positions and seq numbers, never a string of either.
 const { test } = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const util = require("node:util");
 const cp = require("node:child_process");
 const { DatabaseSync } = require("node:sqlite");
-const { syntheticDb, git, FIXTURE, decisions } = require("./replay_helpers");
-const { sameStored } = require("./strategy_compare");
+const { syntheticDb, git, FIXTURE, loadFixture, compare, rawReplay } = require("./replay_helpers");
+const { same, sameStored } = require("./strategy_compare");
 const { check } = require("../lib/replay/clean");
 const old = require("../lib/engine/strategy/spec_driven");
+const table = require("../lib/engine/strategy/table_driven");
 const policy = require("../lib/engine/policy");
 
 const SCRIPT = path.join(__dirname, "..", "bin", "replay_fixture.js");
@@ -79,17 +82,21 @@ function stringCheck(t, fixture) {
 }
 
 function storedCheck(fixture) {
-  let n = 0;
-  for (const d of decisions(fixture.specs)) {
-    try {
-      sameStored(old.decide, d.state, d.event, d.stored);
-    } catch (_) {
-      assert.fail(`the old code does not return the stored commands: specs[${d.spec}] seq ${d.seq}`);
-    }
-    n += 1;
-  }
+  const n = compare(fixture.specs, "the old code does not return the stored commands",
+    (d) => sameStored(old.decide, d.state, d.event, d.stored)).decisions;
   assert.ok(n > 0, "no decision was compared");
   assert.strictEqual(n, fixture.made.decisions);
+}
+
+// The key sets and lengths of the public file, so that nothing rides along unread. A failure names the place only.
+function shapeCheck(fixture) {
+  const exact = (o, keys, at) => assert.ok(String(Object.keys(o)) === keys, `${at}: not exactly the keys ${keys}`);
+  exact(fixture, "version,made,kept,specs", "fixture");
+  exact(fixture.made, "decisions,specs,max_seq,refs,retry", "made");
+  fixture.specs.forEach((x, i) => {
+    exact(x, "spec,ref,tasks,jobs,retry,events,commands", `specs[${i}]`);
+    assert.ok(x.commands.length === x.events.length, `specs[${i}]: not one command list per event`);
+  });
 }
 
 test("the script writes a fixture from a synthetic database", (t) => {
@@ -330,14 +337,94 @@ test("--kept lists the kept strings", (t) => {
   assert.deepStrictEqual(kept, r.fixture.kept);
 });
 
-test("the committed fixture: string check and stored commands", (t) => {
-  if (!fs.existsSync(FIXTURE)) return t.skip("no fixture yet: Task 6 commits it");
-  let fixture;
-  try {
-    fixture = JSON.parse(fs.readFileSync(FIXTURE, "utf8"));
-  } catch (_) {
-    assert.fail("the fixture is not JSON"); // the parser's message quotes the text
-  }
+test("the committed fixture: shape, string check and stored commands", (t) => {
+  const fixture = loadFixture();
+  shapeCheck(fixture);
   stringCheck(t, fixture);
   storedCheck(fixture);
+});
+
+test("the fixture is required", (t) => {
+  const { dir } = bare(t);
+  const missing = path.join(dir, "absent.json");
+  assert.throws(() => loadFixture(missing), { message: `no fixture at ${missing}` });
+  fs.writeFileSync(missing, "zqsecret");
+  assert.throws(() => loadFixture(missing), { message: "the fixture is not JSON" });
+});
+
+test("the table equals the old code on every recorded decision", (t) => {
+  const fixture = loadFixture(FIXTURE);
+  const n = compare(fixture.specs, "the table differs from the old code", (d) => same(old.decide, table.decide, d.state, d.event));
+  assert.ok(n.decisions > 0, "no decision was compared");
+  assert.strictEqual(n.decisions, fixture.made.decisions);
+  assert.strictEqual(n.specs, fixture.made.specs);
+  t.diagnostic(`recorded replay: ${n.decisions} decisions, ${n.specs} specs, 0 differences`);
+});
+
+test("the table returns the stored commands", () => {
+  const fixture = loadFixture();
+  const n = compare(fixture.specs, "the table does not return the stored commands",
+    (d) => sameStored(table.decide, d.state, d.event, d.stored));
+  assert.ok(n.decisions > 0, "no decision was compared");
+  assert.strictEqual(n.decisions, fixture.made.decisions);
+  storedCheck(fixture);
+});
+
+// The synthetic database with TC_ENGINE_DIR pointed away from the real engine dir.
+function away(t, engine) {
+  const s = bare(t);
+  const was = process.env.TC_ENGINE_DIR;
+  process.env.TC_ENGINE_DIR = engine ? engine(s) : path.join(s.dir, "no-engine");
+  t.after(() => (was === undefined ? delete process.env.TC_ENGINE_DIR : (process.env.TC_ENGINE_DIR = was)));
+  return s;
+}
+
+test("raw replay on a synthetic database", (t) => {
+  const s = away(t);
+  assert.deepStrictEqual(rawReplay(s.db, s.repo, old.decide, table.decide), { decisions: 10, specs: 2 });
+});
+
+const MARK = "zqsecret-recorded-text";
+
+test("a raw difference or error names the place and no recorded text", (t) => {
+  const s = away(t);
+  addEvent(s.db, "spec-second", "check_result", { task: 1, ok: false, text: MARK });
+  const hidden = (run, message) => assert.throws(run, (e) => {
+    // neither the message nor anything hanging off the error (cause, actual, expected)
+    assert.ok(!util.inspect(e, { depth: Infinity, showHidden: true }).includes(MARK), "the error holds recorded text");
+    assert.strictEqual(e.message, message);
+    return true;
+  });
+  const marked = (then) => (state, event) => (event.detail.text === MARK ? then(event) : old.decide(state, event));
+  const answer = marked((e) => [{ cmd: e.detail.text }]);
+  const threw = (more) => marked((e) => { throw new Error(e.detail.text + more); });
+  const at = "raw replay differs: specs[1] seq 15 (ERR_ASSERTION)";
+  hidden(() => rawReplay(s.db, s.repo, old.decide, answer), at);
+  hidden(() => rawReplay(s.db, s.repo, old.decide, threw("")), at);
+  hidden(() => rawReplay(s.db, s.repo, threw(" old"), threw(" new")), at);
+
+  const text = path.join(s.dir, "not.sqlite");
+  fs.writeFileSync(text, `${MARK}, not a database, and long enough to be read as a header`);
+  assert.throws(() => rawReplay(text, s.repo, old.decide, old.decide), (e) =>
+    /^raw replay: cannot read the inputs \([A-Z_]+\)$/.test(e.message) && !util.inspect(e).includes(MARK));
+  git(s.repo, "branch", "-q", "-D", "work/second");
+  assert.throws(() => rawReplay(s.db, s.repo, old.decide, old.decide), { message: "raw replay: no plan for an engine-run spec" });
+});
+
+test("raw replay on ENGINE_REPLAY_DB", (t) => {
+  const db = process.env.ENGINE_REPLAY_DB;
+  if (!db) return t.skip("ENGINE_REPLAY_DB is not set");
+  const n = rawReplay(db, path.join(__dirname, "..", ".."), old.decide, table.decide);
+  assert.ok(n.decisions > 0, "no decision was compared");
+  t.diagnostic(`raw replay: ${n.decisions} decisions, ${n.specs} specs, 0 differences`);
+});
+
+test("the raw replay refuses the live database", (t) => {
+  const s = away(t, (x) => x.dir);
+  const link = path.join(os.tmpdir(), `raw-replay-link-${process.pid}.sqlite`);
+  fs.symlinkSync(s.db, link);
+  t.after(() => fs.rmSync(link, { force: true }));
+  for (const db of [s.db, path.join(s.dir, "absent.sqlite"), link]) {
+    assert.throws(() => rawReplay(db, s.repo, old.decide, table.decide), { message: "give a copy, not the live database" });
+  }
 });

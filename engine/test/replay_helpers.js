@@ -2,10 +2,13 @@
 // Helpers of the replay tests. syntheticDb(dir) makes, under `dir`, a git repo with plans and a database with the
 // engine's schema. All of its text is invented: nothing here comes from a recorded run.
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const cp = require("node:child_process");
 const { DatabaseSync } = require("node:sqlite");
 const { SCHEMA, putRaw, event } = require("../lib/engine/db");
+const { inputs } = require("../lib/replay/inputs");
+const { same } = require("./strategy_compare");
 
 const PLANS = "docs/superpowers/plans";
 
@@ -146,4 +149,55 @@ function* decisions(specInputs) {
   }
 }
 
-module.exports = { syntheticDb, git, FIXTURE, decisions };
+// The fixture at `file`. A missing one is a failure, never a skip; the parser's message would quote the text.
+function loadFixture(file = FIXTURE) {
+  if (!fs.existsSync(file)) throw new Error(`no fixture at ${file}`);
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (_) {
+    throw new Error("the fixture is not JSON");
+  }
+}
+
+// `check` on every decision. The inputs may be recorded text and an error may quote them (a difference holds both
+// answers), so a failure is reduced to the place and the error's code or class.
+function compare(specInputs, what, check) {
+  let n = 0;
+  for (const d of decisions(specInputs)) {
+    try {
+      check(d);
+    } catch (e) {
+      throw new Error(`${what}: specs[${d.spec}] seq ${d.seq} (${e.code || e.name})`);
+    }
+    n += 1;
+  }
+  return { decisions: n, specs: specInputs.length };
+}
+
+// The script's own refusal of a database in the engine dir. It exports only `main`, so it runs as a child, with a
+// repo that cannot exist: the script checks the database path first (exit 2), then stops at that repo (exit 1) having
+// opened and written nothing.
+function refuseLive(dbFile) {
+  const script = path.join(__dirname, "..", "bin", "replay_fixture.js");
+  const r = cp.spawnSync(process.execPath, [script, dbFile, "--repo", os.devnull, "--out", os.devnull], { encoding: "utf8" });
+  if (r.status === 1) return;
+  const said = r.status === 2 && /^replay_fixture: (.*)$/m.exec(r.stderr);
+  throw new Error(said ? said[1] : "raw replay: the live database check did not run");
+}
+
+// Old against new, strictly, on every decision of a database copy's raw (uncleaned) inputs.
+function rawReplay(dbFile, repo, oldDecide, newDecide) {
+  refuseLive(dbFile);
+  let specs;
+  try {
+    ({ specs } = inputs(dbFile, { repo }));
+  } catch (e) {
+    // these messages hold a spec id, a plan path or what the database said
+    if (/^replay: not a git repository/.test(e.message)) throw new Error(e.message);
+    if (/^replay: no plan for spec /.test(e.message)) throw new Error("raw replay: no plan for an engine-run spec");
+    throw new Error(`raw replay: cannot read the inputs (${e.code || e.name})`);
+  }
+  return compare(specs, "raw replay differs", (d) => same(oldDecide, newDecide, d.state, d.event));
+}
+
+module.exports = { syntheticDb, git, FIXTURE, decisions, loadFixture, compare, rawReplay };
