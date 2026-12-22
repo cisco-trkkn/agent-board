@@ -200,6 +200,7 @@ test("the old code equals itself over every seed", () => {
 // The proof of spec section 10: every decision of every seed, old against new, in memory (a key holding undefined
 // differs from a missing key; a throw must be the same throw). A difference names its seed and step.
 test("the table returns what the old code returns over every seed", (t) => {
+  assert.notStrictEqual(table.decide, old.decide);
   let decisions = 0;
   let threw = 0;
   for (const seed of SEEDS) {

@@ -180,7 +180,7 @@ function compare(specInputs, what, check) {
 function refuseLive(dbFile) {
   const script = path.join(__dirname, "..", "bin", "replay_fixture.js");
   const r = cp.spawnSync(process.execPath, [script, dbFile, "--repo", os.devnull, "--out", os.devnull], { encoding: "utf8" });
-  if (r.status === 1) return;
+  if (r.status === 1 && /^replay_fixture: no origin\/main in /m.test(r.stderr)) return;
   const said = r.status === 2 && /^replay_fixture: (.*)$/m.exec(r.stderr);
   throw new Error(said ? said[1] : "raw replay: the live database check did not run");
 }

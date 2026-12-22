@@ -310,6 +310,41 @@ test("a database in the engine dir is refused", (t) => {
   }
 });
 
+// On a case-insensitive file system (macOS) a path in another case opens the same file.
+test("a database in the engine dir is refused under a path in another case", (t) => {
+  const s = scratch(t);
+  const shouted = path.join(path.dirname(s.dir), path.basename(s.dir).toUpperCase());
+  if (!fs.existsSync(shouted)) return t.skip("case-sensitive file system: a path in another case names no file");
+  const db = path.join(shouted, path.basename(s.db));
+  for (const [given, engine] of [[db, s.dir], [s.db, shouted]]) {
+    const r = script(s, { db: given, env: { TC_ENGINE_DIR: engine } });
+    assert.strictEqual(r.rc, 2, r.stderr);
+    assert.strictEqual(r.stderr, "replay_fixture: give a copy, not the live database\n");
+    assert.ok(!fs.existsSync(s.out));
+  }
+});
+
+// The child's writeFileSync writes the start of the text and then fails, as on a full disk.
+test("a write that fails leaves the old fixture as it was and no other file", (t) => {
+  const s = scratch(t);
+  fs.writeFileSync(s.out, "the old fixture\n");
+  const before = fs.readdirSync(s.dir).sort();
+  const child = `
+    const fs = require("node:fs");
+    const write = fs.writeFileSync;
+    fs.writeFileSync = (file, data, ...rest) => {
+      write(file, data.slice(0, 40), ...rest);
+      throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+    };
+    process.exitCode = require(process.argv[1]).main([process.argv[2], "--repo", process.argv[3], "--out", process.argv[4]]);`;
+  const r = cp.spawnSync(process.execPath, ["-e", child, SCRIPT, s.db, s.repo, s.out], { encoding: "utf8",
+    env: { ...process.env, TC_ENGINE_DIR: path.join(s.dir, "no-engine"), REPLAY_FIXTURE_TEST_BREAK: "" } });
+  assert.strictEqual(r.status, 1, r.stderr);
+  assert.match(r.stderr, /^replay_fixture: failed \(ENOSPC\); nothing written$/m);
+  assert.strictEqual(fs.readFileSync(s.out, "utf8"), "the old fixture\n");
+  assert.deepStrictEqual(fs.readdirSync(s.dir).sort(), before);
+});
+
 test("a spec with no plan stops the script", (t) => {
   const s = scratch(t);
   git(s.repo, "branch", "-q", "-D", "work/second");
@@ -353,6 +388,7 @@ test("the fixture is required", (t) => {
 });
 
 test("the table equals the old code on every recorded decision", (t) => {
+  assert.notStrictEqual(table.decide, old.decide);
   const fixture = loadFixture(FIXTURE);
   const n = compare(fixture.specs, "the table differs from the old code", (d) => same(old.decide, table.decide, d.state, d.event));
   assert.ok(n.decisions > 0, "no decision was compared");
@@ -380,6 +416,7 @@ function away(t, engine) {
 }
 
 test("raw replay on a synthetic database", (t) => {
+  assert.notStrictEqual(table.decide, old.decide);
   const s = away(t);
   assert.deepStrictEqual(rawReplay(s.db, s.repo, old.decide, table.decide), { decisions: 10, specs: 2 });
 });
@@ -412,6 +449,7 @@ test("a raw difference or error names the place and no recorded text", (t) => {
 });
 
 test("raw replay on ENGINE_REPLAY_DB", (t) => {
+  assert.notStrictEqual(table.decide, old.decide);
   const db = process.env.ENGINE_REPLAY_DB;
   if (!db) return t.skip("ENGINE_REPLAY_DB is not set");
   const n = rawReplay(db, path.join(__dirname, "..", ".."), old.decide, table.decide);
@@ -427,4 +465,15 @@ test("the raw replay refuses the live database", (t) => {
   for (const db of [s.db, path.join(s.dir, "absent.sqlite"), link]) {
     assert.throws(() => rawReplay(db, s.repo, old.decide, table.decide), { message: "give a copy, not the live database" });
   }
+});
+
+// NODE_OPTIONS reaches the check's child process only: this one has already started. The child dies with exit 1.
+test("a live database check that crashes is not a pass", (t) => {
+  const s = away(t);
+  const crash = path.join(s.dir, "crash.js");
+  fs.writeFileSync(crash, 'throw new Error("crashed before the check");\n');
+  const was = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = `--require=${crash}`;
+  t.after(() => (was === undefined ? delete process.env.NODE_OPTIONS : (process.env.NODE_OPTIONS = was)));
+  assert.throws(() => rawReplay(s.db, s.repo, old.decide, table.decide), { message: "raw replay: the live database check did not run" });
 });

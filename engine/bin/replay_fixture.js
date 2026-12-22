@@ -37,7 +37,8 @@ function parseArgs(argv) {
   return { ...opts, db: rest[0] };
 }
 
-const real = (p) => { try { return fs.realpathSync(p); } catch (_) { return path.resolve(p); } };
+// .native gives the path in the case the disk holds it, so another case cannot slip past `under` on macOS
+const real = (p) => { try { return fs.realpathSync.native(p); } catch (_) { return path.resolve(p); } };
 const under = (p, dir) => p.startsWith(dir + path.sep);
 
 // The paths origin/main lists. A path is kept in the fixture only when it is one of them: published already.
@@ -98,6 +99,18 @@ function largeNumbers(v, at, out = []) {
   else if (Array.isArray(v)) v.forEach((x, i) => largeNumbers(x, `${at}[${i}]`, out));
   else if (v && typeof v === "object") Object.entries(v).forEach(([k, x]) => largeNumbers(x, `${at}.${k}`, out));
   return out;
+}
+
+// Written beside the target and then renamed over it: a write that fails leaves the old file as it was.
+function replaceFile(file, text) {
+  const tmp = `${file}.tmp-${process.pid}`;
+  try {
+    fs.writeFileSync(tmp, text);
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
 }
 
 // One line per place; main puts the script's name before the first.
@@ -185,7 +198,7 @@ function main(argv) {
     const opts = parseArgs(argv);
     const { made, kept, text } = build(opts);
     fs.mkdirSync(path.dirname(opts.out), { recursive: true });
-    fs.writeFileSync(opts.out, text);
+    replaceFile(opts.out, text);
     process.stdout.write(`replay_fixture: ${made.decisions} decisions, ${made.specs} specs, ${made.refs[PUBLISHED]} plans from ${PUBLISHED}, ` +
       `${made.refs.other} elsewhere; retry rows recorded for ${made.retry.recorded} specs, defaults for ${made.retry.default}; ` +
       `wrote ${opts.out} (${Buffer.byteLength(text)} bytes)\n`);

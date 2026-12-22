@@ -83,15 +83,13 @@ test("inputs() rebuilds what the real core gave decide", async (t) => {
     script: { implement1: DONE, implement2: DONE, review1: PASS, review2: PASS, review: PASS, final_review: PASS } });
 
   const seen = []; // what decide was given, one entry per decision
-  const decide = strategy.decide;
-  strategy.decide = (state, event) => {
+  const recording = { decide: (state, event) => {
     seen.push(structuredClone({ spec: state.spec.id, seq: event.seq, events: state.events, tasks: state.tasks,
       retry: state.retry, jobs: state.jobs }));
-    return decide(state, event);
-  };
-  t.after(() => { strategy.decide = decide; });
+    return strategy.decide(state, event);
+  } };
 
-  const eng = core.start({ project: PROJECT, repo: repo.dir, backend, now: () => clock.t, tmuxCtl: ctl,
+  const eng = core.start({ project: PROJECT, repo: repo.dir, backend, strategy: recording, now: () => clock.t, tmuxCtl: ctl,
     integrate: async () => ({ outcome: "kept spec-lantern" }), finalize: async () => {}, revert: async () => {},
     tell: () => {}, notify: () => {}, transcriptRoot: path.join(env.root, "transcripts"), sleep: async () => { clock.t += 5; } });
   t.after(() => eng.stop());

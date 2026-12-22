@@ -317,8 +317,8 @@ test("an event kind that is not one of the eight answers nothing, a point's name
   }
 });
 
-// The generated histories (engine_generated.test.js) fire 97 of the 99 rows. These are the other two.
-test("the two rows no generated history reaches answer as the old code does", () => {
+// The generated histories (engine_generated.test.js) fire all 99 rows. These two have a hand case here as well.
+test("a patch job for no task and a proceed on a failed patch job answer as the old code does", () => {
   const tasks = [T(1, "mechanical", { patch: "diff" })];
   const stray = row(1, "job_done", { kind: "self_apply", task: 99, applied: true, changed: [] });
   assert.deepStrictEqual(both(stateOf(tasks), stray), []);
