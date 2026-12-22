@@ -146,8 +146,12 @@ function jobAnswer(r, tasks, { cmd, job }) {
     : { status: "blocked", concerns: r.chance(0.8) ? ["no access", "no fixture"] : [] };
   const detail = { ...base, status };
   if (kind === "fix" && r.chance(0.7)) {
-    const stats = r.chance(0.5) ? { lines: 5, files: 1, added: 0, tests_removed: 0 }
-      : { lines: r.int(60), files: r.int(5), added: r.int(2), tests_removed: r.int(2) };
+    const stats = r.weighted([
+      [3, { lines: 5, files: 1, added: 0, tests_removed: 0 }],
+      // each side of the small-fix rule's limits, with nothing else that would rule it out
+      [4, { lines: r.pick([19, 20, 21]), files: r.pick([1, 2, 3]), added: 0, tests_removed: 0 }],
+      [3, { lines: r.int(60), files: r.int(5), added: r.int(2), tests_removed: r.int(2) }],
+    ]);
     if (r.chance(0.8)) detail.fix_stats = stats;
     else status.fix_stats = stats;
   }
@@ -219,7 +223,8 @@ function noise(r, events) {
   if (what === "repeat") {
     const row = r.pick(events);
     // under its own seq (state.events already holds it) or delivered as a second event
-    return { kind: row.kind, detail: row.detail, ...(r.chance(0.5) ? { seq: row.seq } : {}) };
+    const detail = row.job ? { ...row.detail, job: row.job } : row.detail;
+    return { kind: row.kind, detail, ...(r.chance(0.5) ? { seq: row.seq } : {}) };
   }
   if (what === "task") {
     return r.chance(0.5) ? { kind: "check_result", detail: { task: 99, ok: r.chance(0.5) } }
@@ -232,6 +237,19 @@ function noise(r, events) {
   }
   if (what === "park") return { kind: "signal", detail: { step: "core:gate:1", answer: r.pick(["approve", "deny", "fail"]), note: null } };
   return { kind: r.pick(["note_added", "constructor"]), detail: { text: null } };
+}
+
+// ---- the events row ------------------------------------------------------------------------------------------------
+
+// What the core writes (db.event): the job in its own column, and a `kind` in detail only where the emitter passes
+// one, which is self_apply's job_done and a signal's (its wait's kind). The rest keep the existing harness's shape, job
+// and kind in detail.
+function detailOf(r, event, detail, waitKind) {
+  if (!r.chance(0.8)) return detail;
+  const { job, kind, ...fields } = detail;
+  if (kind === "self_apply") fields.kind = kind;
+  if (event === "signal" && waitKind !== undefined) fields.kind = waitKind;
+  return fields;
 }
 
 // ---- the history ---------------------------------------------------------------------------------------------------
@@ -259,12 +277,13 @@ function history(seed, step, opts = {}) {
   };
 
   // one decision: the event goes to `step`, its row to the log, its commands to the pending list
-  const feed = ({ kind, detail, seq: again }) => {
+  const feed = ({ kind, detail, seq: again }, waitKind) => {
     const n = again === undefined ? ++seq : again;
-    const row = { seq: n, ts: n, spec: "s", job: detail.job || null, kind, detail: { rows: [], ...detail } };
+    const row = { seq: n, ts: n, spec: "s", job: detail.job || null, kind, detail: { rows: [], ...detailOf(r, kind, detail, waitKind) } };
     const state = { spec: { id: "s", state: "running" }, tasks, jobs: jobs.slice(), events: events.slice(), retry };
     if (again === undefined && r.chance(0.03)) state.events.push(row);
-    const event = r.chance(0.03) ? { type: kind, seq: n, ...row.detail } : row;
+    // the flat form has no job column, so it carries every field itself
+    const event = r.chance(0.03) ? { type: kind, seq: n, rows: [], ...detail } : row;
     let result;
     try {
       result = step(state, event);
@@ -287,7 +306,7 @@ function history(seed, step, opts = {}) {
   let next = { kind: "spec_started", detail: {} };
   let item = null;
   for (;;) {
-    const result = feed(next);
+    const result = feed(next, item ? item.cmd.kind : undefined);
     const end = (ended) => ({ seed, tasks, retry, decisions, ended });
     if (result.threw !== undefined) return end("threw");
     apply(result.cmds);

@@ -25,6 +25,24 @@ const WRAPPERS = {
   },
 };
 
+// Three more, each a way a table could differ only on the rows the core writes, or only at a boundary. A row event
+// has a `detail` object; the flat form carries its fields itself and is left alone.
+const isRow = (e) => e.detail !== null && typeof e.detail === "object";
+// a job_done whose kind is only on the job row
+const kindFromRow = (e) => (isRow(e) ? e.kind === "job_done" && !e.detail.kind : e.type === "job_done" && !e.kind);
+const ROW_WRAPPERS = {
+  ignoresRowJob: (s, e) => {
+    const bare = (row) => (isRow(row) ? { ...row, job: null } : row);
+    return old.decide({ ...s, events: s.events.map(bare) }, bare(e));
+  },
+  ignoresJobRowKind: (s, e) => (kindFromRow(e) ? [] : old.decide({ ...s, events: s.events.filter((r) => !kindFromRow(r)) }, e)),
+  smallFixLines19: (s, e) => {
+    const { lines } = old.SMALL_FIX;
+    old.SMALL_FIX.lines = 19;
+    try { return old.decide(s, e); } finally { old.SMALL_FIX.lines = lines; }
+  },
+};
+
 // ---- the comparison ------------------------------------------------------------------------------------------------
 
 const TASKS = [{ n: 1, subject: "task 1", tier: "standard", files: ["src/a.js"], verifyCommand: "test 1" }];
@@ -38,6 +56,15 @@ test("same passes the old code against itself", () => {
 
 test("same tells a missing key from an undefined one", () => {
   assert.throws(() => same(old.decide, WRAPPERS.dropsUndefinedKeys, stateOf(), ruled), assert.AssertionError);
+});
+
+test("same is strict: a number is not its string, null is not undefined", () => {
+  const gives = (task) => () => [{ type: "run_check", task }];
+  const textTask = (s, e) => old.decide(s, e).map((c) => (typeof c.task === "number" ? { ...c, task: String(c.task) } : c));
+  const green = { seq: 1, kind: "check_result", job: null, detail: { task: 1, ok: true } };
+  assert.equal(typeof run(old.decide, stateOf(), green).cmds[0].task, "number");
+  assert.throws(() => same(old.decide, textTask, stateOf(), green), assert.AssertionError);
+  assert.throws(() => same(gives(null), gives(undefined), stateOf(), green), assert.AssertionError);
 });
 
 test("sameStored cannot tell them apart", () => {
@@ -103,6 +130,26 @@ test("the fixed seeds reach every command shape", (t) => {
   assert.ok(retryThrows > 0, "a decision throws on a missing retry row");
 });
 
+test("some histories have a retry limit below the default", () => {
+  const retries = SEEDS.map((seed) => history(seed, oldStep, { max: 1 }).retry);
+  for (const kind of ["bounce", "fix_round", "implement"]) {
+    assert.ok(retries.some((retry) => retry[kind] && retry[kind].max_attempts < RETRY[kind].max_attempts), kind);
+  }
+});
+
+test("about 80% of job events have the core's row shape", () => {
+  let all = 0;
+  let asCore = 0;
+  for (const seed of SEEDS.slice(0, 200)) {
+    for (const { event } of history(seed, oldStep).decisions) {
+      if (!isRow(event) || !["job_done", "job_failed"].includes(event.kind) || !event.job) continue;
+      all += 1;
+      if (event.detail.job === undefined && (event.detail.kind === undefined || event.detail.kind === "self_apply")) asCore += 1;
+    }
+  }
+  assert.ok(asCore / all > 0.7 && asCore / all < 0.9, `${asCore} of ${all}`);
+});
+
 test("the histories carry the noise of spec section 10", () => {
   const seen = new Set();
   for (const seed of SEEDS) {
@@ -114,7 +161,7 @@ test("the histories carry the noise of spec section 10", () => {
       if (state.events.some((r) => r.seq === event.seq)) seen.add("own row in state.events");
       if (state.events.some((r) => r.seq !== event.seq && r.kind === name && !flat && JSON.stringify(r.detail) === JSON.stringify(d))) seen.add("repeat");
       if (d.task === 99) seen.add("unknown task");
-      if (/:ghost\d*:/.test(String(d.job))) seen.add("unknown job");
+      if (/:ghost\d*:/.test(String(d.job || event.job))) seen.add("unknown job");
       if (d.step === "core:gate:1") seen.add("core park");
       if (name === "note_added" || name === "constructor") seen.add("unknown kind");
       for (const k of ["task", "note", "cost_if_wrong", "text"]) if (d[k] === null) seen.add(`null ${k}`);
@@ -146,6 +193,29 @@ test("each wrapped strategy is caught", () => {
   for (const [name, wrapped] of Object.entries(WRAPPERS)) {
     assert.ok(caught((s, e) => same(old.decide, wrapped, s, e)), name);
   }
+});
+
+// how many of the first `of` seeds catch a strategy
+const caughtBy = (wrapped, of) => SEEDS.slice(0, of).filter((seed) => {
+  try {
+    history(seed, (s, e) => same(old.decide, wrapped, s, e));
+    return false;
+  } catch (err) {
+    assert.ok(err.cause instanceof assert.AssertionError, err.message);
+    return true;
+  }
+}).length;
+
+test("many seeds catch a strategy that reads the job or its kind from detail only", () => {
+  for (const name of ["ignoresRowJob", "ignoresJobRowKind"]) {
+    const n = caughtBy(ROW_WRAPPERS[name], 400);
+    assert.ok(n >= 200, `${name}: ${n} of 400`);
+  }
+});
+
+test("some seeds catch a small-fix line limit one too low", () => {
+  const n = caughtBy(ROW_WRAPPERS.smallFixLines19, 2000);
+  assert.ok(n >= 10, `${n} of 2000`);
 });
 
 test("sameStored misses only the undefined key", () => {
