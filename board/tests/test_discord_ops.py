@@ -125,6 +125,15 @@ class RenderCard(Base):
         self.assertTrue(out.split("\n")[-1].startswith("updated "))
 
 
+class DueTest(unittest.TestCase):
+    def test_due(self):
+        st = {"card_text": "a", "card_ts": 1000.0}
+        self.assertIsNone(ops.card_op_due(st, "a", 1300.0))
+        self.assertIsNone(ops.card_op_due(st, "b", 1029.0))
+        self.assertEqual(ops.card_op_due(st, "b", 1030.0), {"op": "card", "text": "b"})
+        self.assertEqual(ops.card_op_due({}, "b", NOW), {"op": "card", "text": "b"})
+
+
 class BlockersSplit(Base):
     def line(self, alerts, floor=None):
         r = rec("a"); r["alerts"] = alerts

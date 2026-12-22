@@ -1,6 +1,6 @@
 """discord_feed: the board side of the discord bridge. Pure functions plus file I/O, no tmux, no network.
 
-Spool writer (outbox, 200 cap), feed-event file (spec §11), status card renderer and throttle, audit log.
+Spool writer (outbox, 200 cap), feed-event file (spec §11), lead-board.json, audit log.
 Paths come from tc_env (agent_base, discord_dir, feed_path). Test: tests/test_discord_feed.py."""
 import copy
 import datetime
@@ -19,9 +19,7 @@ from pathlib import Path
 import discord_shape
 
 CAP = 200
-CARD_MAX = 1900
 PRESENCE_MAX = 128
-CARD_EVERY = 30
 PRESENCE_EVERY = 60
 TIERS = ("critical", "decision", "progress")
 EVENT_KEYS = ("ts", "project", "spec", "kind", "tier", "text", "refs")
@@ -302,51 +300,6 @@ def _num(i):
     return int(s) if s.isdigit() else None
 
 
-def render_card(record, lead_tasks, now, floor=None):
-    """The status card: one code block, at most CARD_MAX characters, overflow cut with '… <n> more'.
-    Task lines are the running spec's: tasks with a numeric id above `floor` (the highest task id when the spec started);
-    with no floor known, only tasks that are not completed."""
-    lead_tasks = [t for t in (lead_tasks or []) if isinstance(t, dict)]
-    head = [_queue(lead_tasks, floor)]
-    body = []
-    def of_spec(t):
-        n = _num(t.get("id"))
-        return n > floor if floor is not None and n is not None else t.get("status") != "completed"
-
-    for t in sorted((t for t in lead_tasks if not str(t.get("subject", "")).startswith(_PLAN_RUN) and of_spec(t)), key=_tid):
-        mark = {"completed": "✓", "in_progress": "▶"}.get(t.get("status"), "·")
-        extra = " ".join(x for x in (t.get("owner") or "", _tier(t)) if x)
-        body.append(f"{mark} {t.get('subject', '')}" + (f"  ({extra})" if extra else ""))
-    tail = []
-    agents = [f"{a.get('window', '?')} {'busy' if a.get('state') == 'working' else 'idle'}" for a in (record.get("agents") or [])]
-    if agents:
-        tail.append("teammates: " + ", ".join(agents))
-    waits = [str(n.get("window", "?")) for n in (record.get("needs_you") or [])]
-    tail.append("waiting on you: " + (", ".join(waits) if waits else "none"))
-    tail.append("updated " + time.strftime("%H:%M", time.localtime(now)))
-
-    def build(lines):
-        return "```\n" + "\n".join(lines) + "\n```"
-
-    keep = len(body)
-    while True:
-        shown = body[:keep]
-        more = [f"… {len(body) - keep} more"] if keep < len(body) else []
-        text = build(head + shown + more + tail)
-        if len(text) <= CARD_MAX or keep == 0:
-            return text[:CARD_MAX - 4] + "\n```" if len(text) > CARD_MAX else text
-        keep -= 1
-
-
-def card_op_due(state, text, now):
-    """A card op when text changed and at least CARD_EVERY seconds passed since state['card_ts'], else None."""
-    if text == state.get("card_text"):
-        return None
-    if now - state.get("card_ts", 0) < CARD_EVERY:
-        return None
-    return {"op": "card", "text": text}
-
-
 def presence_op_due(state, text, now, bridge_state=None):
     """A presence op when the text changed, or the bridge's own state lost it, and PRESENCE_EVERY seconds passed since state['presence_ts']; else None."""
     if now - state.get("presence_ts", 0) < PRESENCE_EVERY:
@@ -520,9 +473,9 @@ def derive(project, root, lead_tasks, state, now, list_id=""):
     st["running_thread_key"] = tk(running["id"]) if running else ""
     floors = dict(st.get("spec_floor") or {})
     if running and st["running_thread_key"] not in floors:
-        # the card shows only the running spec's tasks. Seen as it starts: everything after the highest id now. Seen
+        # progress counts only the running spec's tasks. Seen as it starts: everything after the highest id now. Seen
         # already running (first poll of this list): its tasks exist, so take the plan's task count n and the n highest
-        # ids; no readable plan -> None (the card then shows only tasks that are not completed).
+        # ids; no readable plan -> None (progress is then not shown).
         ids = sorted(n for n in (_num(t.get("id")) for t in tasks if t not in runs) if n is not None)
         if not first:
             floors[st["running_thread_key"]] = max([_num(t.get("id")) or 0 for t in tasks] or [0])
@@ -625,7 +578,7 @@ def _fit_text(text, kind="info"):
 
 def ops_for_events(events, state, detail_dir=None):
     """Outbox ops by tier: progress -> post in the spec thread (home for a report or when no spec runs); critical and
-    decision -> home post with mention_user and a link to the running spec's thread; routine -> nothing (card only).
+    decision -> home post with mention_user and a link to the running spec's thread; routine -> nothing.
     A silent line with no thread is dropped while state["engine_busy"] (the engine has the queue); report_written is kept.
     Every post text is shaped by discord_shape.format; a detail goes to a file under `detail_dir` (deleted after the send)."""
     running = (state or {}).get("running_thread_key") or ""
@@ -694,7 +647,7 @@ def _load(p):
 def tick(project, record, root, now, lead_tasks=None, list_id="", live=None, limits=None, lead_sid=""):
     """One feed pass for a project under flock(<dir>/feed-state.lock); None when another tick holds it.
     derive -> append events to the feed file -> read every feed event since state["feed_offset"] (so events appended by
-    other writers flow through too) -> outbox ops -> the card op when due -> feed-state.json.
+    other writers flow through too) -> outbox ops -> lead-board.json -> feed-state.json.
     `lead_tasks` are the raw lead task dicts and `list_id` their task-list directory name (planview.raw_live_list).
     `live` (the indexer rows; None = no presence op), `limits` and `lead_sid` feed the ticker line of the throttled presence op."""
     import tc_env
@@ -725,10 +678,6 @@ def tick(project, record, root, now, lead_tasks=None, list_id="", live=None, lim
                 ops.extend(ops_for_events([ev], st, d / "tmp"))
             except Exception as e:   # noqa: BLE001
                 print(f"discord_feed: skipped bad feed event ({project}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-        text = render_card(record, lead_tasks or [], now, st.get("spec_floor", {}).get(st.get("running_thread_key")))
-        card = card_op_due(st, text, now)
-        if card:
-            ops.append(card)
         pres, pline = None, ""
         if live is not None:
             try:
@@ -736,7 +685,7 @@ def tick(project, record, root, now, lead_tasks=None, list_id="", live=None, lim
                 pline = ticker.project_line(record, live, limits, lead_tasks or [], now,
                                             floor=st.get("spec_floor", {}).get(st.get("running_thread_key")), lead_sid=lead_sid)
                 pres = presence_op_due(st, pline, now, _load(d / "bridge-state.json"))
-            except Exception as e:   # noqa: BLE001 -- a bad line never stops the card or the other ops
+            except Exception as e:   # noqa: BLE001 -- a bad line never stops the other ops
                 print(f"discord_feed: presence line failed ({project}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
             if pres:
                 ops.append(pres)
@@ -755,8 +704,6 @@ def tick(project, record, root, now, lead_tasks=None, list_id="", live=None, lim
                                                   st.get("spec_floor", {}).get(st.get("running_thread_key")), now, list_id))
         except Exception as e:   # noqa: BLE001 -- the board file never stops the tick or its state save
             print(f"discord_feed: lead-board.json not written ({project}): {e}", file=sys.stderr, flush=True)
-        if card:
-            st["card_text"], st["card_ts"] = text, now
         if pres_written:
             st["presence_text"], st["presence_ts"] = pline, now
         tmp = sp.with_name(sp.name + ".tmp")
@@ -767,7 +714,7 @@ def tick(project, record, root, now, lead_tasks=None, list_id="", live=None, lim
 
 # ---- board wiring: the notifier's sink, the channel check ----
 # A ping (mention_user) means the user must tap something (spec 2026-12-16-quiet-discord-pings-design.md): needs_you and
-# weekly_pace (latched per 15 points in notify.Notifier) ping; every other kind is a silent progress line or card-only.
+# weekly_pace (latched per 15 points in notify.Notifier) ping; every other kind is a silent progress line or not posted.
 NOTIFY_TIERS = {"needs_you": "decision", "weekly_pace": "critical",
                 "test_failed": "progress", "failing": "progress", "stuck": "progress", "plan_done": "progress",
                 "limit_hold": "progress", "context": "routine", "usage": "routine"}
