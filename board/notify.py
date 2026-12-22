@@ -4,10 +4,12 @@ Rules (spec 2026-10-28-overseer-design.md): an event fires once when its conditi
 holds, again after it clears and comes back; at most one event of a kind per project every RATE_S seconds; the first
 overview, and a project's first appearance, only seed the latch (nothing "appears" at startup). TC_NOTIFY=0 turns
 banners off only; the events list and the sinks (the discord feed, TC_DISCORD_ALERTS=0 turns it off) still run. weekly_pace
-is latched by usage instead (PACE_STEP). plan_done comes from a live task list only (a plan read from a file is never
-announced), and a named plan is announced once per board process: clearing and coming back does not announce it again, and
-one already finished at the first overview or a project's first appearance counts as announced. A list with no name follows
-the general rule. The osascript call goes through an injected runner. Pure except for the runner and the clock.
+is latched by usage instead (PACE_STEP). A named plan's plan_done is announced once per board process: clearing and coming
+back does not announce it again, and one already finished at the first overview or a project's first appearance counts as
+announced. Claude Code empties a finished task list within seconds, so the finish usually shows only in the plan's file
+(active False): that file view is announced only when this process has seen the same (project, name) live and unfinished,
+else it is ignored. A list with no name follows the general rule. The osascript call goes through an injected runner. Pure
+except for the runner and the clock.
 """
 import os
 import subprocess
@@ -40,10 +42,11 @@ def conditions(ov):
         for n in p.get("needs_you") or []:
             add(name, "needs_you", n["pane"], f"{name}: needs you", f"{n['window']} is waiting for you")
         plan = p.get("plan") or {}
-        counts = finished(plan) if plan.get("active") else None   # no live list: the view shows a plan file from disk
+        counts = finished(plan)
         if counts:
             done, total = counts
             add(name, "plan_done", plan.get("name") or "", f"{name}: plan finished", f"{plan.get('name') or 'plan'} · {done}/{total} done")
+            out[-1]["live"] = bool(plan.get("active"))   # False: the view shows a plan file from disk
         r = p.get("last_run")
         if r and r.get("exit") not in (None, 0):
             add(name, "test_failed", r["id"], f"{name}: test run failed", f"exit {r['exit']} · {(r.get('cmd') or '')[:80]}")
@@ -100,12 +103,19 @@ class Notifier:
         self._last = {}             # (project, kind) -> ts of the last event emitted
         self._pace = {}             # project -> {used, elapsed} of the last weekly_pace ping (or the startup seed); memory only
         self._announced = set()     # (project, plan name) never to announce again; memory only
+        self._running = set()       # (project, plan name) seen live and unfinished; memory only
         self._seq = 0
 
     def observe(self, ov):
         """Compare one overview with the previous; return the events emitted (also appended to .events)."""
         now = self.now()
-        cur = {(c["project"], c["kind"], c["key"]): c for c in conditions(ov)}
+        for p in ov.get("projects") or []:
+            plan = p.get("plan") or {}
+            if plan.get("active") and plan.get("name") and plan.get("total") and not finished(plan):
+                self._running.add((p["project"], plan["name"]))
+        # a finished file of a plan never seen running is dropped here, so it never counts as "still true" for a live finish
+        cur = {(c["project"], c["kind"], c["key"]): c for c in conditions(ov)
+               if c.pop("live", True) or (c["project"], c["key"]) in self._running}
         paces = {p["project"]: p.get("pace") for p in ov.get("projects") or []}
         for name, at in list(self._pace.items()):
             pace = paces.get(name)

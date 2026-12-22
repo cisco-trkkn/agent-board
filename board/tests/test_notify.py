@@ -28,7 +28,7 @@ class ConditionsTest(unittest.TestCase):
         self.assertEqual(got, ["needs_you", "test_failed", "weekly_pace", "context", "failing", "stuck", "usage"])
 
     def test_a_finished_plan_is_still_an_event(self):
-        rec = {"project": "p", "plan": {"name": "plan-a", "active": True, "done": 3, "total": 3}}
+        rec = {"project": "p", "plan": {"name": "plan-a", "done": 3, "total": 3}}
         self.assertEqual([c["kind"] for c in notify.conditions({"projects": [rec]})], ["plan_done"])
 
     # mutation: compare with >= -> the 65 case fails; drop the queue gate -> the last one fails

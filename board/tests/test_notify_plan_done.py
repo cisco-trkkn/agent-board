@@ -1,7 +1,8 @@
 # tier: fast
-"""notify plan_done: only a live list is announced, and a named plan once per board process. On 2026-12-22 the same
-finished plan reached Discord three times: each time the lead's live list vanished, the view fell back to the plan's
-.md.tasks.json (active False, 12/12) and the condition counted as new."""
+"""notify plan_done: a named plan is announced once per board process, and a finish seen only in the plan's file only
+when the same plan was seen live and unfinished before (Claude Code empties a finished list within seconds, the board
+looks every 10 s). On 2026-12-22 the same finished plan reached Discord three times: each time the lead's live list
+vanished, the view fell back to the plan's .md.tasks.json (active False, 12/12) and the condition counted as new."""
 import sys
 import unittest
 from pathlib import Path
@@ -36,11 +37,39 @@ class PlanDoneTest(unittest.TestCase):
         self.assertEqual(self.see(plan(0, total=2)), [])
         self.assertEqual(self.see(FILE), [])
 
-    # mutation: drop the active check in conditions -> the file view after an unfinished list fires
-    def test_a_plan_read_from_a_file_is_never_announced(self):
+    # Follows session 8155edd6-9cd7-438c-adfa-9717cca9eada (~/.claude/tasks/session-8155edd6 and its transcript): tasks 2
+    # and 3 of 3 completed at 06:56 and 07:26 on 2026-11-29, task 1 at 08:56:06.789, the list emptied 4.7 s later, so no
+    # tick saw it live at 3/3. The plan name is the one its transcript works on; the file view's counts are assumed.
+    # mutation: require a live list for every plan_done -> no event at all
+    def test_a_finish_that_shows_up_only_in_the_file_is_announced_once(self):
+        desk = "2026-11-25-engine-desk"
+        live = plan(2, total=3, name=desk)
+        on_disk = plan(3, total=3, active=False, name=desk)
         self.see(NONE)
+        self.assertEqual(self.see(live), [])
+        self.assertEqual(self.see(on_disk), [f"{desk} · 3/3 done"])
+        for p in (NONE, on_disk, plan(0, total=2, name="other"), on_disk):
+            self.assertEqual(self.see(p), [], p)
+
+    # mutation: announce every finished file view -> the file view after another live list fires (18:27 and 18:42)
+    def test_a_file_view_of_a_plan_never_seen_live_is_silent(self):
+        self.see(NONE)
+        self.see(plan(1, total=3, name="other"))
         self.assertEqual(self.see(FILE), [])
         self.see(NONE)
+        self.assertEqual(self.see(FILE), [])
+
+    # mutation: skip the silent file view after it entered _active -> the live finish counts as still true
+    def test_a_live_finish_right_after_a_silent_file_view_is_announced(self):
+        self.see(NONE)
+        self.see(FILE)
+        self.assertEqual(self.see(plan(12)), [f"{NAME} · 12/12 done"])
+
+    # mutation: never add to _announced on an event -> the file view after the live finish fires again
+    def test_a_finish_seen_live_then_in_the_file_is_one_event(self):
+        self.see(NONE)
+        self.see(plan(11))
+        self.assertEqual(self.see(plan(12)), [f"{NAME} · 12/12 done"])
         self.assertEqual(self.see(FILE), [])
 
     # mutation: never add to _announced on an event -> the returning list fires again
