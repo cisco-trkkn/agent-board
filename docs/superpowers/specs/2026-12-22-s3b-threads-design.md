@@ -1,7 +1,7 @@
 # S3 b, part 1: idea threads
 
 Date: 2026-12-22
-Status: waiting for the user's approval (builder check and measurements done)
+Status: approved by the user 2026-12-22 (Discord, "approve"), after builder check and measurements
 Parent: `docs/superpowers/specs/2026-12-15-s3-thinking-threads-design.md` ("S3 b", "Decisions after the builder check")
 Inputs: `.claude/reports/s3b-recon-threads.md` (facts with file:line), `.claude/reports/s3b-probe.md` (measurements),
 `docs/superpowers/specs/s3-inventory.md` ("The user's answers"). The two reports are in the main checkout, uncommitted.
