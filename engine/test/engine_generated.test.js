@@ -1,0 +1,170 @@
+"use strict";
+// The comparison helpers (strategy_compare.js) and the history generator (strategy_histories.js), tried against the
+// old strategy alone. No database, no backend, no process.
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+
+const old = require("../lib/engine/strategy/spec_driven");
+const { DEFAULT_RETRY, retryFor } = require("../lib/engine/policy");
+const { same, sameStored, run } = require("./strategy_compare");
+const { SEEDS, history, shape, REACH } = require("./strategy_histories");
+
+const RETRY = Object.fromEntries(Object.keys(DEFAULT_RETRY).map((k) => [k, retryFor({}, k)]));
+
+// ---- wrapped strategies: three ways a new one could differ ---------------------------------------------------------
+
+const dropUndefined = (cmds) => cmds.map((c) => Object.fromEntries(Object.entries(c).filter(([, v]) => v !== undefined)));
+const WRAPPERS = {
+  dropsUndefinedKeys: (s, e) => dropUndefined(old.decide(s, e)),
+  swapsFirstTwo: (s, e) => {
+    const out = old.decide(s, e);
+    return out.length < 2 ? out : [out[1], out[0], ...out.slice(2)];
+  },
+  swallowsThrows: (s, e) => {
+    try { return old.decide(s, e); } catch { return []; }
+  },
+};
+
+// ---- the comparison ------------------------------------------------------------------------------------------------
+
+const TASKS = [{ n: 1, subject: "task 1", tier: "standard", files: ["src/a.js"], verifyCommand: "test 1" }];
+const stateOf = (retry = RETRY) => ({ spec: { id: "s", state: "running" }, tasks: TASKS, jobs: [], events: [], retry });
+const ruled = { seq: 1, kind: "architect_decision", job: null, detail: { case: "blocked", decision: "fail_spec", ruling: "r" } };
+
+test("same passes the old code against itself", () => {
+  const out = same(old.decide, old.decide, stateOf(), { seq: 1, kind: "spec_started", job: null, detail: {} });
+  assert.deepStrictEqual(out, { cmds: [{ type: "run_check", check: "stale" }] });
+});
+
+test("same tells a missing key from an undefined one", () => {
+  assert.throws(() => same(old.decide, WRAPPERS.dropsUndefinedKeys, stateOf(), ruled), assert.AssertionError);
+});
+
+test("sameStored cannot tell them apart", () => {
+  const stored = JSON.parse(JSON.stringify(old.decide(stateOf(), ruled)));
+  assert.deepStrictEqual(sameStored(WRAPPERS.dropsUndefinedKeys, stateOf(), ruled, stored), { cmds: stored });
+});
+
+test("same fails when only one side throws", () => {
+  const { bounce, ...retry } = RETRY;
+  const red = { seq: 1, kind: "check_result", job: null, detail: { task: 1, ok: false, text: "not ok" } };
+  assert.match(run(old.decide, stateOf(retry), red).threw, /^spec_driven: state\.retry\.bounce/);
+  assert.throws(() => same(old.decide, () => [], stateOf(retry), red), assert.AssertionError);
+  assert.throws(() => same(() => [], old.decide, stateOf(retry), red), assert.AssertionError);
+  assert.throws(() => same(old.decide, () => { throw new Error("another"); }, stateOf(retry), red), assert.AssertionError);
+  assert.deepStrictEqual(same(old.decide, old.decide, stateOf(retry), red), run(old.decide, stateOf(retry), red));
+});
+
+// ---- the generated histories ---------------------------------------------------------------------------------------
+
+const oldStep = (s, e) => run(old.decide, s, e);
+
+test("the same seed gives the same history", () => {
+  const twenty = () => SEEDS.slice(0, 20).map((seed) => history(seed, oldStep));
+  assert.deepStrictEqual(twenty(), twenty());
+});
+
+test("a history ends on done, at the cap, when nothing is left to answer, or on a throw", () => {
+  const ends = new Set();
+  for (const seed of SEEDS) {
+    const h = history(seed, oldStep);
+    ends.add(h.ended);
+    const last = h.decisions[h.decisions.length - 1];
+    const isDone = (last.cmds || []).some((c) => c.type === "set_state" && c.state === "done");
+    assert.equal(h.ended === "done", isDone, `seed ${seed}`);
+    assert.equal(h.ended === "threw", last.threw !== undefined, `seed ${seed}`);
+    assert.ok(h.decisions.length <= 200 && h.tasks.length <= 8, `seed ${seed}`);
+    if (h.ended === "cap") assert.equal(h.decisions.length, 200, `seed ${seed}`);
+  }
+  // no seed runs to 200 events by itself, so the cap is tried with a small max
+  for (const end of ["done", "quiet", "threw"]) assert.ok(ends.has(end), end);
+  const short = SEEDS.map((seed) => history(seed, oldStep, { max: 3 })).find((h) => h.ended === "cap");
+  assert.equal(short.decisions.length, 3);
+});
+
+test("the fixed seeds reach every command shape", (t) => {
+  const seen = new Set();
+  let decisions = 0;
+  let empty = 0;
+  let retryThrows = 0;
+  for (const seed of SEEDS) {
+    for (const d of history(seed, oldStep).decisions) {
+      decisions += 1;
+      if (d.threw !== undefined) retryThrows += d.threw.startsWith("spec_driven: state.retry.") ? 1 : 0;
+      else {
+        if (!d.cmds.length) empty += 1;
+        d.cmds.forEach((c) => seen.add(shape(c)));
+      }
+    }
+  }
+  t.diagnostic(`generated: ${SEEDS.length} histories, ${decisions} decisions`);
+  assert.deepStrictEqual(REACH.filter((r) => !seen.has(r)), []);
+  assert.ok(empty > 0, "a decision returns []");
+  assert.ok(retryThrows > 0, "a decision throws on a missing retry row");
+});
+
+test("the histories carry the noise of spec section 10", () => {
+  const seen = new Set();
+  for (const seed of SEEDS) {
+    for (const { state, event } of history(seed, oldStep).decisions) {
+      const flat = event.detail === undefined;
+      const d = flat ? event : event.detail;
+      const name = flat ? event.type : event.kind;
+      if (flat) seen.add("flat");
+      if (state.events.some((r) => r.seq === event.seq)) seen.add("own row in state.events");
+      if (state.events.some((r) => r.seq !== event.seq && r.kind === name && !flat && JSON.stringify(r.detail) === JSON.stringify(d))) seen.add("repeat");
+      if (d.task === 99) seen.add("unknown task");
+      if (/:ghost\d*:/.test(String(d.job))) seen.add("unknown job");
+      if (d.step === "core:gate:1") seen.add("core park");
+      if (name === "note_added" || name === "constructor") seen.add("unknown kind");
+      for (const k of ["task", "note", "cost_if_wrong", "text"]) if (d[k] === null) seen.add(`null ${k}`);
+      if (d.applied === 1) seen.add("applied 1");
+      if (d.case === "verify_red" && d.decision === "proceed" && d.changed) seen.add("changed on proceed");
+      if (d.decision === "shrug") seen.add("unknown decision");
+    }
+  }
+  assert.deepStrictEqual([...seen].sort(), ["applied 1", "changed on proceed", "core park", "flat", "null cost_if_wrong", "null note",
+    "null task", "null text", "own row in state.events", "repeat", "unknown decision", "unknown job", "unknown kind", "unknown task"]);
+});
+
+test("the old code equals itself over every seed", () => {
+  for (const seed of SEEDS) history(seed, (s, e) => same(old.decide, old.decide, s, e));
+});
+
+const caught = (compare) => SEEDS.some((seed) => {
+  try {
+    history(seed, compare);
+    return false;
+  } catch (err) {
+    assert.match(err.message, new RegExp(`^seed ${seed} step \\d+: `));
+    assert.ok(err.cause instanceof assert.AssertionError, err.message);
+    return true;
+  }
+});
+
+test("each wrapped strategy is caught", () => {
+  for (const [name, wrapped] of Object.entries(WRAPPERS)) {
+    assert.ok(caught((s, e) => same(old.decide, wrapped, s, e)), name);
+  }
+});
+
+test("sameStored misses only the undefined key", () => {
+  const stored = (wrapped) => (s, e) => {
+    const was = run(old.decide, s, e);
+    sameStored(wrapped, s, e, was.cmds || was);
+    return was;
+  };
+  assert.equal(caught(stored(WRAPPERS.dropsUndefinedKeys)), false, "dropsUndefinedKeys");
+  assert.equal(caught(stored(WRAPPERS.swapsFirstTwo)), true, "swapsFirstTwo");
+  assert.equal(caught(stored(WRAPPERS.swallowsThrows)), true, "swallowsThrows");
+});
+
+test("a failure names its seed and step", () => {
+  let k = 0;
+  const third = () => {
+    k += 1;
+    if (k === 3) assert.fail("boom");
+    return { cmds: [{ type: "run_check", check: "stale" }] };
+  };
+  assert.throws(() => history(7, third), { message: "seed 7 step 3: boom" });
+});
