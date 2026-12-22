@@ -9,7 +9,7 @@ const pause = require("../engine/pause");
 const outbox = require("../questions/outbox");
 const store = require("../questions/store");
 const { isFailure } = require("../engine/integrate");
-const { queueText, slug } = require("./actions");
+const { activeAsk, queueText, slug } = require("./actions");
 
 const PLAN_RUN = "Plan & run:"; // board/discord_feed.py _PLAN_RUN
 const LEAD_STALE_S = 30; // 3 x the board's 10 s tick
@@ -35,29 +35,41 @@ function doingLines(db, now, config, lead, tasks) {
   if (paused.length) out.push(paused.join("; "));
   // the lead's floor belongs to the spec the lead runs, never to one the engine runs
   const counts = lead && progress(tasks, lead.spec_floor);
-  for (const s of db.prepare("SELECT id, runner FROM specs WHERE state='running' ORDER BY position, created_at").all()) {
-    out.push(`${slug(s.id)}: ${counts && s.runner === "lead" ? `tasks ${counts.done}/${counts.total}` : "running"}`);
+  // queued is Next's, done is Done's, and an awaiting_you spec's question is in Needs you
+  const working = db.prepare("SELECT id, runner, state FROM specs WHERE state NOT IN ('queued','done','awaiting_you') ORDER BY position, created_at").all();
+  for (const s of working) {
+    const tasksDone = s.state === "running" && s.runner === "lead" && counts;
+    out.push(`${slug(s.id)}: ${tasksDone ? `tasks ${counts.done}/${counts.total}` : s.state}`);
   }
   for (const j of db.prepare("SELECT id, window FROM jobs WHERE state='running' ORDER BY rowid").all()) {
     out.push(`job ${j.id}${j.window ? ` (${j.window})` : ""}`);
   }
+  const ask = activeAsk(db);
+  if (ask) out.push(`on-demand lead: ${ask.state}: ${ask.ask.slice(0, 80)}`); // as actions.js statusText words it
   out.push(...tasks.filter((t) => t.status === "in_progress" && !isRun(t)).map((t) => String(t.subject)));
   const mates = list(lead && lead.agents).map((a) => `${a.window} ${a.state === "working" ? "busy" : "idle"}`);
   if (mates.length) out.push(`teammates: ${mates.join(", ")}`);
   return out;
 }
 
-// Whether a `Plan & run:` subject names the spec of a `specs` row: the same path (and #part), one of them maybe absolute.
-function enqueued(subject, ids) {
-  const m = /[^\s`'"(]+\.md(#[A-Za-z0-9._-]+)?/.exec(subject.slice(PLAN_RUN.length));
-  return !!m && ids.some((id) => id === m[0] || id.endsWith(`/${m[0]}`) || m[0].endsWith(`/${id}`));
+const titleKey = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+
+// Whether a `Plan & run:` subject names the spec of a `specs` row: by path (and #part), one of them maybe absolute, or by
+// title, the words of the spec's slug ("S4 d2 pinned board" for 2026-12-20-s4-d2-pinned-board-design.md).
+function inTable(subject, ids) {
+  const rest = subject.slice(PLAN_RUN.length);
+  const m = /[^\s`'"(]+\.md(#[A-Za-z0-9._-]+)?/.exec(rest);
+  if (m) return ids.some((id) => id === m[0] || id.endsWith(`/${m[0]}`) || m[0].endsWith(`/${id}`));
+  return ids.some((id) => titleKey(slug(id)) === titleKey(rest));
 }
+
+const specIds = (db) => db.prepare("SELECT id FROM specs").all().map((s) => s.id);
 
 function nextLines(db, tasks) {
   const out = db.prepare("SELECT 1 FROM specs WHERE state='queued' LIMIT 1").get() ? queueText(db).split("\n") : [];
-  const ids = db.prepare("SELECT id FROM specs").all().map((s) => s.id);
+  const ids = specIds(db);
   const pending = tasks.filter((t) => t.status === "pending");
-  out.push(...pending.filter((t) => isRun(t) && !enqueued(String(t.subject), ids)).sort(byId).map((t) => String(t.subject)));
+  out.push(...pending.filter((t) => isRun(t) && !inTable(String(t.subject), ids)).sort(byId).map((t) => String(t.subject)));
   const rest = pending.filter((t) => !isRun(t)).length;
   if (rest) out.push(`+${rest} other pending tasks`);
   return out;
@@ -76,9 +88,13 @@ function doneList(db, now, lead, seenAt) {
   const mark = seenAt ?? now - DAY_S;
   const specs = new Map(); // one line per spec, at its latest event
   const rows = db.prepare("SELECT spec, ts, json_extract(detail, '$.outcome') AS outcome FROM events " +
-    "WHERE kind IN ('spec_done','fail_spec','spec_dropped') AND spec IS NOT NULL AND ts > ? ORDER BY ts, seq").all(mark);
+    "WHERE kind IN ('spec_done','fail_spec','spec_dropped') AND spec IN (SELECT id FROM specs WHERE state='done') " +
+    "AND ts > ? ORDER BY ts, seq").all(mark); // a resumed spec is no longer done
   for (const r of rows) specs.set(r.spec, { text: `${slug(r.spec)}: ${word(r.outcome)}`, ts: r.ts });
-  const items = [...specs.values(), ...list(lead && lead.completed).filter((c) => c.ts > mark).map((c) => ({ text: `${c.subject}: done`, ts: c.ts }))]
+  const ids = specIds(db);
+  // a finished `Plan & run:` task of a spec in the table says nothing the spec's own line does not
+  const completed = list(lead && lead.completed).filter((c) => c.ts > mark && !(isRun(c) && inTable(String(c.subject), ids)));
+  const items = [...specs.values(), ...completed.map((c) => ({ text: `${c.subject}: done`, ts: c.ts }))]
     .sort((a, b) => b.ts - a.ts);
   return { items: items.slice(0, DONE_SHOWN), total: items.length };
 }
@@ -103,7 +119,7 @@ function readJson(project, name) {
 }
 
 // lead-board.json as the board's tick wrote it; `gather` judges its age against its own `now`.
-const readLead = (project, _now) => readJson(project, "lead-board.json");
+const readLead = (project) => readJson(project, "lead-board.json");
 
 // The bridge's mark (bridge-state.json user_seen_at, epoch seconds), null before the user's first message.
 function readSeen(project) {

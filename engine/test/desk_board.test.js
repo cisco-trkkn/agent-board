@@ -196,12 +196,12 @@ test("garbage or missing lead-board.json gives 'lead side unknown' and the engin
   const h = mk();
   try {
     staleDay(h);
-    assert.equal(board.readLead("p", NOON), null);
+    assert.equal(board.readLead("p"), null);
     for (const text of ["{not json", "[1]", "null"]) {
       h.file("lead-board.json", text);
-      assert.equal(board.readLead("p", NOON), null, text);
+      assert.equal(board.readLead("p"), null, text);
     }
-    const b = h.gather(NOON, { lead: board.readLead("p", NOON) });
+    const b = h.gather(NOON, { lead: board.readLead("p") });
     assert.deepEqual(b.doing, ["run: running", "job j1 (w1)", "lead side unknown"]);
     engineOnly(b);
   } finally { h.done(); }
@@ -213,11 +213,81 @@ test("readLead and readSeen read the project's Discord dir, null on any read err
     assert.equal(board.readSeen("p"), null);
     h.file("lead-board.json", JSON.stringify(lead(NOON)));
     h.file("bridge-state.json", JSON.stringify({ user_seen_at: 1234.567 }));
-    assert.deepEqual(board.readLead("p", NOON), lead(NOON));
+    assert.deepEqual(board.readLead("p"), lead(NOON));
     assert.equal(board.readSeen("p"), 1234.567);
     for (const text of ["{not json", "null", "{}", JSON.stringify({ user_seen_at: "12" })]) {
       h.file("bridge-state.json", text);
       assert.equal(board.readSeen("p"), null, text);
     }
+  } finally { h.done(); }
+});
+
+test("doing lists every spec that is not queued, done or awaiting_you, a state other than running by name", () => {
+  const h = mk();
+  try {
+    h.add("alpha", "integrating");
+    h.add("beta", "awaiting_you");
+    h.add("gamma", "queued");
+    h.add("delta", "done");
+    h.add("eps", "final_review", { runner: "engine" });
+    h.add("zeta", "running");
+    assert.deepEqual(h.gather(NOON, { lead: lead(NOON, { spec_floor: 0, tasks: [task(1, "one", "completed")] }) }).doing,
+      ["alpha: integrating", "eps: final_review", "zeta: tasks 1/1"]);
+  } finally { h.done(); }
+});
+
+test("doing shows the on-demand lead after the job lines, as statusText words it", () => {
+  const h = mk();
+  try {
+    h.job("j1", "running", "w1");
+    const ask = "look at the failing run ".repeat(5);
+    dbm.put(h.db, "lead_asks", { id: "a1", ask, state: "running", created_at: 1 });
+    dbm.put(h.db, "lead_asks", { id: "a0", ask: "older but ended", state: "done", created_at: 0 });
+    const line = `on-demand lead: running: ${ask.slice(0, 80)}`;
+    assert.ok(actions.statusText(h.db, NOON, OFF).split("\n").includes(line));
+    const l = lead(NOON, { tasks: [task(1, "lead doing", "in_progress")] });
+    assert.deepEqual(h.gather(NOON, { lead: l }).doing, ["job j1 (w1)", line, "lead doing"]);
+    assert.deepEqual(h.gather(NOON).doing, ["job j1 (w1)", line, "lead side unknown"]);
+  } finally { h.done(); }
+});
+
+const S4 = "docs/superpowers/specs/2026-12-20-s4-d2-pinned-board-design.md";
+const K2 = "docs/superpowers/specs/2026-12-20-k2-effectiveness-measure-design.md";
+
+test("a Plan & run task named by title is the spec of that slug, in Next and in Done", () => {
+  const h = mk();
+  try {
+    h.add("s4", "done", { id: S4 });
+    h.add("k2", "running", { id: K2 });
+    const l = lead(NOON, {
+      tasks: [task(1, "Plan & run: S4 d2 pinned board", "pending"), task(2, "Plan & run: K2 effectiveness measure", "pending"),
+        task(3, "Plan & run: K2 effectiveness", "pending")],
+      completed: [{ id: "1", subject: "Plan & run: S4 d2 pinned board", ts: NOON - 30 },
+        { id: "2", subject: "Plan & run: K2 effectiveness measure", ts: NOON - 20 },
+        { id: "4", subject: "Plan & run: something else", ts: NOON - 10 }],
+    });
+    const b = h.gather(NOON, { lead: l });
+    assert.deepEqual(b.next, ["Plan & run: K2 effectiveness"]);
+    assert.deepEqual(texts(b.done), ["Plan & run: something else: done"]);
+  } finally { h.done(); }
+});
+
+test("a completed Plan & run task named by path leaves Done when the spec has a row", () => {
+  const h = mk();
+  try {
+    h.ended("alpha", NOON - 60, "merged a");
+    const l = lead(NOON, { completed: [{ id: "1", subject: `Plan & run: ${spec("alpha")}`, ts: NOON - 30 },
+      { id: "2", subject: `Plan & run: ${spec("nowhere")}`, ts: NOON - 20 }] });
+    assert.deepEqual(texts(h.gather(NOON, { lead: l }).done), [`Plan & run: ${spec("nowhere")}: done`, "alpha: merged"]);
+  } finally { h.done(); }
+});
+
+test("a failed spec that was resumed leaves Done", () => {
+  const h = mk();
+  try {
+    h.ended("alpha", 100, "failed: tests red", "fail_spec");
+    assert.deepEqual(texts(h.gather(1000, { seenAt: 0 }).done), ["alpha: failed"]);
+    h.add("alpha", "running");
+    assert.deepEqual(h.gather(1000, { seenAt: 0 }).done, { items: [], total: 0 });
   } finally { h.done(); }
 });
