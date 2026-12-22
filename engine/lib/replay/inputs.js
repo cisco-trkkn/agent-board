@@ -61,6 +61,8 @@ function retryOf(events) {
 }
 
 function inputs(dbFile, { repo }) {
+  // checked once: without it every git call fails and reads as "no plan"
+  if (git(repo, "rev-parse", "--git-dir") === null) throw new Error(`replay: not a git repository: ${repo}`);
   const db = new DatabaseSync(dbFile, { readOnly: true });
   try {
     const marks = INPUT_KINDS.map(() => "?").join(",");

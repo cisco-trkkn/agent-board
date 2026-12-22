@@ -115,11 +115,12 @@ function makeDb(file) {
   add("spec-first", "check_result", { task: 2, ok: false, text: "one cup is empty" });
   add("spec-lead", "job_done", { task: 1, status: { status: "done" } }, "spec-lead:implement:1:1");
   add("spec-first", "job_failed", { task: 2, reason: "timeout" }, "spec-first:implement:2:1");
-  add("spec-first", "architect_decision", { case: "failed_twice", decision: "park", ruling: "ask about the cups", task: 2,
-    cost_if_wrong: null }, "spec-first:implement:2:1");
   add("spec-second", "job_done", { task: 1, status: { status: "done", commits: [], concerns: [] } }, "spec-second:implement:1:1");
   add("spec-second", "integrated", { outcome: "tests_red_before", command: "node --test", rc: 1 });
   add("spec-second", "signal", { step: "integrate", answer: "approve", note: null });
+  // the spec created first has the last event: maxSeq is over all specs, not the last one listed
+  add("spec-first", "architect_decision", { case: "failed_twice", decision: "park", ruling: "ask about the cups", task: 2,
+    cost_if_wrong: null }, "spec-first:implement:2:1");
   db.close();
 }
 

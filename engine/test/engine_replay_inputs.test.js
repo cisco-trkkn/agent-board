@@ -50,6 +50,19 @@ test("events are the eight input kinds in seq order, detail parsed", (t) => {
   assert.strictEqual(result.maxSeq, 14);
 });
 
+test("specs come in created_at order, not id order", (t) => {
+  const s = scratch(t);
+  sql(s.db, "UPDATE specs SET created_at=50 WHERE id='spec-second'");
+  assert.deepStrictEqual(read(s).specs.map((x) => x.spec.id), ["spec-second", "spec-first"]);
+});
+
+test("a repo that is missing or no git repository fails by name", (t) => {
+  const s = scratch(t);
+  for (const repo of [path.join(s.repo, "absent"), os.tmpdir()]) {
+    assert.throws(() => inputs(s.db, { repo }), { message: `replay: not a git repository: ${repo}` });
+  }
+});
+
 test("tasks carry patch, commit, description and gate as plan(spec) builds them", (t) => {
   const s = scratch(t);
   const raw = (name) => JSON.parse(fs.readFileSync(path.join(s.repo, PLANS, `${name}.md.tasks.json`), "utf8")).tasks;
@@ -103,7 +116,6 @@ test("the plan is taken from origin/main, then the branch, then origin/<branch>,
   await t.test("the newest commit on any ref that has the file", (t) => {
     const s = scratch(t);
     const commit = git(s.repo, "rev-parse", "work/second");
-    git(s.repo, "tag", "kept", commit);
     git(s.repo, "checkout", "-q", "-b", "later", commit);
     git(s.repo, "rm", "-q", `${PLANS}/second.md.tasks.json`); // the newest commit touching the file no longer has it
     git(s.repo, "commit", "-q", "-m", "drop the tasks");
