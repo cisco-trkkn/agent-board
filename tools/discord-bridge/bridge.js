@@ -421,6 +421,22 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     }
   }
 
+  // The board replaces the old status card (S4 d2, project mode): once the board's id is saved, delete the card and forget
+  // it. A delete that fails for any reason but a gone message keeps the id for the next draw.
+  let oldCardWarned = false;
+  async function dropOldCard(ch) {
+    if (ops || !st.card_message_id) return;
+    try { await (await ch.messages.fetch(st.card_message_id)).delete(); } catch (e) {
+      if (e?.code !== UNKNOWN_MESSAGE) {
+        if (!oldCardWarned) { oldCardWarned = true; say(`old card delete failed: ${snip(e?.message)}`); }
+        return;
+      }
+    }
+    st.card_message_id = null;
+    delete st.card_pinned;
+    save();
+  }
+
   // The pinned "Needs you" card (S4 b): one message in the home channel, sent and pinned once, then edited in place; a
   // deleted one is sent again. An op whose links could not all be resolved is kept in st.needs_you and drawn again after
   // the desk cards of a tick are posted.
@@ -442,6 +458,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     }
     st.needs_you = unresolved ? { text: op.text, rows: op.rows || [] } : null;
     save();
+    await dropOldCard(ch);
   }
 
   // Presence: the bot's custom status. The last text is re-applied on every (re)connect.
@@ -626,7 +643,10 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     try { await sendOwn(await home(), { content: sp.content, allowedMentions: { parse: [] }, ...(sp.files.length ? { files: sp.files } : {}) }); } finally { sp.done(); }
   }
 
-  const handlers = { needs_you: drawNeedsYou, liveness_reply: opLivenessReply, liveness: opLiveness, create_channel: opCreateChannel, channel_overwrite: opChannelOverwrite, ireply: opIreply, presence: opPresence, approval: opApproval, dialog: opDialog, prompt: opPrompt, edit: opEdit, post: opPost, card: opCard, thread: opThread, archive: opArchive };
+  // Project mode has no status card: a `card` op is consumed and nothing is sent.
+  const dropCard = () => {};
+
+  const handlers = { needs_you: drawNeedsYou, liveness_reply: opLivenessReply, liveness: opLiveness, create_channel: opCreateChannel, channel_overwrite: opChannelOverwrite, ireply: opIreply, presence: opPresence, approval: opApproval, dialog: opDialog, prompt: opPrompt, edit: opEdit, post: opPost, card: ops ? opCard : dropCard, thread: opThread, archive: opArchive };
 
   // Run fn until it succeeds; 5xx/network backs off 1s,2s,4s… capped at 60s. Throws on 4xx.
   async function withRetry(fn) {

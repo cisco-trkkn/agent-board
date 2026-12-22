@@ -131,3 +131,142 @@ test('with no desk nothing is written', async () => {
   await s.bridge.onMessage(msg({ id: '2000002', text: 'hello', at: T }));
   assert.strictEqual(s.seen(), undefined);
 });
+
+// ---- the board replaces the old status card (project mode) ----
+const put = (s, op) => {
+  const name = `${String(++put.n).padStart(13, '0')}-00000001.json`;
+  fs.writeFileSync(path.join(s.dir, 'outbox', name), JSON.stringify(op));
+};
+put.n = 1700000000000;
+const board = (text) => ({ op: 'needs_you', text, rows: [] });
+const outboxLeft = (s) => fs.readdirSync(path.join(s.dir, 'outbox')).filter((n) => n !== 'failed');
+const failedLeft = (s) => { try { return fs.readdirSync(path.join(s.dir, 'outbox', 'failed')); } catch { return []; } };
+// The channel holds the old status card (and, with `withBoard`, S4 b's Needs-you message); state names both.
+async function seeded({ withBoard = false, ...opts } = {}) {
+  const s = setup(opts);
+  const ch = await s.client.channels.fetch('C1');
+  const card = await ch.send({ content: 'old card' });
+  const needs = withBoard ? await ch.send({ content: 'old needs you' }) : null;
+  fs.writeFileSync(path.join(s.dir, 'bridge-state.json'),
+    JSON.stringify({ card_message_id: card.id, card_pinned: true, threads: { a: 'T1' }, ...(needs ? { needs_you_msg: needs.id } : {}) }));
+  const logs = [];
+  const bridge = createBridge({ dir: s.dir, client: s.client, log: (l) => logs.push(l), now: () => s.clock.t, sleep: async () => {} });
+  s.client.calls.length = 0;
+  return { ...s, bridge, logs, card, needs };
+}
+const did = (s, method) => s.client.callsOf(method).map((c) => c.target);
+
+test('the first board draw deletes the old status card and forgets its id', async () => {
+  const s = await seeded();
+  put(s, board('board v1'));
+  await s.bridge.tick();
+  const id = s.st().needs_you_msg;
+  assert.ok(id);
+  assert.deepStrictEqual([did(s, 'send'), did(s, 'pin'), did(s, 'delete')], [['C1'], [id], [s.card.id]]);
+  const order = s.client.calls.map((c) => c.method).filter((m) => ['send', 'pin', 'delete'].includes(m));
+  assert.deepStrictEqual(order, ['send', 'pin', 'delete']);
+  assert.deepStrictEqual([s.st().card_message_id, 'card_pinned' in s.st(), s.st().threads], [null, false, { a: 'T1' }]);
+  assert.deepStrictEqual([outboxLeft(s), failedLeft(s)], [[], []]);
+});
+
+test('with S4 b\'s message already there the board edits it, deletes the card and keeps needs_you_msg', async () => {
+  const s = await seeded({ withBoard: true });
+  put(s, board('board v1'));
+  await s.bridge.tick();
+  assert.deepStrictEqual([did(s, 'send'), did(s, 'edit'), did(s, 'delete')], [[], [s.needs.id], [s.card.id]]);
+  assert.deepStrictEqual([s.st().needs_you_msg, s.st().card_message_id], [s.needs.id, null]);
+});
+
+test('the second draw deletes nothing', async () => {
+  const s = await seeded();
+  put(s, board('v1'));
+  await s.bridge.tick();
+  put(s, board('v2'));
+  await s.bridge.tick();
+  assert.deepStrictEqual([did(s, 'edit').length, did(s, 'delete').length], [1, 1]);
+});
+
+test('an old card that is already gone is forgotten without a log line', async () => {
+  const s = await seeded();
+  s.card.deleted = true;
+  put(s, board('v1'));
+  await s.bridge.tick();
+  assert.strictEqual(s.st().card_message_id, null);
+  assert.deepStrictEqual([s.logs, failedLeft(s)], [[], []]);
+});
+
+test('a board edit that finds its message gone makes a new one and still deletes the card', async () => {
+  const s = await seeded({ withBoard: true });
+  s.needs.deleted = true;
+  put(s, board('v1'));
+  await s.bridge.tick();
+  assert.notStrictEqual(s.st().needs_you_msg, s.needs.id);
+  assert.deepStrictEqual([did(s, 'send'), did(s, 'delete'), s.st().card_message_id], [['C1'], [s.card.id], null]);
+});
+
+test('a card delete that fails keeps the id, is tried again on the next draw and logged once', async () => {
+  const s = await seeded();
+  s.client.failNext('delete', { status: 403, code: 50013, message: 'Missing Permissions' }, 2);
+  for (const text of ['v1', 'v2']) {
+    put(s, board(text));
+    await s.bridge.tick();
+    assert.strictEqual(s.st().card_message_id, s.card.id, text);
+  }
+  assert.strictEqual(s.logs.filter((l) => l.startsWith('old card delete failed')).length, 1, s.logs.join('|'));
+  assert.deepStrictEqual(failedLeft(s), []);
+  put(s, board('v3'));
+  await s.bridge.tick();
+  assert.deepStrictEqual([did(s, 'delete').length, s.st().card_message_id], [3, null]);
+});
+
+test('no board, no delete: a board send that fails keeps the old card', async () => {
+  const s = await seeded();
+  s.client.failNext('send', { status: 403, message: 'Missing Access' });
+  put(s, board('v1'));
+  await s.bridge.tick();
+  assert.deepStrictEqual([did(s, 'delete'), s.st().card_message_id], [[], s.card.id]);
+});
+
+test('a board over 2000 characters is cut, and its edit pings nobody', async () => {
+  const s = await seeded({ withBoard: true });
+  put(s, board('x'.repeat(2500)));
+  await s.bridge.tick();
+  const [edit] = s.client.callsOf('edit');
+  assert.deepStrictEqual([edit.payload.content.length, edit.payload.allowedMentions], [2000, { parse: [] }]);
+});
+
+test('a card op in project mode sends nothing', async () => {
+  const s = await seeded();
+  put(s, { op: 'card', text: 'status' });
+  await s.bridge.tick();
+  put(s, { op: 'card', text: 'status again' });
+  await s.bridge.tick();
+  assert.deepStrictEqual(s.client.calls, []);
+  assert.deepStrictEqual([outboxLeft(s), failedLeft(s), s.logs, s.st().card_message_id], [[], [], [], s.card.id]);
+});
+
+test('a card op in ops mode still creates and edits', async () => {
+  const s = setup();
+  fs.writeFileSync(path.join(s.dir, 'bridge.json'), JSON.stringify({ command_center: 'C1', user: 'U1' }));
+  const bridge = createBridge({ dir: s.dir, client: s.client, ops: true, log: () => {}, now: () => s.clock.t, sleep: async () => {} });
+  put(s, { op: 'card', text: 'v1' });
+  await bridge.tick();
+  const id = s.st().card_message_id;
+  assert.ok(id);
+  s.clock.t += 31000;
+  put(s, { op: 'card', text: 'v2' });
+  await bridge.tick();
+  assert.deepStrictEqual([did(s, 'send'), did(s, 'edit'), did(s, 'delete')], [['C1'], [id], []]);
+});
+
+test('an ops bridge keeps its status card when it draws a needs_you op', async () => {
+  const s = setup();
+  fs.writeFileSync(path.join(s.dir, 'bridge.json'), JSON.stringify({ command_center: 'C1', user: 'U1' }));
+  const bridge = createBridge({ dir: s.dir, client: s.client, ops: true, log: () => {}, now: () => s.clock.t, sleep: async () => {} });
+  put(s, { op: 'card', text: 'v1' });
+  await bridge.tick();
+  const id = s.st().card_message_id;
+  put(s, board('v1'));
+  await bridge.tick();
+  assert.deepStrictEqual([did(s, 'delete'), s.st().card_message_id], [[], id]);
+});

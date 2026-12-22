@@ -69,11 +69,11 @@ test('ops card edit keeps the buttons and the 30 s throttle', async () => {
   assert.deepStrictEqual(ids(e[0].payload.components), [['ab:ops:pause-all', 'ab:ops:resume-all', 'ab:ops:inbox']]);
 });
 
-test('project mode card has no components', async () => {
+test('project mode board has no ops buttons', async () => {
   const s = setup({ ops: false });
-  s.put({ op: 'card', text: 'status' });
+  s.put({ op: 'needs_you', text: 'status', rows: [] });
   await s.bridge.tick();
-  assert.strictEqual(s.client.callsOf('send')[0].payload.components, undefined);
+  assert.deepStrictEqual(s.client.callsOf('send')[0].payload.components, []);
 });
 
 test('ops post goes to command_center and key is recorded in posts', async () => {

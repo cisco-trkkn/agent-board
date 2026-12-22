@@ -13,7 +13,7 @@ let seq = 0;
 function setup({ t0 = 1700000000000, ops = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dbb-'));
   fs.mkdirSync(path.join(dir, 'outbox'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'bridge.json'), JSON.stringify({ channel: 'C1', user: 'U1' }));
+  fs.writeFileSync(path.join(dir, 'bridge.json'), JSON.stringify({ channel: 'C1', user: 'U1', ...(ops ? { command_center: 'C1' } : {}) }));
   fs.writeFileSync(path.join(dir, '.env'), `DISCORD_BOT_TOKEN=${TOKEN}\n`);
   const client = new FakeClient({ guildId: 'G1' });
   const clock = { t: t0 };
@@ -135,7 +135,7 @@ test('an unparsable file goes to failed/', async () => {
 });
 
 test('card: first op creates, pins, records id; later ops edit', async () => {
-  const s = setup();
+  const s = setup({ ops: true });
   s.put({ op: 'card', text: 'v1' });
   await s.bridge.tick();
   assert.strictEqual(s.client.callsOf('send')[0].target, 'C1');
@@ -151,7 +151,7 @@ test('card: first op creates, pins, records id; later ops edit', async () => {
 });
 
 test('card: Unknown Message (10008) on edit creates and pins a new card', async () => {
-  const s = setup();
+  const s = setup({ ops: true });
   s.put({ op: 'card', text: 'v1' }); await s.bridge.tick();
   const old = s.st().card_message_id;
   s.clock.t += 31000;
@@ -166,7 +166,7 @@ test('card: Unknown Message (10008) on edit creates and pins a new card', async 
 
 test('card: two ops within 30s send one edit with the later text', async () => {
   // Mutation: remove the throttle -> two edits.
-  const s = setup();
+  const s = setup({ ops: true });
   s.put({ op: 'card', text: 'v1' }); await s.bridge.tick();
   s.clock.t += 5000; s.put({ op: 'card', text: 'v2' }); await s.bridge.tick();
   s.clock.t += 5000; s.put({ op: 'card', text: 'v3' }); await s.bridge.tick();
@@ -178,7 +178,7 @@ test('card: two ops within 30s send one edit with the later text', async () => {
 
 test('card: held card files stay in the outbox until the coalesced edit is accepted', async () => {
   // Mutation: delete a throttled card file at once -> files() is empty after the held ticks.
-  const s = setup();
+  const s = setup({ ops: true });
   s.put({ op: 'card', text: 'v1' }); await s.bridge.tick();
   s.clock.t += 5000; s.put({ op: 'card', text: 'v2' }); await s.bridge.tick();
   s.clock.t += 5000; s.put({ op: 'card', text: 'v3' }); await s.bridge.tick();
@@ -190,7 +190,7 @@ test('card: held card files stay in the outbox until the coalesced edit is accep
 });
 
 test('card: a held card whose edit gets a 4xx moves every held file to failed/', async () => {
-  const s = setup();
+  const s = setup({ ops: true });
   s.put({ op: 'card', text: 'v1' }); await s.bridge.tick();
   s.clock.t += 5000; s.put({ op: 'card', text: 'v2' }); await s.bridge.tick();
   s.clock.t += 31000; s.client.failNext('edit', { status: 403, message: 'Missing Permissions' });
@@ -1082,7 +1082,7 @@ test('a reply is disarmed only after its event is written', async () => {
 });
 
 test('card: pin 403 on create keeps the card, logs once, and the next card op pins it', async () => {
-  const s = setup();
+  const s = setup({ ops: true });
   s.client.failNext('pin', { status: 403, message: 'Missing Permissions' });
   s.put({ op: 'card', text: 'v1' }); await s.bridge.tick();
   assert.ok(s.st().card_message_id);
@@ -1099,7 +1099,7 @@ test('card: pin 403 on create keeps the card, logs once, and the next card op pi
 
 test('card: a pinned card (card_pinned true) gets no pin call on edit', async () => {
   // Mutation: drop the card_pinned === false check in doCard -> pin called on every edit.
-  const s = setup();
+  const s = setup({ ops: true });
   s.put({ op: 'card', text: 'v1' }); await s.bridge.tick();
   assert.strictEqual(s.st().card_pinned, true);
   s.clock.t += 31000; s.put({ op: 'card', text: 'v2' }); await s.bridge.tick();
@@ -1109,19 +1109,19 @@ test('card: a pinned card (card_pinned true) gets no pin call on edit', async ()
 
 test('card: legacy state without card_pinned gets no pin call on edit', async () => {
   // Mutation: drop the card_pinned === false check in doCard -> pin called when the key is absent.
-  const s = setup();
+  const s = setup({ ops: true });
   s.put({ op: 'card', text: 'v1' }); await s.bridge.tick();
   const f = path.join(s.dir, 'bridge-state.json');
   const old = JSON.parse(fs.readFileSync(f, 'utf8')); delete old.card_pinned;
   fs.writeFileSync(f, JSON.stringify(old));
-  const b2 = createBridge({ dir: s.dir, client: s.client, log: () => {}, now: () => s.clock.t, sleep: async () => {} });
+  const b2 = createBridge({ dir: s.dir, client: s.client, ops: true, log: () => {}, now: () => s.clock.t, sleep: async () => {} });
   s.clock.t += 31000; s.put({ op: 'card', text: 'v2' }); await b2.tick();
   assert.strictEqual(s.client.callsOf('edit').length, 1);
   assert.strictEqual(s.client.callsOf('pin').length, 1);
 });
 
 test('card: two failed pin retries log one pin failed line', async () => {
-  const s = setup();
+  const s = setup({ ops: true });
   s.client.failNext('pin', { status: 403, message: 'Missing Permissions' }, 3);
   s.put({ op: 'card', text: 'v1' }); await s.bridge.tick();
   s.clock.t += 31000; s.put({ op: 'card', text: 'v2' }); await s.bridge.tick();
