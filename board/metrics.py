@@ -1071,7 +1071,7 @@ def _k2_part(repo, rec, lines, batch_line, root, lo, hi, now, missing):
         windows = _batch_windows(lines, rec["batch"], spec, lo, hi, now)
         if d.is_dir():
             turns = [x for x in metrics_k2.read_turns([d], since=min(w[0] for w in windows.values())) if x[0] >= floor]
-            rows = [r for r in inbox if r["at"] >= floor]
+            rows = [r for r in inbox if r["at"] >= floor and (r["spec"] is None or r["spec"] in windows)]   # another batch's spec is not this batch's action
             per, over = metrics_k2.score_attention(windows, turns, rows, metrics_k2.read_waits(db), engine=engine)
             out["interventions"], out["user_turns"], out["k2_overhead"] = per[spec], per[spec]["user_turns"], over
         for k in ("difficulty", "user_turns", "interventions"):

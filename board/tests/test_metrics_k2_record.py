@@ -45,7 +45,7 @@ class K2Part(unittest.TestCase):
 
     def test_engine_spec_adds_group_two_and_dedupes(self):
         mkdb(self.t / "engine" / "proj.sqlite", [("S", "button", "tap", {}, self.lo + 5), (None, "user", "message", {"text": "go", "message_id": "m1"}, self.lo + 6),
-                                                 ("S", "user", "enqueue", {}, self.lo - 10)], jobs=[("S", 30.0)])
+                                                 ("S", "user", "enqueue", {}, self.lo - 10), ("OTHER", "approval", "hold", {}, self.lo + 7)], jobs=[("S", 30.0)])
         c = sqlite3.connect(self.t / "engine" / "proj.sqlite")
         c.execute("create table specs(id text)")
         c.execute("insert into specs values('S')")
@@ -55,6 +55,7 @@ class K2Part(unittest.TestCase):
         out, _ = self.part(self.rec(), batch_line={"at": self.iso(self.lo - 50)})
         i = out["interventions"]
         self.assertEqual((i["user_turns"], i["answer"], i["message"], i["total"], i["user_wait_s"]), (1, 1, 1, 3, 30))
+        self.assertEqual(i["hold"], 0)   # OTHER's hold row, inside S's window, is not S's action
         self.assertEqual(out["approved_at"], self.iso(self.lo - 10))
 
     def test_no_transcript_dir_leaves_turns_null_and_named(self):
