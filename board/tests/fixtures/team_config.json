@@ -1,0 +1,30 @@
+{
+  "name": "session-9e7ffc1e",
+  "createdAt": 1793910300262,
+  "leadAgentId": "team-lead@session-9e7ffc1e",
+  "leadSessionId": "9e7ffc1e-bc21-47f3-bfee-152c2321ba46",
+  "members": [
+    {
+      "agentId": "team-lead@session-9e7ffc1e",
+      "name": "team-lead",
+      "agentType": "team-lead",
+      "joinedAt": 1793910300262,
+      "tmuxPaneId": "leader",
+      "subscriptions": [],
+      "backendType": "in-process"
+    },
+    {
+      "agentId": "rev7@session-9e7ffc1e",
+      "name": "rev7",
+      "color": "green",
+      "joinedAt": 1793920647814,
+      "tmuxPaneId": "%493",
+      "subscriptions": [],
+      "agentType": "effort-medium",
+      "model": "sonnet",
+      "planModeRequired": false,
+      "backendType": "tmux",
+      "isActive": false
+    }
+  ]
+}

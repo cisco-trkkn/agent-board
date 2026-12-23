@@ -52,7 +52,8 @@ function closedAgent(known, p) {
 }
 const NOT_CLOSED = { closed_at: null, close_outcome: null, closed_pid: null, closed_sid: null };
 
-// Upsert every pane of the snapshot; a teammate's owner is the pane of the lead whose `teammates` names it.
+// Upsert every pane of the snapshot; a teammate's owner is the starter the row names (`owner`), else the pane of the lead
+// whose `teammates` names it.
 // A pane the snapshot no longer lists stays open in the table: closing is panes.js's.
 // A closed pane id that holds another agent (a new tmux server reuses ids; an agent started by hand) is open again.
 function adopt(db, snap, now) {
@@ -62,7 +63,7 @@ function adopt(db, snap, now) {
     const row = { pane: p.pane, project: snap.project, session: p.session, window: p.window, role: p.role, name: p.name };
     if (p.session_id) row.session_id = p.session_id;
     if (p.role === "teammate") {
-      const owner = leadOf.get(`${p.session}\0${p.name}`);
+      const owner = p.owner || leadOf.get(`${p.session}\0${p.name}`);
       if (owner) row.owner = owner;
     }
     const known = pt.getPane(db, p.pane);

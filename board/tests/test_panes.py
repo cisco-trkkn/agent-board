@@ -26,11 +26,11 @@ class FakeTmux:
 
     def __call__(self, *args, check=False):
         if args[0] == "list-panes" and "-a" in args:
-            return "".join(w[2] + "\n" for w in self.wins)
+            return "".join(w[2] + "\n" for w in self.wins)   # (session, window, pane, ...)
         if args[0] == "list-panes":
             sess = args[args.index("-t") + 1].lstrip("=")
-            return "".join("\t".join([p, s, w, "0", str(pid), cmd, cwd, "1" if ag else "", "0", "0"]) + "\n"
-                           for (s, w, p, pid, cmd, cwd, ag) in self.wins if s == sess)
+            return "".join("\t".join([p, s, w, "0", str(pid), cmd, cwd, "1" if ag else "", "0", "0", (rest[0] if rest else "")]) + "\n"
+                           for (s, w, p, pid, cmd, cwd, ag, *rest) in self.wins if s == sess)
         if args[0] == "display":
             return "4242\n"
         if args[0] == "capture-pane":
@@ -82,11 +82,28 @@ class Env:
         d.mkdir(parents=True, exist_ok=True)
         (d / ".env").write_text("DISCORD_BOT_TOKEN=dummy-not-a-token\n")
 
+    def team(self, name, lead_sid, members, raw=None):
+        """<home>/.claude/teams/<name>/config.json: the fixture's shape with its lead session and members = [(name, pane)]."""
+        d = self.home / ".claude" / "teams" / name
+        d.mkdir(parents=True, exist_ok=True)
+        if raw is not None:
+            (d / "config.json").write_text(raw)
+            return
+        cfg = json.loads(TEAM_FIXTURE.read_text())
+        cfg["leadSessionId"] = lead_sid
+        proto = cfg["members"][1]
+        cfg["members"] = cfg["members"][:1] + [dict(proto, name=n, tmuxPaneId=p, agentId=f"{n}@{name}") for n, p in members]
+        (d / "config.json").write_text(json.dumps(cfg))
+
     def snap(self, tmux, ps="", now=NOW, holder=None):
         return panes.snapshot("proj", tmux=tmux, ps_text=ps, now=now, state_dir=self.state, home=self.home, status_dir=self.status,
                               discord_dir=self.dir / "dc", holder=holder)
 
 
+# board/tests/fixtures/team_config.json: a real ~/.claude/teams/session-9e7ffc1e/config.json (an in-process lead and one tmux
+# member, "rev7" in pane %493), with its prompt, cwd and leadProcess removed.
+TEAM_FIXTURE = HERE / "tests" / "fixtures" / "team_config.json"
+FIXTURE_LEAD_SID = json.loads(TEAM_FIXTURE.read_text())["leadSessionId"]
 LEAD = ("proj", "claude", "%1", 100, "2.1.316", "/w", False)
 
 
@@ -338,3 +355,78 @@ class DialogKindTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def win(window, pane, pid, thread=""):
+    return ("proj", window, pane, pid, "2.1.316", "/w", False, thread)
+
+
+class OwnerTest(unittest.TestCase):
+    def test_role_order(self):
+        e = Env(self)
+        s = e.snap(FakeTmux([LEAD, win("idea-a", "%2", 101, "idea:a"), win("✦ m", "%3", 102, "idea:a"),
+                             win("plain", "%4", 103)]))
+        self.assertEqual({p["pane"]: p["role"] for p in s["panes"]}, {"%1": "lead", "%2": "thinker", "%3": "teammate"})
+        self.assertEqual(one(s, "%2")["name"], "idea-a")
+
+    def test_thread_field(self):
+        e = Env(self)
+        s = e.snap(FakeTmux([LEAD, win("idea-a", "%2", 101, "idea:a"), win("✦ m", "%3", 102, "idea:a")]))
+        self.assertEqual([one(s, x)["thread"] for x in ("%1", "%2", "%3")], [None, "idea:a", None])
+
+    def test_real_team_file_names_the_starter(self):
+        e = Env(self)
+        e.record("%1", FIXTURE_LEAD_SID)
+        e.record("%493", "sid-rev7")
+        e.team("session-9e7ffc1e", None, [], raw=TEAM_FIXTURE.read_text())
+        s = e.snap(FakeTmux([LEAD, win("✦ rev7", "%493", 110)]))
+        self.assertEqual(one(s, "%493")["owner"], "%1")
+        self.assertEqual(one(s)["teammates"], ["rev7"])
+        self.assertIsNone(one(s)["owner"])
+
+    def test_lead_and_two_thinkers_each_list_their_own(self):
+        e = Env(self)
+        starters = (("%1", "claude", "sl", "ma"), ("%2", "idea-a", "sa", "mb"), ("%3", "idea-b", "sb", "mc"))
+        wins = []
+        for i, (pane, w, sid, mate) in enumerate(starters):
+            e.record(pane, sid)
+            mp = f"%{10 + i}"
+            e.record(mp, f"sid-{mate}")
+            e.team(f"t{i}", sid, [(mate, mp)])
+            wins += [win(w, pane, 100 + i, "" if pane == "%1" else f"idea:{w[5:]}"), win(f"✦ {mate}", mp, 200 + i)]
+        s = e.snap(FakeTmux(wins))
+        self.assertEqual([one(s, x)["teammates"] for x in ("%1", "%2", "%3")], [["ma"], ["mb"], ["mc"]])
+        self.assertEqual([one(s, x)["owner"] for x in ("%10", "%11", "%12")], ["%1", "%2", "%3"])
+
+    def test_no_owner_without_a_usable_starter(self):
+        cases = {
+            "no team file": lambda e: None,
+            "broken team file": lambda e: e.team("t", None, None, raw="{not json"),
+            "starter session gone": lambda e: e.team("t", "gone-sid", [("ma", "%9")]),
+            "name differs (pane id reused)": lambda e: e.team("t", "sl", [("other", "%9")]),
+            "members is not a list": lambda e: e.team("t", None, None, raw='{"leadSessionId": "sl", "members": 5}'),
+        }
+        for label, setup in cases.items():
+            with self.subTest(label):
+                e = Env(self)
+                e.record("%1", "sl")
+                e.record("%9", "sid-ma")
+                setup(e)
+                s = e.snap(FakeTmux([LEAD, win("✦ ma", "%9", 109)]))
+                self.assertIsNone(one(s, "%9")["owner"])
+                self.assertEqual(one(s)["teammates"], ["ma"], "an unowned teammate stays on the lead's list")
+
+    def test_owned_teammate_leaves_the_leads_list_for_its_thinker(self):
+        e = Env(self)
+        e.record("%1", "sl")
+        e.record("%2", "sa")
+        e.record("%9", "sid-ma")
+        e.team("t", "sa", [("ma", "%9")])
+        s = e.snap(FakeTmux([LEAD, win("idea-a", "%2", 101, "idea:a"), win("✦ ma", "%9", 109)]))
+        self.assertEqual((one(s)["teammates"], one(s, "%2")["teammates"]), ([], ["ma"]))
+
+    def test_no_thread_snapshot_only_gains_the_two_fields(self):
+        e = Env(self)
+        s = e.snap(FakeTmux([LEAD, ("proj", "✦ m", "%3", 102, "2.1.316", "/w", False)]))
+        for p in s["panes"]:
+            self.assertEqual((p["thread"], p["owner"]), (None, None))
