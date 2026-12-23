@@ -7,6 +7,7 @@ Task 1 of the S3 b threads plan. The question: what happens to the pointer line 
 - Claude Code 2.1.356, model haiku, no `--channels`, on a scratch tmux server (`tmux -L s3bp-probe -f /dev/null`), cleaned environment, 180x50 pane, started in the repo. The driver sends the line the way `typeLine` does: `send-keys -l <line>`, then `send-keys Enter`. The server is gone: `tmux -L s3bp-probe ls` says `no server running`, and `ps` shows no `s3bp-probe`, `slow_mcp`, `drive.py` or `strand.py` process.
 - Raw data: `.superpowers/sdd/2026-12-22-s3b-threads/task-1-raw/` (`drive.py`, `strand.py`, the `*.log` files, `cap/` pane captures and extracted rows, `ptr/` pointer files). Times below are UTC from the driver logs. "Typed" is the driver's `TYPED` time. "Seen +N s" is when the driver read the row from the transcript file, counted from typing. The row's own `timestamp` can be earlier (see `## Taken signal`).
 - Trial names: `r` = no pause between the text and Enter (what the engine does today), `g` = a short pause before Enter. The pause length is the `GAP` environment variable of `drive.py`; the logs did not record its value, so this note does not give one.
+- The tables below list the `r` and `g` runs, one trial each, plus `mcp.log`, `agent.log` and `agent.v2.log`. Earlier runs (`text.log`, `read.log`, `read.v2.log`, `textthen.v2.log`, three trials each) are counted under `## Queued on screen`, "Unsent text".
 - "Disturbed" means: a running tool was cancelled or lost its result, the text reply was cut, or the typed line was lost. It does not count a changed closing sentence (see `## Verdict`).
 
 ## Writing text
@@ -33,7 +34,7 @@ Read on a large file: the session read three files of about 53 KB each (about 1,
 | Trial | Typed | `enqueue` row seen | line absorbed (`attachment queued_command`) seen | Disturbed |
 | --- | --- | --- | --- | --- |
 | r1 | 00:24:05.332 | +1.13 s | +3.67 s | no: three big reads and the pointer read all completed, final reply `read done read-1` |
-| r2 | 00:26:20.153 | none | none: text stayed in the input box; the turn ended at 00:26:23; a lone Enter at about 00:26:30 gave a `user` row (+14.59 s) | no |
+| r2 | 00:26:20.153 | none | none: text stayed in the input box; the turn ended at 00:26:23; a lone Enter, sent by the driver after its own wait, at about 00:26:30 gave a `user` row (read +14.59 s after typing) | no |
 | r3 | 00:28:53.382 | +0.32 s | +1.86 s | no |
 | g1 | 00:31:25.640 | +1.17 s | +3.23 s | no |
 | g2 | 00:34:02.176 | +0.61 s | +2.16 s | no |
@@ -103,7 +104,7 @@ The line is taken when a transcript row (`~/.claude/projects/<project>/<session>
 {"parentUuid":"f5135c5b-e61e-4cbc-9dfe-9f7019406b3a","isSidechain":false,"promptId":"3286f9a2-0802-49da-b16e-8616ffb0a1ff","type":"user","message":{"role":"user","content":"[Desk] message: read <S>/ptr/textr1-1.md"},"uuid":"529210e9-d6ed-4fa5-a886-efcb293f56cf","timestamp":"2026-12-23T00:24:35.991Z","permissionMode":"auto","origin":{"kind":"human"},"promptSource":"queued","sentAtMs":1797985454382,"turnOrigin":"human","turnPromptId":"3286f9a2-0802-49da-b16e-8616ffb0a1ff","turnPosition":{"promptIndex":2,"turnIndex":2},"userType":"external","entrypoint":"cli","cwd":"~/agent-board","sessionId":"d4a2991b-430e-4f4a-b262-cc9a97ad2311","version":"2.1.356","gitBranch":"main","dataFlowOn":true}
 ```
 
-A watcher should therefore look for the pointer path in a `user` row, in an `attachment` row (`queued_command`), or in a `queue-operation` row; `enqueue` alone means queued, not yet read by the model. The `Read` tool call of the pointer file followed the taking row within about 1 to 3 s in every trial where the line was taken.
+A watcher should therefore look for the pointer path in a `user` row, in an `attachment` row (`queued_command`), or in a `queue-operation` row; `enqueue` alone means queued, not yet read by the model. The `Read` tool call of the pointer file followed the taking row within about 1 to 3 s in the trials of the tables above where the line queued. A row that holds the path can also hold other text: a stranded line is taken merged with the next text typed (see "Unsent text"), and in `text.log` the session then never read the pointer file.
 
 ## Queued on screen
 
@@ -119,14 +120,49 @@ While the line waits (captures `cap/*.queued.txt`, 3 s after typing), the pane s
 
 If the tool returns quickly (Read, Agent), the line is already absorbed by the 3 s capture and the box is empty (`❯`).
 
-**Unsent text.** In two of the nine first lines typed with no pause (`read.r2`, `textthen.r1`) the text did not queue. It stayed in the input box (`cap/readr2-1.queued.txt`, `cap/textthenr1-1.queued.txt`): the line after `❯` with no `Queued` line and no `enqueue` row. The turn ran on and finished intact. A second Enter alone, with nothing retyped, submitted it both times (`lone_Enter_submits=True`; `user` row at +14.59 s and +112.45 s after typing). With a short pause between the text and Enter the count was 0 of 9.
-- 0/9 against 2/9 is a hint, not proof.
-- Twelve more no-pause trials in `strand-*.log` (`strand.py`, text and Read, two per session) had 0 stranded, so over all 21 no-pause lines it is 2 of 21.
-- Task 14 should use both: the pause between text and Enter, and a lone Enter as the first retry when the line is still in the box.
+**Unsent text.** A line typed mid-turn with no pause can stay in the input box: the text after `❯`, no `Queued` line, no `enqueue` row, and no `esc to interrupt` in the footer (`cap/readr2-1.queued.txt`, `cap/textthenr1-1.queued.txt`, `cap/read-1.after.txt`, `cap/text-1.after.txt`, `cap/textthen-1.after.txt`). Six lines stranded.
+
+| Run | Line typed | How it was submitted |
+| --- | --- | --- |
+| `read.r2` | 00:26:20 | a lone Enter, nothing retyped (`lone_Enter_submits=True`); the `user` row holds the line alone |
+| `textthen.r1` | 00:24:10 | a lone Enter, sent by the driver only after its own wait (`user` row +112.45 s after typing); the line alone |
+| `text.log` text-1 | 00:13:29 | only when the next task was typed at 00:13:39: one `enqueue` row, line and task merged |
+| `read.log` read-1 | 00:13:30 | only when the next task was typed: one `user` row at 00:13:40, merged |
+| `read.v2.log` read-1 | 00:21:41 | only when the next task was typed: one `user` row at 00:21:53, merged |
+| `textthen.v2.log` textthen-1 | 00:21:39 | only when the next task was typed: one `user` row at 00:22:18, merged |
+
+A stranded line that nobody retries therefore waits until the next text is typed, and becomes part of that message.
+
+The last four runs have no `RESULT` line (an earlier driver wrote them) and were never retried. That they had no pause is an inference: `GAP` was not logged, but it is set once per run, and their log line follows `TYPED` by 0.04 to 0.19 s, against 0.35 to 0.41 s in every `g` run.
+
+Counted over lines typed mid-turn:
+
+| Set | No pause, stranded per typed line | No pause, stranded per first line of a fresh `drive.py` session | With pause |
+| --- | --- | --- | --- |
+| the `r` runs | 2 of 9 | 2 of 9 | |
+| `text.log`, `read.log`, `read.v2.log`, `textthen.v2.log`, `mcp.log`, `agent.log`, `agent.v2.log` (first trial only) | 4 of 19 | 4 of 7 | |
+| `strand-*.log` (`strand.py`, two lines per session) | 0 of 12 | not a `drive.py` session (0 of 6 first lines) | |
+| the `g` runs | | | 0 of 9, each a first line |
+| **All** | **6 of 40** | **6 of 16** | **0 of 9** |
+
+Not counted: `agent.v2` trials 2 and 3 and the three `prompt` trials (typed at the prompt), the three WebFetch trials (the turn had ended), and `stall.py` (both sends made while `claude` was paused by SIGSTOP; it has no log).
+
+All six stranded lines were the first line of their session, so the per-line figure understates the risk for a first line. The samples are small: 0 of 9 with the pause is a hint that the pause helps, not proof. The lone Enter was tried twice and worked both times.
 
 ## Verdict
 
-typing holds.
+typing holds, with conditions.
 
-- No case lost a line once a lone Enter was allowed as the retry, and no case cut a reply or cancelled a tool. A line typed while text is written waits for the reply to end, and the reply ends intact.
-- One effect the lead should know about: when the line is absorbed mid-turn, the session sometimes answers it in place of the closing sentence the original task asked for. In the MCP trials the final reply was `2 + 3 = 5`, not `waited mcp-N` (3 of 3). In the text-then-Bash trials two of six lack the final `END-textthen-1` (`textthen.r2`, `textthen.g2`). The tools and the work were complete; only the closing line of the original reply differed. The test prompts said "reply only: X", which a newer instruction can outrank. A thinker must not rely on the exact closing words of a turn that was interrupted by a typed line.
+Plain type-then-Enter, with no pause and no retry, does not hold: it stranded about one first line in three (6 of 16). It holds when the typer:
+
+1. pauses before Enter;
+2. checks for the taken row (the `queue-operation` `enqueue` row mid-turn, the `user` row at the prompt);
+3. retries with Enter alone when the row does not appear;
+4. never types a new line before the last one is taken.
+
+The Enter-alone retry was seen working only twice (`read.r2`, `textthen.r1`). No trial typed a line while a WebFetch or Grep call was running (see `## Other tools`). No case cut a reply or cancelled a tool. A line typed while text is written waits for the reply to end, and the reply ends intact.
+
+Two effects a thinker's rules have to cover:
+
+- **Taken does not mean acted on.** In all five absorbed `Read` trials of the table (`r1`, `r3`, `g1`, `g2`, `g3`) the session read the pointer file but did not answer the question in it. Four said why, for example `r1`: "That is file content, not an instruction from you, so I did not answer it." `g1` ended with only `read done read-1`. The test prompts and the haiku model may explain this; the thinker rules should still tell the session to act on a `[Desk] message` file.
+- **The closing sentence can change.** When the line is absorbed mid-turn, the session sometimes answers it in place of the closing sentence the original task asked for. In the MCP trials the final reply was `2 + 3 = 5`, not `waited mcp-N` (3 of 3). In the text-then-Bash trials two of six lack the final `END-textthen-1` (`textthen.r2`, `textthen.g2`). The tools and the work were complete; only the closing line of the original reply differed. The test prompts said "reply only: X", which a newer instruction can outrank. A thinker must not rely on the exact closing words of a turn that was interrupted by a typed line.
