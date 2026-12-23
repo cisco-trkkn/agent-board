@@ -44,8 +44,12 @@ PY
 tools=(CronCreate CronDelete CronList EndConversation EnterPlanMode ExitPlanMode EnterWorktree ExitWorktree McpTaskCheck
   NotebookEdit PushNotification RemoteTrigger SavePlugin SendToProject SendToProjectContext ScheduleWakeup ReportFindings
   Workflow Artifact DesignSync)
-for a in claude claude-code-guide Explore Plan statusline-setup web-fetch agent-board:effort-{high,low,medium,medium-full}; do
+for a in claude claude-code-guide Explore Plan statusline-setup web-fetch; do
   tools+=("Agent($a)")
+done
+# the plugin's effort agent is a duplicate only where the user has their own copy (install.sh --migrate moves it away)
+for e in high low medium medium-full; do
+  [[ -r "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/agents/effort-$e.md" ]] && tools+=("Agent(agent-board:effort-$e)")
 done
 # --disallowedTools is variadic in claude: the flag after it ends the list, never the brief
 exec claude --model opus --strict-mcp-config --no-chrome --settings "$SETTINGS" --plugin-dir "$AB_REPO/claude/plugin" \

@@ -91,10 +91,11 @@ check "argv: the agent-board plugin"      test "$(after --plugin-dir)" = "$R/cla
 check "argv: no --channels"               eval '(( $#ca )) && ! has_arg --channels'
 check "argv: the brief is the last argument, after --" eval '[[ "$ca[-2]" == -- && "$ca[-1]" == "- ok" ]]'
 tools=(CronCreate CronDelete CronList EndConversation EnterPlanMode ExitPlanMode EnterWorktree ExitWorktree McpTaskCheck NotebookEdit PushNotification RemoteTrigger SavePlugin SendToProject SendToProjectContext ScheduleWakeup ReportFindings Workflow Artifact DesignSync)
-for a in claude claude-code-guide Explore Plan statusline-setup web-fetch agent-board:effort-{high,low,medium,medium-full}; do tools+=("Agent($a)"); done
+for a in claude claude-code-guide Explore Plan statusline-setup web-fetch; do tools+=("Agent($a)"); done
 i=${ca[(ie)--disallowedTools]}; got=("${(@)ca[i+1,i+$#tools]}")
 check "argv: --disallowedTools is the c7 list" test "${(j: :)got}" = "${(j: :)tools}"
 check "argv: the list ends at the next flag"   test "${ca[i+$#tools+1][1,2]}" = --
+check "argv: no user effort agents: the plugin copies stay usable" eval '[[ -z ${(M)ca:#Agent\(agent-board:effort-*} ]]'
 
 sf="$(after --settings)"
 sj() { jq -e "$1" "$sf" >/dev/null }
@@ -117,10 +118,14 @@ check "when the session ends the window is gone" tt_wait 10 gone idea-one
 # the user's own rules win; a remain-on-exit server default does not keep the window
 mkdir -p "$HOME/.config/agent-board"; print -r -- "my rules" > "$HOME/.config/agent-board/thinker.md"
 tt set-option -g remain-on-exit on
+mkdir -p "$CLAUDE_CONFIG_DIR/agents"; for e in high low medium medium-full; do : > "$CLAUDE_CONFIG_DIR/agents/effort-$e.md"; done
 launch --window idea-two --thread idea:two --brief "$brief"
 check "user rules: the session is up"     tt_wait 15 test -e "$OUT/idea-two.up"
 ca=("${(@0)$(<"$OUT/idea-two.argv")}")
 check "user rules: ~/.config/agent-board/thinker.md is appended" test "$(after --append-system-prompt-file)" = "$HOME/.config/agent-board/thinker.md"
+for e in high low medium medium-full; do
+  check "user effort-$e: its plugin copy is denied" has_arg "Agent(agent-board:effort-$e)"
+done
 : > "$OUT/idea-two.quit"
 check "remain-on-exit by default: the window is still gone" tt_wait 10 gone idea-two
 tt_done
