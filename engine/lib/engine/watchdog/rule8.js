@@ -5,6 +5,7 @@
 // question is returned on every tick until a wait covers it, because waits.ask makes none while the spec is parked.
 // Under a usage limit (the snapshot's hold, or a usage_limit event whose reset is ahead) nothing is asked or cleared,
 // nor while the engine is paused; a stretch starts no earlier than the last `engine_resumed`.
+// Thinkers: not covered (it looks at specs, not panes).
 const pause = require("../pause");
 const waits = require("./waits");
 

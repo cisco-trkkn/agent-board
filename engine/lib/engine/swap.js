@@ -20,6 +20,7 @@
 // usage limit (the snapshot's limit_hold) no step is taken and no swap starts.
 // A close is awaited (up to 2 × r5_close_s + 2 × r4_kill_grace_s), and the tick's snapshot is that old once it is over:
 // the tick ends there. What is typed, closed or asked next is the next tick's, from its own snapshot.
+// Thinkers: not covered (a thinker is never swapped); its helpers are teammates, and their swap line goes to it.
 // ctx: panes.js's seams, and { handoffs, briefDir, rootOf(dir), post(text), ask(action, now), warn(msg) }.
 const fs = require("node:fs");
 const path = require("node:path");
@@ -120,7 +121,9 @@ const takenBy = (db, pane) => db.prepare("SELECT DISTINCT json_extract(detail, '
 
 // ---- when a swap starts ----------------------------------------------------------------------------------------
 
-const busyMate = (p, snap) => (p.teammates || []).some((name) => snap.panes.some((m) => m.role === "teammate" && m.session === p.session && m.name === name && m.state === "spinner"));
+// By name, and by owner: two teams of one session can each have a helper of the same name.
+const busyMate = (p, snap) => (p.teammates || []).some((name) => snap.panes.some((m) => m.role === "teammate" && m.session === p.session && m.name === name
+  && (!m.owner || m.owner === p.pane) && m.state === "spinner"));
 
 // What the thresholds say about one snapshot pane, with nothing under way for it:
 //   null                     nothing

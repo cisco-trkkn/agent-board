@@ -4,6 +4,7 @@
 // replaced by its lead, who is told. Every role, and under a usage-limit hold too.
 // The timer's stage 1 is the stretch's one close; it stays until the pane goes or is started anew. That close writes a
 // new closed_at, which is therefore not a new stretch.
+// Thinkers: covered: a thinker's pane still there after its close is closed.
 const pt = require("../panetable");
 
 const N = 5;

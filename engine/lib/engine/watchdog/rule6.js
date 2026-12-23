@@ -18,6 +18,7 @@
 //          (after sleep, just after /clear or /resume), so the rule never fires for such a start again.
 //   IDLE   this lead has been seen waiting like that: a status record that goes stale later does not make it stuck.
 //   SPENT  this start has had its restart, or came from one: whatever drops its timer, it is never restarted again.
+// Thinkers: not covered (the thread loop starts and replaces thinkers); their helpers are, as teammates.
 const pt = require("../panetable");
 const waits = require("./waits");
 const { lastFiring } = require("./index");

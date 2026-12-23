@@ -12,6 +12,7 @@ const db_ = require("./db");
 const integrate = require("./integrate");
 const inbox = require("./inbox");
 const improve = require("../improve");
+const threads = require("../threads/store");
 const { redact } = require("./redact");
 
 const REPORT_DIR = "docs/superpowers/reports";
@@ -259,7 +260,8 @@ function write(ctx) {
   }
   // A queue with a lead-run spec or a `keep` spec (what an `ask` answer enqueues with) has merge requests or rulings still to
   // post: the Mac must stay awake until the lead hears `queue finished`, and the lead's rule ends with `tmux-ctl awake off`.
-  if (!q.specs.some((s) => s.runner === "lead" || s.integration === "keep")) call(ctx, q, "awake_off", `awake_off:${seq}`, ["awake", "off"]);
+  // An active idea thread keeps it awake too: watchdog rule 10 releases the hold when the last one parks.
+  if (!q.specs.some((s) => s.runner === "lead" || s.integration === "keep") && !threads.active(ctx.db).length) call(ctx, q, "awake_off", `awake_off:${seq}`, ["awake", "off"]);
   return rel;
 }
 

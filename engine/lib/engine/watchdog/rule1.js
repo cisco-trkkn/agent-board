@@ -5,6 +5,7 @@
 // is when its stage was reached: stage 0 seen, 1 nudged, 2 asked.
 // A paused engine (manual, timed or usage threshold) leaves the lead alone: it has nothing to go on with.
 // Only cond `idle` is touched: rule 1's `swap-dialog` question is the context swap's (swap.js).
+// Thinkers: not covered (an idle thinker waits for its user; the thread loop parks it). A thinker's helper is a teammate.
 const pause = require("../pause");
 
 const N = 1;

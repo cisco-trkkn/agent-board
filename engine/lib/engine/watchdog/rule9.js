@@ -7,6 +7,7 @@
 // timer's data is { since: the start (the pane table's started_at), idle: ticks without a channel, reconnected: when,
 // restarted }. A start by other hands is a new stretch. Our own restart is not: its timer follows the lead to the new
 // pane id and is kept while no snapshot lists it, so a lead that comes back broken is not restarted over and over.
+// Thinkers: not covered (lead rows only: a thinker has no Discord server of its own).
 const pt = require("../panetable");
 const { lastFiring } = require("./index");
 

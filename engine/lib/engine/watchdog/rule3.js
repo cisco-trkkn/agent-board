@@ -7,6 +7,7 @@
 // to go on: an interrupted agent would otherwise sit idle.
 // A stretch starts at the first tick that saw the current count at a spinner (the timer's data { tokens, since }). The
 // timer's stage: 0 seen, 1 warned, 2 Escape sent, 3 asked.
+// Thinkers: not covered (a thinker's own spinner is left alone); its helpers are, and their lines go to it.
 const pt = require("../panetable");
 
 const N = 3;

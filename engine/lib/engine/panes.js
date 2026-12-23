@@ -166,7 +166,10 @@ function askLead(ctx, snap, row, tab, reason) {
   const session = (row && row.session) || tab.session;
   const all = snap ? snap.panes : [];
   const named = all.find((p) => p.role === "lead" && p.session === session && p.state !== "gone" && (p.teammates || []).includes(name));
-  const lead = named ? named.pane : (tab && tab.owner) || null;
+  // who started it comes first: a thinker's helper can share its name with one of the lead's
+  const owner = (row && row.owner) || (tab && tab.owner) || null;
+  const started = all.find((p) => p.pane === owner && (p.role === "lead" || p.role === "thinker") && p.state !== "gone");
+  const lead = started ? owner : named ? named.pane : (tab && tab.owner) || null;
   const leadRow = all.find((p) => p.pane === lead);
   if (!lead || (leadRow && leadRow.state === "gone")) throw new Error(`no lead found for teammate ${name}`);
   if (leadRow && DIALOG.has(leadRow.state)) return { asked: null, lead, held: `the lead has a ${leadRow.state} dialog open` };

@@ -2,6 +2,7 @@
 // Watchdog rule 2: a teammate whose task is in progress, at its prompt for r2_teammate_s or gone. Its lead (the pane
 // table's owner) is told once per stretch; a gone teammate at once.
 // A stretch is one stay in a state (the snapshot row's `since`, kept as the timer's data.since). Cond is `idle` or `gone`.
+// Thinkers: the thinker itself is not covered; its helpers are, and the line goes to it (their owner).
 const pt = require("../panetable");
 
 const N = 2;
