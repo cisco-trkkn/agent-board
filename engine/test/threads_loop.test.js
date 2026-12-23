@@ -13,6 +13,7 @@ const PARK = (h, key) => `[Desk] park: write your summary to ${path.join(h.dir(k
 const CRASH = "The session ended unexpectedly; this thread is parked. Reply to reopen it.";
 const PARKED = "parked; reply to reopen";
 const QUESTION = ["Enter to select · ↑/↓ to navigate"];
+const PERMISSION = ["Do you want to proceed?", "❯ 1. Yes", "  2. No"];
 const starts = (h, key) => h.w.launches.filter((l) => l.thread === key);
 const exits = (h, pane) => h.typed(pane).filter((l) => l === "/exit").length;
 const states = (h, ...keys) => keys.map((k) => h.thread(k).state);
@@ -394,6 +395,41 @@ run("park: a close that fails twice is said in the home channel and kept in the 
   h.msg(key, "again");
   await h.tick(2);
   assert.deepEqual([h.thread(key).state, starts(h, key).length], ["opening", 2]);
+}, { caps: SUM });
+
+// ---- the close of a session that shows a dialog: no /exit, no Enter ------------------------------------------------
+
+for (const [state, screen] of [["permission", PERMISSION], ["question", QUESTION]]) {
+  run(`park: a session in a ${state} dialog nobody answers is closed by pid: no /exit and no Enter go into the dialog`, async (h) => {
+    const { key, pane } = await h.open("alpha");
+    const pid = h.thinker(key).pid;
+    Object.assign(h.thinker(key), { mod: "needs-you", screen });
+    h.msg(key, "park");
+    await h.tick(10);   // never at its prompt: closed after 2 * t_summary_s
+    assert.deepEqual([h.thread(key).state, h.thread(key).note, h.thinker(key)], ["parked", "no summary", null]);
+    assert.deepEqual(h.w.keys.filter((k) => k[2] === pane), [], "keys went into the dialog");
+    assert.deepEqual(h.w.kills, [[pid, "SIGTERM"]]);
+  }, { caps: SUM });
+}
+
+run("park: a dialog that opens while the session's helper is closed gets no /exit: the close reads the pane again", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  const pid = h.thinker(key).pid;
+  const mate = h.helper("alpha-recon", pane);
+  h.w.stuck.add(mate.pane);   // /exit does not end the helper: its close waits, and time passes
+  await h.tick();
+  h.msg(key, "park");
+  await h.tick();
+  assert.deepEqual(h.typed(pane), [PARK(h, key)]);
+  h.put(pane, "user", PARK(h, key));
+  h.summary(key);
+  h.w.onSleep = () => { const p = h.thinker(key); if (p) Object.assign(p, { mod: "needs-you", screen: PERMISSION }); };
+  await h.tick();
+  h.w.onSleep = null;
+  assert.equal(exits(h, mate.pane), 2, "the helper's close did not wait in this tick");
+  assert.deepEqual([exits(h, pane), h.enters(pane)], [0, 1], "/exit or Enter went into a dialog the snapshot did not show");
+  assert.deepEqual(h.w.kills, [[mate.pid, "SIGTERM"], [pid, "SIGTERM"]]);
+  assert.deepEqual([h.thread(key).state, h.thinker(key)], ["parked", null]);
 }, { caps: SUM });
 
 run("park: the helpers of the thinker are closed with it", async (h) => {

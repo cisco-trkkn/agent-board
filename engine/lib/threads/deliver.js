@@ -64,20 +64,17 @@ function taken(file, text) {
   return n;
 }
 
-// What the transcript says of a typed line: "read" (a `user` row or an absorbed line: the model has it; or assistant
-// work after its `enqueue` row), "queued" (the `enqueue` row alone: taken, so never typed again, but not read), or null.
-// A `<synthetic>` assistant row (an API error, a usage limit) is not work.
+// What the transcript says of a typed line: "read" (a `user` row or an absorbed line: the model has it), "queued" (the
+// `enqueue` row alone: taken, so never typed again, but not read), or null. Assistant rows after the `enqueue` row
+// prove nothing: they are most often the reply the model was already writing when the line came.
 function proof(file, text) {
   if (!file) return null;
   const raw = JSON.stringify(text).slice(1, -1);
   let queued = false;
   for (const row of tail(file).split("\n")) {
-    const mine = row.includes(raw);
-    if (!mine && !(queued && row.includes('"type":"assistant"'))) continue;
+    if (!row.includes(raw)) continue;
     const r = parse(row);
     if (!r || typeof r !== "object") continue;
-    if (r.type === "assistant") { if (queued && !r.isSidechain && r.message && r.message.model !== "<synthetic>") return "read"; continue; }
-    if (!mine) continue;
     if (r.type === "user" && r.message && typedText(r.message.content).includes(text)) return "read";
     if (r.type === "attachment" && r.attachment && r.attachment.type === "queued_command" && String(r.attachment.prompt || "").includes(text)) return "read";
     if (r.type === "queue-operation" && r.operation === "enqueue" && String(r.content || "").includes(text)) queued = true;

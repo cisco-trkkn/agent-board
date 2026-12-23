@@ -42,9 +42,12 @@ function requestedAt(l, th) {
 }
 
 // The verified close of one pane. After it the snapshot no longer says what the panes are: the loop reads it again.
+// Before it too: panes.close types no `/exit` into a pane that shows a dialog, and it knows that from the snapshot of
+// its tick, which can be a close or two old by now. The new tick key makes it read the panes as they are.
 async function close(l, pane, now) {
   l.mem.closed.add(pane);
   l.mem.stale = true;
+  l.w.tick = `${l.w.tick}+c${++l.mem.looks}`;
   try { return await panes.close(l.w, pane, now); } catch (e) { return { outcome: "failed", verified: false, error: String((e && e.message) || e).split("\n")[0] }; }
 }
 

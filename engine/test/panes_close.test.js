@@ -12,14 +12,14 @@ const CAPS = { ...caps.DEFAULTS };
 
 // A world with an injected clock (sleep advances it) and seams for tmux keys, kills and process lookup.
 // `dies(world)` decides, on every lookup, whether the pid has left.
-function world({ pid = 4242, cmd = "claude", hasPane = true, inSnap = true, dies = () => false, afterTerm } = {}) {
+function world({ pid = 4242, cmd = "claude", hasPane = true, inSnap = true, dies = () => false, afterTerm, state } = {}) {
   const db = new DatabaseSync(":memory:");
   db.exec(edb.SCHEMA);
   pt.upsertPane(db, { pane: "%3", project: "p", started_at: 1 });
   const w = { t: 1000, keys: [], kills: [], cmd, pid, termed: false, reused: false, hasPane, db };
   w.ctx = {
     db, project: "p", caps: CAPS,
-    run: () => ({ status: 0, stdout: JSON.stringify({ ts: 1, project: "p", panes: inSnap ? [{ pane: "%3", pid, window: "w", role: "worker", name: "a", session: "s" }] : [] }) }),
+    run: () => ({ status: 0, stdout: JSON.stringify({ ts: 1, project: "p", panes: inSnap ? [{ pane: "%3", pid, window: "w", role: "worker", name: "a", session: "s", ...(state ? { state } : {}) }] : [] }) }),
     clock: { now: () => w.t, sleep: async (s) => { w.t += s; } },
     tmux: (argv) => { w.keys.push(argv); },
     hasPane: () => w.hasPane,
@@ -85,6 +85,53 @@ test("already gone", async () => {
   assert.deepEqual(w.kills, []);
   assert.equal(pt.getPane(w.db, "%3").close_outcome, "exited");
 });
+
+// ---- a pane that shows a dialog: Enter there answers the dialog, so no key goes in ---------------------------------
+
+for (const state of ["permission", "question"]) {
+  test(`a pane in ${state} gets no /exit and no Enter: it is killed by pid at once`, async () => {
+    const w = world({ state, afterTerm: (x) => { x.pid = -1; } });
+    const r = await panes.close(w.ctx, "%3", w.t);
+    assert.deepEqual(r, { outcome: "killed", verified: true });
+    assert.deepEqual(w.keys, [], "a key went into the dialog");
+    assert.deepEqual(w.kills, [[4242, "SIGTERM"]]);
+    assert.ok(w.t - 1000 < CAPS.r5_close_s, "it waited for an /exit it never typed");
+    assert.equal(pt.getPane(w.db, "%3").close_outcome, "killed");
+  });
+}
+
+test("a pane in a dialog whose pid stays: TERM, then KILL, then failed, and still no key", async () => {
+  const w = world({ state: "permission" });
+  const r = await panes.close(w.ctx, "%3", w.t);
+  assert.deepEqual(r, { outcome: "failed", verified: false });
+  assert.deepEqual(w.keys, []);
+  assert.deepEqual(w.kills, [[4242, "SIGTERM"], [4242, "SIGKILL"]]);
+});
+
+test("a pane in a dialog whose pid went to another command after TERM gets no KILL", async () => {
+  const w = world({ state: "question", afterTerm: (x) => { x.reused = true; } });
+  const r = await panes.close(w.ctx, "%3", w.t);
+  assert.equal(r.outcome, "killed");
+  assert.deepEqual(w.keys, []);
+  assert.deepEqual(w.kills, [[4242, "SIGTERM"]], "the reused pid gets no KILL");
+});
+
+test("a pane in a dialog with no root pid cannot be killed by pid: failed, and no key", async () => {
+  const w = world({ state: "permission", pid: 0 });
+  const r = await panes.close(w.ctx, "%3", w.t);
+  assert.deepEqual(r, { outcome: "failed", verified: false });
+  assert.deepEqual([w.keys, w.kills], [[], []]);
+});
+
+for (const state of ["prompt", "spinner"]) {
+  test(`a pane in ${state} still gets /exit`, async () => {
+    const w = world({ state, dies: (x) => asks(x) >= 1 });
+    const r = await panes.close(w.ctx, "%3", w.t);
+    assert.deepEqual(r, { outcome: "exited", verified: true });
+    assert.deepEqual(w.keys, [["send-keys", "-t", "%3", "-l", "/exit"], ["send-keys", "-t", "%3", "Enter"]]);
+    assert.deepEqual(w.kills, []);
+  });
+}
 
 test("health json", () => {
   const w = world();

@@ -65,7 +65,7 @@ run("at the prompt: one file, one line, a pause before Enter, and the user's tex
   assert.deepEqual(h.posts(), []);
 });
 
-test("proof: an enqueue row alone is `queued`; a `user` row, an absorbed line or assistant work after it is `read`", (t) => {
+test("proof: an enqueue row is `queued`, with or without assistant work after it; only a `user` row or an absorbed line is `read`", (t) => {
   const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "prf-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const text = "[Desk] message: read /s/threads/demo/a/messages/1.md";
@@ -73,7 +73,8 @@ test("proof: an enqueue row alone is `queued`; a `user` row, an absorbed line or
   assert.equal(deliver.proof(file([ROWS.user(text, "s")]), text), "read", "typed at the prompt");
   assert.equal(deliver.proof(file([ROWS.enqueue(text, "s")]), text), "queued", "queued mid-turn, not read yet");
   assert.equal(deliver.proof(file([ROWS.assistant("working", "s"), ROWS.enqueue(text, "s")]), text), "queued", "assistant work before the line");
-  assert.equal(deliver.proof(file([ROWS.enqueue(text, "s"), ROWS.assistant("working", "s")]), text), "read", "assistant work after the line");
+  assert.equal(deliver.proof(file([ROWS.enqueue(text, "s"), ROWS.assistant("working", "s")]), text), "queued", "assistant work after the line: the reply it was already writing");
+  assert.equal(deliver.proof(file([ROWS.enqueue(text, "s"), ROWS.assistant("working", "s"), ROWS.user(text, "s")]), text), "read", "queued, the reply goes on, then sent as a turn");
   assert.equal(deliver.proof(file([ROWS.enqueue(text, "s"), ROWS.user(text, "s")]), text), "read", "queued, then sent as a turn");
   assert.equal(deliver.proof(file([ROWS.enqueue(text, "s"), ROWS.absorbed(text, "s")]), text), "read", "queued, then absorbed with a tool result");
   assert.equal(deliver.proof(file([ROWS.enqueue(text, "s"), ROWS.readResult("/x", "s")]), text), "queued", "a tool result after the line is not the model's work");
@@ -101,7 +102,7 @@ run("mid-turn: the enqueue row means taken, not read: no second line, and `deliv
   assert.equal(fs.readFileSync(path.join(h.dir(key), "log.md"), "utf8").match(/ user\n/g).length, 1);
 }, { caps: CAPS });
 
-run("mid-turn: assistant work after the enqueue row delivers, and a second message goes while the first is queued", async (h) => {
+run("mid-turn: assistant work after the enqueue row delivers nothing; a second message goes while the first is queued", async (h) => {
   const { key, pane } = await h.open("alpha");
   h.thinker(key).mod = "busy";
   h.msg(key, "first");
@@ -111,7 +112,11 @@ run("mid-turn: assistant work after the enqueue row delivers, and a second messa
   await h.tick(2);
   assert.deepEqual(h.typed(pane), [line(h, key, 1), line(h, key, 2)]);
   assert.deepEqual(states(h, key), ["queued", "sent"]);
-  h.put(pane, "assistant", "on it");
+  h.put(pane, "assistant", "on it");   // the reply it was writing when the line came: it has not read the line
+  await h.tick();
+  assert.deepEqual(states(h, key), ["queued", "sent"], "assistant work counted as a read");
+  assert.ok(!fs.existsSync(path.join(h.dir(key), "log.md")), "a message the session has not read is in the log");
+  h.put(pane, "absorbed", line(h, key, 1));   // a tool returns, and the queued line goes to the model with its result
   await h.tick();
   assert.deepEqual(states(h, key), ["delivered", "sent"]);
 });
@@ -155,6 +160,30 @@ run("a session that crashes with a queued message hands it to the next brief as 
   await h.tick();
   assert.deepEqual(states(h, key), ["delivered", "delivered"]);
   assert.equal(fs.readFileSync(path.join(h.dir(key), "log.md"), "utf8").match(/ user\none more thing\n/g).length, 1);
+});
+
+run("enqueue, assistant work, then the session ends: the message is in the next brief", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.thinker(key).mod = "busy";
+  const id = h.msg(key, "one more thing");
+  await h.tick();
+  h.put(pane, "enqueue", line(h, key, 1));
+  h.put(pane, "assistant", "starting the long tool");   // the next block of the reply it was already writing
+  await h.tick(2);
+  assert.deepEqual(states(h, key), ["queued"], "assistant work counted as a read");
+  h.drop(pane);   // it ends before the tool returns
+  await h.tick(2);
+  assert.equal(h.thread(key).state, "parked");
+  assert.ok(!fs.existsSync(path.join(h.dir(key), "log.md")), "a message the session never read is in the log");
+  h.msg(key, "still there?");
+  await h.tick(2);
+  const named = /^- Messages not handled yet: (.+)$/m.exec(h.w.launches.at(-1).text);
+  assert.ok(named, h.w.launches.at(-1).text);
+  const body = fs.readFileSync(named[1], "utf8");
+  assert.ok(body.includes(`message ${id}`) && body.includes("one more thing"), body);
+  h.boot(key);
+  await h.tick();
+  assert.deepEqual(states(h, key), ["delivered", "delivered"]);
 });
 
 run("a refresh with a queued message: the fresh session's brief names it", async (h) => {

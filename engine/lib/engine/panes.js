@@ -1,6 +1,6 @@
 "use strict";
 // Pane lifecycle: start (one launch path, `tmux-ctl _launch`), a verified close (ask, check the process is gone, retry
-// once, kill by PID), restart (that close, then that start), the context swap's entry (swap.js runs it) and the health read.
+// once, kill by PID; a pane that shows a permission or question dialog is not asked, only killed by PID), restart (that close, then that start), the context swap's entry (swap.js runs it) and the health read.
 // Every outside effect goes through a ctx seam so tests run on an injected clock:
 //   ctx = { db, project, caps, run, clock:{now, sleep(s)}, tmux(argv) -> {status} or nothing, hasPane(pane), pidCommand(pid), kill(pid, sig),
 //           launch(argv, env) -> {status, stdout, stderr} }
@@ -15,6 +15,7 @@ const { KEY_RE } = require("../threads/store");
 function lazyDb() { return new Proxy({}, { get: (_, k) => require("./db")[k] }); }
 
 const POLL_S = 1;
+const DIALOG = new Set(["permission", "question"]);   // states in which Enter answers a dialog: no key is typed there
 
 const realClock = { now: () => Date.now() / 1000, sleep: (s) => new Promise((r) => setTimeout(r, s * 1000)) };
 
@@ -75,24 +76,25 @@ async function close(ctx, pane, now) {
     return gone();
   };
   const ask = () => { tmux(["send-keys", "-t", pane, "-l", "/exit"]); tmux(["send-keys", "-t", pane, "Enter"]); };
+  // By PID, and only while it still runs the command it ran when the close began. Without a PID there is nothing to kill.
+  const killByPid = async () => {
+    if (!pid) return "failed";
+    kill(pid, "SIGTERM");
+    if (await waitGone(graceS)) return "killed";
+    kill(pid, "SIGKILL");
+    return (await waitGone(graceS)) ? "killed" : "failed";
+  };
 
   let outcome;
   if (gone()) outcome = "exited";
+  // A pane that shows a dialog gets no key: `/exit` would be typed into the dialog and its Enter would answer it.
+  else if (row && DIALOG.has(row.state)) outcome = await killByPid();
   else {
     ask();
     if (await waitGone(closeS)) outcome = "exited";
     else {
       ask();
-      if (await waitGone(closeS)) outcome = "retried";
-      else if (!pid) outcome = "failed";
-      else {
-        kill(pid, "SIGTERM");
-        if (await waitGone(graceS)) outcome = "killed";
-        else {
-          kill(pid, "SIGKILL");
-          outcome = (await waitGone(graceS)) ? "killed" : "failed";
-        }
-      }
+      outcome = (await waitGone(closeS)) ? "retried" : await killByPid();
     }
   }
   const t = clock.now();
@@ -157,7 +159,6 @@ function start(ctx, opts, now) {
 }
 
 const SWAP_REASON = /^(context \d+K|rule [56])$/;
-const DIALOG = new Set(["permission", "question"]);
 
 // A teammate cannot be started by the engine: its lead is asked to replace it, with one typed line. Never into a dialog.
 function askLead(ctx, snap, row, tab, reason) {
