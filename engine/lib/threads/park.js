@@ -101,7 +101,10 @@ async function finish(l, th, p, snap, now, { summary }) {
   } else {
     store.move(t, th.key, "parked", fields);
     deliver.keep(l, th.key);
-    if (!deleted) say(t, th.key, summary ? index.PARKED : MISSING);
+    if (!deleted && cur.park_reason === "queued") { // the thread's spec entered the queue (Task 16)
+      say(t, th.key, index.queuedLine(t.db, cur.spec));
+      if (!summary) say(t, th.key, MISSING);
+    } else if (!deleted) say(t, th.key, summary ? index.PARKED : MISSING);
   }
   if (stuck) unclosed(l, cur, p.pane);
 }

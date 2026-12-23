@@ -996,23 +996,34 @@ function start(opts) {
     return row;
   };
 
+  // What the thread code needs of the core, with the desk on or off.
+  const tctx = () => dctx || { db, now, emit, atomic, effects, project, caps };
+
   // A drained `enqueue` row becomes the spec, at the end of the queue. A spec the enqueue already found the engine
   // cannot run arrives as lead-run with the reason.
   function onEnqueue(row) {
     const p = parse(row.payload) || {};
-    if (!row.spec) return { drop: "no spec" };
-    if (get("specs", row.spec)) return { drop: "spec already added" };
-    // a row of an earlier queue whose `engine start` failed (the lead ran that queue itself): the newest enqueue row names the live batch
-    const newest = db.prepare("SELECT payload FROM inbox WHERE kind='enqueue' ORDER BY id DESC LIMIT 1").get();
+    // a thread's spec (S3 b threads): the thread hears why a row was dropped, and is not parked for it
+    const refuse = (why) => {
+      if (p.thread && threads.threadOf(db, p.thread)) threads.said(tctx(), p.thread, `The spec was not queued: ${why}.`);
+      return { drop: why };
+    };
+    if (!row.spec) return refuse("no spec");
+    if (get("specs", row.spec)) return refuse("spec already added");
+    // a row of an earlier queue whose `engine start` failed (the lead ran that queue itself): the newest enqueue row names the live batch.
+    // Each thinker makes its own batch, so a row with a thread is neither judged nor the one that names it (planner's call 7).
+    const newest = db.prepare("SELECT payload FROM inbox WHERE kind='enqueue' AND json_extract(payload, '$.thread') IS NULL ORDER BY id DESC LIMIT 1").get();
     const live = newest ? (parse(newest.payload) || {}).batch : undefined;
-    if (live !== undefined && p.batch !== live) return { drop: "stale batch" };
+    if (!p.thread && live !== undefined && p.batch !== live) return { drop: "stale batch" };
     const or = (v) => (v === undefined ? null : v);
     const runner = p.runner === "lead" ? "lead" : "engine";
     const spec = specRow({ id: row.spec, position: db.prepare("SELECT COALESCE(MAX(position), -1) + 1 AS p FROM specs").get().p, runner,
       integration: p.integration || "keep", push: p.push ? 1 : 0, batch: or(p.batch), gate: or(p.gate), worktree: or(p.worktree), branch: or(p.branch),
-      plan: or(p.plan), backend: opts.backendKind || "claude-tmux", budget_attempts: or(p.budget_attempts), budget_tokens: or(p.budget_tokens) });
+      plan: or(p.plan), backend: opts.backendKind || "claude-tmux", budget_attempts: or(p.budget_attempts), budget_tokens: or(p.budget_tokens),
+      thread: or(p.thread) });
     emit("spec_added", { spec: spec.id, rows: [["specs", spec]], runner, queued: true, text: spec.id });
     if (p.reason) emit("handed_to_lead", { spec: spec.id, reason: p.reason, text: p.reason });
+    if (p.thread) threads.specQueued(tctx(), p.thread, spec.id, p.reason);
     return undefined;
   }
 
@@ -2150,7 +2161,8 @@ function start(opts) {
       });
       return;
     }
-    const spec = all("SELECT * FROM specs WHERE state='queued' ORDER BY position, created_at").find((s) => !queue.dropPending(db, s.id));
+    // a thread's spec that waits for its plan (engine-run, no plan) is the lead's to plan: it is passed over, not handed to the lead
+    const spec = all("SELECT * FROM specs WHERE state='queued' ORDER BY position, created_at").find((s) => !queue.dropPending(db, s.id) && !threads.needsPlan(s));
     if (!spec) return;
     if (spec.runner === "lead") { leadTurn(spec); return; }
     if (yielded(spec.id)) { // back from its yield: everything it had is still there, and nothing starts a second time

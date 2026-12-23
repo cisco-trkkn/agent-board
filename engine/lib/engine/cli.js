@@ -525,6 +525,19 @@ function specOf(dir, checkout, file) {
 // Writes one inbox row and nothing else. A spec of this repo that the engine cannot run is queued for the lead, never
 // refused: a queue is enqueued unattended, and a refused spec would drop out of it. A spec outside the repo is refused:
 // no lead of this project can run it, and it would hold the queue's turn.
+// Why a thread's spec is not accepted (planner's call 8: refused, never queued for the lead), or null: the thread is not
+// known, or the spec is not a committed, unchanged file of a git checkout.
+function threadSpecRefusal(project, key, worktree, rel) {
+  if (!dbExists(project)) return `no thread ${key}`;
+  const d = db.open(project);
+  try { if (!require("../threads/store").get(d, key)) return `no thread ${key}`; } finally { d.close(); }
+  if (!worktree) return "a thread's spec must be in a git checkout";
+  if (!fs.existsSync(path.resolve(worktree, rel))) return `no such spec file: ${rel}`;
+  if (git(worktree, ["ls-files", "--", rel]) !== rel) return `${rel} is not committed: commit it first`;
+  if (git(worktree, ["status", "--porcelain", "--", rel])) return `${rel} has uncommitted changes: commit it first`;
+  return null;
+}
+
 function cmdEnqueue(args, io) {
   const p = parseArgs(args);
   const f = p.flags || {};
@@ -545,6 +558,9 @@ function cmdEnqueue(args, io) {
   const stored = found.rel + (spec.includes("#") ? spec.slice(spec.indexOf("#")) : "");
   const refusal = worktree && integrationRefusal(loadConfig(mainRoot(worktree)), f.integration); // no checkout: no engine.json to read
   if (refusal) { io.err(`engine: enqueue: ${refusal}\n`); return 2; }
+  const thread = f.thread || process.env.TC_THREAD || null;
+  const threadRefusal = thread && threadSpecRefusal(project, thread, worktree, found.rel);
+  if (threadRefusal) { io.err(`engine: enqueue: ${threadRefusal}\n`); return 2; }
   let runner = f.runner;
   let why = null;
   let plan = null;
@@ -553,6 +569,8 @@ function cmdEnqueue(args, io) {
     else if (!worktree) why = "not inside a git checkout";
     else if (!fs.existsSync(path.resolve(worktree, found.rel))) why = `no such spec file: ${found.rel}`;
     else ({ why = null, plan = null } = planCheck(worktree, stored));
+    // a thread's spec without a usable plan waits for one (the lead writes it); only a gate sends it to the lead
+    if (why && thread && !f.gate) why = null;
     if (why) runner = "lead";
   }
   const d = db.open(project);
@@ -562,11 +580,11 @@ function cmdEnqueue(args, io) {
     const have = d.prepare("SELECT state FROM specs WHERE id=?").get(stored);
     if (have) { io.err(`engine: enqueue: ${stored} is already in the database (${have.state})\n`); return 1; }
     // the branch is the spec's own only when its checkout is: --worktree given, or an engine request (enqueued from its worktree)
-    queue.enqueue(d, stored, { runner, integration: f.integration, push: pushConsent(f), batch: f.batch, gate: f.gate || null, worktree: worktree || null,
+    queue.enqueue(d, stored, { runner, integration: f.integration, push: pushConsent(f), batch: f.batch, gate: f.gate || null, worktree: worktree || null, ...(thread ? { thread } : {}),
       branch: (worktree && (f.worktree || f.runner === "engine") && git(worktree, ["branch", "--show-current"])) || null, plan, ...budget, ...(why ? { reason: why } : {}) }, Date.now() / 1000);
   } finally { d.close(); }
   if (why) io.err(`engine: enqueue: ${why}: queued for the lead\n`);
-  io.out(`queued ${stored} (${runner})`);
+  io.out(`queued ${stored} (${runner}${thread && runner === "engine" && !plan ? ", needs a plan" : ""})`);
   return 0;
 }
 

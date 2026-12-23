@@ -229,9 +229,33 @@ function onRow(tctx, row) {
   return { drop: `not a thread row: ${row.kind}` };
 }
 
+const threadOf = (db, key) => store.get(db, key);
+const said = (tctx, key, text) => say(tctx, key, text);
+
+// A spec of a thread, engine-run with no plan, waits for one.
+const needsPlan = (spec) => !!spec.thread && spec.runner === "engine" && !spec.plan;
+
+// The line a thread says when its spec is in the queue: its place among the specs that have not ended.
+function queuedLine(db, specId) {
+  const ids = db.prepare("SELECT id FROM specs WHERE state != 'done' ORDER BY position, created_at").all().map((r) => r.id);
+  const n = ids.indexOf(specId) + 1;
+  return `Spec queued${n ? `, ${ordinal(n)} in line` : ""}. Thread parked, reply to reopen.`;
+}
+
+// The thread's spec is queued (the core's enqueue): linked, and the thread is asked to park (reason `queued`; the park says
+// the line when it ends). A thread that is not active has no park to ask for: the line is said now, once.
+function specQueued(tctx, key, specId, reason) {
+  const t = store.get(tctx.db, key);
+  if (!t) return;
+  update(tctx, key, { spec: specId });
+  if (reason) say(tctx, key, `The spec runs under the lead: ${reason}.`);
+  if (t.state === "active") requestPark(tctx, key, "queued");
+  else say(tctx, key, queuedLine(tctx.db, specId));
+}
+
 // Work the threads still have: the engine does not end as idle while a thread holds a slot or waits for one, or a
 // message waits to be handed over or read (deliver.js gives up on the messages of a thread that parks: they are `failed`).
 const busy = (db) => !!(db.prepare("SELECT 1 FROM threads WHERE state != 'parked' OR wants_slot IS NOT NULL LIMIT 1").get()
   || db.prepare("SELECT 1 FROM thread_messages WHERE state IN ('new','sent','queued') LIMIT 1").get());
 
-module.exports = { DELETED, PARKED, onRow, think, requestPark, requestOpen, onSlotTap, grantSlots, askThread, update, busy };
+module.exports = { DELETED, PARKED, threadOf, said, needsPlan, queuedLine, specQueued, onRow, think, requestPark, requestOpen, onSlotTap, grantSlots, askThread, update, busy };
