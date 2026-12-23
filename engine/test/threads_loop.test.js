@@ -115,6 +115,41 @@ run("opening -> parked by `park`: the starting session is closed", async (h) => 
   assert.deepEqual(h.posts(), [["idea:alpha", PARKED]]);
 });
 
+run("opening: the move to `active` and the delivery of the brief's messages are one step", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.drop(pane);
+  await h.tick(2);
+  const id = h.msg(key, "still there?");   // reopens: the new brief names it
+  await h.tick(2);
+  assert.deepEqual([h.thread(key).state, h.messages(key).map((m) => [m.id, m.state, m.tries])], ["opening", [[id, "sent", 0]]]);
+  // the engine dies on the write that marks the message delivered
+  h.db.exec("CREATE TEMP TRIGGER die BEFORE UPDATE ON thread_messages WHEN NEW.state='delivered' BEGIN SELECT RAISE(ABORT, 'the engine died here'); END");
+  h.db.exec("CREATE TEMP TRIGGER die2 BEFORE INSERT ON thread_messages WHEN NEW.state='delivered' BEGIN SELECT RAISE(ABORT, 'the engine died here'); END");
+  h.boot(key);
+  const err = [];
+  const write = process.stderr.write;
+  process.stderr.write = (s) => { err.push(String(s)); return true; };
+  try { await h.tick(); } finally { process.stderr.write = write; }
+  assert.match(err.join(""), /threads: idea:alpha: .*the engine died here/);
+  assert.equal(h.thread(key).state, "opening", "active with messages nobody will ever mark delivered");
+  h.db.exec("DROP TRIGGER die; DROP TRIGGER die2");
+  await h.tick();
+  assert.deepEqual([h.thread(key).state, h.messages(key).map((m) => m.state)], ["active", ["delivered"]]);
+});
+
+run("opening: a start wait does not run while the Mac sleeps: a 3-hour jump closes nothing", async (h) => {
+  h.say("think alpha");
+  await h.tick();
+  h.opened("idea:alpha", "9001");
+  await h.tick();
+  const first = h.thinker("idea:alpha").pane;
+  h.clock.t += 3 * 3600;
+  await h.tick();
+  assert.deepEqual([exits(h, first), starts(h, "idea:alpha").length], [0, 1], "a starting session was closed after a sleep");
+  await h.tick(3);
+  assert.deepEqual([exits(h, first), starts(h, "idea:alpha").length], [1, 2], "the start wait never ended");
+}, { caps: { t_start_s: 60 } });
+
 // ---- idle ------------------------------------------------------------------------------------------------------
 
 const IDLE = { t_idle_s: 60, t_summary_s: 60 };
@@ -177,6 +212,37 @@ run("idle: a helper of another thinker does not hold this one", async (h) => {
   await h.tick(6);
   assert.deepEqual(states(h, a.key, b.key), ["parking", "active"]);
 }, { caps: IDLE });
+
+run("idle: under a usage limit the hour does not run and nothing is typed: after 2 hours the thread is still active", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.w.limit = true;
+  for (let i = 0; i < 16; i++) { h.clock.t += 435; await h.tick(); }   // 16 ticks of 450 s: 2 hours at its prompt
+  assert.equal(h.thread(key).state, "active");
+  assert.deepEqual(h.w.keys.filter((k) => k[2] === pane), []);
+  assert.deepEqual(h.posts(), []);
+  h.w.limit = false;
+  await h.tick(2);
+  assert.equal(h.thread(key).state, "active", "the time under the limit counted as idle");
+  await h.tick(4);
+  assert.deepEqual([h.thread(key).state, h.typed(pane)], ["parking", [PARK(h, key)]]);
+}, { caps: IDLE });
+
+run("park: under a usage limit the summary waits do not run: no line, no second ask, no /exit", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.msg(key, "park");
+  await h.tick();
+  assert.deepEqual(h.typed(pane), [PARK(h, key)]);
+  h.put(pane, "user", PARK(h, key));
+  h.w.limit = true;
+  for (let i = 0; i < 8; i++) { h.clock.t += 435; await h.tick(); }   // an hour
+  assert.deepEqual([h.thread(key).state, h.typed(pane)], ["parking", [PARK(h, key)]]);
+  h.summary(key);   // written before the limit hit: even then nothing is typed under it
+  await h.tick(2);
+  assert.deepEqual([h.thread(key).state, exits(h, pane)], ["parking", 0]);
+  h.w.limit = false;
+  await h.tick();
+  assert.deepEqual([h.thread(key).state, exits(h, pane)], ["parked", 1]);
+}, { caps: { t_summary_s: 60 } });
 
 // ---- parking ---------------------------------------------------------------------------------------------------
 
@@ -244,6 +310,90 @@ run("park: a park line that was not taken gets Enter alone, never the line again
   assert.deepEqual([h.typed(pane).length, h.enters(pane)], [1, 2]);
   await h.tick(2);
   assert.deepEqual([h.typed(pane).length, h.enters(pane)], [1, 2]);
+}, { caps: SUM });
+
+run("park: the summary waits do not run while the Mac sleeps: a 3-hour jump neither asks again nor closes", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.msg(key, "park");
+  await h.tick();
+  h.put(pane, "user", PARK(h, key));
+  h.clock.t += 3 * 3600;
+  await h.tick();
+  assert.deepEqual([h.thread(key).state, h.typed(pane)], ["parking", [PARK(h, key)]], "asked again or closed on the first tick after a sleep");
+  await h.tick(2);   // 60 s of ticks: the second ask
+  assert.deepEqual(h.typed(pane), [PARK(h, key), PARK(h, key)]);
+  h.put(pane, "user", PARK(h, key));
+  h.clock.t += 3 * 3600;
+  await h.tick();
+  assert.equal(h.thread(key).state, "parking", "closed on the first tick after a sleep");
+  await h.tick(3);
+  assert.deepEqual([h.thread(key).state, h.thread(key).note], ["parked", "no summary"]);
+}, { caps: SUM });
+
+run("park: a session never asked (it works on) is not closed by a 3-hour jump either", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.thinker(key).mod = "busy";
+  h.msg(key, "park");
+  await h.tick();
+  h.clock.t += 3 * 3600;
+  await h.tick(2);
+  assert.deepEqual([h.thread(key).state, exits(h, pane)], ["parking", 0]);
+  await h.tick(8);
+  assert.deepEqual([h.thread(key).state, exits(h, pane)], ["parked", 1]);
+}, { caps: SUM });
+
+run("park: the pane is read again before the park line: a dialog the snapshot missed gets nothing", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.w.panes.push({ pane: "%90", pid: 9000, session: P, window: "w1", sid: "sid-w1", mod: "ready", agent: "1", role: "worker" });
+  h.w.stuck.add("%90");
+  await h.tick();
+  let asked = false;
+  h.w.rules.push({ n: 99, check: () => { if (asked) return []; asked = true; return [{ kind: "close", subject: "%90", target: "%90" }]; } });
+  h.w.onSleep = () => { Object.assign(h.thinker(key), { mod: "needs-you", screen: QUESTION }); };
+  h.msg(key, "park");
+  await h.tick();
+  h.w.onSleep = null;
+  assert.equal(h.w.kills.length, 1, "the watchdog's close did not run in this tick");
+  assert.deepEqual([h.thread(key).state, h.w.keys.filter((k) => k[2] === pane)], ["parking", []]);
+  Object.assign(h.thinker(key), { mod: "ready", screen: [] });
+  await h.tick();
+  assert.deepEqual(h.typed(pane), [PARK(h, key)]);
+}, { caps: SUM });
+
+run("park: a close that fails is tried once more on the next tick", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  const pid = h.thinker(key).pid;
+  h.w.stuck.add(pane);
+  h.w.immortal.add(pid);
+  h.msg(key, "park");
+  await h.tick();
+  h.summary(key);
+  await h.tick();
+  assert.deepEqual([h.thread(key).state, exits(h, pane)], ["parking", 2], "parked with its session alive");
+  assert.deepEqual(h.posts(), []);
+  h.w.immortal.delete(pid);
+  await h.tick();
+  assert.deepEqual([h.thread(key).state, h.thread(key).note, h.thinker(key)], ["parked", null, null]);
+  assert.deepEqual(h.posts(), [[key, PARKED]]);
+}, { caps: SUM });
+
+run("park: a close that fails twice is said in the home channel and kept in the thread's note; the pane is left alone", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.w.stuck.add(pane);
+  h.w.immortal.add(h.thinker(key).pid);
+  h.msg(key, "park");
+  await h.tick();
+  h.summary(key);
+  await h.tick(2);
+  assert.deepEqual([h.thread(key).state, h.thread(key).note, exits(h, pane)], ["parked", "close failed", 4]);
+  assert.deepEqual(h.posts().sort(), [[null, `The session of the thread "alpha" could not be closed (pane ${pane}); close its window by hand.`], [key, PARKED]]);
+  await h.tick(4);
+  assert.equal(exits(h, pane), 4, "closed again and again");
+  assert.deepEqual(h.posts(), []);
+  // the next reply starts a new session, and the old one is not taken for it
+  h.msg(key, "again");
+  await h.tick(2);
+  assert.deepEqual([h.thread(key).state, starts(h, key).length], ["opening", 2]);
 }, { caps: SUM });
 
 run("park: the helpers of the thinker are closed with it", async (h) => {

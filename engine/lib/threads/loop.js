@@ -13,11 +13,16 @@
 // crashed: one line in the thread, `parked`, its helpers closed. The next reply starts a session from the last
 // summary and the log since.
 //
+// Under a usage limit (`limit_hold`) the loop stands still: nothing is typed, started or closed, and no clock or wait
+// runs, so a session stopped by the limit is neither parked as idle nor closed for a summary it cannot write.
+//
 // tick(l, now): l = { t: the desk's context (db, emit, atomic, effects, caps, project), w: the watchdog's context (the
 // snapshot's cache and panes.js's seams), session: the tmux session }. It works on the watchdog's snapshot, once per
 // snapshot, and on one read again after any close. What it keeps in memory (l.mem) starts afresh with the engine: the
 // idle clock (planner's call 5: it counts ticks, at most two tick lengths each, so sleep adds nothing and a thread
-// parks later, never earlier), the start clock, and which helper windows have their `@tc_thread`.
+// parks later, never earlier), the start, delivery and summary waits (counted the same way: `mem.n` is the loop's own
+// tick number and `mem.dt` its capped length, read by deliver.js `waited`), and which helper windows have their
+// `@tc_thread`.
 // The caller runs `l.t.effects` after it: every post is an outbox write made there.
 const fs = require("node:fs");
 const path = require("node:path");
@@ -40,7 +45,8 @@ const briefFile = (project, key) => path.join(store.dirOf(project, key), "brief.
 const briefMark = (project, key) => `Brief: ${briefFile(project, key)}`;
 
 function memOf(l) {
-  return l.mem || (l.mem = { last: null, at: null, stale: false, opening: new Map(), idle: new Map(), miss: new Map(), tagged: new Set(), closed: new Set(), parkLine: new Map() });
+  return l.mem || (l.mem = { last: null, at: null, stale: false, n: 0, dt: 0, looks: 0, opening: new Map(), idle: new Map(), miss: new Map(), waits: new Map(),
+    tagged: new Set(), closed: new Set(), closeFails: new Map(), unclosable: new Set(), parkLine: new Map() });
 }
 
 // The first message of a thinker: what the thread is, and for a thread that had a session the paths to go on from.
@@ -76,32 +82,35 @@ async function opening(l, th, p, snap, now) {
   const { t } = l;
   const mem = memOf(l);
   const cap = t.caps.t_start_s;
-  const o = mem.opening.get(th.key) || { since: now, resent: false, id: false, starts: 0, err: null };
+  // o.secs: the start clock, in loop ticks like the idle clock (a sleeping Mac starts and closes nothing)
+  const o = mem.opening.get(th.key) || { secs: 0, n: mem.n, resent: false, id: false, starts: 0, err: null };
   mem.opening.set(th.key, o);
+  if (o.n !== mem.n) { o.secs += mem.dt; o.n = mem.n; }
   if (!th.thread_id) {
-    if (now - o.since < cap) return;
+    if (o.secs < cap) return;
     if (o.resent) { notOpened(l, th, `The thread "${th.title}" could not be opened in Discord; it is parked.`, true); return; }
     o.resent = true;
-    o.since = now;
+    o.secs = 0;
     index.askThread(t, th.key);
     return;
   }
-  if (!o.id) { o.id = true; o.since = now; }
+  if (!o.id) { o.id = true; o.secs = 0; }
   if (p) {
     if (deliver.taken(p.transcript, briefMark(t.project, th.key))) {
-      store.move(t, th.key, "active", { pane: p.pane, session_id: p.session_id || null, note: null, last_activity: now });
-      deliver.briefShown(l, th.key);
+      deliver.briefShown(l, th.key, () => store.move(t, th.key, "active", { pane: p.pane, session_id: p.session_id || null, note: null, last_activity: now }));
       mem.opening.delete(th.key);
       return;
     }
-    if (now - o.since < cap) return;
-    await park.closeSession(l, p, snap, now);
+    if (o.secs < cap) return;
+    const end = await park.endSession(l, p, snap, now);
+    if (end === "retry") return;
     index.update(t, th.key, { pane: null, session_id: null });
+    if (end === "failed") park.unclosed(l, th, p.pane);
   }
   if (o.starts >= STARTS) { notOpened(l, th, `The session did not start (${o.err || NO_BRIEF}); this thread is parked. Reply to try again.`, false); return; }
-  if (o.starts > 0 && !p && now - o.since < cap) return;   // a start that was refused: the next one in its time
+  if (o.starts > 0 && !p && o.secs < cap) return;   // a start that was refused: the next one in its time
   o.starts += 1;
-  o.since = now;
+  o.secs = 0;
   o.err = null;
   const brief = writeBrief(l, th, now);
   try {
@@ -126,11 +135,14 @@ async function crashed(l, th, snap, now) {
   if (!deleted) say(t, th.key, CRASHED);
 }
 
-// A parked thread has no session: one that is still there is closed, once.
+// A parked thread has no session: one that is still there is closed, once (and once more when that close failed).
 async function parked(l, th, p, snap, now) {
   const mem = memOf(l);
   for (const m of [mem.opening, mem.idle, mem.miss, mem.parkLine]) m.delete(th.key);
-  if (p && !mem.closed.has(p.pane)) await park.closeSession(l, p, snap, now);
+  if (p && (!mem.closed.has(p.pane) || mem.closeFails.has(p.pane)) && (await park.endSession(l, p, snap, now)) === "failed") {
+    index.update(l.t, th.key, { note: park.CLOSE_FAILED });
+    park.unclosed(l, th, p.pane);
+  }
   if (th.pane) index.update(l.t, th.key, { pane: null, session_id: null });
   if (th.wants_slot === null) deliver.keep(l, th.key);
 }
@@ -161,7 +173,7 @@ function idleFor(l, th, p, snap, pending, dt) {
 async function step(l, th, snap, now, dt) {
   const { t } = l;
   const mem = memOf(l);
-  const p = snap.panes.find((x) => x.role === "thinker" && x.thread === th.key && x.state !== "gone") || null;
+  const p = deliver.thinkerOf(snap, th.key, mem);
   if (th.state === "parked") return parked(l, th, p, snap, now);
   if (p) mem.miss.delete(th.key);
   else if (th.state !== "opening" || th.pane) {
@@ -200,6 +212,9 @@ async function tick(l, now) {
   mem.last = snap;
   mem.at = now;
   mem.stale = false;
+  if (snap.limit_hold) return;   // nothing moves, and this tick's time is in no clock
+  mem.n += 1;
+  mem.dt = dt;
   let reads = 0;
   for (const key of keys) {
     if (mem.stale) {

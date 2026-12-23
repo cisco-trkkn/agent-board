@@ -5,14 +5,21 @@
 // line was taken, read from the session's transcript; the first retry is Enter alone (a stranded line sits in the
 // input box, and typed again it would merge with itself); and no new line while the last one has no proof.
 //
-// A message row: `new` (stored), `sent` (typed, or named in a start brief: then `tries` is 0), `delivered` (proof
-// seen; appended to log.md) or `failed` (given up for this session; the next session's brief names it).
+// A message row: `new` (stored), `sent` (typed, or named in a start brief: then `tries` is 0), `queued` (the session
+// took the line mid-turn and has not read it yet: never typed again, not delivered), `delivered` (the session read it;
+// appended to log.md) or `failed` (given up for this session; the next session's brief names it). A session that ends
+// with `queued` rows never read them: they go to the next brief like any other undelivered message.
+//
+// Before any key goes into a pane, that pane is read again (`sure`): the tick's snapshot can be a minute old by then
+// (the watchdog awaits its closes after reading it), and Enter in a dialog that opened meanwhile answers the dialog.
+// The waits count engine ticks, like the idle clock (`waited`): sleep adds nothing to them.
 // The file is given to the rows before the line is typed, and `sent` is written after: an engine that dies in between
 // types a second line for the same file, never a second file.
 // `l` is the loop's context: { t: the desk's context (db, emit, atomic, effects, caps, project), w: the watchdog's }.
 const fs = require("node:fs");
 const path = require("node:path");
 const panes = require("../engine/panes");
+const snapshot = require("../engine/snapshot");
 const store = require("./store");
 const { say } = require("./say");
 
@@ -55,6 +62,60 @@ function taken(file, text) {
     else if (r.type === "attachment") n += r.attachment && r.attachment.type === "queued_command" && String(r.attachment.prompt || "").includes(text) ? 1 : 0;
   }
   return n;
+}
+
+// What the transcript says of a typed line: "read" (a `user` row or an absorbed line: the model has it; or assistant
+// work after its `enqueue` row), "queued" (the `enqueue` row alone: taken, so never typed again, but not read), or null.
+// A `<synthetic>` assistant row (an API error, a usage limit) is not work.
+function proof(file, text) {
+  if (!file) return null;
+  const raw = JSON.stringify(text).slice(1, -1);
+  let queued = false;
+  for (const row of tail(file).split("\n")) {
+    const mine = row.includes(raw);
+    if (!mine && !(queued && row.includes('"type":"assistant"'))) continue;
+    const r = parse(row);
+    if (!r || typeof r !== "object") continue;
+    if (r.type === "assistant") { if (queued && !r.isSidechain && r.message && r.message.model !== "<synthetic>") return "read"; continue; }
+    if (!mine) continue;
+    if (r.type === "user" && r.message && typedText(r.message.content).includes(text)) return "read";
+    if (r.type === "attachment" && r.attachment && r.attachment.type === "queued_command" && String(r.attachment.prompt || "").includes(text)) return "read";
+    if (r.type === "queue-operation" && r.operation === "enqueue" && String(r.content || "").includes(text)) queued = true;
+  }
+  return queued ? "queued" : null;
+}
+
+// The live session of a thread in a snapshot: the row with role `thinker` and that `thread`, never a stored pane id.
+// A pane whose close failed twice (park.js) is not it: its thread has moved on.
+const thinkerOf = (snap, key, mem) => snap.panes.find((x) => x.role === "thinker" && x.thread === key && x.state !== "gone" && !mem.unclosable.has(x.pane)) || null;
+
+// The panes as they are now, read past the tick's cache. -> { snap, p: the thread's thinker } or null.
+function look(l, key) {
+  const { w, t } = l;
+  w.tick = `${w.tick}+k${++l.mem.looks}`;
+  const snap = snapshot.read(w, panes.seam(w, "clock").now());
+  if (!snap || snap.project !== t.project) return null;
+  l.mem.last = snap;   // the loop works once per snapshot: this one is not a new tick's
+  const p = thinkerOf(snap, key, l.mem);
+  return p ? { snap, p } : null;
+}
+
+// Is `pane` still the thread's thinker, and does `ok(snap, row)` hold for it right now? Asked before every key.
+function sure(l, key, pane, ok) {
+  const s = look(l, key);
+  return !!s && s.p.pane === pane && ok(s.snap, s.p);
+}
+
+// Seconds of engine ticks since the wait `name` of a thread got this `anchor` (what it waits on: a file and its try,
+// a park request). Each loop tick adds at most two tick lengths (loop.js: mem.dt), and none under a usage limit; an
+// engine start begins every wait again. So a wait ends later than the wall clock says, never earlier.
+function waited(l, key, name, anchor) {
+  const { waits, n, dt } = l.mem;
+  const k = `${key}|${name}`;
+  let e = waits.get(k);
+  if (!e || e.anchor !== anchor) { e = { anchor, secs: 0, n }; waits.set(k, e); }
+  else if (e.n !== n) { e.secs += dt; e.n = n; }
+  return e.secs;
 }
 
 const mayType = (snap, p) => !snap.limit_hold && TYPABLE.has(p.state);
@@ -106,33 +167,41 @@ function delivered(l, key, rows) {
 }
 
 // One pass for the thread `th` and its live thinker `p`. `typing: false` only looks for proof (a parking session gets
-// no new message; the next one's brief names them). -> { waiting: a typed line has no proof yet, pending: messages
+// no new message; the next one's brief names them). -> { waiting: a typed line was not taken yet, pending: messages
 // that are not delivered and not given up, gaveUp: a typed line got no proof in its time on this pass }.
 async function tick(l, th, p, snap, now, { typing = true } = {}) {
   const { db, caps } = l.t;
   const key = th.key;
   let gaveUp = false;
   const out = () => ({ waiting: waiting(db, key).some((m) => m.state === "sent" && m.tries > 0), pending: waiting(db, key).length > 0, gaveUp });
+  // lines the session took mid-turn: has it read them by now?
+  const queued = waiting(db, key).filter((m) => m.state === "queued");
+  for (const file of new Set(queued.map((m) => m.file))) {
+    if (proof(p.transcript, line(file)) === "read") delivered(l, key, queued.filter((m) => m.file === file));
+  }
   const sent = waiting(db, key).filter((m) => m.state === "sent" && m.tries > 0);
   if (sent.length) {
     const batch = sent.filter((m) => m.file === sent[0].file);
-    const [{ file, tries, sent_at: at }] = batch;
-    if (taken(p.transcript, line(file))) delivered(l, key, batch);
-    else if (now - at < caps.t_deliver_s) return out();
+    const [{ file, tries }] = batch;
+    const got = proof(p.transcript, line(file));
+    if (got === "read") delivered(l, key, batch);
+    else if (got === "queued") set(l, key, "queued", batch, { state: "queued" });
+    else if (waited(l, key, "deliver", `${file}|${tries}`) < caps.t_deliver_s) return out();
     else if (tries >= caps.t_deliver_tries || !typing) {
       set(l, key, "failed", batch, { state: "failed" });
       gaveUp = true;
       if (typing && th.note !== DELETED) say(l.t, key, FAILED);
       return out();
     } else {
-      if (!mayType(snap, p)) return out();
+      if (!mayType(snap, p) || !sure(l, key, p.pane, mayType)) return out();
       if (tries === 1) enter(l.w, p.pane); else await typeLine(l.w, p.pane, line(file));
       set(l, key, "retry", batch, { tries: tries + 1, sent_at: now });
+      waited(l, key, "deliver", `${file}|${tries + 1}`);   // the next wait starts here
       return out();
     }
   }
   const fresh = waiting(db, key).filter((m) => m.state === "new");
-  if (!fresh.length || !typing || !mayType(snap, p)) return out();
+  if (!fresh.length || !typing || !mayType(snap, p) || !sure(l, key, p.pane, mayType)) return out();
   // rows that have their file but were never marked sent: the engine died after typing, so the same file again
   const begun = fresh.filter((m) => m.file);
   const batch = begun.length ? begun.filter((m) => m.file === begun[0].file) : fresh;
@@ -140,9 +209,12 @@ async function tick(l, th, p, snap, now, { typing = true } = {}) {
   if (!begun.length) set(l, key, "file", batch, { file });
   writeBatch(key, file, batch);
   const rows = waiting(db, key).filter((m) => m.file === file);
-  if (taken(p.transcript, line(file))) { delivered(l, key, rows); return out(); }
+  const got = proof(p.transcript, line(file));
+  if (got === "read") { delivered(l, key, rows); return out(); }
+  if (got === "queued") { set(l, key, "queued", rows, { state: "queued" }); return out(); }
   await typeLine(l.w, p.pane, line(file));
   set(l, key, "sent", rows, { state: "sent", tries: 1, sent_at: now });
+  waited(l, key, "deliver", `${file}|1`);
   return out();
 }
 
@@ -156,9 +228,13 @@ function forBrief(l, key, now) {
   return file;
 }
 
-// The session's transcript shows its brief: the messages the brief named are delivered.
-function briefShown(l, key) {
-  delivered(l, key, store.undelivered(l.t.db, key).filter((m) => m.state === "sent" && m.tries === 0));
+// The session's transcript shows its brief: the messages the brief named are delivered. `also` (the thread's move to
+// `active`) is written in the same transaction: an engine that dies between the two would leave rows that are `sent`
+// by a brief in an active thread, which no pass looks at again.
+function briefShown(l, key, also = () => {}) {
+  const rows = store.undelivered(l.t.db, key).filter((m) => m.state === "sent" && m.tries === 0);
+  l.t.atomic(() => { also(); set(l, key, "delivered", rows, { state: "delivered" }); });
+  for (const m of rows) logAppend(l.t.project, key, m);
 }
 
 // A thread that parks keeps what was not handed over for its next session, and the engine stops waiting on it.
@@ -166,4 +242,4 @@ function keep(l, key) {
   set(l, key, "kept", waiting(l.t.db, key), { state: "failed" });
 }
 
-module.exports = { TYPE_PAUSE_S, FAILED, line, taken, typeLine, enter, mayType, tick, forBrief, briefShown, keep, waiting };
+module.exports = { TYPE_PAUSE_S, FAILED, line, taken, proof, thinkerOf, sure, waited, typeLine, enter, mayType, tick, forBrief, briefShown, keep, waiting };

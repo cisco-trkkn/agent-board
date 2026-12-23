@@ -6,7 +6,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { ROWS, run: runWith } = require("./threads_loop_helpers");
+const { P, ROWS, run: runWith } = require("./threads_loop_helpers");
 const deliver = require("../lib/threads/deliver");
 
 const run = runWith(test);
@@ -65,7 +65,23 @@ run("at the prompt: one file, one line, a pause before Enter, and the user's tex
   assert.deepEqual(h.posts(), []);
 });
 
-run("mid-turn: the line is typed while the session works, and the enqueue row is the proof", async (h) => {
+test("proof: an enqueue row alone is `queued`; a `user` row, an absorbed line or assistant work after it is `read`", (t) => {
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "prf-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const text = "[Desk] message: read /s/threads/demo/a/messages/1.md";
+  const file = (rows) => { const f = path.join(dir, `${Math.random()}.jsonl`); fs.writeFileSync(f, rows.map((r) => `${JSON.stringify(r)}\n`).join("")); return f; };
+  assert.equal(deliver.proof(file([ROWS.user(text, "s")]), text), "read", "typed at the prompt");
+  assert.equal(deliver.proof(file([ROWS.enqueue(text, "s")]), text), "queued", "queued mid-turn, not read yet");
+  assert.equal(deliver.proof(file([ROWS.assistant("working", "s"), ROWS.enqueue(text, "s")]), text), "queued", "assistant work before the line");
+  assert.equal(deliver.proof(file([ROWS.enqueue(text, "s"), ROWS.assistant("working", "s")]), text), "read", "assistant work after the line");
+  assert.equal(deliver.proof(file([ROWS.enqueue(text, "s"), ROWS.user(text, "s")]), text), "read", "queued, then sent as a turn");
+  assert.equal(deliver.proof(file([ROWS.enqueue(text, "s"), ROWS.absorbed(text, "s")]), text), "read", "queued, then absorbed with a tool result");
+  assert.equal(deliver.proof(file([ROWS.enqueue(text, "s"), ROWS.readResult("/x", "s")]), text), "queued", "a tool result after the line is not the model's work");
+  assert.equal(deliver.proof(file([ROWS.assistant(text, "s")]), text), null, "the session's own words");
+  assert.equal(deliver.proof(null, text), null);
+});
+
+run("mid-turn: the enqueue row means taken, not read: no second line, and `delivered` only on the `user` row", async (h) => {
   const { key, pane } = await h.open("alpha");
   h.thinker(key).mod = "busy";
   h.msg(key, "one more thing");
@@ -73,8 +89,141 @@ run("mid-turn: the line is typed while the session works, and the enqueue row is
   assert.deepEqual(h.typed(pane), [line(h, key, 1)]);
   h.put(pane, "enqueue", line(h, key, 1));
   await h.tick();
+  assert.deepEqual(states(h, key), ["queued"]);
+  await h.tick(6);   // well past t_deliver_s
+  assert.deepEqual([h.typed(pane).length, h.enters(pane)], [1, 1], "a queued line was typed or entered again");
+  assert.deepEqual(states(h, key), ["queued"]);
+  assert.ok(!fs.existsSync(path.join(h.dir(key), "log.md")), "a message the session has not read is in the log");
+  assert.deepEqual(h.posts(), []);
+  h.put(pane, "user", line(h, key, 1));
+  await h.tick();
+  assert.deepEqual(states(h, key), ["delivered"]);
+  assert.equal(fs.readFileSync(path.join(h.dir(key), "log.md"), "utf8").match(/ user\n/g).length, 1);
+}, { caps: CAPS });
+
+run("mid-turn: assistant work after the enqueue row delivers, and a second message goes while the first is queued", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.thinker(key).mod = "busy";
+  h.msg(key, "first");
+  await h.tick();
+  h.put(pane, "enqueue", line(h, key, 1));
+  h.msg(key, "second");
+  await h.tick(2);
+  assert.deepEqual(h.typed(pane), [line(h, key, 1), line(h, key, 2)]);
+  assert.deepEqual(states(h, key), ["queued", "sent"]);
+  h.put(pane, "assistant", "on it");
+  await h.tick();
+  assert.deepEqual(states(h, key), ["delivered", "sent"]);
+});
+
+run("mid-turn: no proof while the session works: Enter alone is the first retry there too", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.thinker(key).mod = "busy";
+  h.msg(key, "hi");
+  await h.tick();
+  assert.deepEqual([h.typed(pane).length, h.enters(pane)], [1, 1]);
+  await h.tick(2);   // 30 s, still working, no row
+  assert.deepEqual([h.typed(pane).length, h.enters(pane)], [1, 2], "the retry of a working session is not Enter alone");
+  h.put(pane, "enqueue", line(h, key, 1));
+  await h.tick(4);
+  assert.deepEqual([h.typed(pane).length, h.enters(pane)], [1, 2]);
+  assert.deepEqual(states(h, key), ["queued"]);
+}, { caps: CAPS });
+
+// ---- a session that ends before it read a queued line ------------------------------------------------------------
+
+run("a session that crashes with a queued message hands it to the next brief as undelivered", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.thinker(key).mod = "busy";
+  const id = h.msg(key, "one more thing");
+  await h.tick();
+  h.put(pane, "enqueue", line(h, key, 1));
+  await h.tick();
+  assert.deepEqual(states(h, key), ["queued"]);
+  h.drop(pane);   // it dies in its tool call
+  await h.tick(2);
+  assert.equal(h.thread(key).state, "parked");
+  assert.deepEqual(states(h, key), ["failed"], "a queued message of a dead session counts as handed over");
+  assert.ok(!fs.existsSync(path.join(h.dir(key), "log.md")));
+  h.msg(key, "still there?");
+  await h.tick(2);
+  const named = /^- Messages not handled yet: (.+)$/m.exec(h.w.launches.at(-1).text);
+  assert.ok(named, h.w.launches.at(-1).text);
+  const body = fs.readFileSync(named[1], "utf8");
+  assert.ok(body.includes(`message ${id}`) && body.includes("one more thing") && body.includes("still there?"), body);
+  h.boot(key);
+  await h.tick();
+  assert.deepEqual(states(h, key), ["delivered", "delivered"]);
+  assert.equal(fs.readFileSync(path.join(h.dir(key), "log.md"), "utf8").match(/ user\none more thing\n/g).length, 1);
+});
+
+run("a refresh with a queued message: the fresh session's brief names it", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.thinker(key).mod = "busy";
+  const id = h.msg(key, "one more thing");
+  await h.tick();
+  h.put(pane, "enqueue", line(h, key, 1));
+  await h.tick();
+  assert.deepEqual(states(h, key), ["queued"]);
+  h.summary(key);   // the summary is there already: the session is closed unasked, before it read the line
+  h.refresh(key);
+  await h.tick(2);
+  assert.equal(h.w.launches.length, 2);
+  const named = /^- Messages not handled yet: (.+)$/m.exec(h.w.launches.at(-1).text);
+  assert.ok(named, h.w.launches.at(-1).text);
+  assert.ok(fs.readFileSync(named[1], "utf8").includes(`message ${id}`));
+  h.boot(key);
+  await h.tick();
   assert.deepEqual(states(h, key), ["delivered"]);
 });
+
+// ---- the pane is read again before any key --------------------------------------------------------------------
+
+run("a dialog that opens while the watchdog closes another pane gets no line: the tick's snapshot is not trusted", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.w.panes.push({ pane: "%90", pid: 9000, session: P, window: "w1", sid: "sid-w1", mod: "ready", agent: "1", role: "worker" });
+  h.w.stuck.add("%90");   // /exit does not end it: the close waits, and time passes
+  await h.tick();
+  let asked = false;
+  h.w.rules.push({ n: 99, check: () => { if (asked) return []; asked = true; return [{ kind: "close", subject: "%90", target: "%90" }]; } });
+  h.w.onSleep = () => { Object.assign(h.thinker(key), { mod: "needs-you", screen: PERMISSION }); };
+  h.msg(key, "hi");
+  await h.tick();
+  h.w.onSleep = null;
+  assert.deepEqual(h.w.kills.map(([pid]) => pid), [9000], "the watchdog's close did not run in this tick");
+  assert.deepEqual(h.w.keys.filter((k) => k[2] === pane), [], "keys went into a dialog the snapshot did not show");
+  assert.deepEqual(states(h, key), ["new"]);
+  Object.assign(h.thinker(key), { mod: "ready", screen: [] });
+  await h.tick();
+  assert.deepEqual(h.typed(pane), [line(h, key, 1)]);
+});
+
+run("the Enter retry reads the pane again too: a dialog the snapshot missed gets no Enter", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.w.panes.push({ pane: "%90", pid: 9000, session: P, window: "w1", sid: "sid-w1", mod: "ready", agent: "1", role: "worker" });
+  h.w.stuck.add("%90");
+  h.msg(key, "hi");
+  await h.tick(2);
+  assert.deepEqual([h.typed(pane).length, h.enters(pane)], [1, 1]);
+  let asked = false;
+  h.w.rules.push({ n: 99, check: () => { if (asked) return []; asked = true; return [{ kind: "close", subject: "%90", target: "%90" }]; } });
+  h.w.onSleep = () => { Object.assign(h.thinker(key), { mod: "needs-you", screen: PERMISSION }); };
+  await h.tick();   // 30 s: the retry is due
+  h.w.onSleep = null;
+  assert.equal(h.w.kills.length, 1);
+  assert.deepEqual([h.typed(pane).length, h.enters(pane)], [1, 1], "Enter went into the dialog");
+}, { caps: CAPS });
+
+run("a delivery wait does not run while the Mac sleeps: a 3-hour jump brings no retry", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.msg(key, "hi");
+  await h.tick();
+  h.clock.t += 3 * 3600;
+  await h.tick();
+  assert.deepEqual([h.typed(pane).length, h.enters(pane)], [1, 1], "retried on the first tick after the jump");
+  await h.tick(2);
+  assert.deepEqual([h.typed(pane).length, h.enters(pane)], [1, 2], "the retry never came");
+}, { caps: { t_deliver_s: 60, t_deliver_tries: 3 } });
 
 run("a tool result that names the file is not proof", async (h) => {
   const { key, pane } = await h.open("alpha");

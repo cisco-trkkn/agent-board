@@ -65,6 +65,11 @@ const ROWS = {
   readResult: (file, sid) => ({ parentUuid: "9418be67-7858-42f7-8cb6-6102c6e21c2b", isSidechain: false, type: "user",
     message: { role: "user", content: [{ tool_use_id: "toolu_01PJMngEFqXcz7dLMpi64vks", type: "tool_result", content: `1\tthe file ${file}\n2\t` }] },
     uuid: "4b4414f8-0dbc-4fb6-9b01-eb3ee7eb39e3", timestamp: "2026-12-23T00:06:40.749Z", toolUseResult: { type: "text", file: { filePath: file, content: "x\n" } }, sessionId: sid }),
+  // an assistant row of a real session of this project (2026-12-23, version 2.1.356), its content replaced and its
+  // request fields dropped
+  assistant: (text, sid) => ({ parentUuid: "b9c2c1b1-43a0-4e99-93ce-821376d761da", isSidechain: false,
+    message: { model: "claude-opus-5-5", id: "msg_011CiHjBvrW28KnqN72CWjXJ", type: "message", role: "assistant", content: [{ type: "text", text }], stop_reason: "tool_use", stop_sequence: null },
+    type: "assistant", uuid: "0d93dd66-f6e8-4d6c-a1f1-e6e1c22b1847", timestamp: "2026-12-23T00:41:39.875Z", userType: "external", entrypoint: "cli", sessionId: sid, version: "2.1.356" }),
 };
 
 function mk(o = {}) {
@@ -80,7 +85,10 @@ function mk(o = {}) {
   fs.writeFileSync(ctl, `#!/bin/sh\nfor a in "$@"; do printf '[%s]\\n' "$a" >> "${env.root}/ctl.log"; done\n`, { mode: 0o755 });
   // a clock near the real one: file times (summary.md, log.md) are compared with it
   const clock = { t: Math.floor(Date.now() / 1000) };
-  const w = { panes: [], teams: [], keys: [], sleeps: [], launches: [], kills: [], warns: [], seq: 20, limit: false, snaps: 0, failEnter: 0, refuse: null, stuck: new Set() };
+  // rules: the watchdog's rules of a test (none by default). onSleep: what happens in the world while the engine waits.
+  // immortal: pids no signal ends (a close of them fails).
+  const w = { panes: [], teams: [], keys: [], sleeps: [], launches: [], kills: [], warns: [], seq: 20, limit: false, snaps: 0, failEnter: 0, refuse: null, stuck: new Set(),
+    rules: [], onSleep: null, immortal: new Set() };
   const LIMIT = ["  ⎿  You've hit your 5-hour limit · resets 3pm (Europe/Madrid)"];
   const snap = () => {
     w.snaps += 1;
@@ -93,7 +101,7 @@ function mk(o = {}) {
   const drop = (pane) => { w.panes = w.panes.filter((p) => p.pane !== pane); };
   const seams = {
     run: snap,
-    clock: { now: () => clock.t, sleep: async (s) => { w.sleeps.push(s); clock.t += s; } },
+    clock: { now: () => clock.t, sleep: async (s) => { w.sleeps.push(s); clock.t += s; if (w.onSleep) w.onSleep(s); } },
     tmux: (argv) => {
       if (argv[0] === "send-keys" && argv.at(-1) === "Enter" && w.failEnter > 0) { w.failEnter -= 1; w.keys.push(argv); throw new Error("the engine died here"); }
       w.keys.push(argv);
@@ -104,7 +112,7 @@ function mk(o = {}) {
     },
     hasPane: (pane) => w.panes.some((p) => p.pane === pane),
     pidCommand: (pid) => (w.panes.some((p) => p.pid === pid) ? "claude" : null),
-    kill: (pid, sig) => { w.kills.push([pid, sig]); w.panes = w.panes.filter((p) => p.pid !== pid); },
+    kill: (pid, sig) => { w.kills.push([pid, sig]); if (!w.immortal.has(pid)) w.panes = w.panes.filter((p) => p.pid !== pid); },
     launch: (argv, lenv) => {
       if (lenv.TC_AGENT_DRYRUN === "1") return { status: 0, stdout: "DRYRUN\n", stderr: "" };
       if (w.refuse) return { status: 1, stdout: "", stderr: `tmux-ctl: ${w.refuse}\n` };
@@ -117,7 +125,7 @@ function mk(o = {}) {
     },
     ctl: () => ({ status: 0, stdout: "", stderr: "" }),
     warn: (m) => { w.warns.push(m); },
-    rules: [], swap: false,
+    rules: w.rules, swap: false,
   };
   const start = () => core.start({ project: P, repo, backend: fake.createBackend({ now: () => clock.t }), now: () => clock.t, tmuxCtl: ctl, session: P,
     tickMs: 0, sleep: async () => {}, notify: () => {}, desk: true, watchdog: seams, integrate: async () => ({ outcome: "kept" }), finalize: async () => {}, revert: async () => {} });

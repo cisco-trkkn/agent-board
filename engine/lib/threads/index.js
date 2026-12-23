@@ -230,8 +230,8 @@ function onRow(tctx, row) {
 }
 
 // Work the threads still have: the engine does not end as idle while a thread holds a slot or waits for one, or a
-// message waits to be handed over (deliver.js gives up on the messages of a thread that parks: they are `failed`).
+// message waits to be handed over or read (deliver.js gives up on the messages of a thread that parks: they are `failed`).
 const busy = (db) => !!(db.prepare("SELECT 1 FROM threads WHERE state != 'parked' OR wants_slot IS NOT NULL LIMIT 1").get()
-  || db.prepare("SELECT 1 FROM thread_messages WHERE state IN ('new','sent') LIMIT 1").get());
+  || db.prepare("SELECT 1 FROM thread_messages WHERE state IN ('new','sent','queued') LIMIT 1").get());
 
 module.exports = { DELETED, PARKED, onRow, think, requestPark, requestOpen, onSlotTap, grantSlots, askThread, update, busy };
