@@ -25,7 +25,7 @@ def _q(run, project, *args):
     return run([str(BIN / "tmux-ctl"), "engine", "question", *args, "--project", project])
 
 
-def open_q(run, project, source, subject, key, question, options, spec="", evidence="", ref=None):
+def open_q(run, project, source, subject, key, question, options, spec="", evidence="", ref=None, thread=""):
     args = ["open", question, "--source", source, "--subject", subject, "--key", key]
     for o in options:
         args += ["--option", o]
@@ -35,6 +35,8 @@ def open_q(run, project, source, subject, key, question, options, spec="", evide
         args += ["--evidence", evidence]
     if ref is not None:
         args += ["--ref", json.dumps(ref)]
+    if thread:
+        args += ["--thread", thread]
     return _q(run, project, *args).split()[0]
 
 

@@ -24,7 +24,7 @@ const forBoard = (db) => db.prepare(`SELECT * FROM questions WHERE answered_at I
   AND source IN (${BOARD.map(() => "?").join(",")}) ORDER BY answered_at, id`).all(...BOARD);
 
 // A new row, not written; its id is the next one, so build it inside the transaction that writes it.
-// f: {source, subject, question, options: [..], key?, spec?, wait?, evidence?, ref? (an object), card?}
+// f: {source, subject, question, options: [..], key?, spec?, wait?, evidence?, ref? (an object), card?, thread? (an idea key)}
 function build(db, f, now) {
   if (!SOURCES.includes(f.source)) throw new Error(`not a question source: ${f.source}`);
   const id = db.prepare("SELECT COALESCE(MAX(id), 0) + 1 AS n FROM questions").get().n;
@@ -32,7 +32,7 @@ function build(db, f, now) {
     question: clip(f.question, CLIP.question), options: f.options.join("|"), evidence: f.evidence ? clip(f.evidence, CLIP.evidence) : null,
     ref: f.ref === undefined || f.ref === null ? null : JSON.stringify(f.ref), card: f.card ?? null, asked_at: nowS(now),
     answered_at: null, answer: null, answered_by: null, applied_at: null, applied: null, withdrawn_at: null, withdrawn_reason: null,
-    pinged_at: null, closed_at: null };
+    pinged_at: null, closed_at: null, ...(f.thread ? { thread: f.thread } : {}) };
 }
 const answered = (row, option, by, now) => ({ ...row, answered_at: nowS(now), answer: option, answered_by: by });
 const withdrawn = (row, reason, now) => ({ ...row, withdrawn_at: nowS(now), withdrawn_reason: clip(reason, CLIP.reason) });

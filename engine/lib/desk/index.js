@@ -44,11 +44,23 @@ const CONFIRM_FIRST = ["git_push", "pr_merge", "git_reset_hard", "git_branch_for
 const specIds = (db) => db.prepare("SELECT id FROM specs ORDER BY position, created_at").all().map((r) => r.id);
 const cardRow = (db, id) => (id ? db.prepare("SELECT * FROM desk_cards WHERE id=?").get(String(id)) || null : null);
 
+// The card with the idea thread it belongs in: `own` (a question's own key), else its spec's. A card that names one keeps
+// it; with neither it is the home channel's (S3 b threads §7).
+function inThread(db, card, spec, own) {
+  if (card.thread_key) return card;
+  const key = own || (spec ? (db.prepare("SELECT thread FROM specs WHERE id=?").get(spec) || {}).thread : null);
+  return key ? { ...card, thread_key: key } : card;
+}
+
 // One card: its desk_cards row and its `desk` event (the feed line the bridge posts). `row` fills the row's own columns.
+// dctx.about: {spec, thread} of what the card being handled is about, for a reply that names neither.
 function post(dctx, step, build, row = {}, extra = {}) {
   const { db, now, emit } = dctx;
   const id = `c${db.prepare("SELECT COUNT(*) AS n FROM desk_cards").get().n + 1}`;
-  const card = build(id);
+  const built = build(id);
+  const about = dctx.about || {};
+  const spec = row.spec || (extra.args || {}).spec || extra.spec || about.spec;
+  const card = inThread(db, built, spec, about.thread);
   const r = { id, type: card.type, src_row: null, action: null, args: null, hash: null, options: null, spec: null, wait: null,
     state_key: null, text: card.text, created_at: now(), expires_at: null, used_at: null, ...row };
   emit("desk", { step, rows: [["desk_cards", r]], card, ...extra });
@@ -105,6 +117,7 @@ function onMessage(dctx, row, p) {
   emit("desk", { step: "message", row: row.id, text: text.slice(0, 200) });
   if (!text) return { drop: "empty message" };
   const replyCard = cardRow(db, p.reply_card);
+  if (replyCard) dctx = { ...dctx, about: { spec: replyCard.spec } };
   const option = optionWord(replyCard, text);
   const skip = !!p.reaction && text === "skip"; // a ⏭️ reaction (the bridge marks its row `reaction`)
   const typed = match(text, { specs: specIds(db), replyCard }); // null: no command word and no unused card's option
@@ -137,6 +150,7 @@ function onQuestionTap(dctx, row, p, m) {
   const say = (text) => { reply(dctx, "answer", text, { row: row.id }); return undefined; };
   const q = store.get(db, m[1]);
   if (!q || q.wait !== null || q.source === "hold" || q.source === "park") return say("state changed; ask again");
+  dctx = { ...dctx, about: { spec: q.spec, thread: q.thread } };
   const closedLine = qtext.closedLine(q);
   if (closedLine) return say(closedLine);
   const option = String(q.options || "").split("|")[Number(m[2])];
@@ -154,6 +168,8 @@ function onTap(dctx, row, p) {
   const m = TAP.exec(String(p.custom_id || ""));
   if (!m) return { drop: "not a desk button" };
   const card = cardRow(db, m[1]);
+  // a tap on the pinned board too: what the card is about says where the reply goes
+  if (card) dctx = { ...dctx, about: { spec: card.spec || (parse(card.args) || {}).spec } };
   const t = now();
   const use = (c) => ["desk_cards", { ...c, used_at: t }];
   if (card && card.type === "slot") {
@@ -166,13 +182,13 @@ function onTap(dctx, row, p) {
     const tag = w && w.id === card.wait && w.answered_at !== null ? actions.holdTag(db, w) : null;
     if (!tag || tag !== m[7]) { reply(dctx, "answer", stale(db, card), { row: row.id }); return undefined; }
     for (const c of db.prepare("SELECT * FROM desk_cards WHERE type='question' AND wait=? AND used_at IS NULL").all(w.id)) {
-      emit("desk", { step: "change_closed", spec: c.spec, wait: w.id, card: { id: c.id, type: "question", edit: true, text: c.text, buttons: [] }, rows: [use(c)] });
+      emit("desk", { step: "change_closed", spec: c.spec, wait: w.id, card: inThread(db, { id: c.id, type: "question", edit: true, text: c.text, buttons: [] }, c.spec), rows: [use(c)] });
     }
     // a Confirm card asked before this press must not replace the answer given after it
     for (const c of db.prepare("SELECT * FROM desk_cards WHERE type='confirm' AND action='answer' AND used_at IS NULL").all()) {
       const a = parse(c.args) || {};
       if (a.spec !== w.spec || a.hold !== tag) continue;
-      emit("desk", { step: "change_closed", spec: w.spec, wait: w.id, card: { id: c.id, type: "confirm", edit: true, text: c.text, buttons: [] }, rows: [use(c)] });
+      emit("desk", { step: "change_closed", spec: w.spec, wait: w.id, card: inThread(db, { id: c.id, type: "confirm", edit: true, text: c.text, buttons: [] }, w.spec), rows: [use(c)] });
     }
     post(dctx, "question", (id) => cards.question(id, w, tag), { spec: w.spec, wait: w.id, options: "approve|deny", hash: actions.holdHash(db, w) },
       { spec: w.spec, wait: w.id, change: true });
@@ -309,7 +325,7 @@ function answeredCards(dctx) {
     // the wait row as this event wrote it: a later answer has its own event, and its own time
     const w = d.rows.find((r) => r.table === "waits").row;
     const t = now();
-    const card = cards.edited(c.id, c.text.split("\n")[0], d.answer, w.answered_at, holder, actions.holdTag(db, open), when);
+    const card = inThread(db, cards.edited(c.id, c.text.split("\n")[0], d.answer, w.answered_at, holder, actions.holdTag(db, open), when), c.spec);
     dctx.atomic(() => emit("desk", { step: "answered", spec: c.spec, wait: d.wait, card, rows: [
       ["desk_cards", { ...c, used_at: c.used_at === null ? t : c.used_at }],
       ["desk_state", { key: "answered_seq", value: String(e.seq), updated_at: t }]] }));
@@ -337,7 +353,7 @@ function resumedCards(dctx) {
     if (!cs.length) { dctx.atomic(() => emit("desk_cursor", { rows: [cursorRow] })); continue; }
     const answer = applied ? d.answer : JSON.parse(held.detail).answer;
     dctx.atomic(() => cs.forEach((c, i) => emit("desk", { step: applied ? "resumed" : "ended", spec: c.spec, wait: waitId,
-      card: cards.closed(c.id, c.text.split("\n")[0], answer, applied ? "resumed" : "the spec ended"),
+      card: inThread(db, cards.closed(c.id, c.text.split("\n")[0], answer, applied ? "resumed" : "the spec ended"), c.spec),
       rows: [["desk_cards", { ...c, used_at: c.used_at === null ? t : c.used_at }], ...(i === cs.length - 1 ? [cursorRow] : [])] })));
   }
 }
@@ -391,4 +407,4 @@ function context(o) {
   return dctx;
 }
 
-module.exports = { LINGER_S, handle, afterDrain, paused, busy, pendingRows, context, respond, post, reply, TAP, QTAP };
+module.exports = { LINGER_S, handle, afterDrain, paused, busy, pendingRows, context, respond, post, reply, inThread, TAP, QTAP };

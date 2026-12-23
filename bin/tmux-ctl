@@ -19,6 +19,7 @@
 #   tmux-ctl agent <name> [--force] [--dir WT [--resume ID]] [--model M] [--effort E] <task> | --brief FILE
 #                                          start a worker Claude in its own worktree + window.
 #                                          --model haiku|sonnet|opus|fable (default sonnet), --effort low|medium|high|xhigh (default medium)
+#                                          --thread idea:<slug>: the engine's job of a thread's spec; its window gets @tc_thread
 #                                          The brief needs goal, scope, done-criterion: <8 words is
 #                                          refused unless --brief FILE (contents sent verbatim) or --force;
 #                                          user-config work (~/.claude, hooks, dotfiles...) draws a warning
@@ -654,7 +655,7 @@ case "$cmd" in
 
   agent)
     name="$1"; shift
-    force=0; briefile=""; wdir=""; resume=""; model="$TC_DEFAULT_MODEL"; effort="$TC_DEFAULT_EFFORT"; uenv=""; trust=0; envs=()
+    force=0; briefile=""; wdir=""; resume=""; model="$TC_DEFAULT_MODEL"; effort="$TC_DEFAULT_EFFORT"; uenv=""; trust=0; envs=(); thread=""
     while [[ "$1" == --* ]]; do
       case "$1" in
         --force) force=1; shift ;;
@@ -670,6 +671,9 @@ case "$cmd" in
         --effort) (( ${TC_EFFORTS[(Ie)$2]} )) || die "--effort needs one of: ${TC_EFFORTS}"
                   effort="$2"; shift 2 ;;
         --env)    env_opt "$2"; envs+=(--env "$2"); shift 2 ;;   # one variable for the worker's process (the engine's per-job env)
+        --thread) # the idea thread of the worker's spec (the engine's jobs): its window gets @tc_thread
+                  ( LC_ALL=C; [[ "$2" =~ '^idea:[a-z0-9][a-z0-9-]{0,29}$' ]] ) || die "--thread needs idea:<slug>"
+                  thread="$2"; shift 2 ;;
         *) die "unknown agent option '$1' (tmux-ctl help)" ;;
       esac
     done
@@ -730,6 +734,9 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
       elines=("${(@f)eout}")   # what _launch printed (the trust lines), then the engine's own `started %N in <window>`
       (( ${#elines} > 1 )) && print -rl -- "${(@)elines[1,-2]}"
       root="${wdir:A}"
+    fi
+    if [[ -n "$thread" ]]; then
+      t set-option -w -t "=${SESSION}:=${name}" @tc_thread "$thread" || print -u2 -r -- "tmux-ctl: agent: @tc_thread not set on '$name'"
     fi
     print -r -- "started worker '$name' in window $SESSION:$name (worktree ${${wdir:+$root}:-.claude/worktrees/$name})" ;;
 

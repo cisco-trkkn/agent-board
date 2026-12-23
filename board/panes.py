@@ -88,7 +88,7 @@ def _is_job(state_dir, session, window):
 def _role(row, main, state_dir):
     if row["window"].startswith(TEAMMATE_PREFIX):
         return "teammate"
-    if row["thread"]:
+    if row["thread"] and not row["agent"]:   # a keyed job's or worker's window carries @tc_thread too
         return "thinker"
     if row["agent"]:
         return "job" if _is_job(state_dir, row["session"], row["window"]) else "worker"

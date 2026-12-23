@@ -1206,6 +1206,85 @@ class QuestionTest(ConsumerBase):
         self.assertEqual(self.state(), {})
 
 
+class ThreadTest(ConsumerBase):
+    """S3 b threads, Task 19: a prompt in a window with @tc_thread (build_state's window `thread`) is posted in that idea thread."""
+    KEY = "idea:faster-board"
+
+    def setUp(self):
+        super().setUp()
+        (self.d / "idea-threads.json").write_text(json.dumps({"555": self.KEY}))
+
+    def win(self, thread=KEY, show=SINGLE):
+        s = sess()
+        s["windows"][0]["thread"] = thread
+        dd.scan([s], 100.0, Runner({"%12": show}))
+        return key_of("%12", show["lines"])
+
+    def test_a_dialog_in_a_thread_window_is_posted_in_the_thread_with_its_mention(self):
+        key = self.win()
+        [op] = self.ops()
+        self.assertEqual((op["op"], op["key"], op["thread_key"], op["mention_user"], op["tier"]), ("post", key, self.KEY, True, "decision"))
+        self.assertTrue(op["rows"])
+        self.assertIn("```", op["text"])
+        dd.discord_feed._check(op)   # the outbox takes it
+
+    def test_its_closing_edit_is_the_same_edit_op(self):
+        key = self.win()
+        dd.scan([sess(panes=[pane(status="ready")])], 110.0, Runner({}))
+        edit = self.ops()[-1]
+        self.assertEqual((edit["op"], edit["key"]), ("edit", key))
+
+    def test_a_window_with_no_thread_or_an_unknown_one_goes_where_it_goes_today(self):
+        for thread in (None, "", "idea:gone"):
+            with self.subTest(thread=thread):
+                self.setUp()
+                self.win(thread=thread)
+                [op] = self.ops()
+                self.assertEqual((op["op"], "thread_key" in op), ("dialog", False))
+
+    def test_an_idle_item_is_not_moved_into_the_thread(self):
+        s = sess()
+        s["windows"][0]["thread"] = self.KEY
+        state = tc_env.state_dir() / "remote"
+        state.mkdir(parents=True)
+        (state / "sid").write_text("")
+        r = lambda argv: "a row\n"
+        for status, now in (("working", time.time()), ("ready", time.time() + 1)):
+            s["windows"][0]["panes"] = [pane(status=status)]
+            dd.scan([s], now, r)
+        [op] = self.ops()
+        self.assertEqual(op["op"], "dialog")
+
+    def test_a_permission_dialog_asks_its_question_with_the_thread(self):
+        with mock.patch.object(tc_env, "desk_on", return_value=True), mock.patch.object(dd.questions, "open_q", return_value="q7") as open_q:
+            self.win(show=PERM)
+        self.assertEqual(open_q.call_args.kwargs["thread"], self.KEY)
+        self.assertEqual(self.ops(), [])
+
+    def test_a_permission_dialog_whose_question_fails_is_posted_in_the_thread(self):
+        with mock.patch.object(tc_env, "desk_on", return_value=True), mock.patch.object(dd.questions, "open_q", side_effect=RuntimeError("no")):
+            self.win(show=PERM)
+        self.assertEqual(self.ops()[0]["thread_key"], self.KEY)
+
+    def test_open_q_passes_the_thread_to_the_engine(self):
+        calls = []
+        run = lambda argv: calls.append(argv) or "q3\n"
+        dd.questions.open_q(run, "proj", "permission", "s", "k", "q?", ["a", "b"], thread=self.KEY)
+        self.assertEqual(calls[0][calls[0].index("--thread") + 1], self.KEY)
+
+    def test_build_state_names_each_windows_thread(self):
+        with mock.patch.dict(os.environ, {"TMUX_DASH_TOKEN": "t"}):
+            import server
+        line = lambda thread: server.SEP.join(["proj", "0", "0", "idea-x", "0", "", "0", "%12", "t", "zsh", "/tmp", "1", "1", "", "", "/tmp", "7"] + thread)
+        for tail, want in (([self.KEY], self.KEY), ([""], None), ([], None)):
+            with self.subTest(tail=tail), mock.patch.object(server, "tmux", return_value=line(tail) + "\n"), \
+                    mock.patch.object(server, "cached_worktrees", return_value=[]), mock.patch.object(server, "deliver_comments"), \
+                    mock.patch.object(server, "mod_states", return_value={}), mock.patch.object(server, "capture_panes", return_value={"%12": []}):
+                server._last["panes"] = []
+                server.build_state()
+                self.assertEqual(server._dialog_sessions[0]["windows"][0].get("thread"), want)
+
+
 class RealShowTest(unittest.TestCase):
     """One real `tmux-ctl dialog <pane id> show` on a scratch tmux server (-L, -f /dev/null) showing a real captured screen:
     the argv, the JSON and the `dialog: none in` error text scan relies on are the real ones."""

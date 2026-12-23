@@ -1999,7 +1999,7 @@ function start(opts) {
     try {
       const prev = d.resume_of ? get("jobs", d.resume_of) : null;
       const fresh = { id: ready.id, kind: ready.kind, task: ready.task, model: ready.model, effort: ready.effort,
-        brief: ready.brief, report: ready.report, worktree: wt, window: ready.window };
+        brief: ready.brief, report: ready.report, worktree: wt, window: ready.window, ...(spec.thread ? { thread: spec.thread } : {}) };
       const trialEnv = improve.envFor(variantsOf(spec.id), job); // Code Mode: mechanical-tier implement jobs of a trial spec
       if (trialEnv) fresh.env = trialEnv;
       // fix rounds and answered holds resume the worker's own session when it can be resumed and is still small; the

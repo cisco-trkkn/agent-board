@@ -154,6 +154,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   st.home_last_id ||= null; // the newest home-channel message id seen (any author): a reconnect catches up after it
   st.missed_sent ||= []; // ids already written as a `missed` event (the newest 200)
   st.desk_msgs ||= {}; // Discord message id -> desk card id (the newest 200): a reply to a card names it to the engine
+  st.desk_chans ||= {}; // message id of a card posted outside home -> its idea thread's id (the ids of desk_msgs only)
   st.idea_todo ||= {}; // idea key -> the new thread's messages not yet sent
   st.idea_rows ||= []; // thread_opened / thread_deleted rows inbox-add has not taken yet
   st.deleted_threads ||= {}; // idea key -> the id of its thread deleted in Discord (the newest 200): the key never gets another thread
@@ -615,7 +616,10 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const c = cfg();
     let text = String(op.text ?? '');
     const ideaKey = isIdea(op.thread_key) ? op.thread_key : null;
-    if (ideaKey && !st.threads[ideaKey]) {
+    // a post with rows asks the user something (a permission prompt, a dialog): with no thread it goes home, never nowhere
+    const asks = Array.isArray(op.rows) && op.rows.length > 0;
+    const gone = async () => { await ideaGone(ideaKey); return asks ? opPost(op) : undefined; };
+    if (ideaKey && !st.threads[ideaKey] && !asks) {
       say(`post ${ideaKey} dropped, no thread: ${snip(op.text)}`);
       if (op.delete_files === true) dropTmp(Array.isArray(op.files) ? op.files.map(String) : []);
       return;
@@ -628,7 +632,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (op.thread_key && st.threads[op.thread_key]) {
       try { target = await client.channels.fetch(st.threads[op.thread_key]); } catch (e) {
         if (!ideaKey || e?.code !== UNKNOWN_CHANNEL) throw e;
-        return ideaGone(ideaKey);
+        return gone();
       }
     } else {
       target = await home();
@@ -663,11 +667,11 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     let sent;
     try { sent = await unarchiving(target, () => sendOwn(target, payload)); } catch (e) {
       if (!ideaKey || e?.code !== UNKNOWN_CHANNEL) throw e;
-      return ideaGone(ideaKey);
+      return gone();
     } finally { sp.done(); }
     if (op.key) {
       st.posts[op.key] = sent.id; trim(st.posts, PROMPTS_KEEP);
-      if (ideaKey) st.post_channels[op.key] = st.threads[ideaKey]; else delete st.post_channels[op.key];
+      if (ideaKey && st.threads[ideaKey]) st.post_channels[op.key] = st.threads[ideaKey]; else delete st.post_channels[op.key];
       trim(st.post_channels, PROMPTS_KEEP);
       save();
     }
@@ -856,7 +860,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   function fileText(text) {
     const two = (n) => String(n).padStart(2, '0');
     return text
-      .replace(/ ?\{\{c[0-9]{1,9}\}\}/g, (token) => deskLib.needsYouText(token, st.desk_msgs, st.guild_id, cfg().channel).content)
+      .replace(/ ?\{\{c[0-9]{1,9}\}\}/g, (token) => deskLib.needsYouText(token, st.desk_msgs, st.guild_id, cfg().channel, st.desk_chans).content)
       .replace(/<t:([0-9]+):R>/g, (_, secs) => {
         const d = new Date(secs * 1000);
         const day = now() - d.getTime() >= DAY_MS ? `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ` : '';
@@ -918,7 +922,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   // be resolved is kept in st.needs_you and drawn again after the desk cards of a tick are posted.
   async function drawNeedsYou(op) {
     const ch = await home();
-    const { content, unresolved } = deskLib.needsYouText(op.text, st.desk_msgs, st.guild_id, cfg().channel);
+    const { content, unresolved } = deskLib.needsYouText(op.text, st.desk_msgs, st.guild_id, cfg().channel, st.desk_chans);
     const payload = { content, allowedMentions: { parse: [] }, components: toRows(Array.isArray(op.rows) ? op.rows : []) };
     const before = st.needs_you_msg;
     const reposted = op.repost ? await repostBoard(ch, payload, op) : false;
@@ -1231,14 +1235,32 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const out = cardOut(card, null);
     try {
       await withRetry(async () => {
-        const msg = await ch.messages.fetch(mid);
-        await msg.edit({ ...out.payload, components: out.payload.components || [] });
+        const at = st.desk_chans[mid] ? await client.channels.fetch(st.desk_chans[mid]) : ch;
+        const msg = await at.messages.fetch(mid);
+        await unarchiving(at, () => msg.edit({ ...out.payload, components: out.payload.components || [] }));
       });
       return true;
     } catch (e) {
       if (isRetryable(e)) throw e;
       return false;
     } finally { out.done(); }
+  }
+
+  // fn(channel, thread id or null) where the card belongs: its idea thread (card.thread_key), else home. A thread the
+  // bridge does not have, or one found deleted here, sends the card home: a question is never invisible.
+  async function atCard(home, card, fn) {
+    const key = card.thread_key;
+    const id = key ? st.threads[key] : null;
+    if (id) {
+      try {
+        const t = await client.channels.fetch(id);
+        return await unarchiving(t, () => fn(t, id));
+      } catch (e) {
+        if (e?.code !== UNKNOWN_CHANNEL) throw e;
+        await ideaGone(key);
+      }
+    }
+    return fn(home, null);
   }
 
   let noHomeSaid = false;
@@ -1265,15 +1287,16 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
       if (closed) return posted;
       try {
         if (card.react && card.react_to) {
-          const msg = await ch.messages.fetch(String(card.react_to));
-          await msg.react(String(card.react));
+          await atCard(ch, card, async (at) => (await at.messages.fetch(String(card.react_to))).react(String(card.react)));
         } else if (card.edit === true && await editShown(ch, card)) {
           posted += 1; // the message that showed this card now shows the new text: nothing posted, no ping
         } else {
           const out = cardOut(card, cfg().user);
-          let msg;
-          try { msg = await withRetry(() => sendOwn(ch, out.payload, 'engine')); } finally { out.done(); }
+          let msg; let thread;
+          try { [msg, thread] = await withRetry(() => atCard(ch, card, async (at, id) => [await sendOwn(at, out.payload, 'engine'), id])); } finally { out.done(); }
           st.desk_msgs[String(msg.id)] = card.id; trim(st.desk_msgs, DIALOGS_KEEP);
+          if (thread) st.desk_chans[String(msg.id)] = thread;
+          for (const mid of Object.keys(st.desk_chans)) if (!st.desk_msgs[mid]) delete st.desk_chans[mid];
           posted += 1;
         }
         say(`desk card ${card.id} ${card.type}`);
@@ -1690,7 +1713,9 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const deskTap = desk && !ops && (deskLib.TAP_RE.test(id) || qTap);
     const ideaStart = id === IDEA_START;
     const startTap = deskLib.START_RE.exec(id); // matched with no desk too: a leftover prompt is never an event
-    if (!allowFrom().has(String(i.user?.id)) || ((deskTap || startTap) && !isHome(i))) { // desk cards live in the home channel only
+    // desk cards live in the home channel and in idea threads; the bridge's own Start prompt at home only
+    const cardPlace = isHome(i) || (deskTap && idea.keyOf(st, i.channelId) !== null);
+    if (!allowFrom().has(String(i.user?.id)) || (deskTap && !cardPlace) || (startTap && !isHome(i))) {
       try { const no = { content: 'Not authorized.', flags: 64 }; await i.reply(no); logged('bridge', no); } catch (e) { say(`reply failed: ${snip(e?.message)}`); }
       say(`click ${snip(id)}: not authorized`);
       if (ops && id.startsWith('ab:ops:')) writeEvent({ type: 'rejected', what: id, user: String(i.user?.id), ts: now() });

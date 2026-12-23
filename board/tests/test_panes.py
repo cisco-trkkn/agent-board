@@ -374,6 +374,14 @@ class OwnerTest(unittest.TestCase):
         s = e.snap(FakeTmux([LEAD, win("idea-a", "%2", 101, "idea:a"), win("✦ m", "%3", 102, "idea:a")]))
         self.assertEqual([one(s, x)["thread"] for x in ("%1", "%2", "%3")], [None, "idea:a", None])
 
+    def test_a_keyed_job_or_worker_window_is_not_a_thinker(self):
+        e = Env(self)
+        (e.state / "agents" / "proj-jobwin.zsh").write_text("cd x && ENGINE_JOB=j1 ENGINE_PROJECT=p claude\n")
+        s = e.snap(FakeTmux([LEAD, ("proj", "jobwin", "%2", 101, "2.1.316", "/w", True, "idea:a"),
+                             ("proj", "w1", "%3", 102, "2.1.316", "/w", True, "idea:a"), win("idea-a", "%4", 103, "idea:a")]))
+        self.assertEqual([(one(s, x)["role"], one(s, x)["thread"]) for x in ("%2", "%3", "%4")],
+                         [("job", None), ("worker", None), ("thinker", "idea:a")])
+
     def test_real_team_file_names_the_starter(self):
         e = Env(self)
         e.record("%1", FIXTURE_LEAD_SID)

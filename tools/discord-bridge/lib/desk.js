@@ -56,14 +56,15 @@ function render(card) {
 
 // The pinned "Needs you" text (S4 b): each ` {{c<n>}}` the engine wrote becomes a jump link to that card's newest message
 // (st.desk_msgs maps message id -> card id), or nothing while the card has none. unresolved: a token had no message yet.
-function needsYouText(text, msgs, guild, channel) {
+// chans (st.desk_chans): message id -> the idea thread of a card posted outside the home channel.
+function needsYouText(text, msgs, guild, channel, chans = {}) {
   const byCard = {};
   for (const [mid, cid] of Object.entries(msgs || {})) byCard[cid] = mid; // insertion order: the newest message wins
   let unresolved = false;
   const content = String(text ?? '').replace(/ ?\{\{(c[0-9]{1,9})\}\}/g, (_, cid) => {
     const mid = byCard[cid];
     if (!mid || !guild || !channel) { unresolved = true; return ''; }
-    return ` <https://discord.com/channels/${guild}/${channel}/${mid}>`;
+    return ` <https://discord.com/channels/${guild}/${chans[mid] || channel}/${mid}>`;
   });
   return { content: content.slice(0, 2000), unresolved };
 }
