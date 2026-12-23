@@ -342,7 +342,8 @@ function start(opts) {
 
   // Several emits outside the drain in one transaction (the desk's cards and the watchdog's writes); inside the drain, its own.
   const atomic = (fn) => (inTx ? fn() : tx(db, () => { inTx = true; try { return fn(); } finally { inTx = false; } }));
-  const dctx = deskOn ? desk.context({ db, now, emit, atomic, get, all, project, repo, tmuxCtl, env, effects, session: opts.session,
+  const caps = watchCaps.load(watchCaps.capsFile(repo));
+  const dctx = deskOn ? desk.context({ db, now, emit, atomic, get, all, project, repo, tmuxCtl, env, effects, caps, session: opts.session,
     tmuxArgs: opts.tmuxArgs, config }) : null;
 
   // The watchdog (S1 goal 2): on when opts.watchdog is given (`engine start`, `run` and `resume` give it for a backend
@@ -350,7 +351,7 @@ function start(opts) {
   // seams (tests): panes.js's, the snapshot's `run`, `rules`, `caps`. Its context outlives the ticks: the snapshot's
   // cache and the watchdog's own pace are kept on it. A question's card goes through the desk's card writer.
   const wctx = !opts.watchdog ? null : {
-    db, project, repo, caps: watchCaps.load(watchCaps.capsFile(repo)),
+    db, project, repo, caps,
     clock: { now, sleep: (s) => new Promise((r) => setTimeout(r, s * 1000)) },
     run: (argv) => {
       const r = cp.spawnSync(tmuxCtl, argv.slice(1), { env: cleanEnv({ ...env, ...(opts.session ? { TC_SESSION: opts.session } : {}) }), encoding: "utf8", timeout: 30000, maxBuffer: 64 * 1024 * 1024 });
@@ -1134,7 +1135,8 @@ function start(opts) {
     if (row.source === "schedule") return schedule.handleRow(db, row, { project, tmuxArgs: opts.tmuxArgs, now: now() });
     if (row.source === "worker") return onWorker(row);
     if (row.source === "timer") return onTimer(row);
-    if (row.source === "button" || row.source === "lead" || (row.source === "user" && row.kind === "message")) {
+    if (row.source === "button" || row.source === "lead" || row.source === "bridge"
+      || (row.source === "user" && (row.kind === "message" || row.kind === "thread_message"))) {
       if (deskOn && wctx && watchWaits.deskRow(dctx, row)) return undefined; // a watchdog question's card: its tap, or its option word
       return deskOn ? desk.handle(dctx, row) : { drop: process.env.TC_DESK === "0" ? "desk off (TC_DESK=0)" : "desk off (no home channel)" };
     }

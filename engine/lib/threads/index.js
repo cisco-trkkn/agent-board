@@ -1,0 +1,216 @@
+"use strict";
+// What the desk does with an idea thread (spec S3 b threads §1, §2): `think`, the rows of a thread, its commands and
+// the "which to park" question. Only the record changes here; no session is started. `tctx` is the desk's dctx with
+// `caps` (the core's {db, now, emit, atomic, effects, project}). desk/index.js requires this file, so it is required
+// here only inside the functions that need it.
+const inbox = require("../engine/inbox");
+const queue = require("../engine/queue");
+const actions = require("../desk/actions");
+const cards = require("../desk/cards");
+const { threadWord, optionWord } = require("../desk/match");
+const { NEVER_REPLY } = require("../desk/schema");
+const outbox = require("../questions/outbox");
+const store = require("./store");
+const { say, home } = require("./say");
+
+const DELETED = "deleted in Discord";
+const CHANGED = "state changed; ask again";
+const PARKED = "parked; reply to reopen";
+const parse = (s) => { if (s && typeof s === "object") return s; try { return JSON.parse(s); } catch (_) { return null; } };
+const at = (t) => `<t:${Math.floor(t)}:R>`;
+const freeSlot = (tctx) => store.active(tctx.db).length < tctx.caps.t_max;
+const ordinal = (n) => `${n}${[11, 12, 13].includes(n % 100) ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th"}`;
+const desk = () => require("../desk");
+
+// A change of a thread's fields that is not a move.
+function update(tctx, key, fields) {
+  tctx.emit("thread_updated", { rows: [["threads", { ...store.get(tctx.db, key), ...fields, key }]] });
+}
+
+// A thread that just took a slot: one that Discord does not know yet gets its thread made.
+function opened(tctx, key) {
+  const t = store.get(tctx.db, key);
+  if (t.thread_id) return;
+  const op = { op: "idea_thread", key, title: t.title,
+    home_text: `Opened the thread "${t.title}" (${store.active(tctx.db).length} of ${tctx.caps.t_max} active)` };
+  tctx.effects.push(async () => outbox.write(tctx.project, op));
+}
+
+// Freed slots go to the thread that has waited longest.
+function grantSlots(tctx) {
+  const next = tctx.db.prepare("SELECT key FROM threads WHERE state='parked' AND wants_slot IS NOT NULL ORDER BY wants_slot, rowid LIMIT 1");
+  for (let row = next.get(); row && freeSlot(tctx); row = next.get()) {
+    store.takeSlot(tctx, row.key);
+    opened(tctx, row.key);
+  }
+}
+
+// The unused slot card that still asks for `key` with the threads that are active now, if there is one.
+function askedFor(tctx, key, keys) {
+  return tctx.db.prepare("SELECT args FROM desk_cards WHERE type='slot' AND used_at IS NULL").all()
+    .map((c) => parse(c.args)).some((a) => a.for === key && a.keys.join() === keys.join());
+}
+
+// "Which thread should park?": one button per active thread, in the home channel or in the thread that waits.
+function askSlot(tctx, key, threadKey) {
+  const running = store.active(tctx.db);
+  const keys = running.map((t) => t.key);
+  if (askedFor(tctx, key, keys)) return;
+  const waiting = store.get(tctx.db, key).title;
+  desk().post(tctx, "slot", (id) => cards.slot(id, waiting, running.map((t) => t.title), threadKey),
+    { args: JSON.stringify({ for: key, keys, ...(threadKey ? { thread: threadKey } : {}) }) });
+}
+
+// A parked thread -> `opening`, or `wants_slot` and the question in its own thread.
+function requestOpen(tctx, key) {
+  grantSlots(tctx); // an older wait goes first
+  const t = store.get(tctx.db, key);
+  if (!t || t.state !== "parked") return;
+  if (store.takeSlot(tctx, key)) opened(tctx, key);
+  else askSlot(tctx, key, key);
+}
+
+// An active thread -> `parking`; the session writes its summary and ends.
+function requestPark(tctx, key, reason) {
+  const t = store.get(tctx.db, key);
+  if (!t || t.state !== "active") return false;
+  store.move(tctx, key, "parking", { park_reason: reason, park_asked: null, park_tries: 0, reopen: 0 });
+  return true;
+}
+
+// Parks a thread that holds a slot: an opening one has no session to ask for a summary.
+function park(tctx, t, reason) {
+  if (t.state === "active") return requestPark(tctx, t.key, reason);
+  if (t.state !== "opening") return false;
+  store.move(tctx, t.key, "parked", { park_reason: reason });
+  return true;
+}
+
+function think(dctx, text) {
+  const idea = String(text || "").trim();
+  if (!idea) return;
+  grantSlots(dctx);
+  const t = store.create(dctx, idea);
+  if (store.takeSlot(dctx, t.key)) opened(dctx, t.key);
+  else askSlot(dctx, t.key, null);
+}
+
+// A tap on the slot card: its button's thread parks, and the waiting one opens when a slot is free.
+function onSlotTap(dctx, card, i, srcRow = null) {
+  const { for: key, keys, thread } = parse(card.args);
+  const answer = (text) => { desk().reply(dctx, "answer", text, { row: srcRow }, thread ? { thread_key: thread } : {}); };
+  const wanting = store.get(dctx.db, key);
+  if (!wanting || wanting.state !== "parked" || wanting.wants_slot === null) return answer(CHANGED);
+  const chosen = keys[i] === undefined ? null : store.get(dctx.db, keys[i]);
+  if (card.used_at === null && chosen && park(dctx, chosen, "slot")) {
+    dctx.emit("desk", { step: "slot", row: srcRow, rows: [["desk_cards", { ...card, used_at: dctx.now() }]] });
+    answer(`parking "${chosen.title}"; "${wanting.title}" opens when a slot is free`);
+    return grantSlots(dctx);
+  }
+  if (!freeSlot(dctx)) return answer(CHANGED);
+  return grantSlots(dctx);
+}
+
+// The linked spec's line of `status`, or "".
+function specLine(db, t) {
+  const s = t.spec ? db.prepare("SELECT * FROM specs WHERE id=?").get(t.spec)
+    : db.prepare("SELECT * FROM specs WHERE thread=? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(t.key);
+  if (!s) return "";
+  const line = `\nspec ${actions.slug(s.id)}: ${s.state}`;
+  if (s.state === "done") return `${line} (${s.outcome})`;
+  if (s.state !== "queued") return line;
+  const ids = db.prepare("SELECT id FROM specs WHERE state='queued' ORDER BY position, created_at").all().map((r) => r.id);
+  return `${line}, ${ordinal(ids.indexOf(s.id) + 1)} in line`;
+}
+
+function statusText(db, t) {
+  const since = t.state === "active" ? `idle since ${at(t.last_activity)}` : `since ${at(t.state_since)}`;
+  const head = t.state === "parked" ? `parked ${since}${t.wants_slot === null ? "" : ", waiting for a free slot"}` : `${t.state}, ${since}`;
+  return head + specLine(db, t);
+}
+
+function command(dctx, t, word, p, rowId) {
+  if (word.action === "status") return say(dctx, t.key, statusText(dctx.db, t));
+  if (word.action === "idea") {
+    const res = actions.run(dctx, "idea", word.args, p);
+    if (!res.react) return say(dctx, t.key, res.text);
+    return desk().reply(dctx, "action", res.text, { row: rowId, action: "idea", args: word.args },
+      { react: res.react, react_to: res.react_to, thread_key: t.key });
+  }
+  if (word.action === "reopen") {
+    if (t.state === "parked") return requestOpen(dctx, t.key);
+    if (t.state === "parking") return update(dctx, t.key, { reopen: 1 });
+    return say(dctx, t.key, "this thread is already open");
+  }
+  // park: it also takes back a wait for a slot, and a reply that would have reopened
+  if (t.state === "parked") {
+    if (t.wants_slot !== null) update(dctx, t.key, { wants_slot: null });
+    return say(dctx, t.key, "this thread is already parked");
+  }
+  if (t.state === "parking") {
+    update(dctx, t.key, { reopen: 0 });
+    return say(dctx, t.key, "this thread is already parking");
+  }
+  park(dctx, t, "command");
+  if (t.state === "opening") { say(dctx, t.key, PARKED); grantSlots(dctx); }
+  return undefined;
+}
+
+// An option word that answers a card of this thread (planner's call 3): the card it replies to, else the thread's only
+// open one. -> true when the message was taken.
+function answered(dctx, t, p, rowId) {
+  const { db } = dctx;
+  const mine = `SELECT c.* FROM desk_cards c JOIN specs s ON s.id = c.spec WHERE c.type='question' AND s.thread=?`;
+  let card = p.reply_card ? db.prepare(`${mine} AND c.id=?`).get(t.key, String(p.reply_card)) : null;
+  if (!card) {
+    const open = db.prepare(`${mine} AND c.used_at IS NULL`).all(t.key).filter((c) => (inbox.openWaitFor(db, c.spec) || {}).id === c.wait);
+    card = open.length === 1 ? open[0] : null;
+  }
+  const option = card ? optionWord(card, p.text) : undefined;
+  if (!option) return false;
+  const w = inbox.openWaitFor(db, card.spec);
+  if (!w || w.id !== card.wait) say(dctx, t.key, CHANGED);
+  else if (actions.holdHash(db, w)) say(dctx, t.key, NEVER_REPLY);
+  else desk().respond(dctx, { action: "answer", args: { spec: card.spec, option } }, rowId, { thread_key: t.key });
+  return true;
+}
+
+function onMessage(dctx, t, row, p) {
+  const text = String(p.text || "").trim();
+  const files = p.files || [];
+  // a message with a file is the thinker's, whatever its words: a command would lose the file
+  if (!files.length) {
+    if (answered(dctx, t, p, row.id)) return;
+    const word = threadWord(text);
+    if (word) { command(dctx, t, word, p, row.id); return; }
+  }
+  if (!store.addMessage(dctx, t.key, { id: p.message_id, author: p.author_id, text: p.text, files, ts: p.ts })) return;
+  update(dctx, t.key, { last_activity: dctx.now(), ...(t.state === "parking" ? { reopen: 1 } : {}) });
+  if (t.state === "parked") requestOpen(dctx, t.key);
+}
+
+function onDeleted(dctx, t, p) {
+  if (t.note === DELETED) return undefined;
+  if (t.thread_id && t.thread_id !== p.thread_id) return { drop: `an older thread of ${t.key}` };
+  const parked = park(dctx, t, "deleted");
+  update(dctx, t.key, { note: DELETED, wants_slot: null, reopen: 0 });
+  home(dctx, `The thread "${t.title}" was deleted in Discord; it is parked.`);
+  if (parked) grantSlots(dctx);
+  return undefined;
+}
+
+// An inbox row of a thread: thread_message, thread_opened or thread_deleted.
+function onRow(tctx, row) {
+  const p = parse(row.payload) || {};
+  const t = store.get(tctx.db, String(p.thread_key));
+  if (!t) return { drop: `no thread ${p.thread_key}` };
+  if (row.kind === "thread_message") return onMessage(tctx, t, row, p);
+  if (row.kind === "thread_opened") {
+    if (t.thread_id !== p.thread_id) update(tctx, t.key, { thread_id: p.thread_id });
+    return undefined;
+  }
+  if (row.kind === "thread_deleted") return onDeleted(tctx, t, p);
+  return { drop: `not a thread row: ${row.kind}` };
+}
+
+module.exports = { onRow, think, requestPark, requestOpen, onSlotTap, grantSlots };

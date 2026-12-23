@@ -492,10 +492,12 @@ const ctlLog = (h) => { try { return fs.readFileSync(path.join(h.env.root, "ctl.
 test("idea files the text through tmux-ctl and reacts on the user's message", async () => {
   const h = mk();
   try {
-    await confirmSaid(h, "idea show the queue age on the board");
+    h.say("idea show the queue age on the board");
+    await h.eng.tick();
     assert.equal(ctlLog(h), "idea show the queue age on the board\n");
     const c = h.last();
     assert.deepEqual({ text: c.text, react: c.react, react_to: c.react_to }, { text: "ℹ️ idea filed", react: "💡", react_to: "501" });
+    assert.equal(h.cardsOut().filter((x) => x.type === "confirm").length, 0);
   } finally { h.done(); }
 });
 
@@ -503,7 +505,8 @@ test("idea files the text through tmux-ctl and reacts on the user's message", as
 test("an idea that is exactly --done is refused: never reported as filed", async () => {
   const h = mk();
   try {
-    await confirmSaid(h, "idea --done");
+    h.say("idea --done");
+    await h.eng.tick();
     assert.equal(h.last().text, "ℹ️ not filed: tmux-ctl reads --done as its own flag; write the idea in words");
     assert.equal(h.last().react, undefined);
     assert.equal(ctlLog(h), "");
@@ -878,9 +881,12 @@ test("never-list free text gets no reply", async () => {
     await h.eng.tick();
     assert.deepEqual(h.cardsOut(), []);
     assert.equal(count(h, "desk_reads"), 0);
-    h.say("idea push it to main"); // a command word asking a never-list thing is still refused
+    h.say("events allowlist"); // a command word asking a never-list thing is still refused
     await h.eng.tick();
     assert.deepEqual(h.cardsOut().map((c) => [c.type, c.text]), [["reply", "ℹ️ not from Discord; use the terminal"]]);
+    h.say("idea push it to main"); // a direct action only stores its text: no never-list
+    await h.eng.tick();
+    assert.equal(ctlLog(h), "idea push it to main\n");
   } finally { h.done(); }
 });
 
