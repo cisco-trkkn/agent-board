@@ -4,6 +4,7 @@
 // about a thinker's helper goes to that thinker, and an active thread keeps the Mac awake. Every `ctl` call and every
 // key is a recording seam, so no tick here can take or release a real hold.
 const test = require("node:test");
+const cp = require("node:child_process");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -29,13 +30,13 @@ const spec = (w, state) => w.db.prepare("INSERT INTO specs (id, position, runner
 const rule10 = require("../lib/engine/watchdog/rule10");
 const ON = ["awake", "on", "--queue", "--lid"];
 const OFF = ["awake", "off"];   // no --all: a Discord lead's own hold stays
-function hold(t, { live = false } = {}) {
+function hold(t, { live = false, fails = 0 } = {}) {
   const w = world(t, { panes: [], rules: [rule10] });
   w.live = live;
   w.calls = [];
   w.start = () => engine(w, {
     run: () => ({ status: 0, stdout: JSON.stringify({ ts: w.t, project: P, limit_hold: false, awake_live: w.live, panes: [], runs: [] }) }),
-    ctl: (argv) => { w.calls.push(argv); return { status: 0, stdout: "awake: off\n", stderr: "" }; },
+    ctl: (argv) => { w.calls.push(argv); return { status: w.calls.length <= fails ? 1 : 0, stdout: "awake: off\n", stderr: "" }; },
   });
   w.ctx = w.start();
   return w;
@@ -100,6 +101,30 @@ test("rule 10: threads that park while the queue runs leave the hold to the queu
   assert.deepEqual(w.calls, []);
 });
 
+for (const [name, fails, offs] of [["one failed release is retried once", 1, 2], ["a release that keeps failing is tried twice only", 9, 2], ["a release that works is not repeated", 0, 1]]) {
+  test(`rule 10: ${name}`, async (t) => {
+    const w = hold(t, { live: true, fails });
+    thread(w.db, "a", "active");
+    await tick(w);
+    setThread(w, "a", "parked");
+    await tick(w);
+    await tick(w, w.start());   // the retry survives an engine restart
+    await ticks(w, 3);
+    assert.deepEqual(w.calls, Array(offs).fill(OFF));
+  });
+}
+
+test("rule 10: a queue that started after a failed release keeps the hold", async (t) => {
+  const w = hold(t, { live: true, fails: 9 });
+  thread(w.db, "a", "active");
+  await tick(w);
+  setThread(w, "a", "parked");
+  await tick(w);
+  spec(w, "running");
+  await ticks(w, 3);
+  assert.deepEqual(w.calls, [OFF]);
+});
+
 // ---- the queue report's own awake off -------------------------------------------------------------------------
 
 for (const [name, state, offs] of [["an active thread", "active", 0], ["a parked thread", "parked", 1]]) {
@@ -159,6 +184,13 @@ test("a line about a thinker's helper is not typed into its thinker's open dialo
   assert.deepEqual(fired(w).map((e) => [e.rule, e.action, e.ok]), [[2, "tell_lead", false]]);
 });
 
+test("a swap held by an open dialog names whose dialog it is", (t) => {
+  const w = world(t, { panes: three({ lead: { state: "permission" }, a: { state: "question" } }) });
+  const ask = (pane) => panes.askLead(w.ctx, { panes: w.panes }, w.panes.find((p) => p.pane === pane), null, "rule 6").held;
+  assert.equal(ask("%8"), "the thinker has a question dialog open");
+  assert.equal(ask("%7"), "the lead has a permission dialog open");
+});
+
 test("the swap line about a thinker's helper goes to the thinker, also when the lead has a helper of that name", (t) => {
   const w = world(t, { panes: three({ a: { teammates: ["ml"] }, ma: { name: "ml" } }) });
   const snap = { panes: w.panes };
@@ -189,18 +221,76 @@ test("a thinker is never swapped and never nudged", async (t) => {
 
 // ---- runs (rule 4) and a pane still there after its close (rule 5) --------------------------------------------
 
-const hung = (o = {}) => ({ id: "%5:900", window: "p-bg:tests", bg_window: "tests", pane: "%20", pid: 900, pids: [900], cpu_s: 1, cmd: "sleep 999", elapsed_s: 5000,
-  cap_s: 60, candidate: true, tell: { to: "lead", pane: null, name: null }, ...o });
-for (const [name, run] of [["the thinker's own window", hung({ window: "idea-a" })], ["a run record of the thinker's pane", hung({ tell: { to: "agent", name: "idea-a", pane: "%5" } })]]) {
-  test(`rule 4: a hung run in ${name} is reported to that thinker, not the lead`, async (t) => {
-    const w = world(t, { panes: [lead(), thinker("a")], rules: [require("../lib/engine/watchdog/rule4")] });
-    w.ctx = engine(w, { run: () => ({ status: 0, stdout: JSON.stringify({ ts: w.t, project: P, limit_hold: false, panes: w.panes, runs: [run] }) }) });
+// The snapshot here is board/panes.py's own, over a canned tmux and `ps`, team file and `tmux-ctl run` record (the fields
+// of bin/tmux-ctl run_record): every run row is one the producer emits. Panes: the lead %1 and its helper %7, the
+// thinker %5 and its helper %8. One command per case, `sleep 999`, in `win` of the bg session, or (win null) in the
+// helper's own pane.
+const SNAP_PY = `
+import json, shutil, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import panes
+win, caller, agent, NOW = sys.argv[2] or None, sys.argv[3], sys.argv[4], 1800000000.0
+d = Path(tempfile.mkdtemp())
+(d / "state/agent-status").mkdir(parents=True)
+for pane, sid in (("%1", "sid-l"), ("%5", "sid-a"), ("%7", "sid-ml"), ("%8", "sid-ma")):
+    (d / f"state/agent-status/{sid}.json").write_text(json.dumps({"session_id": sid, "pane": pane, "server": "4242", "state": "ready", "since": NOW - 100, "updatedAt": NOW - 1}))
+(d / "home/.claude/teams/t1").mkdir(parents=True)
+(d / "home/.claude/teams/t2").mkdir(parents=True)
+for team, lead, name, pane in (("t1", "sid-l", "ml", "%7"), ("t2", "sid-a", "ma", "%8")):
+    (d / f"home/.claude/teams/{team}/config.json").write_text(json.dumps({"leadSessionId": lead, "members": [{"name": name, "tmuxPaneId": pane}]}))
+wins = [("p", "claude", "%1", 100, "claude", ""), ("p", "idea-a", "%5", 500, "claude", "idea:a"), ("p", "✦ ml", "%7", 700, "claude", ""),
+        ("p", "✦ ma", "%8", 800, "claude", "")]
+ps = "".join(f"{pid} 1 02:00:00 00:01.00 claude\\n" for pid in (100, 500, 700, 800))
+if win:
+    wins.append(("p-bg", win, "%20", 900, "zsh", ""))
+    ps += "900 1 03:00:00 00:01.00 -zsh\\n910 900 01:23:20 00:01.00 sleep 999\\n"
+    (d / "state/runs-p.jsonl").write_text(json.dumps({"id": "r1", "ts": NOW - 5000, "agent": agent, "win": win, "session": "p-bg", "pane": caller,
+        "kind": "run", "cmd": "sleep 999", "cwd": "/w", "exit": None, "duration": 0, "log": "/w/r1.log", "summary": ""}) + "\\n")
+else:
+    pid = {"%7": 700, "%8": 800}[caller]
+    ps += f"905 {pid} 01:23:20 00:01.00 /bin/zsh -c source /h/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'sleep 999' < /dev/null\\n"
+    ps += "910 905 01:23:20 00:01.00 sleep 999\\n"
+def tmux(*args, check=False):
+    if args[0] == "list-panes" and "-a" in args:
+        return "".join(w[2] + "\\n" for w in wins)
+    if args[0] == "list-panes":
+        rows = [w for w in wins if w[0] == args[args.index("-t") + 1].lstrip("=")]
+        if args[-1] == panes.LIST_FMT:
+            return "".join(panes.SEP.join([p, s, w, "0", str(pid), cmd, "/w", "", "0", "0", th]) + "\\n" for s, w, p, pid, cmd, th in rows)
+        return "".join(f"{w}\\t{p}\\t{pid}\\n" for s, w, p, pid, cmd, th in rows)
+    return "4242\\n" if args[0] == "display" else ""
+print(json.dumps(panes.snapshot("p", tmux=tmux, ps_text=ps, now=NOW, state_dir=d / "state", home=d / "home", discord_dir=d / "state",
+                                caps={"default_s": 60, "caps": []})))
+shutil.rmtree(d)
+`;
+const BOARD = path.resolve(__dirname, "../../board");
+const produced = (win, caller, agent) => {
+  const r = cp.spawnSync("python3", ["-c", SNAP_PY, BOARD, win || "", caller, agent], { encoding: "utf8", timeout: 30000, env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+};
+const killed = "[Engine] killed sleep 999 after 83 min (cap 1 min) in ";
+const LOG = ", no progress: check its log.";
+for (const [name, win, caller, agent, pane, text] of [
+  ["the shared tests window, run by a thinker", "tests", "%5", "idea-a", "%5", `${killed}p-bg:tests${LOG}`],
+  ["the shared tests window, run by a thinker's helper", "tests", "%8", "ma", "%5", `${killed}✦ ma${LOG}`],
+  ["the shared tests window, run by the lead", "tests", "%1", "claude", "%1", `${killed}p-bg:tests${LOG}`],
+  ["the shared tests window, run by the lead's helper", "tests", "%7", "ml", "%1", `${killed}✦ ml${LOG}`],
+  ["a thinker's lane", "tests·idea-a", "%5", "idea-a", "%5", `${killed}p-bg:tests·idea-a${LOG}`],
+  ["a lane of a thinker's helper", "tests·ma", "%8", "ma", "%8", `${killed}✦ ma: report to your thinker`],
+  ["the pane of a thinker's helper", null, "%8", "ma", "%8", `${killed}✦ ma: report to your thinker`],
+  ["a lane of the lead's helper", "tests·ml", "%7", "ml", "%7", `${killed}✦ ml: report to the lead`],
+  ["the pane of the lead's helper", null, "%7", "ml", "%7", `${killed}✦ ml: report to the lead`],
+]) {
+  test(`rule 4: a hung run in ${name} is told to ${pane}`, async (t) => {
+    const snap = produced(win, caller, agent);
+    assert.equal(snap.runs.length, 1);
+    const w = world(t, { panes: snap.panes, rules: [require("../lib/engine/watchdog/rule4")] });
+    w.ctx = engine(w, { run: () => ({ status: 0, stdout: JSON.stringify({ ...snap, ts: w.t }) }) });
     for (let i = 0; i < 20 && !w.kills.length; i++) { w.t += CAPS.r4_flat_s; await tick(w); }
-    assert.deepEqual(w.kills, [[900, "SIGTERM"]]);
-    assert.deepEqual(typed(w, "%1"), []);
-    assert.equal(typed(w, "%5").length, 1);
-    assert.match(typed(w, "%5")[0], /^\[Engine\] killed sleep 999 /);
-    assert.doesNotMatch(typed(w, "%5")[0], /lead/);
+    assert.deepEqual(w.kills, [[910, "SIGTERM"]]);
+    assert.deepEqual(w.keys.filter((k) => k[3] === "-l").map((k) => [k[2], k[4]]), [[pane, text]]);
   });
 }
 

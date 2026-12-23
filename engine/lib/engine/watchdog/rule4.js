@@ -2,10 +2,11 @@
 // Watchdog rule 4: a run past its cap that does nothing. A candidate run of the snapshot (one with a run record, or a
 // teammate pane's own) whose CPU time has not risen and whose PID set is the same on r4_flat_samples snapshots spanning
 // r4_flat_s gets SIGTERM, and SIGKILL r4_kill_grace_s later for what is left of it. Its caller is told once: the agent
-// in its pane, or the lead. Every role's runs, and under a usage-limit hold too: a hung run costs nothing to end.
+// in its pane, or the lead. A thinker takes the lead's place for its own runs and its helpers'. Every role's runs, and
+// under a usage-limit hold too: a hung run costs nothing to end.
 // The subject is the run's id. The timer's data { pids, cpu_s, n, first_at, cmd } is the current stretch; its stage:
 // 0 sampling, 1 TERM sent (`since` is when), 2 KILL done with.
-// Thinkers: covered: a hung run in a thinker's window, or started from its pane, is reported to that thinker.
+// Thinkers: covered: a hung run started from a thinker's pane, or its helper's, goes to that thinker or names it.
 const pt = require("../panetable");
 const { redact } = require("../redact");
 
@@ -16,14 +17,17 @@ const CMD_CUT = 80;
 const dataOf = (timer) => { try { return JSON.parse(timer.data) || {}; } catch (_) { return {}; } };
 const setKey = (pids) => [...pids].sort((a, b) => a - b).join(",");
 
-// The line that tells the run's caller: typed to its agent when it has a pane, else to the lead.
+// The line that tells the run's caller: typed to its agent when it has a pane, else to the lead. A thinker's own run is
+// its to decide about; its helper reports to it, and a run of the helper's in the shared window is told to it.
 function tell(run, cmd, snap, ctx) {
   const what = `[Engine] killed ${cmd} after ${Math.floor(run.elapsed_s / 60)} min (cap ${Math.floor(run.cap_s / 60)} min) in ${run.window}`;
   const to = run.tell || {};
-  // a thinker's run: it decides about it itself, so there is no lead to report to
-  const thinker = snap.panes.find((p) => p.role === "thinker" && p.state !== "gone" && (p.pane === to.pane || p.window === run.window));
+  const live = (pane) => (pane ? snap.panes.find((p) => p.pane === pane && p.state !== "gone") : undefined);
+  const caller = live(to.pane);
+  const starter = caller && caller.role === "thinker" ? caller : live(caller && caller.owner);
+  const thinker = starter && starter.role === "thinker" ? starter : null;
+  if (to.to === "agent" && to.pane && caller !== thinker) return { kind: "type", target: to.pane, text: `${what}: report to ${thinker ? "your thinker" : "the lead"}` };
   if (thinker) return { kind: "type", target: thinker.pane, text: `${what}, no progress: check its log.` };
-  if (to.to === "agent" && to.pane) return { kind: "type", target: to.pane, text: `${what}: report to the lead` };
   const known = pt.getPane(ctx.db, run.pane);
   return { kind: "tell_lead", ...(known && known.owner ? { target: known.owner } : {}), text: `${what}, no progress: check its log.` };
 }

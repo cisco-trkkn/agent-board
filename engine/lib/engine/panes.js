@@ -172,7 +172,7 @@ function askLead(ctx, snap, row, tab, reason) {
   const lead = started ? owner : named ? named.pane : (tab && tab.owner) || null;
   const leadRow = all.find((p) => p.pane === lead);
   if (!lead || (leadRow && leadRow.state === "gone")) throw new Error(`no lead found for teammate ${name}`);
-  if (leadRow && DIALOG.has(leadRow.state)) return { asked: null, lead, held: `the lead has a ${leadRow.state} dialog open` };
+  if (leadRow && DIALOG.has(leadRow.state)) return { asked: null, lead, held: `the ${leadRow.role === "thinker" ? "thinker" : "lead"} has a ${leadRow.state} dialog open` };
   typeLine(ctx, lead, `[Engine] swap teammate ${name} (${reason})`);
   return { asked: name, lead };
 }

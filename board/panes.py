@@ -265,7 +265,7 @@ def _runs(project, tmux, procs, state_dir, now, caps, out):
             name = bgw.split("·", 1)[1]
             tell = {"to": "agent", "name": name, "pane": r["tell_pane"] or first.get(name)}
         else:
-            tell = {"to": "lead", "pane": None, "name": None}
+            tell = {"to": "lead", "pane": r["tell_pane"], "name": None}   # the shared window: the caller's pane says whose run
         res.append({"id": f"{r['pane']}:{r['pid']}", "window": r["window"], "bg_window": bgw, "pane": r["pane"], "pid": r["pid"],
                     "pids": r["pids"], "cpu_s": r["cpu_s"], "cmd": r["cmd"], "chain": r["chain"], "elapsed_s": r["elapsed_s"],
                     "cap_s": cap_for([*r["chain"], r["cmd"], *r["pcmds"]], caps), "candidate": r["candidate"], "tell": tell})
