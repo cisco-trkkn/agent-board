@@ -2521,7 +2521,8 @@ function start(opts) {
           emit("queue_finished", { report, text: report || "no report" });
         }
         // an open thread, one waiting for a slot or a message not handed over yet is work too: only a running engine serves them
-        return !(deskOn && (desk.busy(db, now()) || threads.busy(db)));
+        // (`engine stop` does not wait for them: they are served again at the next start)
+        return !(deskOn && (desk.busy(db, now()) || (!force && threads.busy(db))));
       } catch (e) {
         fail(e);
         return false;

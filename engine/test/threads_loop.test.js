@@ -873,6 +873,17 @@ run("the engine does not end as idle while a thread is open, waits for a slot or
   } finally { delete process.env.TC_DESK_LINGER_S; }
 }, { caps: SUM });
 
+run("a forced finish (`engine stop`) ends the engine while a thread is open, and leaves the thread as it is", async (h) => {
+  process.env.TC_DESK_LINGER_S = "0";
+  try {
+    const { key } = await h.open("alpha");
+    h.clock.t += 1000;
+    assert.equal(await h.eng.finish(), false, "no stop asked: the open thread keeps the engine");
+    assert.equal(await h.eng.finish({ force: true }), true);
+    assert.equal(h.thread(key).state, "active");
+  } finally { delete process.env.TC_DESK_LINGER_S; }
+}, { caps: SUM });
+
 run("with no thread the loop reads no snapshot of its own and writes nothing", async (h) => {
   await h.tick(3);
   const events = h.db.prepare("SELECT kind FROM events WHERE kind LIKE 'thread%'").all();
