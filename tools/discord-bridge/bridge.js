@@ -76,11 +76,41 @@ function fitText(text) {
   if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
   return cut + CUT_NOTE;
 }
-async function fetchBytes(url) {
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  if (Number(r.headers.get('content-length')) > ATT_BYTES) throw new Error(TOO_BIG);
-  return Buffer.from(await r.arrayBuffer());
+// One download, 30 s for the connection and the body together, the body counted as it arrives and cut at maxBytes whatever the
+// headers say. Only https on Discord's own hosts, also after a redirect (followed by hand, 5 hops at most).
+const ATT_HOSTS = ['cdn.discordapp.com', 'media.discordapp.net'];
+const ATT_TIMEOUT_MS = 30000;
+async function fetchBytes(url, { timeoutMs = ATT_TIMEOUT_MS, maxBytes = ATT_BYTES, hosts = ATT_HOSTS, protocols = ['https:'] } = {}) {
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    let target = url;
+    for (let hop = 0; ; hop++) {
+      const u = new URL(target);
+      if (!protocols.includes(u.protocol) || !hosts.includes(u.hostname)) throw new Error('host not allowed');
+      const r = await fetch(u, { redirect: 'manual', signal });
+      if (r.status >= 300 && r.status < 400 && r.headers.get('location')) {
+        await r.body?.cancel().catch(() => {});
+        if (hop >= 5) throw new Error('too many redirects');
+        target = new URL(r.headers.get('location'), u).href;
+        continue;
+      }
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      if (Number(r.headers.get('content-length')) > maxBytes) { await r.body?.cancel().catch(() => {}); throw new Error(TOO_BIG); }
+      const chunks = []; let n = 0;
+      const reader = r.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        n += value.length;
+        if (n > maxBytes) { await reader.cancel().catch(() => {}); throw new Error(TOO_BIG); }
+        chunks.push(value);
+      }
+      return Buffer.concat(chunks);
+    }
+  } catch (e) {
+    if (signal.aborted || ['TimeoutError', 'AbortError'].includes(e?.name)) throw new Error('timed out');
+    throw e;
+  }
 }
 
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
@@ -296,7 +326,6 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   // holding back only its own thread. Its row is `thread_message` with the Discord id as source id, so a live and a
   // caught-up copy are one row; the 📥 comes after the row is stored.
   const liveMsgs = new Map(); // id -> the message object, for the reaction
-  let msgFlushing = Promise.resolve();
   const msgWait = new Map();
   const project = path.basename(dir);
   const ideaKeys = () => Object.keys(st.threads).filter((k) => idea.KEY_RE.test(k));
@@ -320,6 +349,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const files = []; const notes = [];
     for (const [n, a] of m.atts.entries()) {
       const shown = shownName(a.name);
+      let part = null;
       try {
         if (n >= ATT_MAX) throw new Error(`more than ${ATT_MAX} attachments`);
         if (a.size > ATT_BYTES) throw new Error(TOO_BIG);
@@ -327,10 +357,14 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
         const bytes = await download(a.url);
         if (bytes.length > ATT_BYTES) throw new Error(TOO_BIG);
         const dest = path.join(filesDir, `${m.id}-${n + 1}-${safeName(a.name)}`);
-        fs.writeFileSync(`${dest}.part`, bytes);
-        fs.renameSync(`${dest}.part`, dest);
+        part = `${dest}.part`;
+        fs.writeFileSync(part, bytes);
+        fs.renameSync(part, dest);
         files.push({ name: shown, path: fs.realpathSync.native(dest), size: bytes.length });
-      } catch (e) { notes.push(`[attachment not saved: ${shown}: ${snip(e?.message)}]`); }
+      } catch (e) {
+        if (part) fs.rmSync(part, { force: true });
+        notes.push(`[attachment not saved: ${shown}: ${snip(e?.message)}]`);
+      }
     }
     const text = fitText([m.text, ...notes].filter(Boolean).join('\n'));
     m.row = { source: 'user', kind: 'thread_message', source_id: m.id, payload: { thread_key: m.key, message_id: m.id, author_id: m.uid, text, ts: m.ts, files, ...(m.card ? { reply_card: m.card } : {}) } };
@@ -375,27 +409,45 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
       await tell(m.key, `That message was not taken: ${why}`);
       return;
     }
+    await reactStored(m); // done only after the reaction was tried: a crash in between repeats the row (the engine drops it), not the message
     finishMsg(m);
-    await reactStored(m);
     await noteEngine(m.key, r?.running !== false);
   }
 
-  function flushMsgs() {
-    msgFlushing = msgFlushing.then(async () => {
-      if (!desk || closed || !st.idea_msgs.length) return;
-      const held = new Set();
-      for (const m of [...st.idea_msgs]) {
-        if (closed) break;
-        if (held.has(m.key) || !st.idea_msgs.includes(m)) continue;
+  // One drain per thread, so a download or a stuck row holds back its own thread only. A drain takes the thread's items in queue
+  // order, once each per run; a failure ends the run (the next tick tries again). flushMsgs({tick}) does not wait for a thread
+  // that still has a file to download: the tick must not stand still for one slow attachment.
+  const draining = new Map(); // key -> the running drain
+  function drainThread(key) {
+    if (draining.has(key)) return draining.get(key);
+    const seen = new Set();
+    const p = (async () => {
+      for (;;) {
+        if (closed) return;
+        const m = st.idea_msgs.find((x) => x.key === key && !seen.has(x));
+        if (!m) return;
+        seen.add(m);
         try { await storeMsg(m); } catch (e) {
-          held.add(m.key);
           const w = msgWait.get(m.id) || { since: now(), said: -Infinity };
           msgWait.set(m.id, w);
           if (now() - w.said >= ROW_LOG_MS) { w.said = now(); say(`thread message ${m.id} for ${m.key} waits (${Math.round((now() - w.since) / 60000)} min): ${snip(e?.message)}`); }
+          return;
         }
       }
-    }).catch((e) => say(`thread messages: ${snip(e?.message)}`));
-    return msgFlushing;
+    })().catch((e) => say(`thread messages: ${snip(e?.message)}`)).finally(() => draining.delete(key));
+    draining.set(key, p);
+    return p;
+  }
+
+  async function flushMsgs({ tick = false, only = null } = {}) {
+    if (!desk || closed || !st.idea_msgs.length) return;
+    const keys = only ? [only] : [...new Set(st.idea_msgs.map((m) => m.key))];
+    const waits = [];
+    for (const key of keys) {
+      const p = drainThread(key);
+      if (!tick || !st.idea_msgs.some((m) => m.key === key && !m.row && m.atts.length)) waits.push(p);
+    }
+    await Promise.all(waits);
   }
 
   // A message seen in an idea thread, live or caught up. Only an allowlisted user's plain text or attachments is queued; any
@@ -415,7 +467,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (at < 0) st.idea_msgs.push(item); else st.idea_msgs.splice(at, 0, item);
     liveMsgs.set(id, msg);
     save();
-    return flushMsgs();
+    return flushMsgs({ only: key });
   }
 
   // After a reconnect: each thread's messages since the last id seen before it (idea_gap), 50 at most, oldest first. A full
@@ -1142,7 +1194,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
         try { await withRetry(() => drawNeedsYou(st.needs_you)); } catch (e) { say(`needs you redraw failed: ${snip(e?.message)}`); }
       }
       await flushRows();
-      await flushMsgs();
+      await flushMsgs({ tick: true });
       liveTick();
     } finally { busy = false; }
   }
@@ -1802,5 +1854,5 @@ function main() {
   client.login(token).catch((e) => { log(`login failed: ${scrub(e?.message)}`); process.exit(1); });
 }
 
-module.exports = { createBridge, readToken, DLG_RE };
+module.exports = { createBridge, readToken, DLG_RE, fetchBytes };
 if (require.main === module) main();

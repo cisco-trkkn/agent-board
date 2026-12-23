@@ -4,7 +4,8 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createBridge } = require('../bridge');
+const http = require('node:http');
+const { createBridge, fetchBytes } = require('../bridge');
 const deskLib = require('../lib/desk');
 const { FakeClient, fakeMessage, fakeInteraction } = require('./fake-client');
 
@@ -442,4 +443,77 @@ test('a caught-up message older than a waiting live one is stored before it', as
   s.ctl.hold = null;
   await s.bridge.tick();
   assert.deepStrictEqual(s.rows.map((r) => r.payload.text), ['older', 'live']);
+});
+
+// ---- the real fetchBytes against a local server on 127.0.0.1 (fix round 1)
+async function serve(handler) {
+  const sockets = new Set();
+  const srv = http.createServer(handler);
+  srv.on('connection', (c) => { sockets.add(c); c.on('close', () => sockets.delete(c)); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const url = (p = '/') => `http://127.0.0.1:${srv.address().port}${p}`;
+  const close = () => { for (const c of sockets) c.destroy(); srv.close(); };
+  return { url, close };
+}
+const local = { hosts: ['127.0.0.1'], protocols: ['http:'] };
+
+test('fetchBytes: a server that never answers times out', async () => {
+  const sv = await serve(() => {});
+  try {
+    await assert.rejects(fetchBytes(sv.url(), { ...local, timeoutMs: 150 }), /timed out/);
+  } finally { sv.close(); }
+});
+
+test('fetchBytes: a body that stops midway times out', async () => {
+  const sv = await serve((q, r) => { r.writeHead(200, { 'content-length': '1000' }); r.write('abc'); });
+  try {
+    await assert.rejects(fetchBytes(sv.url(), { ...local, timeoutMs: 200 }), /timed out/);
+  } finally { sv.close(); }
+});
+
+test('fetchBytes: a chunked body over the limit with no content-length stops at the limit', async () => {
+  let sent = 0; let aborted = false;
+  const sv = await serve((q, r) => {
+    r.writeHead(200); // chunked: no content-length
+    r.on('close', () => { aborted = true; });
+    const pump = () => { while (!aborted && sent < 100 * 1024) { sent++; if (!r.write(Buffer.alloc(1024))) return r.once('drain', pump); } r.end(); };
+    pump();
+  });
+  try {
+    await assert.rejects(fetchBytes(sv.url(), { ...local, maxBytes: 10 * 1024 }), /larger than 25 MB/);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.ok(sent < 100 * 1024, `the server was cut off (${sent} KB sent)`);
+  } finally { sv.close(); }
+});
+
+test('fetchBytes: a redirect to another host is refused; an allowed host works', async () => {
+  const sv = await serve((q, r) => {
+    if (q.url === '/ok') { r.writeHead(200, { 'content-length': '2' }); return r.end('hi'); }
+    r.writeHead(302, { location: 'http://localhost:1/x' }); r.end();
+  });
+  try {
+    assert.strictEqual((await fetchBytes(sv.url('/ok'), local)).toString(), 'hi');
+    await assert.rejects(fetchBytes(sv.url('/r'), local), /host not allowed/);
+    await assert.rejects(fetchBytes(sv.url('/ok')), /host not allowed/, 'default: https on the Discord hosts only');
+  } finally { sv.close(); }
+});
+
+test('a hanging download in one thread delays neither another thread nor the outbox; its own thread keeps its order', async () => {
+  const s = await setup({ keys: [KEY, 'idea:other'] });
+  const other = s.threads['idea:other'];
+  let release; const gate = new Promise((r) => { release = r; });
+  const bridge = createBridge({ dir: s.dir, client: s.client, log: (l) => s.logs.push(l), now: () => s.clock.t, sleep: async () => {}, desk: { feedFile: deskLib.feedFile(s.dir), start: async () => {}, add: async (r) => { s.rows.push(r); return { running: true }; } }, download: async () => { await gate; return Buffer.from('x'); } });
+  const a1 = s.msg({ id: sf(T0 + 1000), content: 'a1', attachments: [{ name: 'f.png', size: 1, url: 'u/hang' }] });
+  const a2 = s.msg({ id: sf(T0 + 2000), content: 'a2' });
+  const b1 = s.msg({ id: sf(T0 + 3000), content: 'b1', channelId: other });
+  const pending = [bridge.onMessage(a1), bridge.onMessage(a2)];
+  await bridge.onMessage(b1);
+  fs.writeFileSync(path.join(s.dir, 'outbox', `${String(T0 + 50).padStart(13, '0')}-p.json`), JSON.stringify({ op: 'post', text: 'hello home', tier: 'progress', mention_user: false }));
+  const ticked = await Promise.race([bridge.tick().then(() => true), new Promise((r) => setTimeout(() => r(false), 1500))]);
+  assert.ok(ticked, 'the tick finished while a download hangs');
+  assert.deepStrictEqual(s.rows.map((r) => r.payload.text), ['b1']);
+  assert.ok(s.client.callsOf('send').some((c) => /hello home/.test(JSON.stringify(c.payload))), 'the outbox post went out');
+  release();
+  await Promise.all(pending);
+  assert.deepStrictEqual(s.rows.map((r) => r.payload.text), ['b1', 'a1', 'a2']);
 });
