@@ -429,7 +429,7 @@ check "end: engine rebuild --check is clean"           rebuild_clean
 kill $BRIDGE_PID 2>/dev/null
 check "end: the bridge is gone"                        tt_wait 10 gone_pid $BRIDGE_PID
 tt kill-server 2>/dev/null
-left() { ps -axo pid=,command= | grep -E "$BINS|$TT_DIR|$FIX" | grep -v -e grep -e test_threads_e2e }
+left() { ps -axo pid=,command= | grep -E "$BINS|$TT_DIR|threads_bridge.js $P" | grep -v -e grep -e test_threads_e2e }
 none_left() { [[ -z "$(left)" ]] }
 check "end: no process left"                           tt_wait 15 none_left
 outside() {   # what this run would have left in the real state; (N): a pattern with no match is empty, not an error
