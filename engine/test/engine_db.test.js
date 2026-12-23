@@ -56,7 +56,7 @@ test("open creates the directory, the schema and WAL", () => {
     const d = db.open("p");
     assert.ok(fs.existsSync(paths.dbPath("p")));
     assert.equal(d.prepare("PRAGMA journal_mode").get().journal_mode, "wal");
-    assert.deepEqual(cols(d, "specs"), ["id", "position", "runner", "integration", "push", "batch", "state", "outcome", "worktree", "branch", "plan", "strategy", "backend", "policy_version", "policy_hash", "base", "created_at", "updated_at", "gate", "budget_attempts", "budget_tokens", "spent_attempts", "spent_tokens"]);
+    assert.deepEqual(cols(d, "specs"), ["id", "position", "runner", "integration", "push", "batch", "state", "outcome", "worktree", "branch", "plan", "strategy", "backend", "policy_version", "policy_hash", "base", "created_at", "updated_at", "gate", "budget_attempts", "budget_tokens", "spent_attempts", "spent_tokens", "thread"]);
     assert.deepEqual(cols(d, "jobs"), ["id", "spec", "kind", "task", "tier", "model", "effort", "state", "attempt", "brief", "report", "window", "pane", "session_id", "base", "head", "tools", "mcp", "started_at", "ended_at", "needs_you_since", "needs_you_total", "detail", "tokens"]);
     assert.deepEqual(cols(d, "events"), ["seq", "ts", "spec", "job", "kind", "detail"]);
     assert.deepEqual(cols(d, "steps"), ["key", "spec", "kind", "state", "result", "created_at", "updated_at"]);
