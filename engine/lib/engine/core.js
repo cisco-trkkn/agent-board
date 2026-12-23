@@ -377,10 +377,20 @@ function start(opts) {
   // The thread loop (S3 b threads): it needs the desk (thread rows, posts) and the watchdog's panes and snapshot.
   const lctx = dctx && wctx ? { t: dctx, w: wctx, session: opts.session } : null;
 
+  // The feed's view of the event's spec (its thread), with the plan's task count for the line `Started, <n> tasks`.
+  function threadOfEvent(e) {
+    let about = {};
+    try {
+      about = feed.about(db, e);
+      if (about.thread && e.kind === "spec_started") about.tasks = plan(get("specs", e.spec)).tasks.length;
+    } catch (_) { /* best effort, as the feed itself */ }
+    return about;
+  }
+
   function flush() {
     for (const e of all("SELECT * FROM events WHERE seq>? ORDER BY seq", publishedSeq)) {
       publishedSeq = e.seq;
-      feed.publish(project, e);
+      feed.publish(project, e, threadOfEvent(e));
       if (opts.onEvent) { try { opts.onEvent(e); } catch (_) { /* a printer never stops the engine */ } }
     }
   }

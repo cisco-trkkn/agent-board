@@ -43,7 +43,7 @@ async function run(project, { now = () => Date.now() / 1000, running }) {
     const desk = require("../desk");
     inbox.drain(db, (r) => within(() => desk.handle(dctx, r)), now(), { source: "button", tap: "ab:desk:q%" });
     require("../desk/questions").tick(dctx);
-    for (const e of db.prepare("SELECT * FROM events WHERE seq>? ORDER BY seq").all(from)) feed.publish(project, e);
+    for (const e of db.prepare("SELECT * FROM events WHERE seq>? ORDER BY seq").all(from)) feed.publish(project, e, feed.about(db, e));
     lead.publish(project, db);
     return "ticked";
   } finally { db.close(); }

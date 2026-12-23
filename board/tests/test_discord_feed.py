@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -1145,6 +1146,156 @@ class FailedRunLogTest(DeriveBase):
         self.attach("r1").unlink()
         self.assertEqual(self.derive([done], st)[0], [])
         self.assertFalse(self.attach("r1").exists())
+
+
+KEY = "idea:alpha"
+
+
+def fe(kind, tier, text="t", **refs):
+    return {"ts": 1.0, "project": "p", "spec": "s", "kind": kind, "tier": tier, "text": text, "refs": refs}
+
+
+class IdeaThreadOpsTest(unittest.TestCase):
+    """A refs.thread_key `idea:<slug>` (a spec of an idea thread, S3 b threads)."""
+
+    def test_critical_and_decision_go_into_the_thread_with_the_mention(self):
+        for kind, tier in (("fail_spec", "critical"), ("park", "decision")):
+            ops = df.ops_for_events([fe(kind, tier, thread_key=KEY)], {"running_thread_key": "7", "idea_threads": [KEY]})
+            self.assertEqual(len(ops), 1, ops)
+            self.assertEqual((ops[0]["thread_key"], ops[0]["mention_user"], ops[0]["tier"]), (KEY, True, tier))
+            self.assertNotIn("link_thread_key", ops[0])
+        self.assertIn("key", ops[0])   # a decision keeps its post key
+        df._check(ops[0])
+
+    def test_progress_goes_into_the_thread_without_a_mention(self):
+        ops = df.ops_for_events([fe("job_done", "progress", thread_key=KEY)], {"engine_busy": True, "idea_threads": [KEY]})
+        self.assertEqual([(o["op"], o["thread_key"], o["mention_user"]) for o in ops], [("post", KEY, False)])
+
+    def test_no_thread_and_no_archive_op(self):
+        evs = [fe("spec_started", "progress", thread_key=KEY), fe("spec_outcome", "progress", "merged", thread_key=KEY),
+               fe("spec_outcome", "progress", "failed — red", thread_key=KEY, no_run_log=True)]
+        ops = df.ops_for_events(evs, {"idea_threads": [KEY]})
+        self.assertEqual({o["op"] for o in ops}, {"post"})
+        self.assertEqual({o["thread_key"] for o in ops}, {KEY})
+
+    def test_detail_parts_go_to_the_idea_thread(self):
+        with tempfile.TemporaryDirectory() as td:
+            ops = df.ops_for_events([fe("fail_spec", "critical", "x" * 5000, thread_key=KEY)], {"idea_threads": [KEY]}, Path(td))
+        self.assertTrue(all(o["thread_key"] == KEY for o in ops), ops)
+        self.assertEqual([o["mention_user"] for o in ops][0], True)
+
+    def test_a_thread_that_is_gone_sends_critical_and_decision_home(self):
+        for kind, tier in (("fail_spec", "critical"), ("park", "decision")):
+            op = df.ops_for_events([fe(kind, tier, thread_key=KEY)], {"running_thread_key": "7", "idea_threads": []})[0]
+            self.assertTrue(op["mention_user"])
+            self.assertNotIn("thread_key", op)
+            self.assertNotIn("link_thread_key", op)
+        # an ordinary line keeps the key: the bridge drops it, it never falls into the home channel
+        op = df.ops_for_events([fe("job_done", "progress", thread_key=KEY)], {"idea_threads": []})[0]
+        self.assertEqual(op["thread_key"], KEY)
+
+    def test_the_queue_report_and_lines_about_no_spec_stay_home(self):
+        st = {"idea_threads": [KEY]}
+        ops = df.ops_for_events([fe("report_written", "progress", "queue report: ok", path="/r.md"),
+                                 fe("engine_paused", "progress", "paused"), fe("engine_error", "critical", "boom")], st)
+        self.assertEqual(len(ops), 3)
+        self.assertFalse([o for o in ops if "thread_key" in o or "link_thread_key" in o], ops)
+
+
+class IdeaThreadTickTest(Base):
+    def run_tick(self, threads):
+        root = Path(self.tmp.name) / "root"
+        root.mkdir(exist_ok=True)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / "feed-state.json").write_text(json.dumps({"feed_offset": 0}))
+        if threads is not None:
+            (self.dir / "idea-threads.json").write_text(json.dumps(threads))
+        df.append_event("proj", {**fe("park", "decision", thread_key=KEY), "project": "proj"})
+        df.tick("proj", {}, root, 100.0)
+        ops = [json.loads(p.read_text()) for p in sorted((self.dir / "outbox").glob("*.json"))]
+        self.assertNotIn("idea_threads", json.loads((self.dir / "feed-state.json").read_text()))   # read, never stored
+        return ops[0]
+
+    def test_tick_reads_the_bridges_thread_file(self):
+        self.assertEqual(self.run_tick({"123": KEY})["thread_key"], KEY)
+
+    def test_tick_sends_a_decision_home_when_the_thread_is_not_in_it(self):
+        self.assertNotIn("thread_key", self.run_tick(None))
+
+
+# What the code before idea threads made of events with no `idea:` key, taken from 28dda3c1: the ops must stay as they were.
+KEYLESS = [
+    fe("spec_started", "progress", "spec started: s", thread_key="3"),
+    fe("job_done", "progress", "job_done: ok"),
+    fe("park", "decision", "park: pick one"),
+    fe("fail_spec", "critical", "fail_spec: red"),
+    fe("spec_outcome", "progress", "merged", thread_key="3"),
+    fe("report_written", "progress", "queue report: ok", path="/tmp/x-queue.md"),
+    fe("watchdog_beat", "routine"),
+]
+KEYLESS_OPS = [
+    {'op': 'thread', 'key': '3', 'title': 's'},
+    {'op': 'post', 'text': 'ℹ️ s: spec started: s', 'tier': 'progress', 'mention_user': False, 'thread_key': '3'},
+    {'op': 'post', 'text': '✅ s: job_done: ok', 'tier': 'progress', 'mention_user': False, 'thread_key': '7'},
+    {'op': 'post', 'text': '⏸ s: park: pick one\n**Your answer is needed**', 'tier': 'decision', 'mention_user': True, 'key': 'dec:ef557b9f18e3', 'link_thread_key': '7'},
+    {'op': 'post', 'text': '❌ s: fail_spec: red', 'tier': 'critical', 'mention_user': True, 'link_thread_key': '7'},
+    {'op': 'post', 'text': '✅ s: merged', 'tier': 'progress', 'mention_user': False, 'thread_key': '3'},
+    {'op': 'archive', 'key': '3'},
+    {'op': 'post', 'text': 'ℹ️ s: queue report: ok', 'tier': 'progress', 'mention_user': False, 'files': ['/tmp/x-queue.md']},
+]
+
+
+class KeylessTest(unittest.TestCase):
+    def test_events_without_a_key_give_the_stored_ops(self):
+        st = {"running_thread_key": "7", "engine_busy": True}
+        for extra in ({}, {"idea_threads": []}, {"idea_threads": [KEY]}):
+            ops = df.ops_for_events(KEYLESS, {**st, **extra})
+            self.assertEqual(json.dumps(ops, ensure_ascii=False), json.dumps(KEYLESS_OPS, ensure_ascii=False))
+
+    def test_a_recorded_day_is_routed_as_before(self):
+        """The last day of the real feed, read from a copy. The rule is the routing from before idea threads:
+        which events give ops, and each first op's thread, link and mention."""
+        src = Path.home() / ".local/state/agent-board/feed/agent-board.jsonl"
+        if not src.is_file():
+            self.skipTest("SKIP: no recorded feed/agent-board.jsonl")
+        with tempfile.TemporaryDirectory() as td:
+            copy_ = Path(td) / "day.jsonl"
+            shutil.copyfile(src, copy_)
+            rows = []
+            for line in copy_.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(r, dict) and isinstance(r.get("ts"), (int, float)) and isinstance(r.get("text"), str):
+                    rows.append(r)
+        if not rows:
+            self.skipTest("SKIP: the recorded feed has no line")
+        last = max(r["ts"] for r in rows)
+        day = [r for r in rows if r["ts"] > last - 86400 and not str((r.get("refs") or {}).get("thread_key", "")).startswith("idea:")]
+        bad = []
+        for n, r in enumerate(day):
+            for running, busy in (("7", True), ("", True), ("", False)):
+                refs = r.get("refs") or {}
+                thread = refs.get("thread_key") or running
+                failed = r.get("kind") == "spec_outcome" and r["text"].startswith("failed")
+                tier = "critical" if failed else r.get("tier")
+                loud = tier in ("critical", "decision")
+                if tier == "routine" or (not loud and not thread and r.get("kind") != "report_written" and busy):
+                    want = None
+                elif loud:
+                    want = ("post", True, None, thread or None)
+                else:
+                    want = ("post", False, thread if thread and r.get("kind") != "report_written" else None, None)
+                ops = df.ops_for_events([r], {"running_thread_key": running, "engine_busy": busy, "idea_threads": []})
+                posts = [o for o in ops if o["op"] == "post"]
+                got = (posts[0]["op"], posts[0]["mention_user"], posts[0].get("thread_key"), posts[0].get("link_thread_key")) if posts else None
+                extra = [o["op"] for o in ops if o["op"] != "post"]
+                expect_extra = [] if want is None else (["thread"] if r.get("kind") == "spec_started" and refs.get("thread_key") else []) + \
+                    (["archive"] if r.get("kind") == "spec_outcome" and refs.get("thread_key") else [])
+                if got != want or extra != expect_extra:
+                    bad.append((n, r.get("kind"), tier))   # never the text of a recorded line
+        self.assertEqual(bad[:20], [])
 
 
 class LeadBoardTest(unittest.TestCase):

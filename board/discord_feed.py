@@ -581,6 +581,9 @@ def _fit_text(text, kind="info"):
 def ops_for_events(events, state, detail_dir=None):
     """Outbox ops by tier: progress -> post in the spec thread (home for a report or when no spec runs); critical and
     decision -> home post with mention_user and a link to the running spec's thread; routine -> nothing.
+    A refs.thread_key `idea:<slug>` is a spec's idea thread: critical and decision lines go into it (mention_user), and it
+    gets no thread or archive op (the bridge opens and keeps it). When state["idea_threads"] is given and lacks the key,
+    the thread is gone: those lines go home, and a progress line keeps the key for the bridge to drop.
     A silent line with no thread is dropped while state["engine_busy"] (the engine has the queue); report_written is kept.
     Every post text is shaped by discord_shape.format; a detail goes to a file under `detail_dir` (deleted after the send)."""
     running = (state or {}).get("running_thread_key") or ""
@@ -588,13 +591,14 @@ def ops_for_events(events, state, detail_dir=None):
     for ev in events:
         kind, tier, refs = ev.get("kind"), ev.get("tier"), ev.get("refs") or {}
         thread = refs.get("thread_key") or running
+        idea = str(refs.get("thread_key") or "").startswith("idea:")
         if kind == "spec_outcome" and str(ev.get("text", "")).startswith("failed"):
             tier = "critical"
         if tier == "routine":
             continue
         if tier not in ("critical", "decision") and not thread and kind != "report_written" and (state or {}).get("engine_busy"):
             continue   # the engine runs a spec the board has no thread for: a silent line stays out of the home channel
-        if kind == "spec_started" and refs.get("thread_key"):
+        if kind == "spec_started" and refs.get("thread_key") and not idea:
             ops.append({"op": "thread", "key": refs["thread_key"], "title": ev.get("spec") or refs["thread_key"]})
         ev["text"]   # a malformed event (no text) raises here and is skipped by tick, as before
         text, parts, paths = _shaped_post(ev, kind, tier, detail_dir)
@@ -604,7 +608,12 @@ def ops_for_events(events, state, detail_dir=None):
             if tier == "decision":
                 op["key"] = merge_key(refs) if kind == "merge_approval" and refs.get("task") else \
                     "dec:" + hashlib.sha1(f"{ev.get('ts')}|{ev.get('text')}".encode()).hexdigest()[:12]
-            if thread:
+            if idea:
+                known = (state or {}).get("idea_threads")
+                if known is None or thread in known:
+                    op["thread_key"] = thread
+                    extra = [{"op": "post", "text": t, "tier": "progress", "mention_user": False, "thread_key": thread} for t in parts]
+            elif thread:
                 op["link_thread_key"] = thread
                 if paths or parts:
                     extra = [{"op": "post", "text": t, "tier": "progress", "mention_user": False, "thread_key": thread} for t in parts]
@@ -634,7 +643,8 @@ def ops_for_events(events, state, detail_dir=None):
                 elif refs.get("no_run_log"):
                     ops.append({"op": "post", "text": "failed — no failing test run recorded", "tier": "progress",
                                 "mention_user": False, "thread_key": refs["thread_key"]})
-            ops.append({"op": "archive", "key": refs["thread_key"]})
+            if not idea:
+                ops.append({"op": "archive", "key": refs["thread_key"]})
     return ops
 
 
@@ -675,9 +685,10 @@ def tick(project, record, root, now, lead_tasks=None, list_id="", live=None, lim
         import engine_pause
         st["engine_busy"] = engine_pause.busy(project)
         ops = []
+        known = list(_load(d / "idea-threads.json").values())   # the bridge's {discord thread id: key}: a deleted one is gone
         for ev in flow:   # one malformed foreign event is logged and skipped; the offset still moves past it
             try:
-                ops.extend(ops_for_events([ev], st, d / "tmp"))
+                ops.extend(ops_for_events([ev], {**st, "idea_threads": known}, d / "tmp"))
             except Exception as e:   # noqa: BLE001
                 print(f"discord_feed: skipped bad feed event ({project}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         pres, pline = None, ""
