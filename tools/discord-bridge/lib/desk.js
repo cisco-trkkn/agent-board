@@ -86,8 +86,9 @@ function real({ dir, tmuxCtl, spawn = cp.spawn, spawnSync = cp.spawnSync }) {
   return {
     feedFile: feedFile(dir),
     async add(row) {
-      const r = await run(['engine', 'inbox-add', '--project', project, '--source', row.source, '--source-id', row.source_id], JSON.stringify(row.payload));
-      if (r.rc !== 0) throw new Error(`inbox-add exit ${r.rc}: ${String(r.err).trim().split('\n')[0]}`);
+      const kind = row.kind ? ['--kind', row.kind] : [];
+      const r = await run(['engine', 'inbox-add', '--project', project, '--source', row.source, '--source-id', row.source_id, ...kind], JSON.stringify(row.payload));
+      if (r.rc !== 0) throw Object.assign(new Error(`inbox-add exit ${r.rc}: ${String(r.err).trim().split('\n')[0]}`), { rc: r.rc });
       return { running: !/engine not running/.test(r.out) };
     },
     // the engine window opens in the project's checkout: the first pane of the project session is in it (as engine start checks)

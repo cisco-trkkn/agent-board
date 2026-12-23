@@ -67,7 +67,7 @@ class FakeClient extends EventEmitter {
       channel: { id: channelId, parentId: this.chans.get(channelId)?.parentId ?? null },
       reactions: { cache: new Map() },
       react: async (e) => { this._record('react', msg.id, e); reactionEntry(msg.reactions.cache, e, msg.id, this.user.id, (m, t, p) => this._record(m, t, p)); },
-      edit: async (p) => { this._record('edit', msg.id, p); this._maybeFail('edit'); this._gone(msg); msg.payload = p; if (p?.content !== undefined) msg.content = p.content; return msg; },
+      edit: async (p) => { this._record('edit', msg.id, p); this._maybeFail('edit'); this._shut(channelId); this._gone(msg); msg.payload = p; if (p?.content !== undefined) msg.content = p.content; return msg; },
       reply: async (p) => { this._record('reply', msg.id, p); this._maybeFail('reply'); this._gone(msg); return this._makeMessage(channelId, p); },
       pin: async () => { this._record('pin', msg.id); this._maybeFail('pin'); msg.pinned = true; this._pinNotice(msg); },
       unpin: async () => { this._record('unpin', msg.id); this._maybeFail('unpin'); this._gone(msg); msg.pinned = false; },
@@ -89,6 +89,20 @@ class FakeClient extends EventEmitter {
 
   flushNotices() { for (const post of (this.pendingNotices || []).splice(0)) post(); }
 
+  // A thread deleted in Discord answers "unknown channel" (10003); an archived one refuses sends and edits (50083).
+  _shut(channelId) {
+    const ch = this.chans.get(channelId);
+    if (ch?.deleted) { const e = new Error('Unknown Channel'); e.status = 404; e.code = 10003; throw e; }
+    if (ch?.archived) { const e = new Error('Thread is archived'); e.status = 400; e.code = 50083; throw e; }
+  }
+
+  // The user deletes a thread in Discord; emit: false when the gateway event never arrives (the bridge was down).
+  deleteThread(id, { emit = true } = {}) {
+    const ch = this.chans.get(id);
+    ch.deleted = true;
+    if (emit) this.emit('threadDelete', ch);
+  }
+
   _gone(msg) {
     if (msg.deleted) { const e = new Error('Unknown Message'); e.status = 404; e.code = 10008; throw e; }
   }
@@ -96,7 +110,7 @@ class FakeClient extends EventEmitter {
   _makeChannel(id, isThread = false, parentId = null) {
     const ch = {
       id, guildId: this.guildId, isThread, parentId,
-      send: async (p) => { this._record('send', id, p); this._maybeFail('send'); return this._makeMessage(id, p); },
+      send: async (p) => { this._record('send', id, p); this._maybeFail('send'); this._shut(id); return this._makeMessage(id, p); },
       messages: {
         fetch: async (mid) => {
           if (mid && typeof mid === 'object') { // { after, limit }: the channel's messages newer than `after`, newest first, as discord.js returns them
@@ -132,6 +146,7 @@ class FakeClient extends EventEmitter {
 
   async _fetchChannel(id) {
     this._record('fetchChannel', id); this._maybeFail('fetchChannel');
+    if (this.chans.get(id)?.deleted) this._shut(id);
     return this.chans.get(id) || this._makeChannel(id);
   }
 }
