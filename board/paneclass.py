@@ -12,7 +12,9 @@ import shlex
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I does not add the script dir
 import tc_env  # noqa: E402
@@ -157,6 +159,34 @@ def spinner_sample(rows):
 # `  ⎿  You've hit your weekly limit · resets Nov 28 at 1pm`: at the start of its row, bare or after `⎿`, so a row that
 # quotes the sentence (assistant text, an indented continuation row, a file a tool shows) is not a limit
 LIMIT_RE = re.compile(r"^(?:\s*⎿\s+)?You['’]ve hit your (?:\S+ )*?limit\s*·\s*resets\s+(.+?)\s*$")
+RESET_RE = re.compile(r"^(?:([A-Z][a-z]{2}) (\d{1,2})(?:,| at) )?(\d{1,2})(?::(\d\d))?([ap]m)(?: \(([^)]+)\))?$")
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def reset_time(text, seen):
+    """The reset of a limit line (`usage_limit`'s text) as epoch seconds, None when it cannot be read. `seen` is when the
+    line was first on screen. A time without a date that is up to 12 h before that sighting has passed (the line stays on
+    the screen after its reset); any other is the next one."""
+    m = RESET_RE.match(text)
+    if not m:
+        return None
+    month, day, hour, minute, half, zone = m.groups()
+    if not 1 <= int(hour) <= 12:
+        return None
+    try:
+        tz = ZoneInfo(zone) if zone else None   # no zone: the machine's own
+        base = datetime.fromtimestamp(seen, tz)
+        at = base.replace(hour=int(hour) % 12 + (12 if half == "pm" else 0), minute=int(minute or 0), second=0, microsecond=0)
+        if month:
+            years = [at.replace(year=base.year + n, month=MONTHS.index(month) + 1, day=int(day)).timestamp() for n in (-1, 0, 1)]
+            return min(years, key=lambda t: abs(t - seen))
+    except (ValueError, KeyError, OSError):
+        return None
+    for n in (-1, 0, 1):
+        t = (at + timedelta(days=n)).timestamp()
+        if -12 * 3600 <= t - seen < 12 * 3600:
+            return t
+    return None
 
 
 def usage_limit(rows):

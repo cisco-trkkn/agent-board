@@ -15,7 +15,10 @@
 // summary and the log since.
 //
 // Under a usage limit (`limit_hold`) the loop stands still: nothing is typed, started or closed, and no clock or wait
-// runs, so a session stopped by the limit is neither parked as idle nor closed for a summary it cannot write.
+// runs, so a session stopped by the limit is neither parked as idle nor closed for a summary it cannot write. It says so
+// once in the thread of each stopped thinker. The snapshot ends the hold at the limit's reset (board/panes.py). A thinker
+// still at its limit screen then gets its pending messages, or `continue` with none; a screen that still shows the limit
+// after that holds the loop again for HOLD_S. Only thinker panes are typed into.
 //
 // tick(l, now): l = { t: the desk's context (db, emit, atomic, effects, caps, project), w: the watchdog's context (the
 // snapshot's cache and panes.js's seams), session: the tmux session }. It works on the watchdog's snapshot, once per
@@ -37,8 +40,12 @@ const { say, home } = require("./say");
 
 const MISSES = 2;   // snapshots in a row without the session before it counts as gone
 const STARTS = 2;
+const HOLD_S = 30 * 60;   // the hold after a line that did not get a thinker past its limit
+const CONTINUE = "continue";
 const CRASHED = "The session ended unexpectedly; this thread is parked. Reply to reopen it.";
 const NO_BRIEF = `no session showed its brief after ${STARTS} starts`;
+const hhmm = (ts) => new Date(ts * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+const pausedLine = (limit) => `Paused: usage limit until ${limit.source === "fixed" ? "the reset" : hhmm(limit.until)}. I'll pick this up after the reset.`;
 const iso = (ts) => new Date(ts * 1000).toISOString().replace(/\.\d+Z$/, "Z");
 const one = (e) => String((e && e.message) || e).split("\n")[0];
 const mtime = (file) => { try { return fs.statSync(file).mtimeMs / 1000; } catch (_) { return null; } };
@@ -59,7 +66,8 @@ function lastStart(project, key) {
 
 function memOf(l) {
   return l.mem || (l.mem = { last: null, at: null, stale: false, n: 0, dt: 0, looks: 0, opening: new Map(), idle: new Map(), miss: new Map(), waits: new Map(),
-    tagged: new Set(), closed: new Set(), closeFails: new Map(), unclosable: new Set(), parkLine: new Map() });
+    tagged: new Set(), closed: new Set(), closeFails: new Map(), unclosable: new Set(), parkLine: new Map(),
+    rehold: 0, told: new Map(), probe: new Map() });
 }
 
 // The first message of a thinker: what the thread is, and for a thread that had a session the paths to go on from.
@@ -153,7 +161,7 @@ async function crashed(l, th, snap, now) {
 // A parked thread has no session: one that is still there is closed, once (and once more when that close failed).
 async function parked(l, th, p, snap, now) {
   const mem = memOf(l);
-  for (const m of [mem.opening, mem.idle, mem.miss, mem.parkLine]) m.delete(th.key);
+  for (const m of [mem.opening, mem.idle, mem.miss, mem.parkLine, mem.told, mem.probe]) m.delete(th.key);
   if (p && (!mem.closed.has(p.pane) || mem.closeFails.has(p.pane)) && (await park.endSession(l, p, snap, now)) === "failed") {
     index.update(l.t, th.key, { note: park.CLOSE_FAILED });
     park.unclosed(l, th, p.pane);
@@ -183,6 +191,47 @@ function idleFor(l, th, p, snap, pending, dt) {
   const secs = was && was.seen === seen && quiet ? was.secs + dt : 0;
   mem.idle.set(th.key, { seen, secs });
   return secs;
+}
+
+// One line in the thread of each thinker stopped at its limit, once per reset time.
+function tellPaused(l, keys, snap, now) {
+  const mem = memOf(l);
+  for (const key of keys) {
+    const p = store.get(l.t.db, key).state === "parked" ? null : deliver.thinkerOf(snap, key, mem);
+    if (!p || !p.limit || p.limit.until <= now || mem.told.get(key) === p.limit.until) continue;
+    mem.told.set(key, p.limit.until);
+    say(l.t, key, pausedLine(p.limit));
+  }
+}
+
+// No hold, and an active thinker still shows its limit line: with messages pending, typing them is what wakes it
+// (deliver.js); with none, `continue` is typed, proven and retried as any other line (a `user` row of the transcript).
+// A limit screen that is still there t_deliver_s after the line was taken, or a line never taken, starts the hold again.
+async function unstick(l, th, p, snap, now, pending) {
+  const { t, w } = l;
+  const mem = memOf(l);
+  const { key } = th;
+  if (!p.limit) { mem.probe.delete(key); return; }
+  const atLimit = (s, row) => deliver.mayType(s, row) && row.state === "prompt" && !!row.limit;
+  const probe = mem.probe.get(key);
+  const holdAgain = () => { mem.rehold = now + HOLD_S; mem.probe.delete(key); };
+  if (pending) { mem.probe.set(key, { taken: true, from: mem.n }); return; }
+  if (!probe) {
+    if (!atLimit(snap, p) || !deliver.sure(l, key, p.pane, atLimit)) return;
+    const base = deliver.taken(p.transcript, CONTINUE);
+    await deliver.typeLine(w, p.pane, CONTINUE);
+    mem.probe.set(key, { base, tries: 1, from: mem.n });
+    deliver.waited(l, key, "limit", `${mem.n}|1`);
+    return;
+  }
+  if (!probe.taken && deliver.taken(p.transcript, CONTINUE) > probe.base) { mem.probe.set(key, { taken: true, from: mem.n }); return; }
+  const secs = deliver.waited(l, key, "limit", probe.taken ? `${probe.from}|taken` : `${probe.from}|${probe.tries}`);
+  if (secs < t.caps.t_deliver_s) return;
+  if (probe.taken || probe.tries >= t.caps.t_deliver_tries) { holdAgain(); return; }
+  if (!atLimit(snap, p) || !deliver.sure(l, key, p.pane, atLimit)) return;
+  if (probe.tries === 1) deliver.enter(w, p.pane); else await deliver.typeLine(w, p.pane, CONTINUE);
+  probe.tries += 1;
+  deliver.waited(l, key, "limit", `${probe.from}|${probe.tries}`);
 }
 
 // The session an `opening` thread waits for, when more than one thinker row carries its key (an earlier session that
@@ -216,6 +265,7 @@ async function step(l, th, snap, now, dt) {
   tagHelpers(l, th, p, snap);
   if (th.state === "active") {
     const d = await deliver.tick(l, th, p, snap, now);
+    await unstick(l, th, p, snap, now, d.pending);
     if (idleFor(l, th, p, snap, d.pending, dt) < t.caps.t_idle_s || !index.requestPark(t, th.key, "idle")) return undefined;
     mem.idle.delete(th.key);
     return park.tick(l, store.get(t.db, th.key), p, snap, now, d.waiting);
@@ -237,7 +287,12 @@ async function tick(l, now) {
   mem.last = snap;
   mem.at = now;
   mem.stale = false;
-  if (snap.limit_hold) return;   // nothing moves, and this tick's time is in no clock
+  if (!snap.panes.some((x) => x.role === "thinker" && x.limit)) mem.rehold = 0;
+  if (snap.limit_hold || now < mem.rehold) {   // nothing moves, and this tick's time is in no clock
+    mem.probe.clear();
+    tellPaused(l, keys, snap, now);
+    return;
+  }
   mem.n += 1;
   mem.dt = dt;
   let reads = 0;

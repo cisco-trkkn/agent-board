@@ -3,6 +3,8 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
@@ -144,6 +146,49 @@ class StateTest(unittest.TestCase):
     def test_envelope(self):
         s = Env(self).snap(FakeTmux([LEAD]))
         self.assertEqual((s["project"], s["ts"], s["runs"], s["limit_hold"]), ("proj", NOW, [], False))
+
+
+class LimitHoldTest(unittest.TestCase):
+    """A usage-limit line holds the project until its reset, not for as long as it is on the screen."""
+
+    @staticmethod
+    def screen(reset):
+        return [f"  ⎿  You've hit your session limit · resets {reset}", "", RULE, "❯ ", RULE, "  auto mode on"]
+
+    @staticmethod
+    def clock(ts):
+        return datetime.fromtimestamp(ts, ZoneInfo("Europe/Madrid")).strftime("%-I:%M%p").lower() + " (Europe/Madrid)"
+
+    def snap(self, e, reset, now=NOW):
+        return e.snap(FakeTmux([LEAD], {"%1": self.screen(reset)}), now=now)
+
+    def test_the_hold_ends_at_the_reset_of_the_screen_line(self):
+        e, reset = Env(self), self.clock(NOW + 3600)
+        a = self.snap(e, reset)
+        self.assertEqual((a["limit_hold"], one(a)["limit"]["source"], one(a)["limit"]["until"]), (True, "screen", NOW + 3600))
+        b = self.snap(e, reset, NOW + 3599)
+        self.assertTrue(b["limit_hold"])
+        c = self.snap(e, reset, NOW + 3600)
+        self.assertEqual((c["limit_hold"], one(c)["limit"]["until"]), (False, NOW + 3600))
+        # the line stays all night: its time of day must not move on to tomorrow
+        self.assertFalse(self.snap(e, reset, NOW + 3600 + 20 * 3600)["limit_hold"])
+
+    def test_a_line_with_no_readable_time_takes_the_plan_limits(self):
+        e = Env(self)
+        (e.state / "statusline" / "s.json").write_text(json.dumps({"received_at": NOW - 60, "rate_limits": {
+            "five_hour": {"used_percentage": 100, "resets_at": NOW + 900}, "seven_day": {"used_percentage": 40, "resets_at": NOW + 9000}}}))
+        row = one(self.snap(e, "soon"))
+        self.assertEqual((row["limit"]["source"], row["limit"]["until"]), ("plan", NOW + 900))
+
+    def test_with_no_time_at_all_the_hold_is_30_minutes(self):
+        e = Env(self)
+        a = self.snap(e, "soon")
+        self.assertEqual((a["limit_hold"], one(a)["limit"]["source"], one(a)["limit"]["until"]), (True, "fixed", NOW + 1800))
+        self.assertFalse(self.snap(e, "soon", NOW + 1800)["limit_hold"])
+
+    def test_no_line_no_limit(self):
+        s = Env(self).snap(FakeTmux([LEAD]))
+        self.assertEqual((s["limit_hold"], one(s)["limit"]), (False, None))
 
 
 class RoleTest(unittest.TestCase):

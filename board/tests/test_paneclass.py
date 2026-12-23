@@ -7,6 +7,8 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
@@ -729,6 +731,38 @@ class UsageLimitTest(unittest.TestCase):
 
     def test_no_limit_line(self):
         self.assertIsNone(paneclass.usage_limit(["⏺ done", "", RULE, "❯ ", RULE]))
+
+
+class ResetTimeTest(unittest.TestCase):
+    """The reset of a limit line as epoch seconds (Task 21 gate: a usage-limit hold ends at the reset). `seen` is when
+    the line was first on screen."""
+    NY = ZoneInfo("America/New_York")
+
+    def at(self, month, day, hour, minute=0):
+        return datetime(2026, month, day, hour, minute, tzinfo=self.NY).timestamp()
+
+    def reset(self, text, seen):
+        return paneclass.reset_time(text, seen)
+
+    def test_a_time_of_day_up_to_12_hours_back_has_passed_else_it_is_the_next_one(self):
+        self.assertEqual(self.reset("1pm (America/New_York)", self.at(11, 27, 11)), self.at(11, 27, 13))
+        self.assertEqual(self.reset("1:30am (America/New_York)", self.at(11, 27, 23)), self.at(11, 28, 1, 30))
+        self.assertEqual(self.reset("12am (America/New_York)", self.at(11, 27, 23)), self.at(11, 28, 0))
+        # a line first seen after its reset stays in the past, not tomorrow, whatever the kind of limit
+        self.assertEqual(self.reset("1pm (America/New_York)", self.at(11, 27, 16)), self.at(11, 27, 13))
+        self.assertEqual(self.reset("1pm (America/New_York)", self.at(11, 28, 0, 59)), self.at(11, 27, 13))
+        self.assertEqual(self.reset("1pm (America/New_York)", self.at(11, 28, 1)), self.at(11, 27, 13))
+        self.assertEqual(self.reset("1pm (America/New_York)", self.at(11, 28, 1, 1)), self.at(11, 28, 13))
+
+    def test_a_dated_time(self):
+        self.assertEqual(self.reset("Nov 28 at 1pm (America/New_York)", self.at(11, 24, 9)), self.at(11, 28, 13))
+        self.assertEqual(self.reset("Jan 2 at 1pm (America/New_York)", self.at(12, 30, 9)),
+                         datetime(2027, 1, 2, 13, tzinfo=self.NY).timestamp())
+
+    def test_what_it_cannot_read(self):
+        for text in ("soon", "1pm (Mars/Olympus)", "Foo 3 at 1pm", "25:00", "13pm"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.reset(text, self.at(11, 27, 11)))
 
 
 if __name__ == "__main__":

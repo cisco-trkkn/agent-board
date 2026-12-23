@@ -6,7 +6,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { P, run: runWith } = require("./threads_loop_helpers");
+const { P, limitScreen, run: runWith } = require("./threads_loop_helpers");
 
 const run = runWith(test);
 const PARK = (h, key) => `[Desk] park: write your summary to ${path.join(h.dir(key), "summary.md")} now, with the line "Thread: ${key}", then end your turn`;
@@ -220,7 +220,7 @@ run("idle: under a usage limit the hour does not run and nothing is typed: after
   for (let i = 0; i < 16; i++) { h.clock.t += 435; await h.tick(); }   // 16 ticks of 450 s: 2 hours at its prompt
   assert.equal(h.thread(key).state, "active");
   assert.deepEqual(h.w.keys.filter((k) => k[2] === pane), []);
-  assert.deepEqual(h.posts(), []);
+  assert.deepEqual(h.posts().map(([k, text]) => [k, text.startsWith("Paused: usage limit until ")]), [[key, true]]);
   h.w.limit = false;
   await h.tick(2);
   assert.equal(h.thread(key).state, "active", "the time under the limit counted as idle");
@@ -244,6 +244,107 @@ run("park: under a usage limit the summary waits do not run: no line, no second 
   await h.tick();
   assert.deepEqual([h.thread(key).state, exits(h, pane)], ["parked", 1]);
 }, { caps: { t_summary_s: 60 } });
+
+// ---- usage limit -----------------------------------------------------------------------------------------------
+
+const minute = (ts) => ts - (ts % 60);   // the screen shows no seconds
+const hhmm = (ts) => new Date(ts * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+const PAUSED = (at) => `Paused: usage limit until ${at}. I'll pick this up after the reset.`;
+// the thinker's screen says it hit its limit, with the reset `ahead` seconds from now -> the reset
+function limitHit(h, key, ahead = 600) {
+  const reset = minute(h.clock.t + ahead);
+  h.thinker(key).screen = limitScreen(reset);
+  return reset;
+}
+const past = (h, reset) => { h.clock.t = reset; };
+const continues = (h, pane) => h.typed(pane).filter((l) => l === "continue").length;
+
+run("usage limit: one line in each thread whose thinker is stopped, once, and none after the reset is seen again", async (h) => {
+  const a = await h.open("alpha");
+  const b = await h.open("beta");
+  const reset = limitHit(h, a.key);
+  await h.tick(5);
+  assert.deepEqual(h.posts(), [[a.key, PAUSED(hhmm(reset))]]);
+  assert.deepEqual([h.typed(a.pane), h.typed(b.pane)], [[], []]);
+});
+
+run("usage limit: with no readable time the line says so, and the hold ends after 30 minutes", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.thinker(key).screen = limitScreen(null);
+  await h.tick(2);
+  assert.deepEqual(h.posts(), [[key, PAUSED("the reset")]]);
+  h.clock.t += 1700;
+  await h.tick();
+  assert.equal(continues(h, pane), 0);
+  h.clock.t += 100;
+  await h.tick();
+  assert.equal(continues(h, pane), 1);
+});
+
+run("usage limit: after the reset the pending messages are typed, and no `continue`", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  const reset = limitHit(h, key);
+  await h.tick();
+  h.msg(key, "are you there");
+  await h.tick(2);
+  assert.deepEqual(h.typed(pane), [], "typed under the limit");
+  past(h, reset);
+  await h.tick();
+  assert.deepEqual([h.typed(pane).length, continues(h, pane)], [1, 0]);
+  assert.ok(h.typed(pane)[0].startsWith("[Desk] message: read "));
+  h.put(pane, "user", h.typed(pane)[0]);
+  delete h.thinker(key).screen;
+  await h.tick(5);
+  assert.deepEqual([h.messages(key)[0].state, h.typed(pane).length], ["delivered", 1]);
+});
+
+run("usage limit: after the reset a thinker still at its limit screen is typed `continue` once; still there, the hold starts again with no second post", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  const reset = limitHit(h, key);
+  await h.tick();
+  assert.equal(h.posts().length, 1);
+  past(h, reset);
+  await h.tick();
+  assert.deepEqual(h.typed(pane), ["continue"]);
+  h.put(pane, "user", "continue");   // taken, and the limit line is still the last thing on the screen
+  await h.tick(5);
+  assert.deepEqual([h.typed(pane), h.posts()], [["continue"], []]);
+  h.msg(key, "still waiting");
+  await h.tick(3);
+  assert.deepEqual(h.typed(pane), ["continue"], "typed under the second hold");
+  h.clock.t += 1800;
+  await h.tick(2);
+  assert.equal(h.typed(pane).length, 2, "the second hold never ended");
+  assert.deepEqual(h.posts(), []);
+});
+
+run("usage limit: `continue` with no user row is sent again as any other line, and is not typed a second time once taken", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  limitHit(h, key, -120);   // first seen after its reset: no hold
+  await h.tick();
+  assert.deepEqual([h.typed(pane), h.enters(pane)], [["continue"], 1]);
+  await h.tick(3);   // t_deliver_s: Enter alone, the line may be stranded in the input box
+  assert.deepEqual([continues(h, pane), h.enters(pane)], [1, 2]);
+  await h.tick(3);
+  assert.equal(continues(h, pane), 2);
+  h.put(pane, "user", "continue");
+  delete h.thinker(key).screen;
+  await h.tick(6);
+  assert.equal(continues(h, pane), 2);
+  assert.deepEqual(h.posts(), []);
+});
+
+run("usage limit: a line that clears leaves nothing to type, and a lead at its limit screen is never typed into", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  const lead = { pane: "%90", pid: 9000, session: P, window: "claude", sid: "sid-90", mod: "ready", role: "lead", screen: limitScreen(minute(h.clock.t - 120)) };
+  h.w.panes.push(lead);
+  const reset = limitHit(h, key);
+  await h.tick();
+  delete h.thinker(key).screen;
+  past(h, reset);
+  await h.tick(5);
+  assert.deepEqual(h.w.keys.filter((k) => k[2] === pane || k[2] === "%90"), []);
+});
 
 // ---- parking ---------------------------------------------------------------------------------------------------
 

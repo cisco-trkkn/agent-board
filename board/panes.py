@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I does not add the script dir
-import ctxsize, overview, paneclass, planview, tc_env  # noqa: E402
+import ctxsize, overview, paneclass, planview, tc_env, usage  # noqa: E402
 from redact import redact  # noqa: E402
 
 SEP = "\t"
@@ -37,6 +37,7 @@ _caps_logged = set()
 # the Discord plugin's launchers (moved from the former discord watchdog's _is_server/DC_BUN, same logic)
 DC_BUN = re.compile(r"\bbun run\b.*\bstart\b|\bbun\b.*\bserver\.ts\b|\bnode\b.*(?:^|[ /])server\.ts\b")
 TAIL_BYTES = 256 * 1024
+LIMIT_HOLD_S = 30 * 60   # how long a usage-limit line with no readable reset holds
 REPORT_CHARS = 120
 
 
@@ -139,6 +140,38 @@ def _tap(state_dir, sid):
     if isinstance(o, int) and not isinstance(o, bool):
         out = o
     return ctx, out
+
+
+def _plan_reset(state_dir, now):
+    """When the latest of the full plan limits resets, from the newest status-line tap; None when no tap says."""
+    taps = {}
+    for f in (Path(state_dir) / "statusline").glob("*.json"):
+        try:
+            d = json.loads(f.read_text())
+            taps[f.stem] = dict(d, received_at=float(d["received_at"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    best = usage.plan_limits(taps) or {}
+    full = []
+    for w in (best.get("five_hour"), best.get("seven_day")):
+        used, at = (w.get("used_percentage"), w.get("resets_at")) if isinstance(w, dict) else (None, None)
+        if isinstance(used, (int, float)) and used >= 100 and isinstance(at, (int, float)) and at > now:
+            full.append(at)
+    return max(full) if full else None
+
+
+def _limit(screen, old, state_dir, now):
+    """{text, until, source} of the pane's usage-limit line, else None. `until` is set when the line is first seen and
+    kept while the line reads the same, so a time of day never moves on to the next day."""
+    text = paneclass.usage_limit(screen)
+    if not text:
+        return None
+    if isinstance(old, dict) and old.get("text") == text and isinstance(old.get("until"), (int, float)):
+        return old
+    for source, until in (("screen", paneclass.reset_time(text, now)), ("plan", _plan_reset(state_dir, now))):
+        if until is not None:
+            return {"text": text, "until": until, "source": source}
+    return {"text": text, "until": now + LIMIT_HOLD_S, "source": "fixed"}
 
 
 def _transcript(home, sid):
@@ -316,8 +349,6 @@ def snapshot(project, *, tmux, ps_text, now, state_dir, home, status_dir=None, c
         screen = _screen(tmux, r["pane"])
         rec = recs.get(r["pane"]) or {}
         _, status = paneclass.classify(r["cmd"], screen, False, paneclass.MOD_STATES.get(rec.get("state")))
-        if paneclass.usage_limit(screen):
-            limit = True
         if status == "working":
             state = "spinner"
         elif status == "waiting":
@@ -334,11 +365,13 @@ def snapshot(project, *, tmux, ps_text, now, state_dir, home, status_dir=None, c
         sub = [p for p in overview._subtree(r["pid"], kids) if p in procs]
         name = r["window"][len(TEAMMATE_PREFIX):] if role == "teammate" else r["window"]
         old = prev.get(r["pane"]) or {}
+        hit = _limit(screen, old.get("limit"), state_dir, now)
+        limit = limit or bool(hit and hit["until"] > now)
         since = old.get("since") if old.get("state") == state and isinstance(old.get("since"), (int, float)) else now
         row = {"pane": r["pane"], "session": r["session"], "window": r["window"], "role": role, "name": name, "session_id": sid,
                "transcript": str(tpath) if tpath else None, "transcript_exists": tpath is not None, "thread": r["thread"] if role == "thinker" else None, "state": state, "since": since,
                "asked": bool(state == "prompt" and tpath is not None and last_text_ends_in_question(tpath)),
-               "output_tokens": outt, "context_tokens": ctx, "tokens_src": src, "teammates": [], "pid": r["pid"], "cwd": r["cwd"],
+               "output_tokens": outt, "context_tokens": ctx, "tokens_src": src, "limit": hit, "teammates": [], "pid": r["pid"], "cwd": r["cwd"],
                "procs": [{"pid": p, "ppid": procs[p]["ppid"], "cpu_s": procs[p]["cpu_s"], "cmd": redact(procs[p]["cmd"])} for p in sub],
                "mcp_discord": mcp_discord(procs, sub)}
         out.append(row)
@@ -358,7 +391,7 @@ def snapshot(project, *, tmux, ps_text, now, state_dir, home, status_dir=None, c
         out.append({"pane": pane, "session": old.get("session") or project, "window": w, "role": old.get("role") or "worker",
                     "name": old.get("name") or w, "thread": None, "session_id": rec.get("session_id"), "transcript": None, "transcript_exists": False,
                     "state": "gone", "since": since, "asked": False, "output_tokens": None, "context_tokens": None,
-                    "tokens_src": "unknown", "teammates": [], "pid": 0, "cwd": "", "procs": [], "mcp_discord": "none"})
+                    "tokens_src": "unknown", "limit": None, "teammates": [], "pid": 0, "cwd": "", "procs": [], "mcp_discord": "none"})
     mates = [p for p in out if p["role"] == "teammate" and p["state"] != "gone" and p["pane"] in recs]
     _owners(out, home)
     for lead in out:
@@ -379,7 +412,7 @@ def snapshot(project, *, tmux, ps_text, now, state_dir, home, status_dir=None, c
         except Exception:
             held = True   # a failure to ask reads as held: the engine never restarts on a guess
     for p in out:
-        kept[p["pane"]] = {k: p[k] for k in ("state", "since", "session", "window", "role", "name")}
+        kept[p["pane"]] = {k: p[k] for k in ("state", "since", "session", "window", "role", "name", "limit")}
     _save_since(prev_path, kept)
     return {"ts": now, "project": project, "limit_hold": limit, "awake_live": overview.awake_live(state_dir),
             "discord_token": token, "discord_held": held, "panes": out, "runs": _runs(project, tmux, procs, state_dir, now, caps, out)}

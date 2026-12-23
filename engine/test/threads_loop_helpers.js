@@ -72,6 +72,11 @@ const ROWS = {
     type: "assistant", uuid: "0d93dd66-f6e8-4d6c-a1f1-e6e1c22b1847", timestamp: "2026-12-23T00:41:39.875Z", userType: "external", entrypoint: "cli", sessionId: sid, version: "2.1.356" }),
 };
 
+// A thinker's screen at its usage limit: the limit line over an empty input box. No `reset` gives a line no parser reads.
+const RULE = "─".repeat(40);
+const clockText = (ts) => new Date(ts * 1000).toLocaleTimeString("en-US", { timeZone: "Europe/Madrid", hour: "numeric", minute: "2-digit", hour12: true }).replace(/\s/g, "").toLowerCase();
+const limitScreen = (reset) => [`  ⎿  You've hit your session limit · resets ${reset ? `${clockText(reset)} (Europe/Madrid)` : "later"}`, "", RULE, "❯ ", RULE];
+
 function mk(o = {}) {
   const env = tmpEnv();
   homeChannel(P);
@@ -89,9 +94,11 @@ function mk(o = {}) {
   // immortal: pids no signal ends (a close of them fails).
   const w = { panes: [], teams: [], keys: [], sleeps: [], launches: [], kills: [], warns: [], seq: 20, limit: false, snaps: 0, failEnter: 0, refuse: null, stuck: new Set(),
     rules: [], onSleep: null, immortal: new Set() };
-  const LIMIT = ["  ⎿  You've hit your 5-hour limit · resets 3pm (Europe/Madrid)"];
+  // the limit screen of every thinker while w.limit is on; its reset is 4 hours after the limit is first seen
+  let LIMIT = null;
   const snap = () => {
     w.snaps += 1;
+    LIMIT = w.limit ? LIMIT || limitScreen(clock.t + 4 * 3600) : null;
     const panesNow = w.panes.map((p) => ({ ...p, screen: w.limit && p.role === "thinker" ? LIMIT : p.screen }));
     const r = cp.spawnSync("python3", ["-c", SNAP_PY], { input: JSON.stringify({ board: BOARD, project: P, now: clock.t, state: pstate, home, panes: panesNow, teams: w.teams }),
       encoding: "utf8", timeout: 30000, env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
@@ -206,4 +213,4 @@ const run = (test) => (name, fn, o) => test(name, async () => {
   try { await fn(h); } finally { h.done(); }
 });
 
-module.exports = { P, TICK_S, ROWS, mk, run };
+module.exports = { P, TICK_S, ROWS, limitScreen, mk, run };
