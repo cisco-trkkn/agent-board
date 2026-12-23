@@ -374,6 +374,16 @@ async function withCard(h, a, { id = SPEC, step = "integrate", options = "approv
 }
 const confirms = (h) => h.cardsOut().filter((c) => c.type === "confirm");
 
+run("a skip that comes after the spec's merge is refused in the spec's thread", async (h) => {
+  const [a] = await h.activate("aa");
+  h.seed("specs", { id: SPEC, position: 0, runner: "engine", state: "integrating", integration: "merge", push: 0, created_at: 1, updated_at: 1, thread: a });
+  h.seed("steps", { key: "merge:alpha", spec: SPEC, kind: "merge", state: "done", result: "{}", created_at: 1, updated_at: 1 });
+  h.seed("desk_state", { key: `skip:${SPEC}`, value: "failed — skipped by the user", updated_at: 1 });
+  await h.tick();
+  const c = h.cardsOut().find((x) => x.text.includes("has merged already"));
+  assert.equal(c && c.thread_key, a);
+});
+
 run("an option word with one open card in the thread answers it, and opens nothing", async (h) => {
   const [a] = await h.activate("aa");
   h.move(a, "parked");

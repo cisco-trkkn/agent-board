@@ -366,7 +366,7 @@ async function skips(dctx, hooks) {
     const s = db.prepare("SELECT * FROM specs WHERE id=?").get(id);
     if (s && s.state !== "done") {
       // the merge can land between the tap and here: the same refusal as at the tap
-      if (actions.mergedAlready(db, s)) dctx.atomic(() => reply(dctx, "action", actions.tooLate(id), { action: "skip" }));
+      if (actions.mergedAlready(db, s)) dctx.atomic(() => reply(dctx, "action", actions.tooLate(id), { action: "skip", spec: id }));
       // false: the revert of its red merge waits for the main lock (queue-fixes D10): the mark stays for the next tick
       else if ((await hooks.skip(s, m.value)) === false) continue;
     }
