@@ -26,15 +26,17 @@ function setup() {
   fs.writeFileSync(path.join(dir, '.env'), 'DISCORD_BOT_TOKEN=T.x.y\n');
   const client = new FakeClient({ guildId: 'G1' });
   const rows = []; const logs = []; const fails = [];
-  const desk = { feedFile: deskLib.feedFile(dir), start: async () => {}, add: async (r) => { const f = fails.shift(); if (f) throw f; rows.push(r); return { running: true }; } };
-  const start = () => createBridge({ dir, client, log: (l) => logs.push(l), now: () => 1700000000000, sleep: async () => {}, desk });
+  const clock = { t: 1700000000000 };
+  const hold = { fn: null }; // a row for which hold.fn(row) is true fails with a plain error (not a refusal)
+  const desk = { feedFile: deskLib.feedFile(dir), start: async () => {}, add: async (r) => { const f = fails.shift(); if (f) throw f; if (hold.fn?.(r)) throw new Error('inbox-add exit 1: db busy'); rows.push(r); return { running: true }; } };
+  const start = () => createBridge({ dir, client, log: (l) => logs.push(l), now: () => clock.t, sleep: async () => {}, desk });
   const put = (op) => fs.writeFileSync(path.join(dir, 'outbox', `${String(1700000000000 + ++seq).padStart(13, '0')}-x.json`), JSON.stringify(op));
   const outboxFiles = () => fs.readdirSync(path.join(dir, 'outbox')).filter((n) => n.endsWith('.json'));
   const failed = () => { try { return fs.readdirSync(path.join(dir, 'outbox', 'failed')); } catch { return []; } };
   const ideas = () => readJson(path.join(dir, 'idea-threads.json'));
   const st = () => readJson(path.join(dir, 'bridge-state.json'));
   const sends = () => client.callsOf('send').map((c) => [c.target, c.payload.content]);
-  return { base, dir, client, rows, logs, fails, start, put, outboxFiles, failed, ideas, st, sends };
+  return { base, dir, client, rows, logs, fails, clock, hold, start, put, outboxFiles, failed, ideas, st, sends };
 }
 
 const open = (extra = {}) => ({ op: 'idea_thread', key: 'idea:faster-board', title: 'faster board startup', home_text: 'Opened the thread "faster board startup" (1 of 3 active)', ...extra });
@@ -140,7 +142,7 @@ test('a thread_opened row that inbox-add fails to take is sent on a later tick',
 test('a row the engine refuses (exit 2) is dropped, not sent again', async () => {
   const s = setup();
   const bridge = s.start();
-  s.fails.push(Object.assign(new Error('inbox-add exit 2: bad row'), { rc: 2 }));
+  s.fails.push(Object.assign(new Error('inbox-add exit 2: bad row'), { rc: 2, refused: true }));
   s.put(open());
   await bridge.tick();
   await bridge.tick();
@@ -236,19 +238,21 @@ test('keyOf names the idea thread of a channel id only', () => {
 
 test('desk add passes a row kind as --kind and reports the exit code of a refusal', async () => {
   const calls = [];
-  let rc = 0;
+  let rc = 0; let errText = '';
   const spawn = (cmd, args) => {
     const ch = new EventEmitter();
     ch.stdout = new EventEmitter(); ch.stderr = new EventEmitter();
-    ch.stdin = { end: (input) => { calls.push({ args, input }); setImmediate(() => ch.emit('close', rc)); } };
+    ch.stdin = { end: (input) => { calls.push({ args, input }); setImmediate(() => { if (errText) ch.stderr.emit('data', errText); ch.emit('close', rc); }); } };
     return ch;
   };
   const desk = deskLib.real({ dir: '/s/discord/p', tmuxCtl: 'tmux-ctl', spawn });
   await desk.add(row('opened', 't1'));
   assert.deepStrictEqual(calls[0].args, ['engine', 'inbox-add', '--project', 'p', '--source', 'bridge', '--source-id', 'opened:t1', '--kind', 'thread_opened']);
   assert.deepStrictEqual(JSON.parse(calls[0].input), { thread_key: 'idea:faster-board', thread_id: 't1' });
-  rc = 2;
-  await assert.rejects(desk.add(row('opened', 't1')), (e) => e.rc === 2);
+  rc = 2; errText = 'engine: inbox-add: the payload on stdin is not JSON\n';
+  await assert.rejects(desk.add(row('opened', 't1')), (e) => e.rc === 2 && e.refused === true);
+  errText = 'engine: no project: run it from a tmux session or pass --project\n';
+  await assert.rejects(desk.add(row('opened', 't1')), (e) => e.rc === 2 && e.refused === false);
 });
 
 test('a thread deleted while it is being opened gets thread_deleted only, no thread_opened', async () => {
@@ -263,4 +267,120 @@ test('a thread deleted while it is being opened gets thread_deleted only, no thr
   await bridge.tick();
   assert.deepStrictEqual(s.rows, [row('deleted', id)]);
   assert.deepStrictEqual(s.ideas(), {});
+});
+
+const openKey = (k) => open({ key: `idea:${k}`, title: k, home_text: `Opened ${k}` });
+const quiet = () => new Promise((r) => setImmediate(r));
+
+test('a row that fails for another reason holds only its own key: later rows of that key wait, other keys go on', async () => {
+  const s = setup();
+  const bridge = s.start();
+  bridge.attach();
+  s.hold.fn = (r) => r.payload.thread_key === 'idea:a';
+  s.put(openKey('a')); s.put(openKey('b'));
+  await bridge.tick();
+  const a = s.st().threads['idea:a'];
+  const b = s.st().threads['idea:b'];
+  assert.deepStrictEqual(s.rows, [row('opened', b, 'idea:b')]);
+  s.client.deleteThread(a);
+  await quiet();
+  await bridge.tick();
+  assert.deepStrictEqual(s.rows, [row('opened', b, 'idea:b')], 'deleted:a stays behind opened:a');
+  s.hold.fn = null;
+  await bridge.tick();
+  assert.deepStrictEqual(s.rows, [row('opened', b, 'idea:b'), row('opened', a, 'idea:a'), row('deleted', a, 'idea:a')]);
+  assert.deepStrictEqual(s.st().idea_rows, []);
+});
+
+test('an exit 2 that is not inbox-add refusing the row (no project) is kept and sent on a later tick', async () => {
+  const s = setup();
+  const bridge = s.start();
+  s.fails.push(Object.assign(new Error('inbox-add exit 2: engine: no project: run it from a tmux session'), { rc: 2, refused: false }));
+  s.put(open());
+  await bridge.tick();
+  await bridge.tick();
+  assert.deepStrictEqual(s.rows, [row('opened', s.st().threads['idea:faster-board'])]);
+});
+
+test('a waiting row is logged the first time and again every 10 minutes, with its key and age', async () => {
+  const s = setup();
+  const bridge = s.start();
+  s.hold.fn = () => true;
+  s.put(open());
+  await bridge.tick();
+  const waits = () => s.logs.filter((l) => /thread_opened/.test(l) && /idea:faster-board/.test(l));
+  assert.strictEqual(waits().length, 1);
+  s.clock.t += 5 * 60 * 1000; await bridge.tick();
+  assert.strictEqual(waits().length, 1, 'not again before 10 minutes');
+  s.clock.t += 5 * 60 * 1000; await bridge.tick();
+  assert.strictEqual(waits().length, 2);
+  assert.match(waits()[1], /10 min/);
+  s.clock.t += 10 * 60 * 1000; await bridge.tick();
+  assert.strictEqual(waits().length, 3);
+  assert.match(waits()[2], /20 min/);
+});
+
+test('the op again after thread_deleted creates nothing, sends nothing, and queues thread_deleted for the old id again', async () => {
+  const s = await opened();
+  s.bridge.attach();
+  s.client.deleteThread(s.id);
+  await quiet();
+  await s.bridge.tick();
+  assert.deepStrictEqual(s.rows, [row('deleted', s.id)]);
+  s.rows.length = 0; s.client.calls.length = 0; s.logs.length = 0;
+  s.put(open());
+  await s.bridge.tick();
+  assert.deepStrictEqual(s.client.callsOf('createThread'), []);
+  assert.deepStrictEqual(s.sends(), []);
+  assert.deepStrictEqual(s.rows, [row('deleted', s.id)]);
+  assert.deepStrictEqual(s.st().threads, {});
+  assert.deepStrictEqual(s.ideas(), {});
+  assert.deepStrictEqual(s.outboxFiles(), []);
+  assert.strictEqual(s.logs.filter((l) => /idea:faster-board/.test(l)).length, 1);
+});
+
+test('deleted keys are remembered across a restart, newest 200', async () => {
+  const s = await opened();
+  s.bridge.attach();
+  s.client.deleteThread(s.id);
+  await quiet();
+  await s.bridge.tick();
+  assert.deepStrictEqual(s.st().deleted_threads, { 'idea:faster-board': s.id });
+  const st = s.st();
+  for (let i = 0; i < 250; i++) st.deleted_threads[`idea:k${i}`] = `t${i}`;
+  stateLib.write(s.dir, st, 1);
+  const again = s.start();
+  s.rows.length = 0; s.client.calls.length = 0;
+  s.put(openKey('k249'));
+  await again.tick();
+  assert.deepStrictEqual(s.client.callsOf('createThread'), []);
+  again.attach();
+  s.put(openKey('fresh'));
+  await again.tick();
+  s.client.deleteThread(s.st().threads['idea:fresh']);
+  await quiet();
+  await again.tick();
+  const kept = Object.keys(s.st().deleted_threads);
+  assert.strictEqual(kept.length, 200);
+  assert.strictEqual(kept.at(-1), 'idea:fresh');
+  assert.strictEqual(kept.includes('idea:faster-board'), false, 'the oldest is trimmed');
+});
+
+test('threadDelete between creation and the first send: no intro, no home line, no thread_opened, one thread_deleted', async () => {
+  const s = setup();
+  const bridge = s.start();
+  bridge.attach();
+  const fetch = s.client.channels.fetch.bind(s.client.channels);
+  let id;
+  s.client.channels.fetch = async (cid) => {
+    const ch = await fetch(cid);
+    if (cid !== 'C1' && !id) { id = cid; s.client.deleteThread(id); await quiet(); } // gone after the fetch, before the send
+    return ch;
+  };
+  s.put(open());
+  await bridge.tick();
+  assert.deepStrictEqual(s.client.callsOf('send'), []);
+  assert.deepStrictEqual(s.rows, [row('deleted', id)]);
+  assert.deepStrictEqual(s.ideas(), {});
+  assert.deepStrictEqual(s.failed(), []);
 });

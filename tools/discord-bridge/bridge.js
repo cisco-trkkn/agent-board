@@ -24,7 +24,8 @@ const BODY_MAX = 80;
 const UNKNOWN_MESSAGE = 10008;
 const UNKNOWN_CHANNEL = 10003;
 const ARCHIVED = 50083;
-const REFUSED_RC = 2; // inbox-add's exit for a row it will never take
+const ROW_LOG_MS = 10 * 60 * 1000; // a row that waits is logged again this often
+const DELETED_KEEP = 200;
 const DAY_MS = 24 * 3600 * 1000;
 const PIN_NOTICE_TYPE = 6; // discord.js MessageType.ChannelPinnedMessage
 const PIN_NOTICE_WAIT_MS = 1000;
@@ -98,6 +99,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   st.desk_msgs ||= {}; // Discord message id -> desk card id (the newest 200): a reply to a card names it to the engine
   st.idea_todo ||= {}; // idea key -> the new thread's messages not yet sent
   st.idea_rows ||= []; // thread_opened / thread_deleted rows inbox-add has not taken yet
+  st.deleted_threads ||= {}; // idea key -> the id of its thread deleted in Discord (the newest 200): the key never gets another thread
   st.post_channels ||= {}; // post key -> thread id, for a post sent into an idea thread (its edits go there)
 
   // Every log line: token replaced by ***, bodies cut to 80 chars.
@@ -212,18 +214,31 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   // Engine rows wait in st.idea_rows until inbox-add takes them: a threadDelete event has no outbox file to retry.
   // Delivery semantics: at least once, in order; the engine drops a repeat by its source id.
   let flushing = Promise.resolve();
-  let rowSaid = null; // one log line per waiting row, not one per tick
+  const rowWait = new Map(); // source_id -> {since, said}: a row that failed and waits
+  // A row that fails for another reason than inbox-add refusing it stays queued and holds back only later rows of its own
+  // thread key (opened comes before deleted); rows of other keys go on. It is logged the first time and every ROW_LOG_MS.
   function flushRows() {
     flushing = flushing.then(async () => {
-      while (desk && !closed && st.idea_rows.length) {
-        const r = st.idea_rows[0];
+      if (!desk || closed || !st.idea_rows.length) return;
+      const held = new Set(); const done = new Set();
+      for (const r of [...st.idea_rows]) {
+        if (closed) break;
+        const key = r.payload?.thread_key;
+        if (held.has(key)) continue;
         try { await desk.add(r); } catch (e) {
-          const refused = e?.rc === REFUSED_RC;
-          if (rowSaid !== r.source_id) { rowSaid = r.source_id; say(`${r.kind} ${refused ? 'refused' : 'later'}: ${snip(e?.message)}`); }
-          if (!refused) return;
+          if (!e?.refused) {
+            held.add(key);
+            const w = rowWait.get(r.source_id) || { since: now(), said: -Infinity };
+            rowWait.set(r.source_id, w);
+            if (now() - w.said >= ROW_LOG_MS) { w.said = now(); say(`${r.kind} for ${key} waits (${Math.round((now() - w.since) / 60000)} min): ${snip(e?.message)}`); }
+            continue;
+          }
+          say(`${r.kind} for ${key} refused: ${snip(e?.message)}`);
         }
-        st.idea_rows.shift(); save();
+        rowWait.delete(r.source_id);
+        done.add(r);
       }
+      if (done.size) { st.idea_rows = st.idea_rows.filter((r) => !done.has(r)); save(); }
     }).catch((e) => say(`idea rows: ${snip(e?.message)}`));
     return flushing;
   }
@@ -237,6 +252,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (!id) return;
     delete st.threads[key];
     delete st.idea_todo[key];
+    st.deleted_threads[key] = id; trim(st.deleted_threads, DELETED_KEEP);
     queueRow('deleted', key, id);
     saveIdeas();
     say(`idea thread ${key} deleted`);
@@ -258,6 +274,12 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const key = String(op.key);
     if (!idea.KEY_RE.test(key) || !op.title || !op.home_text) throw new Error('idea_thread: bad key, title or home_text');
     if (!desk) throw new Error('idea_thread op needs the desk');
+    if (!st.threads[key] && st.deleted_threads[key]) { // deleted in Discord: it stays deleted; the engine may have missed it
+      queueRow('deleted', key, st.deleted_threads[key]);
+      save();
+      say(`idea thread ${key} was deleted: not opened again`);
+      return flushRows();
+    }
     if (!st.threads[key]) {
       const t = await (await home()).threads.create({ name: String(op.title).slice(0, 100), type: 11, autoArchiveDuration: 1440 });
       st.threads[key] = t.id;
@@ -266,9 +288,12 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     saveIdeas(); // also on a repeat: an earlier write may have failed
     const todo = st.idea_todo[key] || [];
     const line = (content) => ({ content, allowedMentions: { parse: [] } });
+    const tid = st.threads[key];
+    const gone = () => st.threads[key] !== tid; // threadDelete came meanwhile: ideaGone has told the engine
     if (todo[0] === 'intro') {
       try {
-        const t = await client.channels.fetch(st.threads[key]);
+        const t = await client.channels.fetch(tid);
+        if (gone()) return;
         await unarchiving(t, () => sendOwn(t, line('Session starting')));
       } catch (e) {
         if (e?.code !== UNKNOWN_CHANNEL) throw e;
@@ -277,6 +302,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
       todo.shift(); save();
     }
     if (todo[0] === 'home') {
+      if (gone()) return;
       await sendOwn(await home(), line(shape.spill(String(op.home_text), 2000).body));
       todo.shift(); save();
     }
