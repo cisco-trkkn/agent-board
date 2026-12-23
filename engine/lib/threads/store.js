@@ -51,12 +51,13 @@ function create(tctx, idea) {
   });
 }
 
+// A parked thread goes to `opening` only through takeSlot, which counts the slot; `parking -> opening` keeps its own.
 function move(tctx, key, to, fields = {}) {
   return tctx.atomic(() => {
     const row = get(tctx.db, key);
     const from = row ? row.state : "none";
     if (!row || !MOVES[from].includes(to)) throw badMove(key, from, to);
-    tctx.emit("thread_moved", { rows: [["threads", { ...row, ...fields, state: to, state_since: tctx.now() }]], from, to });
+    tctx.emit("thread_moved", { rows: [["threads", { ...row, ...fields, key, state: to, state_since: tctx.now() }]], from, to });
     return get(tctx.db, key);
   });
 }

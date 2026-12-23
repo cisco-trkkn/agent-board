@@ -67,6 +67,14 @@ test("every allowed move, and every other one throws", () => {
   }
 });
 
+test("move: the key given as argument wins over fields.key, and no second row appears", () => {
+  const c = mk();
+  const key = threadIn(c, "opening", "a");
+  const row = store.move(c, key, "active", { key: "idea:zzz" });
+  assert.deepEqual([row.key, row.state], [key, "active"]);
+  assert.deepEqual(store.list(c.db).map((r) => r.key), [key]);
+});
+
 test("create: a parked row with its title; get, byThreadId, list and active read it back", () => {
   const c = mk();
   assert.equal(store.get(c.db, "idea:nope"), null);
