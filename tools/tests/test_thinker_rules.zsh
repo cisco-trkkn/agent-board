@@ -1,4 +1,3 @@
-# tier: fast
 # The rules of idea threads: claude/thinker.md, the thinker-regroup skill, and the one rule each in the lead's Discord
 # and engine skills. Every tmux-ctl command they name exists, and each line they quote is the one the code writes.
 source "${0:A:h}/lib.zsh"
