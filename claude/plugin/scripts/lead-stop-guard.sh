@@ -7,7 +7,10 @@
 # Loop cap: <state>/stop-guard/<session_id> holds "<cksum of the reason> <count>"; the same reason a 4th time in a row
 # is allowed, with one line in <state>/stop-guard.log (UTC time, session id, the pending reason).
 # Fail-open: any error exits 0 with nothing printed. --scoped (the plugin registration) is accepted and changes nothing.
+# Thinker (AGENT_BOARD_THINKER=1): does nothing, also if the lead marker leaked into its environment; a thinker has no
+# teammate windows to wait for and no handoff.
 emulate -L zsh
+[[ "$AGENT_BOARD_THINKER" == 1 ]] && { cat >/dev/null; exit 0 }
 [[ "$AGENT_BOARD_LEAD" == 1 && -n "$TMUX" && -n "$TMUX_PANE" ]] || { cat >/dev/null; exit 0 }
 {
   input="$(cat)"

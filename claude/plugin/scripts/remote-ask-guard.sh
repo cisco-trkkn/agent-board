@@ -13,6 +13,8 @@
 #        prompt (origin.kind "human") in the lead's transcript is newer than its ts -> deny, same text as 2. Never writes the marker.
 #   3. no role and any marker under <state>/remote/ with mtime within 43200 s (12 h)
 #        -> deny, "the user is remote: write the question as plain text and end your turn; it reaches Discord as a Needs you item"
+#   1c. AGENT_BOARD_THINKER=1 (after 1, so a thinker's helper still gets the teammate text) -> deny always, with no marker:
+#           "ask in the thread as a numbered list with tmux-ctl discord send, then end your turn". No marker is written.
 # Otherwise exit 0, no output. Deny = exit 2 with the text on stderr. Any error fails open.
 # PreToolUse(mcp__plugin_discord_discord__reply), spec docs/superpowers/specs/2026-12-15-s4-a-discord-formatter-design.md: tool_name
 # decides first. The reply's text goes through board/discord_shape.py check (caps "reply"); out of shape -> deny with
@@ -48,6 +50,7 @@ from datetime import datetime
 TM = "ask the lead with SendMessage; the user is not at your window"
 PEER = "the user is remote: write the question as plain text and end your turn; it reaches Discord as a Needs you item"
 REPLY = "the user is remote: ask in Discord as a numbered list with the reply tool"
+THINKER = "ask in the thread as a numbered list with tmux-ctl discord send, then end your turn"
 ENGINE = 'the user is remote: ask with tmux-ctl engine ask --lead "<question>" --option <a> --option <b>'
 env = os.environ
 
@@ -209,6 +212,8 @@ try:
     role = False
     if d.get("agent_id") or env.get("TC_ROLE") == "worker" or is_teammate():
         deny(TM)
+    if env.get("AGENT_BOARD_THINKER") == "1":   # a thinker: the user answers in its Discord thread, never at a dialog
+        deny(THINKER)
     if env.get("TC_DESK_LEAD"):   # the engine's on-demand lead: never a dialog; its question goes through the engine
         deny(REPLY if env.get("TC_DESK") == "0" else ENGINE)
     if env.get("AGENT_BOARD_LEAD") == "1":

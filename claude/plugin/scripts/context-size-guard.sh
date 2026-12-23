@@ -10,6 +10,8 @@
 # Threshold override: export CLAUDE_CONTEXT_WARN_TOKENS=400000
 # Window sources, in order: the input's .context_window.context_window_size (PostToolUse, Stop), the fresh tap's, none.
 # Window cap: the threshold is at most CLAUDE_CONTEXT_WARN_WINDOW_PCT (default 75; 0 = no cap) % of a known window.
+# Thinker (AGENT_BOARD_THINKER=1): the text tells it to write its summary and run `tmux-ctl engine thread refresh` (the engine
+# then starts it again from the summary), and never names /handoff; every other session's text is unchanged.
 # --scoped (the plugin registration, hook-router.py) always runs. The legacy global registration (no --scoped) defers
 # to it in an agent-board session (AGENT_BOARD=1) and runs in every other session.
 [[ "$1" == --scoped || "$AGENT_BOARD" != 1 ]] || exit 0
@@ -103,7 +105,11 @@ if [ -n "$pct" ]; then
 fi
 msg="🛑 CONTEXT AT ${k}K TOKENS${pct_msg} (limit ${lim}). Run /handoff: it checkpoints the team, writes a handoff doc and asks before switching this window to a fresh orchestrator. Or /compact to stay here. (The lead may hand off on its own.)"
 ctx="IMPORTANT: This session's context is ${k}K tokens${pct_ctx}, ${budget}. If you are the agent-board lead (the orchestrator in a tmux dev session's claude window), run the agent-board:handoff skill yourself at the next safe point, with a one-line argument naming the next session's focus. Otherwise begin your reply with one short, prominent line strongly recommending the user run /handoff (it checkpoints the team, writes the doc, and asks before relaying to a fresh orchestrator in this window). Suggest a one-line /handoff argument describing what the next session should focus on. Then answer their message normally."
-if [ "$event" != "UserPromptSubmit" ]; then
+if [ "$AGENT_BOARD_THINKER" = 1 ]; then
+  msg="🛑 CONTEXT AT ${k}K TOKENS${pct_msg} (limit ${lim}). Write your thread summary now, then run tmux-ctl engine thread refresh: the engine starts you again from the summary."
+  ctx="IMPORTANT: This session's context is ${k}K tokens${pct_ctx}, ${budget}. You are a thinker: at the next safe point write your thread summary (summary.md in the thread folder), then run tmux-ctl engine thread refresh and end your turn. Do not hand off and do not run /compact."
+fi
+if [ "$event" != "UserPromptSubmit" ] && [ "$AGENT_BOARD_THINKER" != 1 ]; then
   msg="$msg If you are a teammate, tell the lead in your next message."
   ctx="$ctx If you are a teammate, tell the lead in your next message."
 fi
