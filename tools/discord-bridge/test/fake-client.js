@@ -153,8 +153,13 @@ class FakeClient extends EventEmitter {
 
 // A standalone message (any author/channel); react() records into .reacted.
 // createdTimestamp, authorBot, interactionMetadata: for the liveness tracking; unreacted lists {emoji, user} of users.remove calls; failReact = n makes the next n react() calls reject.
-function fakeMessage({ id = 'mx', authorId = 'BOT', content = '', channelId = 'C1', parentId = null, partial = false, hasEyes = false, createdTimestamp = Date.parse('2026-11-24T21:00:00Z'), authorBot = false, interactionMetadata = undefined } = {}) {
+// attachments: [{name, size, url}] become discord.js's Collection (a Map by id); reference: the replied-to message id; type/system as discord.js.
+function fakeMessage({ id = 'mx', authorId = 'BOT', content = '', channelId = 'C1', parentId = null, partial = false, hasEyes = false, createdTimestamp = Date.parse('2026-11-24T21:00:00Z'), authorBot = false, interactionMetadata = undefined, attachments = undefined, reference = undefined, type = undefined, system = undefined } = {}) {
   const m = { id, author: { id: authorId, bot: authorBot }, content, createdTimestamp, channel: { id: channelId, parentId }, partial, reacted: [], unreacted: [], failReact: 0, reactions: { cache: new Map() } };
+  if (attachments) m.attachments = new Map(attachments.map((a, n) => [`a${n}`, { id: `a${n}`, ...a }]));
+  if (reference) m.reference = { messageId: reference };
+  if (type !== undefined) m.type = type;
+  if (system !== undefined) m.system = system;
   if (interactionMetadata !== undefined) m.interactionMetadata = interactionMetadata;
   const rec = (method, _t, p) => { if (method === 'unreact') m.unreacted.push(p); };
   if (hasEyes) reactionEntry(m.reactions.cache, '👀', id, 'BOT', rec);
