@@ -150,7 +150,7 @@
   {
    "id": 17,
    "subject": "Task 17: The lead writes the plan, the engine runs it",
-   "status": "pending",
+   "status": "completed",
    "blockedBy": [
     16
    ],
@@ -210,5 +210,5 @@
    "description": "**Goal:** All nine \"Done when\" points of the spec are shown on a scratch project with a real Discord bot and the user, and each result is recorded in the report with its evidence.\n\n> **USER-ORDERED GATE — NON-SKIPPABLE.** This task was requested by the user in the current conversation. It MUST NOT be closed by walking around it, by declaring it \"verified inline\", or by substituting a cheaper check. Close only after every item in `acceptanceCriteria` has been re-validated independently, with output captured.\n\nLead only: it needs the user on Discord, a bot of its own for the scratch project, and a restart. The lead asks the user for the bot and the time first, and asks again before anything touches the live install.\n\n**Depends on:** Task 21\n\n**Files:**\n- Create: `docs/superpowers/reports/2026-12-22-s3b-threads-live-run.md`\n\n**Acceptance Criteria:**\n- [ ] The report has one section per \"Done when\" point (`## 1` to `## 9`), each with `Result: pass` or `Result: fail` and its evidence (message times, transcript or database rows, no private text)\n- [ ] Point 2 rests on a count of the idea thread's ids in the whole transcript of the lead, with the number of rows checked\n- [ ] Point 7 uses a shortened `t_idle_s`; point 9 gives the first-request tokens of a real thread session that started a helper and used `brainstorming`\n- [ ] Before the run: the whole engine, board, bridge and `tools/tests/all.zsh` suites are green on the branch, apart from the known base failures\n- [ ] A trim that broke something is taken back, and the new start size is under 40,000 tokens\n\n**Verify:** `grep -c '^Result: pass' docs/superpowers/reports/2026-12-22-s3b-threads-live-run.md` → `9`\n\n```json:metadata\n{\"files\": [\"docs/superpowers/reports/2026-12-22-s3b-threads-live-run.md\"], \"verifyCommand\": \"grep -c '^Result: pass' docs/superpowers/reports/2026-12-22-s3b-threads-live-run.md\", \"acceptanceCriteria\": [\"The report has one section per \\\"Done when\\\" point (`## 1` to `## 9`), each with `Result: pass` or `Result: fail` and its evidence (message times, transcript or database rows, no private text)\", \"Point 2 rests on a count of the idea thread's ids in the whole transcript of the lead, with the number of rows checked\", \"Point 7 uses a shortened `t_idle_s`; point 9 gives the first-request tokens of a real thread session that started a helper and used `brainstorming`\", \"Before the run: the whole engine, board, bridge and `tools/tests/all.zsh` suites are green on the branch, apart from the known base failures\", \"A trim that broke something is taken back, and the new start size is under 40,000 tokens\"], \"modelTier\": \"frontier\", \"userGate\": true, \"leadOnly\": true, \"tags\": [\"user-gate\"]}\n```"
   }
  ],
- "lastUpdated": "2026-12-23T03:33:18Z"
+ "lastUpdated": "2026-12-23T04:42:35Z"
 }
