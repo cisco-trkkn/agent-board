@@ -110,6 +110,26 @@ test("start: the environment _launch gets has no leak name; a lead's has AGENT_B
   assert.equal(typeof worker.PATH, "string", "the rest of the environment is kept");
 });
 
+test("start: a thinker's row, its _launch argv with --thread, and no lead marker", () => {
+  const w = world({ newPane: "%7", root: "/repo" });
+  withLeaks(() => panes.start(w.ctx, { role: "thinker", window: "idea-one", thread: "idea:one", brief: "/b.md", session: "s" }, 1000));
+  assert.deepEqual(real(w)[0].argv, ["tmux-ctl", "_launch", "--role", "thinker", "--window", "idea-one", "--thread", "idea:one", "--brief", "/b.md"]);
+  assert.equal(real(w)[0].env.AGENT_BOARD_LEAD, undefined);
+  const row = pt.getPane(w.db, "%7");
+  assert.equal(row.role, "thinker");
+  assert.equal(row.worktree, "/repo");
+});
+
+test("start: a thinker without a key in KEY_RE is refused before any launch; other roles pass no --thread", () => {
+  const w = world();
+  for (const thread of [undefined, "one", "idea:", "idea:One", `idea:${"a".repeat(31)}`]) {
+    assert.throws(() => panes.start(w.ctx, { role: "thinker", window: "idea-one", thread, brief: "/b.md", session: "s" }, 1000), (e) => e.usage === true && /idea:/.test(e.message), String(thread));
+  }
+  assert.equal(w.launches.length, 0);
+  panes.start(w.ctx, { role: "worker", window: "w1", session: "s", dir: "/wt", brief: "/b.md", thread: "idea:one" }, 1000);
+  assert.equal(real(w)[0].argv.includes("--thread"), false);
+});
+
 test("start: a teammate or an unknown role is refused before any launch", () => {
   const w = world();
   assert.throws(() => panes.start(w.ctx, { role: "teammate", window: "✦ mate", session: "s" }, 1000), /cannot start a teammate/);

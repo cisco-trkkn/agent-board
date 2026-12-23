@@ -1,0 +1,52 @@
+#!/usr/bin/env zsh
+# claude-thinker — start the Claude session of one idea thread (spec 2026-12-22-s3b-threads §5). Run by
+# `tmux-ctl _launch --role thinker`, which sets AGENT_BOARD_THINKER and TC_THREAD; the argument is the brief.
+# Unlike claude-orchestrator it opens no Discord channel and trims what a thinker does not use (probe
+# 2026-12-22, step c7: about 27K tokens at start against 45K). Shared project context and auto memory stay on.
+source "${0:A:h}/_ab_claude.zsh"
+export PATH="$(ab_path)" AGENT_BOARD_REPO="$AB_REPO"
+source "${0:A:h}/_tc_bins.zsh"
+tc_clean_env   # another Claude session's variables, the lead's marker among them
+unset DISCORD_STATE_DIR DISCORD_BOT_TOKEN TELEGRAM_STATE_DIR
+[[ -n "$TC_THREAD" && "$AGENT_BOARD_THINKER" == 1 ]] || { print -u2 "claude-thinker: start it with tmux-ctl _launch --role thinker"; exit 2 }
+# helpers inherit the tmux session environment, not this shell's exports
+if [[ -n "$TMUX" ]]; then
+  tc_tmux set-environment AGENT_BOARD_REPO "$AB_REPO" 2>/dev/null
+  tc_tmux set-environment PATH "$PATH" 2>/dev/null
+fi
+RULES="$HOME/.config/agent-board/thinker.md"   # a user override wins over the repo's rules
+[[ -r "$RULES" ]] || RULES="$AB_REPO/claude/thinker.md"
+[[ -r "$RULES" ]] || { print -u2 "claude-thinker: $RULES missing"; exit 1 }
+# --settings: the agent-board session settings, the static trims of thinker-settings.json, and every plugin the user
+# has enabled turned off, superpowers excepted (read at each start: the list changes under us).
+SETTINGS="${TC_STATE:-$HOME/.local/state/agent-board}/agents/thinker-${TC_THREAD#idea:}.settings.json"
+mkdir -p "${SETTINGS:h}" && python3 -I - "$SETTINGS" "$AB_REPO/claude" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" <<'PY' || exit 1
+import json, os, sys
+out, rules, user = sys.argv[1:]
+def load(p):
+    with open(p) as f:
+        return json.load(f)
+merged = load(os.path.join(rules, "session-settings.json"))
+merged.update(load(os.path.join(rules, "thinker-settings.json")))
+try:
+    enabled = load(user).get("enabledPlugins") or {}
+except FileNotFoundError:
+    enabled = {}
+except (OSError, ValueError) as e:
+    print(f"claude-thinker: {user} unreadable ({e}): its plugins stay on", file=sys.stderr)
+    enabled = {}
+merged["enabledPlugins"] = {k: False for k, v in enabled.items() if v and not k.startswith("superpowers")}
+tmp = f"{out}.{os.getpid()}"
+with open(tmp, "w") as f:
+    json.dump(merged, f, indent=1)
+os.replace(tmp, out)
+PY
+tools=(CronCreate CronDelete CronList EndConversation EnterPlanMode ExitPlanMode EnterWorktree ExitWorktree McpTaskCheck
+  NotebookEdit PushNotification RemoteTrigger SavePlugin SendToProject SendToProjectContext ScheduleWakeup ReportFindings
+  Workflow Artifact DesignSync)
+for a in claude claude-code-guide Explore Plan statusline-setup web-fetch agent-board:effort-{high,low,medium,medium-full}; do
+  tools+=("Agent($a)")
+done
+# --disallowedTools is variadic in claude: the flag after it ends the list, never the brief
+exec claude --model opus --strict-mcp-config --no-chrome --settings "$SETTINGS" --plugin-dir "$AB_REPO/claude/plugin" \
+  --disallowedTools "${tools[@]}" --append-system-prompt-file "$RULES" ${1:+--} ${1:+"$1"}

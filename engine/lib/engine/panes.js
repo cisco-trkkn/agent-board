@@ -10,6 +10,7 @@ const { cleanEnv } = require("./env");
 const edb = lazyDb();
 const pt = require("./panetable");
 const snapshot = require("./snapshot");
+const { KEY_RE } = require("../threads/store");
 
 function lazyDb() { return new Proxy({}, { get: (_, k) => require("./db")[k] }); }
 
@@ -103,7 +104,7 @@ async function close(ctx, pane, now) {
   return { outcome, verified: outcome !== "failed" };
 }
 
-const ROLES = ["lead", "worker", "job"];
+const ROLES = ["lead", "worker", "job", "thinker"];
 const LEAD_WINDOW = "claude";
 const usage = (msg) => Object.assign(new Error(msg), { usage: true });
 const lastLine = (text) => String(text || "").split("\n").map((l) => l.trim()).filter(Boolean).pop() || "";
@@ -116,8 +117,10 @@ function launchCall(opts) {
   if (!ROLES.includes(role)) throw usage(`the role must be one of ${ROLES.join("|")}`);
   const window = opts.window || (role === "lead" ? LEAD_WINDOW : "");
   if (!window) throw usage(`a ${role} needs a window name`);
+  if (role === "thinker" && !KEY_RE.test(opts.thread || "")) throw usage(`a thinker needs a thread key idea:<slug>, not ${opts.thread || "nothing"}`);
   const argv = ["tmux-ctl", "_launch", "--role", role, "--window", window];
   const add = (flag, v) => { if (v) argv.push(flag, String(v)); };
+  if (role === "thinker") add("--thread", opts.thread);
   add("--dir", opts.dir);
   add("--resume", opts.resume);
   if (opts.name && opts.name !== window) argv.push("--name", opts.name);
@@ -132,7 +135,7 @@ function launchCall(opts) {
   return { argv, env, window };
 }
 
-// Start a lead, worker or job pane and record it. opts = { role, window, session, dir, brief, name, resume, model, effort,
+// Start a lead, worker, job or thinker pane and record it. opts = { role, window, session, thread (a thinker's key), dir, brief, name, resume, model, effort,
 // env (K=V list or object, for the agent's process), trust, launchEnv (for _launch itself), dryRun }.
 // -> { pane, window, worktree, printed: { out, err } } (printed: what _launch wrote to each stream). dryRun runs _launch's own checks and starts nothing.
 // Throws _launch's last line when it refuses; then no row and no event are written.
