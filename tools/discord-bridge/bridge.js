@@ -514,7 +514,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const key = desk && !ops ? idea.keyOf(st, i.channelId ?? i.channel?.id) : null;
     if (!key) { await answer(i, 'This button belongs to an idea thread.'); return; }
     try { await i.update({ content: 'Starting the engine.', allowedMentions: { parse: [] }, components: [] }); } catch (e) { say(`ack failed: ${snip(e?.message)}`); }
-    try { await desk.start(); say(`desk: engine start asked from ${key}`); } catch (e) {
+    try { await desk.start(); st.idea_down = {}; save(); say(`desk: engine start asked from ${key}`); } catch (e) {
       say(`desk: engine start failed: ${snip(e?.message)}`);
       await tell(key, `The engine did not start: ${String(e?.message).replace(/\s+/g, ' ').slice(0, 200)}`);
     }
@@ -616,8 +616,8 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const c = cfg();
     let text = String(op.text ?? '');
     const ideaKey = isIdea(op.thread_key) ? op.thread_key : null;
-    // a post with rows asks the user something (a permission prompt, a dialog): with no thread it goes home, never nowhere
-    const asks = Array.isArray(op.rows) && op.rows.length > 0;
+    // a post with rows or a mention asks the user something (a permission prompt, a critical line): with no thread it goes home, never nowhere
+    const asks = (Array.isArray(op.rows) && op.rows.length > 0) || op.mention_user === true;
     const gone = async () => { await ideaGone(ideaKey); return asks ? opPost(op) : undefined; };
     if (ideaKey && !st.threads[ideaKey] && !asks) {
       say(`post ${ideaKey} dropped, no thread: ${snip(op.text)}`);

@@ -153,7 +153,7 @@ test('a row the engine refuses (exit 2) is dropped, not sent again', async () =>
 test('a post for an idea key with no thread is dropped with a log line; another key falls back home', async () => {
   const s = setup();
   const bridge = s.start();
-  s.put({ op: 'post', thread_key: 'idea:gone', text: 'for the thinker', mention_user: true });
+  s.put({ op: 'post', thread_key: 'idea:gone', text: 'for the thinker' });
   s.put({ op: 'post', thread_key: 'spec-a', text: 'progress' });
   await bridge.tick();
   assert.deepStrictEqual(s.sends(), [['C1', 'progress (thread spec-a missing)']]);
@@ -207,6 +207,17 @@ test('unknown channel on a send: one thread_deleted row, the id leaves both file
   s.put({ op: 'post', thread_key: 'idea:faster-board', text: 'two' });
   await s.bridge.tick();
   assert.deepStrictEqual(s.sends().filter(([t]) => t === 'C1'), []);
+  await assertGone(s);
+});
+
+test('unknown channel on a send that mentions the user: the post goes home', async () => {
+  const s = await opened();
+  s.client.deleteThread(s.id, { emit: false });
+  s.put({ op: 'post', thread_key: 'idea:faster-board', text: 'critical', mention_user: true });
+  await s.bridge.tick();
+  const homeSends = s.sends().filter(([t]) => t === 'C1');
+  assert.strictEqual(homeSends.length, 1, JSON.stringify(s.sends()));
+  assert.ok(homeSends[0][1].includes('critical') && homeSends[0][1].includes('(thread idea:faster-board missing)'), homeSends[0][1]);
   await assertGone(s);
 });
 

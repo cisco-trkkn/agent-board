@@ -321,6 +321,16 @@ test('Start: an allowlisted tap starts the engine, with no expiry; an engine tha
   assert.deepStrictEqual(s.sends(), []);
 });
 
+test('Start from the line clears the stopped mark: a second stop before any message gets its own line', async () => {
+  const s = await setup();
+  s.ctl.running = false;
+  await s.bridge.onMessage(s.msg({ id: sf(T0 + 1000) }));
+  await s.bridge.onInteraction(fakeInteraction({ customId: 'ab:ideastart', user: 'U1', channelId: s.id }));
+  assert.deepStrictEqual(s.st().idea_down, {});
+  await s.bridge.onMessage(s.msg({ id: sf(T0 + 2000) }));
+  assert.strictEqual(s.sends().length, 2);
+});
+
 test('Start that fails says so in the thread', async () => {
   const s = await setup();
   s.ctl.startFails = 'no session p';
