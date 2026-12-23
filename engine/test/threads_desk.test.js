@@ -478,6 +478,49 @@ run("a row for an unknown key is dropped with a reason", async (h) => {
   }
 });
 
+// ---- carried from Task 5's review: the cases it ran by hand -------------------------------------------------------
+
+run("two thinks in one tick for the last slot: one opens, the other waits with one slot card", async (h) => {
+  await h.activate("aa", "bb");
+  h.say("think cc");
+  h.say("think dd");
+  await h.tick();
+  assert.deepEqual(["cc", "dd"].map((i) => h.byIdea(i).state), ["opening", "parked"]);
+  assert.equal(h.byIdea("dd").wants_slot, 1000);
+  assert.deepEqual(h.ops().filter((o) => o.op === "idea_thread").map((o) => o.key), [h.byIdea("cc").key]);
+  assert.equal(h.cardsOut().filter((c) => c.type === "slot").length, 1);
+  assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM threads WHERE state IN ('opening','active','parking')").get().n, 3);
+});
+
+run("a double tap in one tick, on two buttons of one slot card, parks only the first thread", async (h) => {
+  const [a, b] = await h.activate("aa", "bb", "cc");
+  h.say("think dd");
+  await h.tick();
+  const card = h.last();
+  h.tap(card.buttons[0].custom_id);
+  h.tap(card.buttons[1].custom_id);
+  await h.tick();
+  assert.deepEqual([h.thread(a).state, h.thread(b).state], ["parking", "active"]);
+  assert.equal(h.last().text, "ℹ️ state changed; ask again");
+  assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM threads WHERE state='parking'").get().n, 1);
+});
+
+run("thread_deleted while parking: the park goes on, the reopen is cancelled and one home line is posted", async (h) => {
+  const [a] = await h.activate("aa");
+  h.opened(a, "111");
+  h.msg(a, "park");
+  await h.tick();
+  h.msg(a, "one more thing"); // a message during parking asks for a reopen
+  await h.tick();
+  assert.deepEqual([h.thread(a).state, h.thread(a).reopen], ["parking", 1]);
+  h.ops();
+  h.deleted(a, "111");
+  await h.tick();
+  const t = h.thread(a);
+  assert.deepEqual([t.state, t.park_reason, t.reopen, t.note], ["parking", "command", 0, DELETED]);   // the park the user asked for stays the reason
+  assert.deepEqual(h.posts().map((p) => [p.thread_key, p.text]), [[undefined, 'The thread "aa" was deleted in Discord; it is parked.']]);
+});
+
 run("thread rows count as the desk's work at an engine start", async (h) => {
   const before = desk.pendingRows(h.db);
   h.msg("idea:x", "hi");

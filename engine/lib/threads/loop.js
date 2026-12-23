@@ -1,0 +1,218 @@
+"use strict";
+// The thread loop (spec S3 b threads §1, §5, §6): on an engine tick each idea thread moves on.
+//
+//   opening   Discord has made the thread (its id is known): one thinker is started, with a brief file as its first
+//             message. `active` once the session's transcript shows that brief. No id, or no brief, within t_start_s:
+//             the op or the start once more, then `parked` with a line saying why.
+//   active    its messages are handed over (deliver.js); after t_idle_s with nothing going on it is asked to park.
+//   parking   park.js: the summary, then the close; `parked`, or `opening` again when it was asked to reopen.
+//   parked    a session still there (the desk parked a thread that was opening) is closed.
+//
+// The thinker of a thread is the live snapshot row with role `thinker` and that `thread`, never a stored pane id alone:
+// a pane id can come back with another agent in it. A thread whose session is in none of two snapshots in a row has
+// crashed: one line in the thread, `parked`, its helpers closed. The next reply starts a session from the last
+// summary and the log since.
+//
+// tick(l, now): l = { t: the desk's context (db, emit, atomic, effects, caps, project), w: the watchdog's context (the
+// snapshot's cache and panes.js's seams), session: the tmux session }. It works on the watchdog's snapshot, once per
+// snapshot, and on one read again after any close. What it keeps in memory (l.mem) starts afresh with the engine: the
+// idle clock (planner's call 5: it counts ticks, at most two tick lengths each, so sleep adds nothing and a thread
+// parks later, never earlier), the start clock, and which helper windows have their `@tc_thread`.
+// The caller runs `l.t.effects` after it: every post is an outbox write made there.
+const fs = require("node:fs");
+const path = require("node:path");
+const panes = require("../engine/panes");
+const snapshot = require("../engine/snapshot");
+const store = require("./store");
+const deliver = require("./deliver");
+const park = require("./park");
+const index = require("./index");
+const { say, home } = require("./say");
+
+const MISSES = 2;   // snapshots in a row without the session before it counts as gone
+const STARTS = 2;
+const CRASHED = "The session ended unexpectedly; this thread is parked. Reply to reopen it.";
+const NO_BRIEF = `no session showed its brief after ${STARTS} starts`;
+const iso = (ts) => new Date(ts * 1000).toISOString().replace(/\.\d+Z$/, "Z");
+const one = (e) => String((e && e.message) || e).split("\n")[0];
+const mtime = (file) => { try { return fs.statSync(file).mtimeMs / 1000; } catch (_) { return null; } };
+const briefFile = (project, key) => path.join(store.dirOf(project, key), "brief.md");
+const briefMark = (project, key) => `Brief: ${briefFile(project, key)}`;
+
+function memOf(l) {
+  return l.mem || (l.mem = { last: null, at: null, stale: false, opening: new Map(), idle: new Map(), miss: new Map(), tagged: new Set(), closed: new Set(), parkLine: new Map() });
+}
+
+// The first message of a thinker: what the thread is, and for a thread that had a session the paths to go on from.
+function writeBrief(l, th, now) {
+  const { project } = l.t;
+  const dir = store.dirOf(project, th.key);
+  const sum = park.summaryFile(project, th.key);
+  const log = path.join(dir, "log.md");
+  const sumAt = mtime(sum);
+  const messages = deliver.forBrief(l, th.key, now);
+  const lines = ["[Desk] thread brief", `Thread: ${th.key}`, `Title: ${th.title}`, `Folder: ${dir}`, briefMark(project, th.key), "", "The idea:", String(th.idea || ""), ""];
+  if (sumAt === null && mtime(log) === null) lines.push("New idea: no session has worked on this thread yet. Start from the idea.");
+  else {
+    lines.push("This thread had a session before. Go on from these files alone: read no ledger, plan or source to rebuild context.");
+    lines.push(sumAt === null ? "- Summary: none was written" : `- Summary: ${sum}`);
+    if (mtime(log) !== null) lines.push(sumAt === null ? `- Log: ${log}, all of it` : `- Log: ${log}, the entries from ${iso(sumAt)} on`);
+  }
+  if (messages) lines.push(`- Messages not handled yet: ${messages}`);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(briefFile(project, th.key), `${lines.join("\n")}\n`);
+  return briefFile(project, th.key);
+}
+
+// An `opening` thread that cannot open: `parked`, with one line saying why (in the home channel when Discord has no thread).
+function notOpened(l, th, text, atHome) {
+  store.move(l.t, th.key, "parked", { pane: null, session_id: null, park_reason: "start", note: "not started" });
+  deliver.keep(l, th.key);
+  memOf(l).opening.delete(th.key);
+  if (atHome) home(l.t, text); else say(l.t, th.key, text);
+}
+
+async function opening(l, th, p, snap, now) {
+  const { t } = l;
+  const mem = memOf(l);
+  const cap = t.caps.t_start_s;
+  const o = mem.opening.get(th.key) || { since: now, resent: false, id: false, starts: 0, err: null };
+  mem.opening.set(th.key, o);
+  if (!th.thread_id) {
+    if (now - o.since < cap) return;
+    if (o.resent) { notOpened(l, th, `The thread "${th.title}" could not be opened in Discord; it is parked.`, true); return; }
+    o.resent = true;
+    o.since = now;
+    index.askThread(t, th.key);
+    return;
+  }
+  if (!o.id) { o.id = true; o.since = now; }
+  if (p) {
+    if (deliver.taken(p.transcript, briefMark(t.project, th.key))) {
+      store.move(t, th.key, "active", { pane: p.pane, session_id: p.session_id || null, note: null, last_activity: now });
+      deliver.briefShown(l, th.key);
+      mem.opening.delete(th.key);
+      return;
+    }
+    if (now - o.since < cap) return;
+    await park.closeSession(l, p, snap, now);
+    index.update(t, th.key, { pane: null, session_id: null });
+  }
+  if (o.starts >= STARTS) { notOpened(l, th, `The session did not start (${o.err || NO_BRIEF}); this thread is parked. Reply to try again.`, false); return; }
+  if (o.starts > 0 && !p && now - o.since < cap) return;   // a start that was refused: the next one in its time
+  o.starts += 1;
+  o.since = now;
+  o.err = null;
+  const brief = writeBrief(l, th, now);
+  try {
+    const r = panes.start(l.w, { role: "thinker", window: `idea-${th.key.slice("idea:".length)}`, session: l.session, thread: th.key, brief }, now);
+    index.update(t, th.key, { pane: r.pane });
+  } catch (e) { o.err = one(e); }
+}
+
+// The helpers a gone thinker left: the pane table knows whose they were (the snapshot names no owner once it is gone).
+function orphans(l, th, snap) {
+  if (!th.pane) return [];
+  const mine = new Map(l.t.db.prepare("SELECT pane, name FROM panes WHERE owner=? AND role='teammate' AND closed_at IS NULL").all(th.pane).map((r) => [r.pane, r.name]));
+  return snap.panes.filter((x) => x.role === "teammate" && x.state !== "gone" && mine.get(x.pane) === x.name);
+}
+
+async function crashed(l, th, snap, now) {
+  const { t } = l;
+  for (const h of orphans(l, th, snap)) await park.close(l, h.pane, now);
+  const deleted = th.note === index.DELETED;
+  store.move(t, th.key, "parked", { pane: null, session_id: null, park_reason: "crashed", park_asked: null, park_tries: 0, reopen: 0, note: deleted ? index.DELETED : "crashed" });
+  deliver.keep(l, th.key);
+  if (!deleted) say(t, th.key, CRASHED);
+}
+
+// A parked thread has no session: one that is still there is closed, once.
+async function parked(l, th, p, snap, now) {
+  const mem = memOf(l);
+  for (const m of [mem.opening, mem.idle, mem.miss, mem.parkLine]) m.delete(th.key);
+  if (p && !mem.closed.has(p.pane)) await park.closeSession(l, p, snap, now);
+  if (th.pane) index.update(l.t, th.key, { pane: null, session_id: null });
+  if (th.wants_slot === null) deliver.keep(l, th.key);
+}
+
+// The helper windows of a thinker carry its thread key (the cards of a helper's prompts follow it into the thread).
+function tagHelpers(l, th, p, snap) {
+  const mem = memOf(l);
+  for (const h of snap.panes) {
+    if (h.role !== "teammate" || h.owner !== p.pane || h.state === "gone" || mem.tagged.has(h.pane)) continue;
+    panes.seam(l.w, "tmux")(["set-option", "-w", "-t", h.pane, "@tc_thread", th.key]);
+    mem.tagged.add(h.pane);
+  }
+}
+
+// Idle (§6): at its prompt, no message either way (the user's: last_activity; the thinker's: log.md's time), nothing
+// to hand over, no live helper of its own, and no teammate whose starter is not known.
+function idleFor(l, th, p, snap, pending, dt) {
+  const mem = memOf(l);
+  const seen = `${th.last_activity}|${mtime(path.join(store.dirOf(l.t.project, th.key), "log.md"))}`;
+  const was = mem.idle.get(th.key);
+  const quiet = p.state === "prompt" && !pending
+    && !snap.panes.some((x) => x.role === "teammate" && x.state !== "gone" && (!x.owner || x.owner === p.pane));
+  const secs = was && was.seen === seen && quiet ? was.secs + dt : 0;
+  mem.idle.set(th.key, { seen, secs });
+  return secs;
+}
+
+async function step(l, th, snap, now, dt) {
+  const { t } = l;
+  const mem = memOf(l);
+  const p = snap.panes.find((x) => x.role === "thinker" && x.thread === th.key && x.state !== "gone") || null;
+  if (th.state === "parked") return parked(l, th, p, snap, now);
+  if (p) mem.miss.delete(th.key);
+  else if (th.state !== "opening" || th.pane) {
+    const n = (mem.miss.get(th.key) || 0) + 1;
+    mem.miss.set(th.key, n);
+    if (n < MISSES) return undefined;
+    mem.miss.delete(th.key);
+    mem.opening.delete(th.key);
+    // a parking session that wrote its summary and ended by itself has parked
+    if (th.state === "parking" && park.summaryOk(t.project, th.key, th.state_since)) return park.finish(l, th, null, snap, now, { summary: true });
+    return crashed(l, th, snap, now);
+  }
+  if (th.state === "opening") return opening(l, th, p, snap, now);
+  if (th.pane !== p.pane) { index.update(t, th.key, { pane: p.pane, session_id: p.session_id || null }); th = store.get(t.db, th.key); }
+  tagHelpers(l, th, p, snap);
+  if (th.state === "active") {
+    const d = await deliver.tick(l, th, p, snap, now);
+    if (idleFor(l, th, p, snap, d.pending, dt) < t.caps.t_idle_s || !index.requestPark(t, th.key, "idle")) return undefined;
+    mem.idle.delete(th.key);
+    return park.tick(l, store.get(t.db, th.key), p, snap, now, d.waiting);
+  }
+  const d = await deliver.tick(l, th, p, snap, now, { typing: false });
+  // a message that was typed and never taken must not be lost with the session: the next one gets it
+  if (d.gaveUp && th.note !== index.DELETED) index.update(t, th.key, { reopen: 1 });
+  return park.tick(l, store.get(t.db, th.key), p, snap, now, d.waiting);
+}
+
+async function tick(l, now) {
+  const { t, w } = l;
+  const keys = store.list(t.db).map((r) => r.key).filter((k) => store.KEY_RE.test(k));
+  if (!keys.length) return;
+  const mem = memOf(l);
+  let snap = snapshot.read(w, now);
+  if (!snap || snap.project !== t.project || snap === mem.last) return;
+  const dt = mem.at === null ? 0 : Math.max(0, Math.min(now - mem.at, 2 * t.caps.tick_s));
+  mem.last = snap;
+  mem.at = now;
+  mem.stale = false;
+  let reads = 0;
+  for (const key of keys) {
+    if (mem.stale) {
+      // a close took time and changed the panes: the rest of this tick works on a snapshot read again
+      mem.stale = false;
+      w.tick = `${w.tick}+t${++reads}`;
+      snap = snapshot.read(w, panes.seam(w, "clock").now());
+      if (!snap || snap.project !== t.project) break;
+      mem.last = snap;
+    }
+    try { await step(l, store.get(t.db, key), snap, now, dt); } catch (e) { process.stderr.write(`threads: ${key}: ${one(e)}\n`); }
+  }
+  index.grantSlots(t);   // a thread parked here frees its slot for the one that has waited longest
+}
+
+module.exports = { tick, CRASHED };

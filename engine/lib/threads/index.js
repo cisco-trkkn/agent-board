@@ -27,13 +27,17 @@ function update(tctx, key, fields) {
   tctx.emit("thread_updated", { rows: [["threads", { ...store.get(tctx.db, key), ...fields, key }]] });
 }
 
-// A thread that just took a slot: one that Discord does not know yet gets its thread made.
-function opened(tctx, key) {
+// The op that makes a thread in Discord. Sent again for a thread the bridge knows, it only sends `thread_opened` again.
+function askThread(tctx, key) {
   const t = store.get(tctx.db, key);
-  if (t.thread_id) return;
   const op = { op: "idea_thread", key, title: t.title,
     home_text: `Opened the thread "${t.title}" (${store.active(tctx.db).length} of ${tctx.caps.t_max} active)` };
   tctx.effects.push(async () => outbox.write(tctx.project, op));
+}
+
+// A thread that just took a slot: one that Discord does not know yet gets its thread made.
+function opened(tctx, key) {
+  if (!store.get(tctx.db, key).thread_id) askThread(tctx, key);
 }
 
 // Freed slots go to the thread that has waited longest.
@@ -176,6 +180,8 @@ function answered(dctx, t, p, rowId) {
 }
 
 function onMessage(dctx, t, row, p) {
+  // Discord takes no post in a deleted thread, so this is a stale row: stored, it would open a session nobody can reach
+  if (t.note === DELETED) return { drop: `thread ${t.key} was deleted in Discord` };
   const text = String(p.text || "").trim();
   const files = p.files || [];
   // a message with a file is the thinker's, whatever its words: a command would lose the file
@@ -199,12 +205,22 @@ function onDeleted(dctx, t, p) {
   return undefined;
 }
 
-// An inbox row of a thread: thread_message, thread_opened or thread_deleted.
+// The thinker asks for a fresh session (`engine thread refresh`, at a context warning): a park that reopens at once and
+// keeps its slot. Asked again while that park runs, it is the same refresh.
+function onRefresh(tctx, t) {
+  if (t.state === "parking") return undefined;
+  if (t.state !== "active") return { drop: `thread ${t.key} is ${t.state}` };
+  store.move(tctx, t.key, "parking", { park_reason: "refresh", park_asked: null, park_tries: 0, reopen: 1 });
+  return undefined;
+}
+
+// An inbox row of a thread: thread_message, thread_opened, thread_deleted or thread_refresh.
 function onRow(tctx, row) {
   const p = parse(row.payload) || {};
   const t = store.get(tctx.db, String(p.thread_key));
   if (!t) return { drop: `no thread ${p.thread_key}` };
   if (row.kind === "thread_message") return onMessage(tctx, t, row, p);
+  if (row.kind === "thread_refresh") return onRefresh(tctx, t);
   if (row.kind === "thread_opened") {
     if (t.thread_id !== p.thread_id) update(tctx, t.key, { thread_id: p.thread_id });
     return undefined;
@@ -213,4 +229,9 @@ function onRow(tctx, row) {
   return { drop: `not a thread row: ${row.kind}` };
 }
 
-module.exports = { onRow, think, requestPark, requestOpen, onSlotTap, grantSlots };
+// Work the threads still have: the engine does not end as idle while a thread holds a slot or waits for one, or a
+// message waits to be handed over (deliver.js gives up on the messages of a thread that parks: they are `failed`).
+const busy = (db) => !!(db.prepare("SELECT 1 FROM threads WHERE state != 'parked' OR wants_slot IS NOT NULL LIMIT 1").get()
+  || db.prepare("SELECT 1 FROM thread_messages WHERE state IN ('new','sent') LIMIT 1").get());
+
+module.exports = { DELETED, PARKED, onRow, think, requestPark, requestOpen, onSlotTap, grantSlots, askThread, update, busy };

@@ -59,6 +59,8 @@ const { cleanEnv } = require("./env");
 const watchCaps = require("./watch_caps");
 const watchdog = require("./watchdog");
 const watchWaits = require("./watchdog/waits");
+const threads = require("../threads");
+const threadLoop = require("../threads/loop");
 
 const TICK_S = 5;
 const HEARTBEAT_S = 120; // no status for this long fails the attempt
@@ -366,6 +368,8 @@ function start(opts) {
     rules: require("./watchdog/rules"),
     ...(typeof opts.watchdog === "object" ? opts.watchdog : {}),
   };
+  // The thread loop (S3 b threads): it needs the desk (thread rows, posts) and the watchdog's panes and snapshot.
+  const lctx = dctx && wctx ? { t: dctx, w: wctx, session: opts.session } : null;
 
   function flush() {
     for (const e of all("SELECT * FROM events WHERE seq>? ORDER BY seq", publishedSeq)) {
@@ -1136,7 +1140,7 @@ function start(opts) {
     if (row.source === "worker") return onWorker(row);
     if (row.source === "timer") return onTimer(row);
     if (row.source === "button" || row.source === "lead" || row.source === "bridge"
-      || (row.source === "user" && (row.kind === "message" || row.kind === "thread_message"))) {
+      || (row.source === "user" && (row.kind === "message" || row.kind === "thread_message" || row.kind === "thread_refresh"))) {
       if (deskOn && wctx && watchWaits.deskRow(dctx, row)) return undefined; // a watchdog question's card: its tap, or its option word
       return deskOn ? desk.handle(dctx, row) : { drop: process.env.TC_DESK === "0" ? "desk off (TC_DESK=0)" : "desk off (no home channel)" };
     }
@@ -2331,6 +2335,12 @@ function start(opts) {
         if (wctx) {
           try { await watchdog.tick(wctx, now()); } catch (e) { process.stderr.write(`watchdog: ${String((e && e.message) || e).split("\n")[0]}\n`); }
         }
+        // the idea threads, on the snapshot the watchdog just read: sessions are started, fed, parked and closed. Its
+        // posts are outbox writes, run here. Like the watchdog's, its error is one stderr line.
+        if (lctx) {
+          try { await threadLoop.tick(lctx, now()); } catch (e) { process.stderr.write(`threads: ${String((e && e.message) || e).split("\n")[0]}\n`); }
+          for (const f of effects.splice(0)) { try { await f(); } catch (e) { process.stderr.write(`threads: ${String((e && e.message) || e).split("\n")[0]}\n`); } }
+        }
       } catch (e) {
         fail(e);
       } finally {
@@ -2354,7 +2364,8 @@ function start(opts) {
           const report = await queueReport();
           emit("queue_finished", { report, text: report || "no report" });
         }
-        return !(deskOn && desk.busy(db, now()));
+        // an open thread, one waiting for a slot or a message not handed over yet is work too: only a running engine serves them
+        return !(deskOn && (desk.busy(db, now()) || threads.busy(db)));
       } catch (e) {
         fail(e);
         return false;
