@@ -251,7 +251,7 @@ def _remote_fresh(now):
 
 
 def _idle_track(last, sessions, now):
-    """Update last[pane id] (the status at the previous scan) for every claude pane that is not in a teammate or worker window and
+    """Update last[pane id] (the status at the previous scan) for every claude pane that is not in a teammate, worker or thread window and
     has no Discord channel of its own; the (pane, project, window) triples that turned `ready` from `working` or `waiting` while a
     remote marker is fresh. A pane with no entry yet (the first scan) never counts."""
     fresh, seen, out = _remote_fresh(now), set(), []
@@ -262,7 +262,7 @@ def _idle_track(last, sessions, now):
                 if not pid:
                     continue
                 seen.add(pid)
-                if p.get("kind") != "claude" or w.get("worker") or w.get("teammate") or p.get("discord"):
+                if p.get("kind") != "claude" or w.get("worker") or w.get("teammate") or w.get("thread") or p.get("discord"):
                     last.pop(pid, None)
                     continue
                 status, prev = p.get("status"), last.get(pid)

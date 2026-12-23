@@ -1242,7 +1242,7 @@ class ThreadTest(ConsumerBase):
                 [op] = self.ops()
                 self.assertEqual((op["op"], "thread_key" in op), ("dialog", False))
 
-    def test_an_idle_item_is_not_moved_into_the_thread(self):
+    def test_a_thread_window_gets_no_idle_item(self):
         s = sess()
         s["windows"][0]["thread"] = self.KEY
         state = tc_env.state_dir() / "remote"
@@ -1252,8 +1252,7 @@ class ThreadTest(ConsumerBase):
         for status, now in (("working", time.time()), ("ready", time.time() + 1)):
             s["windows"][0]["panes"] = [pane(status=status)]
             dd.scan([s], now, r)
-        [op] = self.ops()
-        self.assertEqual(op["op"], "dialog")
+        self.assertEqual(self.ops(), [])
 
     def test_a_permission_dialog_asks_its_question_with_the_thread(self):
         with mock.patch.object(tc_env, "desk_on", return_value=True), mock.patch.object(dd.questions, "open_q", return_value="q7") as open_q:
