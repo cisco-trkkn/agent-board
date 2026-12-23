@@ -965,31 +965,73 @@ function cmdMergeBranch(args, io) {
 const SNOWFLAKE = /^[0-9]{5,25}$/;
 const readStdin = (io) => (typeof io.stdin === "function" ? io.stdin() : fs.readFileSync(0, "utf8"));
 
-// The bridge's path in: `engine inbox-add --source user|button --source-id <discord id>`, the row's payload as JSON on
-// stdin. A repeated delivery (the same source id) is one row. Prints `added` or `duplicate`, then `engine not running`
-// when no engine runs (the bridge then asks the user with a Start prompt).
+// The bridge's path in: `engine inbox-add --source user|button|bridge --source-id <id> [--kind K]`, the row's payload as
+// JSON on stdin. A repeated delivery (the same source id) is one row. Prints `added` or `duplicate`, then `engine not
+// running` when no engine runs (the bridge then asks the user with a Start prompt).
+// `--kind` marks an idea thread's row (S3 b threads §2); without it a user row is a home message and a button row a tap.
+// Each kind has one source. `thread_refresh` and `plan_ready` rows have commands of their own.
+const THREAD_KINDS = { thread_message: "user", thread_opened: "bridge", thread_deleted: "bridge" };
+const INBOX_FLAGS = new Set(["--source", "--source-id", "--kind"]);
+const INBOX_USAGE = "usage: engine inbox-add --source user|button|bridge --source-id <id> [--kind thread_message|thread_opened|thread_deleted] [--project P] < payload.json";
+const str = (v, max) => typeof v === "string" && v.length <= max;
+
+// Real paths on both sides, so that a link cannot point out of the folder. `.native` resolves `..` after a link as the
+// system does when it opens the file; the plain realpathSync drops `link/..` from the text first.
+function inThreadFiles(dir, f) {
+  if (!f || typeof f.name !== "string" || !Number.isInteger(f.size) || f.size < 0 || typeof f.path !== "string" || !path.isAbsolute(f.path)) return false;
+  try {
+    const real = fs.realpathSync.native(f.path);
+    return real.startsWith(fs.realpathSync.native(dir) + path.sep) && fs.statSync(real).isFile();
+  } catch (_) { return false; } // a file or folder that is not there
+}
+
+// What is wrong with a thread row, or null. Whether the key has a thread is the core's check: it drops the row.
+function threadRefusal(kind, sid, p, project) {
+  const { KEY_RE, dirOf } = require("../threads/store");
+  if (typeof p.thread_key !== "string" || !KEY_RE.test(p.thread_key)) return "thread_key is idea:<slug>";
+  if (kind !== "thread_message") {
+    return SNOWFLAKE.test(String(p.thread_id)) && sid === `${kind.slice("thread_".length)}:${p.thread_id}` ? null
+      : `a ${kind} payload is {thread_key, thread_id}, and its source id is ${kind.slice("thread_".length)}:<thread_id>`;
+  }
+  const shape = "a thread_message payload is {thread_key, message_id (the source id), author_id, text, ts, reply_card?, files: [{path, name, size}]}";
+  if (!SNOWFLAKE.test(sid) || p.message_id !== sid || !p.author_id || !str(p.author_id, 30) || !str(p.text, 4000) || !Number.isFinite(p.ts)
+    || !replyCard(p.reply_card) || !Array.isArray(p.files)) return shape;
+  if (p.files.length > 10) return "more than 10 files";
+  if (!p.text && !p.files.length) return "a message has a text or a file";
+  const dir = path.join(dirOf(project, p.thread_key), "files");
+  return p.files.every((f) => inThreadFiles(dir, f)) ? null : `every file is {path, name, size} and lies in ${dir}`;
+}
+
+const replyCard = (v) => v === undefined || v === null || /^c[0-9]{1,9}$/.test(v);
+
 function cmdInboxAdd(args, io) {
-  const at = (f) => { const i = args.indexOf(f); return i >= 0 && i + 1 < args.length ? args[i + 1] : null; };
-  const source = at("--source");
-  const sid = at("--source-id");
-  const usage = (why) => { io.err(`engine: inbox-add: ${why || "usage: engine inbox-add --source user|button --source-id <id> [--project P] < payload.json"}\n`); return 2; };
-  const rest = args.filter((a, i) => !["--source", "--source-id"].includes(a) && !["--source", "--source-id"].includes(args[i - 1]));
-  const q = parseArgs(rest);
-  if (q.error || q.pos.length || !["user", "button"].includes(source) || !SNOWFLAKE.test(String(sid))) return usage(q.error);
+  const usage = (why) => { io.err(`engine: inbox-add: ${why || INBOX_USAGE}\n`); return 2; };
+  const q = parseArgs(args, INBOX_FLAGS);
+  if (q.error || q.pos.length) return usage(q.error);
+  const { source, kind } = q.flags;
+  const sid = String(q.flags["source-id"]);
+  const known = kind === undefined ? ["user", "button"].includes(source) && SNOWFLAKE.test(sid)
+    : Object.hasOwn(THREAD_KINDS, kind) && THREAD_KINDS[kind] === source;
+  if (!known) return usage();
   const project = resolveProject(q.flags, io);
   if (!project) return 2;
   let payload;
   try { payload = JSON.parse(readStdin(io)); } catch (_) { return usage("the payload on stdin is not JSON"); }
-  const str = (v, max) => typeof v === "string" && v.length <= max;
-  const ok = payload && typeof payload === "object" && str(String(payload.message_id ?? ""), 30) && str(String(payload.author_id ?? ""), 30)
-    && (source === "user" ? str(payload.text, 4000) && (payload.reply_card === undefined || payload.reply_card === null || /^c[0-9]{1,9}$/.test(payload.reply_card))
-      : str(payload.custom_id, 100) && payload.custom_id.startsWith("ab:desk:"));
-  if (!ok) return usage(`a ${source} payload is {${source === "user" ? "text, message_id, author_id, reply_card?" : "custom_id (ab:desk:…), message_id, author_id"}}`);
+  if (!payload || typeof payload !== "object") return usage("the payload is not an object");
+  if (kind !== undefined) {
+    const why = threadRefusal(kind, sid, payload, project);
+    if (why) return usage(why);
+  } else {
+    const ok = str(String(payload.message_id ?? ""), 30) && str(String(payload.author_id ?? ""), 30)
+      && (source === "user" ? str(payload.text, 4000) && replyCard(payload.reply_card)
+        : str(payload.custom_id, 100) && payload.custom_id.startsWith("ab:desk:"));
+    if (!ok) return usage(`a ${source} payload is {${source === "user" ? "text, message_id, author_id, reply_card?" : "custom_id (ab:desk:…), message_id, author_id"}}`);
+  }
   const d = db.open(project);
   let dup;
   try {
-    dup = !!d.prepare("SELECT 1 FROM inbox WHERE source=? AND source_id=?").get(source, String(sid));
-    inbox.insert(d, { source, source_id: String(sid), kind: source === "user" ? "message" : "tap", payload }, Date.now() / 1000);
+    dup = !!d.prepare("SELECT 1 FROM inbox WHERE source=? AND source_id=?").get(source, sid);
+    inbox.insert(d, { source, source_id: sid, kind: kind || (source === "user" ? "message" : "tap"), payload }, Date.now() / 1000);
   } finally { d.close(); }
   io.out(dup ? "duplicate" : "added");
   if (!engineRunning(project)) io.out("engine not running");
