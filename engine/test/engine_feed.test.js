@@ -101,6 +101,10 @@ test("about(): the spec's thread; `said` only for an engine-run spec that never 
     assert.deepEqual(of("unplanned"), { thread: KEY, leadRun: false, said: true });
     assert.equal(of("unplanned", "fail_spec").said, true);
     assert.equal(of("unplanned", "spec_done").said, false);
+    // the thread was deleted in Discord: it heard nothing, so the end is not "said" (it goes home)
+    spec("gone", { thread: "idea:gone" });
+    dbm.put(db, "threads", { key: "idea:gone", note: "deleted in Discord" });
+    assert.equal(of("gone").said, false);
     spec("planned", { plan: "p.md" }); // queued with its plan and dropped before it started: the thread said nothing
     assert.equal(of("planned").said, false);
     spec("asked", { plan: "p.md" }); // its plan arrived, then it was stopped before it started

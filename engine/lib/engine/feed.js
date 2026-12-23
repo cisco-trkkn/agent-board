@@ -55,13 +55,15 @@ function threadLine(event, detail, about) {
 }
 
 // What a line needs to know of its event's spec, for one that has a thread ({} for every other). `said`: the thread heard
-// this end already (threads.planStopped, the stop of a spec that waited for its plan and never started).
+// this end already (threads.planStopped, the stop of a spec that waited for its plan and never started). A thread deleted
+// in Discord heard nothing.
 function about(db, event) {
   const spec = event.spec ? db.prepare("SELECT thread, runner, plan FROM specs WHERE id=?").get(event.spec) : null;
   if (!spec || !spec.thread) return {};
   const has = (kind) => !!db.prepare("SELECT 1 FROM events WHERE spec=? AND kind=? LIMIT 1").get(event.spec, kind);
   const said = (event.kind === "spec_dropped" || event.kind === "fail_spec") && spec.runner === "engine" && !has("spec_started")
-    && (!spec.plan || has("plan_asked"));
+    && (!spec.plan || has("plan_asked"))
+    && db.prepare("SELECT note FROM threads WHERE key=?").get(spec.thread)?.note !== require("../threads").DELETED;
   return { thread: spec.thread, leadRun: spec.runner === "lead", said };
 }
 
