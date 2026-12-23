@@ -1,5 +1,6 @@
 "use strict";
-// The desk's actions (desk spec §3), each a read or a change, and the never-list (§3). Pure.
+// The desk's actions (desk spec §3), each a read, a change or direct (run at once: its text is only stored), and the
+// never-list (§3). Pure.
 const ACTIONS = {
   status: { kind: "read" },
   queue: { kind: "read" },
@@ -12,7 +13,8 @@ const ACTIONS = {
   skip: { kind: "change" },
   reorder: { kind: "change" },
   enqueue: { kind: "change" },
-  idea: { kind: "change" },
+  idea: { kind: "direct" },
+  think: { kind: "direct" },
 };
 
 // Asks that never run from Discord, whatever the action: access and allowlist changes, pairing, permission rules,
