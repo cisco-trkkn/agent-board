@@ -243,13 +243,14 @@ run("a gated spec of a thread is lead-run, and the thread says that it runs unde
   assert.deepEqual(h.posts(), [[key, "The spec runs under the lead: a gated spec runs under the lead."]]);
 }, { caps: SUM });
 
-run("a spec that needs a plan stays queued for its plan: the queue does not hand it to the lead", async (h) => {
+// Task 17: at its turn the spec is `planning` (threads_plan.test.js has the rest)
+run("a spec that needs a plan waits for its plan at its turn: the queue does not hand it to the lead", async (h) => {
   const { key } = await h.open("alpha");
   seed(h, "desk_state", { key: "paused", value: "0", updated_at: 0 });
   row(h, A, { thread: key });
   await h.tick(2);
   const s = spec(h, A);
-  assert.deepEqual([s.state, s.runner, s.plan], ["queued", "engine", null]);
+  assert.deepEqual([s.state, s.runner, s.plan], ["planning", "engine", null]);
   assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='handed_to_lead' AND spec=?").get(A).n, 0);
 }, { caps: SUM });
 

@@ -58,6 +58,7 @@ const { stopLine, stopLineDue } = require("../desk/actions");
 const { cleanEnv } = require("./env");
 const watchCaps = require("./watch_caps");
 const watchdog = require("./watchdog");
+const snapshot = require("./snapshot");
 const watchWaits = require("./watchdog/waits");
 const threads = require("../threads");
 const threadLoop = require("../threads/loop");
@@ -98,6 +99,9 @@ const { ENDED_AT_PROMPT } = queue; // how a needs-you wait closes without the us
 const RED_RUN_FIELDS = ["command", "rc", "log", "failed", "rerun"]; // of an integrate result whose tests are red
 const CI_RED_FIELDS = ["mode", "url", "logs", "round", "checks"]; // of an integrate result whose PR is red (`ci_red`)
 const TEST_LOG_DAYS = 14; // how long a merge test run's log is kept (queue-fixes D2)
+const PLAN_KEY = "plan_wait:"; // desk_state: the deadline of a spec that waits for the lead's plan
+// the plan question's recommendation, given at the call: policy.js's tables stay as they are (the policy hash)
+const PLAN_REC = { option: "retry", why: "retry asks the lead again at the spec's next turn", confidence: "low" };
 const STALE_S = 1800; // an unanswered wait this old is posted again (queue-fixes D14)
 const STALE_REPEAT_S = 3600; // and again this long after the last post, while it stays
 const NOT_LEAD = "COALESCE(runner, 'engine') != 'lead'"; // a lead-run spec never reaches the strategy, a job or the policy check (R7)
@@ -300,6 +304,8 @@ function start(opts) {
   const reverting = new Set(); // specs whose revert waits for the main lock (memory only: the next pump says it again)
   let ticks = 0;
   const startedAt = now(); // an `engine stop` row received before it is stale
+  let planTurn = null; // the needs-plan spec startQueued found at its turn this tick: planTick asks the lead for its plan
+  const leadGone = new Map(); // planning spec id -> the first tick in a row with no live lead (memory only)
   let stopAsked = false; // a stop row was accepted: queue.run ends the queue with finish({ force: true })
   const graceMs = opts.integrateGraceMs === undefined ? INTEGRATE_GRACE_MS : opts.integrateGraceMs;
   const effects = []; // actions to run after the drain's transaction commits (a tell)
@@ -958,6 +964,7 @@ function start(opts) {
     if (p.wait && p.wait !== wait.id) return { drop: "wait changed" };
     if (!String(wait.options || "approve|deny|fail").split("|").includes(p.answer)) return { drop: `unknown answer ${p.answer}` };
     const answered = { ...wait, answered_at: t, answer: p.answer, note: p.note === undefined ? null : p.note };
+    if (wait.step === "core:plan") { planAnswer(spec, answered); return undefined; }
     if (integrateOnly(spec) || turnFreeFor(spec.id)) { writeSignal(spec, answered); return undefined; }
     // another spec holds the turn: the answer is stored on the wait at once and applied when the turn is free; until
     // then a later answer replaces it. With no spec at work, the answered spec ahead of this one goes first.
@@ -1160,6 +1167,7 @@ function start(opts) {
       if (row.kind === "enqueue") return onEnqueue(row);
       if (row.kind === "done") return onDone(row);
       if (row.kind === "drop") return onDrop(row);
+      if (row.kind === "plan_ready") return onPlanReady(row);
       if (row.kind === "set_integration") return onSetIntegration(row);
       if (row.kind === "stop") return onStop(row);
       if (row.kind === "pause") { pause.pauseNow(emit, db, now(), Number((parse(row.payload) || {}).until) || null); return undefined; }
@@ -1575,6 +1583,8 @@ function start(opts) {
     const last = db.prepare(`SELECT * FROM events WHERE spec=? AND kind IN (${marks}) ORDER BY seq DESC LIMIT 1`).get(specId, ...PUMPED);
     if (!last || pumped.get(specId) === last.seq) return false;
     const ev = { ...last, detail: parse(last.detail) || {} };
+    // the answer to a plan question was applied with its event (planAnswer): the spec has no plan for the strategy to read
+    if (ev.kind === "signal" && ev.detail.step === "core:plan") { pumped.set(specId, ev.seq); return false; }
     const spec = get("specs", specId);
     if (skipPending(specId) || skipEnded(spec) || revertParked(specId)) return false;
     // an accepted drop is the core's own to answer: the strategy is not asked, and an input it left unpumped is over
@@ -2145,8 +2155,13 @@ function start(opts) {
   // steps as they are, and no job of its is ended: one still running (a refresh job) keeps the turn until it ends. At
   // its next turn it is `running` again (turn_returned), with no second start.
   function startQueued() {
+    planTurn = null;
     if (pausedNow()) return; // any pause: no spec starts, yields or returns, and no held answer is applied
     const at = holder();
+    if (at && at.state === "planning") { // it keeps the turn until its plan is in (it starts here) or it is set aside
+      if (at.plan && !queue.dropPending(db, at.id)) startPlanned(at);
+      return;
+    }
     if (at && (!yielding() || queue.runningJob(db, at.id))) return;
     const held = heldSpecs()[0];
     if (held) {
@@ -2161,9 +2176,11 @@ function start(opts) {
       });
       return;
     }
-    // a thread's spec that waits for its plan (engine-run, no plan) is the lead's to plan: it is passed over, not handed to the lead
-    const spec = all("SELECT * FROM specs WHERE state='queued' ORDER BY position, created_at").find((s) => !queue.dropPending(db, s.id) && !threads.needsPlan(s));
+    const spec = all("SELECT * FROM specs WHERE state='queued' ORDER BY position, created_at").find((s) => !queue.dropPending(db, s.id));
     if (!spec) return;
+    // a thread's spec with no plan (engine-run): its turn is the lead's to write the plan. The ask waits for this tick's
+    // snapshot (planTick: nothing is asked under a usage-limit hold), and no spec behind it starts meanwhile.
+    if (threads.needsPlan(spec)) { planTurn = spec.id; return; }
     if (spec.runner === "lead") { leadTurn(spec); return; }
     if (yielded(spec.id)) { // back from its yield: everything it had is still there, and nothing starts a second time
       emit("turn_returned", { spec: spec.id, rows: [["specs", { ...spec, state: "running", updated_at: now() }]], text: spec.id });
@@ -2177,6 +2194,10 @@ function start(opts) {
         return;
       }
     }
+    startSpec(spec);
+  }
+
+  function startSpec(spec) {
     const compiled = plan(spec); // a plan the engine cannot compile is an error before anything starts
     loadVariants(spec); // engine-run specs only: a lead-run spec carries no trial
     metricsStart(spec); // not for a lead-run spec: the lead runs its own (R17)
@@ -2186,6 +2207,104 @@ function start(opts) {
       budget_attempts: spec.budget_attempts == null ? scaled.attempts : spec.budget_attempts,
       budget_tokens: spec.budget_tokens == null ? scaled.tokens : spec.budget_tokens }], ...retryRows()],
       text: spec.id });
+  }
+
+  // ---- the lead writes the plan (S3 b threads §5) ----
+
+  // A thread's spec with no plan, at its turn, is `planning`: the lead is asked once (the `plan_asked` event is its lead
+  // line and the record that it was sent), `engine plan-ready` hands the plan back, and the spec then starts as any
+  // engine-run spec. It holds the turn, runs no job and never reaches the strategy.
+  // The deadline is the row `desk_state` `plan_wait:<spec>` ({deadline, held_since}), so it holds across a restart. A
+  // pause, a usage pause or a usage-limit hold stops both clocks: `held_since` is set at its first tick, and at its end
+  // the deadline moves by its length. The lead-gone clock is kept in memory: it starts at the first tick with no live
+  // lead in the snapshot and starts again from zero after a lead, a hold or an engine restart.
+  const planWaitOf = (specId) => parse((get("desk_state", PLAN_KEY + specId) || {}).value) || null;
+  const planWaitRow = (specId, w, t) => ["desk_state", { key: PLAN_KEY + specId, value: JSON.stringify(w), updated_at: t }];
+  // What the spec's thread hears; a thread deleted in Discord hears nothing.
+  function tellThread(spec, text) {
+    const th = spec.thread ? threads.threadOf(db, spec.thread) : null;
+    if (th && th.note !== threads.DELETED) threads.said(tctx(), spec.thread, text);
+  }
+  const planRefused = (spec, plan, reason) => emit("plan_refused", { spec: spec.id, rows: [["specs", { ...spec, plan: null, updated_at: now() }]], plan, reason,
+    text: `${plan}: ${reason}` });
+
+  // A drained `plan_ready` row: the command checked the plan, and it is checked again here (it may have changed since).
+  // The plan, and the checkout the lead wrote it in, are recorded; the spec starts at the next tick (startQueued).
+  function onPlanReady(row) {
+    const spec = row.spec ? get("specs", row.spec) : null;
+    if (!spec || spec.state !== "planning" || spec.plan) return { drop: "no plan is wanted" };
+    const p = parse(row.payload) || {};
+    const wt = p.worktree && fs.existsSync(p.worktree) ? p.worktree : wtOf(spec);
+    const c = p.plan ? compile(readOr(path.resolve(wt, `${p.plan}.tasks.json`), null)) : { error: "no plan named" };
+    if (c.error) { planRefused(spec, p.plan || null, c.error); return { drop: c.error }; }
+    emit("plan_taken", { spec: spec.id, rows: [["specs", { ...spec, plan: p.plan, worktree: wt, branch: p.branch || spec.branch, updated_at: now() }]],
+      plan: p.plan, text: p.plan });
+    return undefined;
+  }
+
+  // The planning spec whose plan is in: it starts. A plan that no longer compiles is refused, and the lead's time goes on.
+  function startPlanned(spec) {
+    try { plan(spec); } catch (e) { planRefused(spec, spec.plan, String((e && e.message) || e)); return; }
+    leadGone.delete(spec.id);
+    startSpec(spec);
+  }
+
+  // Set aside with a question (retry|drop): the spec leaves the turn, and the queue goes on with the next one.
+  function planAside(spec, gone) {
+    const min = Math.round((gone ? caps.t_lead_gone_s : caps.t_plan_s) / 60);
+    const reason = gone ? `no lead running for ${min} min to write the plan` : `no plan from the lead after ${min} min`;
+    leadGone.delete(spec.id);
+    if (!park(spec, `${reason}: try again, or drop it?`, "core:plan", { kind: "architect_park", options: "retry|drop", recommendation: PLAN_REC })) return;
+    tellThread(spec, `The spec is set aside: ${reason}. Answer its question to try again or to drop it.`);
+  }
+
+  // The answer to the plan question, applied at once whoever holds the turn: `retry` needs no turn (the spec is queued
+  // again at its place, and asked again at its turn), and `drop` ends a spec that never started. pump leaves it alone.
+  function planAnswer(spec, wait) {
+    const retry = wait.answer === "retry";
+    const outcome = retry ? null : "dropped — no plan";
+    emit("signal", { spec: spec.id, rows: [["waits", wait], ["specs", { ...spec, state: retry ? "queued" : "done", outcome, updated_at: now() }]],
+      answer: wait.answer, note: wait.note, step: wait.step, question: wait.question, wait: wait.id, kind: wait.kind,
+      recommendation: parse(wait.recommendation), answered_at: wait.answered_at, text: `${wait.answer}: ${wait.question}` });
+    if (retry) return;
+    emit("spec_dropped", { spec: spec.id, outcome, by: "user", text: outcome });
+    effects.push(() => recordMetrics(spec, outcome, `metrics_record:${spec.id}`));
+    tellThread(spec, `The spec was stopped before it had a plan: ${outcome}.`);
+  }
+
+  // After the watchdog's tick, on its snapshot: the ask of the spec startQueued found at its turn, then the clocks of
+  // every spec that waits for its plan.
+  function planTick() {
+    const t = now();
+    const read = wctx ? snapshot.read(wctx, t) : null;
+    const snap = read && read.project === project ? read : null;
+    const held = pausedNow() || usagePaused() || !!(snap && snap.limit_hold);
+    const asked = planTurn ? get("specs", planTurn) : null;
+    planTurn = null;
+    // the drain since startQueued may have ended the spec, or given the turn to an answered park
+    if (asked && !held && asked.state === "queued" && threads.needsPlan(asked) && !queue.dropPending(db, asked.id) && !holder()) {
+      emit("plan_asked", { spec: asked.id, rows: [["specs", { ...asked, state: "planning", updated_at: t }],
+        planWaitRow(asked.id, { deadline: t + caps.t_plan_s, held_since: null }, t)], deadline: t + caps.t_plan_s, text: asked.id });
+    }
+    // no snapshot says nothing about the lead: the lead-gone clock neither runs nor starts again
+    const live = snap ? snap.panes.some((p) => p.role === "lead" && p.state !== "gone") : null;
+    for (const spec of all("SELECT * FROM specs WHERE state='planning' ORDER BY position, created_at")) {
+      if (spec.plan || queue.dropPending(db, spec.id)) continue; // its plan is in (it starts next tick), or it is being dropped
+      let w = planWaitOf(spec.id) || { deadline: t + caps.t_plan_s, held_since: null };
+      if (held) {
+        leadGone.delete(spec.id);
+        if (w.held_since === null) emit("plan_held", { spec: spec.id, rows: [planWaitRow(spec.id, { ...w, held_since: t }, t)] });
+        continue;
+      }
+      if (w.held_since !== null) {
+        w = { deadline: w.deadline + (t - w.held_since), held_since: null };
+        emit("plan_unheld", { spec: spec.id, rows: [planWaitRow(spec.id, w, t)], deadline: w.deadline });
+      }
+      if (live === true) leadGone.delete(spec.id);
+      else if (live === false && !leadGone.has(spec.id)) leadGone.set(spec.id, t);
+      if (t >= w.deadline) planAside(spec, false);
+      else if (leadGone.has(spec.id) && t - leadGone.get(spec.id) >= caps.t_lead_gone_s) planAside(spec, true);
+    }
   }
 
   // ---- the end of the queue (spec section 11) ----
@@ -2349,6 +2468,9 @@ function start(opts) {
         }
         // the idea threads, on the snapshot the watchdog just read: sessions are started, fed, parked and closed. Its
         // posts are outbox writes, run here. Like the watchdog's, its error is one stderr line.
+        // a spec that waits for the lead's plan: asked, and its clocks moved, on that same snapshot
+        atomic(planTick);
+        for (const f of effects.splice(0)) await f();
         if (lctx) {
           try { await threadLoop.tick(lctx, now()); } catch (e) { process.stderr.write(`threads: ${String((e && e.message) || e).split("\n")[0]}\n`); }
           for (const f of effects.splice(0)) { try { await f(); } catch (e) { process.stderr.write(`threads: ${String((e && e.message) || e).split("\n")[0]}\n`); } }

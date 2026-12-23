@@ -28,10 +28,10 @@ const desk = lazy("../desk");
 const deskLead = lazy("../desk/lead");
 const watchWaits = lazy("./watchdog/waits");
 
-const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "set-integration", "schedule", "wake", "merge-branch",
+const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "plan-ready", "set-integration", "schedule", "wake", "merge-branch",
   "repo", "inbox-add", "thread", "ask", "question", "say", "pane", "keepalive", "note", "pause", "unpause", "stop"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
-const ANSWERS = ["approve", "deny", "fail"];
+const ANSWERS = ["approve", "deny", "fail", "retry", "drop"]; // retry|drop: the plan question (core:plan); inbox.signal checks the wait's own options
 const OK_OUTCOME = /^(merged|mr|kept)/;
 // Bookkeeping events the foreground printer hides: three deadline re-arms per job every two minutes, timer and inbox
 // plumbing, session id updates and the step journal's intent/done pair. `engine events` prints everything.
@@ -496,7 +496,7 @@ function cmdSignal(args, io) {
 // ---- the queue: enqueue, start, done, drop (spec section 6) ----------------------------------------------------
 
 const START_RUNNING = 4; // `engine start` when an engine already runs for the project (R5): not a failure for the caller
-const ENQUEUE_USAGE = "usage: engine enqueue <spec> --runner lead|engine --integration merge|mr|keep [--push (implied by mr)] --batch <id> [--gate <id>] [--worktree <path>] [--budget-attempts N] [--budget-tokens N] [--project P]";
+const ENQUEUE_USAGE = "usage: engine enqueue <spec> --runner lead|engine --integration merge|mr|keep [--push (implied by mr)] --batch <id> [--thread <key>] [--gate <id>] [--worktree <path>] [--budget-attempts N] [--budget-tokens N] [--project P]";
 
 // The real path of a file that need not exist yet: symlinks are resolved in the part that does, and a link to nothing
 // is followed to where it leads. `hops` ends a loop of links.
@@ -715,6 +715,46 @@ function cmdDrop(args, io) {
   } finally { d.close(); }
   io.out(`drop of ${spec} sent: the engine applies it at its next tick; engine status and the feed show the result`);
   if (!engineRunning(project)) io.out("no engine is running: tmux-ctl engine start applies the drop");
+  return 0;
+}
+
+const PLAN_READY_USAGE = "usage: engine plan-ready <spec> [--project P]";
+
+// The lead hands over the plan of a spec that is `planning` (`[Engine] plan wanted: <spec>`), from the checkout it wrote
+// it in: the check of an enqueue with a plan (planCheck), the plan and its tasks committed and unchanged, and `registry
+// validate`. One inbox row; the core checks the plan again when it drains it, records the checkout and starts the spec.
+function cmdPlanReady(args, io) {
+  const p = parseArgs(args);
+  if (p.error || p.pos.length !== 1) { io.err(`engine: plan-ready: ${p.error || PLAN_READY_USAGE}\n`); return 2; }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  const spec = p.pos[0];
+  const refuse = (why) => { io.err(`engine: plan-ready: ${why}\n`); return 1; };
+  if (!dbExists(project)) return refuse(`${spec} is not in the queue`);
+  const d = db.open(project);
+  try {
+    const state = queue.planRefusal(d, spec);
+    if (state) return refuse(state);
+    const worktree = git(io.cwd, ["rev-parse", "--show-toplevel"]);
+    if (!worktree) return refuse("not inside a git checkout: run it from the spec's worktree");
+    const found = planCheck(worktree, spec);
+    if (found.why) return refuse(found.why);
+    for (const rel of [found.plan, `${found.plan}.tasks.json`]) {
+      if (git(worktree, ["ls-files", "--", rel]) !== rel) return refuse(`${rel} is not committed: commit it first`);
+      if (git(worktree, ["status", "--porcelain", "--", rel])) return refuse(`${rel} has uncommitted changes: commit it first`);
+    }
+    const lines = [];
+    let rc;
+    try { rc = require("../registry/validate").main([found.plan], { cwd: worktree, out: (l) => lines.push(l) }); } catch (e) {
+      return refuse(`registry validate: ${String((e && e.message) || e).split("\n")[0]}`);
+    }
+    if (rc) return refuse(`registry validate: ${lines[0] || `exit ${rc}`}`);
+    const n = d.prepare("SELECT COUNT(*) AS n FROM inbox WHERE spec=? AND source='user' AND kind='plan_ready'").get(spec).n;
+    inbox.insert(d, { source: "user", source_id: n ? `plan_ready:${spec}#${n + 1}` : `plan_ready:${spec}`, spec, kind: "plan_ready",
+      payload: { plan: found.plan, worktree, branch: git(worktree, ["branch", "--show-current"]) || null } }, Date.now() / 1000);
+    io.out(`plan of ${spec} sent: ${found.plan}; the engine checks it again and starts the spec at its next ticks`);
+  } finally { d.close(); }
+  if (!engineRunning(project)) io.out("no engine is running: tmux-ctl engine start takes the plan");
   return 0;
 }
 
@@ -1344,6 +1384,7 @@ async function main(argv, io0) {
       case "start": return await cmdStart(rest, io);
       case "done": return cmdDone(rest, io);
       case "drop": return cmdDrop(rest, io);
+      case "plan-ready": return cmdPlanReady(rest, io);
       case "set-integration": return cmdSetIntegration(rest, io);
       case "schedule": return await cmdSchedule(rest, io);
       case "wake": return await cmdWake(rest, io);

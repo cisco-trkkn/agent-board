@@ -1,0 +1,382 @@
+"use strict";
+// The lead writes the plan, the engine runs it (S3 b threads, Task 17): a thread's spec without a plan takes its turn as
+// `planning`, the lead is asked once, `engine plan-ready` hands the plan back, and without a lead or a plan the spec is
+// set aside with a question. A real engine over a scratch database and a scratch git repo (threads_loop_helpers.js): no
+// tmux, no Discord, no Claude session. `plan-ready` runs the real git and the real `registry validate` on that repo.
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const cp = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+const cli = require("../lib/engine/cli");
+const dbm = require("../lib/engine/db");
+const inbox = require("../lib/engine/inbox");
+const lead = require("../lib/engine/lead");
+const paths = require("../lib/engine/paths");
+const policy = require("../lib/engine/policy");
+const queue = require("../lib/engine/queue");
+const board = require("../lib/desk/board");
+const pass = require("../lib/desk/pass");
+const questions = require("../lib/questions/store");
+const { P, TICK_S, run: runWith } = require("./threads_loop_helpers");
+const wd = require("./watchdog_helpers");
+
+const run = runWith(test);
+const A = "docs/superpowers/specs/2026-01-01-alpha-design.md";
+const B = "docs/superpowers/specs/2026-01-02-beta-design.md";
+const PLAN = "docs/superpowers/plans/2026-01-01-alpha.md";
+const PLAN_S = 300;
+const GONE_S = 60;
+const CAPS = { t_summary_s: 60, t_plan_s: PLAN_S, t_lead_gone_s: GONE_S };
+const LEAD = { pane: "%1", pid: 100, session: P, window: "claude", sid: "sid-lead", mod: "ready" };
+const LIMIT = ["  ⎿  You've hit your 5-hour limit · resets 3pm (Europe/Madrid)"];
+const WANTED = `[Engine] plan wanted: ${A}`;
+const Q_PLAN = `no plan from the lead after ${PLAN_S / 60} min: try again, or drop it?`;
+const Q_GONE = `no lead running for ${GONE_S / 60} min to write the plan: try again, or drop it?`;
+
+// ---- the scratch repo, the queue rows and the readers ------------------------------------------------------------
+
+const git = (h, ...a) => cp.execFileSync("git", ["-C", h.repo, ...a], { encoding: "utf8" }).trim();
+const write = (h, rel, text) => { fs.mkdirSync(path.dirname(path.join(h.repo, rel)), { recursive: true }); fs.writeFileSync(path.join(h.repo, rel), text); };
+function gitInit(h) {
+  git(h, "init", "-q", "-b", "main");
+  for (const [k, v] of [["user.email", "t@example.com"], ["user.name", "T"], ["commit.gpgsign", "false"]]) git(h, "config", k, v);
+  write(h, A, "# Alpha\n");
+  write(h, B, "# Beta\n");
+  git(h, "add", "-A");
+  git(h, "commit", "-q", "-m", "specs");
+}
+const task = (i) => ({ subject: `T${i}`,
+  description: `Do T${i}.\n\n\`\`\`json:metadata\n${JSON.stringify({ verifyCommand: "true", modelTier: "standard", files: ["a.js"] })}\n\`\`\`` });
+// The lead's plan for A: `n` tasks, a manifest `registry validate` accepts, committed unless told otherwise.
+function writePlan(h, { n = 13, commit = true, tasks, writes = [{ path: "a.js", mode: "create" }] } = {}) {
+  const manifest = { spec: A, base: git(h, "rev-parse", "HEAD"), depends_on: [], writes };
+  write(h, PLAN, `# Alpha plan\n\n**Spec:** ${A}\n\n\`\`\`json:manifest\n${JSON.stringify(manifest)}\n\`\`\`\n`);
+  write(h, `${PLAN}.tasks.json`, tasks === undefined ? JSON.stringify({ tasks: Array.from({ length: n }, (_, i) => task(i + 1)) }) : tasks);
+  if (commit) { git(h, "add", "-A"); git(h, "commit", "-q", "-m", "plan"); }
+}
+
+let seq = 0;
+const row = (h, spec, over = {}, batch = "b1") => inbox.insert(h.db, { source: "user", source_id: `enqueue:${spec}@${batch}:${++seq}`, spec, kind: "enqueue",
+  payload: { runner: "engine", integration: "keep", push: false, batch, gate: null, worktree: h.repo, branch: null, plan: null, ...over } }, h.clock.t);
+// a change of the record that the replay sees too: the row and its event
+const seed = (h, table, r) => dbm.tx(h.db, () => { dbm.put(h.db, table, r); dbm.event(h.db, { kind: "test_seed", rows: [{ table, row: r }] }); });
+const pause = (h, on) => seed(h, "desk_state", { key: "paused", value: on ? "1" : "0", updated_at: h.clock.t });
+const spec = (h, id = A) => h.db.prepare("SELECT * FROM specs WHERE id=?").get(id);
+const events = (h, kind, id = A) => h.db.prepare("SELECT * FROM events WHERE kind=? AND spec=? ORDER BY seq").all(kind, id).map((e) => ({ ...e, detail: JSON.parse(e.detail) }));
+const wait = (h, id = A) => h.db.prepare("SELECT * FROM waits WHERE spec=? ORDER BY asked_at DESC, rowid DESC LIMIT 1").get(id);
+const leadLines = (h) => {
+  lead.publish(P, h.db);
+  const file = path.join(paths.engineDir(), `${P}.lead.jsonl`);
+  return fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).text) : [];
+};
+const posts = (h, key) => h.posts().filter(([k]) => k === key).map(([, text]) => text);
+async function engineCmd(h, args) {
+  const out = []; const err = [];
+  const rc = await cli.main([...args, "--project", P], { out: (s) => out.push(s), err: (s) => err.push(s), cwd: h.repo });
+  return { rc, out: out.join("\n"), err: err.join("") };
+}
+const planReady = (h, id = A) => engineCmd(h, ["plan-ready", id]);
+const planRows = (h) => h.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE kind='plan_ready'").get().n;
+const signal = (h, answer, id = A) => assert.deepEqual(inbox.signal(h.db, id, answer, null, h.clock.t), { rc: 0 });
+
+// A's row is drained with the engine still paused: A (a thread's spec, no plan) is queued, with B behind it when asked.
+async function queued(h, { withLead = true, second = false } = {}) {
+  gitInit(h);
+  if (withLead) h.w.panes.push({ ...LEAD });
+  const { key } = await h.open("alpha");
+  row(h, A, { thread: key });
+  if (second) row(h, B, { runner: "lead" }, "b0");
+  await h.tick();
+  h.summary(key);
+  await h.tick(2);
+  assert.equal(h.thread(key).state, "parked");
+  h.posts();
+  return key;
+}
+// The engine is unpaused and A has its turn.
+async function planning(h, o) {
+  const key = await queued(h, o);
+  pause(h, false);
+  await h.tick();
+  assert.equal(spec(h).state, "planning");
+  return key;
+}
+const deadline = (h) => JSON.parse(h.db.prepare("SELECT value FROM desk_state WHERE key=?").get(`plan_wait:${A}`).value).deadline;
+// ticks until the engine's clock is at `t`
+const until = async (h, t) => { while (h.clock.t + TICK_S <= t) await h.tick(); };
+
+// ---- the turn ------------------------------------------------------------------------------------------------------
+
+run("at its turn the spec is `planning`: one lead line, a plan_asked event, and the spec behind it waits", async (h) => {
+  await planning(h, { second: true });
+  const s = spec(h);
+  assert.deepEqual([s.state, s.runner, s.plan, s.policy_version], ["planning", "engine", null, null]);
+  assert.equal(events(h, "plan_asked").length, 1);
+  assert.deepEqual(leadLines(h).filter((l) => l.includes("plan wanted")), [WANTED]);
+  await h.tick(3);
+  assert.equal(spec(h, B).state, "queued", "the queue behind a planning spec waits");
+  assert.equal(events(h, "plan_asked").length, 1);
+  assert.deepEqual(leadLines(h).filter((l) => l.includes("plan wanted")), [WANTED]);
+  assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM jobs").get().n, 0, "a planning spec runs no job");
+  assert.equal(events(h, "handed_to_lead").length, 0);
+}, { caps: CAPS });
+
+run("an engine restart does not ask again, and the deadline is the same", async (h) => {
+  await planning(h);
+  const due = deadline(h);
+  assert.equal(due, events(h, "plan_asked")[0].ts + PLAN_S);
+  leadLines(h);
+  h.restart();
+  await h.tick(3);
+  assert.equal(spec(h).state, "planning");
+  assert.equal(events(h, "plan_asked").length, 1);
+  assert.deepEqual(leadLines(h).filter((l) => l.includes("plan wanted")), [WANTED]);
+  assert.equal(deadline(h), due);
+  await until(h, due - 1);
+  assert.equal(spec(h).state, "planning", "not earlier than the deadline it had before the restart");
+  await h.tick();
+  assert.equal(spec(h).state, "awaiting_you", "and not later");
+}, { caps: CAPS });
+
+// ---- plan-ready ----------------------------------------------------------------------------------------------------
+
+run("a good plan-ready: one plan_ready row, and the spec starts by the next tick as any engine-run spec", async (h) => {
+  await planning(h, { second: true });
+  writePlan(h, { n: 13 });
+  const r = await planReady(h);
+  assert.equal(r.rc, 0, r.err);
+  assert.match(r.out, new RegExp(`^plan of ${A} sent: ${PLAN}`));
+  assert.equal(planRows(h), 1);
+  await h.tick();
+  await h.tick();
+  const s = spec(h);
+  assert.equal(events(h, "spec_started").length, 1);
+  assert.notEqual(s.state, "planning");
+  assert.deepEqual([s.plan, s.policy_version, s.budget_attempts, s.budget_tokens],
+    [PLAN, policy.POLICY_VERSION, policy.scaledBudget(13).attempts, policy.scaledBudget(13).tokens]);
+  assert.equal(policy.scaledBudget(13).attempts, 65, "13 tasks: a budget above the default, so the plan's task count was read");
+  assert.equal(typeof s.policy_hash, "string");
+  assert.equal(fs.realpathSync(s.worktree), fs.realpathSync(h.repo));
+  assert.equal(s.branch, "main");
+  assert.equal(spec(h, B).state, "queued");
+  assert.equal(events(h, "handed_to_lead").length, 0);
+}, { caps: CAPS });
+
+run("plan-ready for a spec that is not planning is refused with exit 1 and no row", async (h) => {
+  await queued(h);
+  writePlan(h);
+  const r = await planReady(h);
+  assert.equal(r.rc, 1);
+  assert.equal(r.err, `engine: plan-ready: ${A} is queued: no plan is wanted for it\n`);
+  const none = await planReady(h, "docs/superpowers/specs/nope.md");
+  assert.equal(none.rc, 1);
+  assert.equal(none.err, "engine: plan-ready: docs/superpowers/specs/nope.md is not in the queue\n");
+  assert.equal(planRows(h), 0);
+}, { caps: CAPS });
+
+for (const [name, make, why] of [
+  ["no plan names the spec", () => {}, /^engine: plan-ready: no plan names /],
+  ["a plan that is not committed", (h) => writePlan(h, { commit: false }), new RegExp(`^engine: plan-ready: ${PLAN} is not committed: commit it first\n$`)],
+  ["a plan changed since its commit", (h) => { writePlan(h); fs.appendFileSync(path.join(h.repo, `${PLAN}.tasks.json`), "\n"); },
+    new RegExp(`^engine: plan-ready: ${PLAN}.tasks.json has uncommitted changes: commit it first\n$`)],
+  ["tasks the engine cannot compile", (h) => writePlan(h, { tasks: "{not json" }), new RegExp(`^engine: plan-ready: ${PLAN}: `)],
+  ["a plan `registry validate` finds a defect in", (h) => writePlan(h, { writes: [{ path: "README.md", mode: "modify" }] }),
+    /^engine: plan-ready: registry validate: (modify path missing at base: README\.md|task file not covered: a\.js)\n$/],
+]) {
+  run(`plan-ready with ${name} is refused with the reason, exit 1 and no row`, async (h) => {
+    await planning(h);
+    make(h);
+    const r = await planReady(h);
+    assert.equal(r.rc, 1, `${r.out} ${r.err}`);
+    assert.match(r.err, why);
+    assert.equal(planRows(h), 0);
+    await h.tick(2);
+    assert.equal(spec(h).state, "planning");
+  }, { caps: CAPS });
+}
+
+run("the core checks the plan again when it drains the row: one that broke since is refused and the spec stays planning", async (h) => {
+  await planning(h);
+  writePlan(h);
+  assert.equal((await planReady(h)).rc, 0);
+  fs.writeFileSync(path.join(h.repo, `${PLAN}.tasks.json`), "{not json");
+  await h.tick(2);
+  const s = spec(h);
+  assert.deepEqual([s.state, s.plan], ["planning", null]);
+  assert.equal(events(h, "plan_refused").length, 1);
+  assert.equal(events(h, "spec_started").length, 0);
+}, { caps: CAPS });
+
+// ---- set aside -----------------------------------------------------------------------------------------------------
+
+run("after t_plan_s with a lead running: the question, the thread's line, and the next spec starts", async (h) => {
+  const key = await planning(h, { second: true });
+  const due = deadline(h);
+  await until(h, due - 1);
+  assert.equal(spec(h).state, "planning");
+  assert.equal(spec(h, B).state, "queued");
+  await h.tick();
+  assert.equal(spec(h).state, "awaiting_you");
+  const w = wait(h);
+  assert.deepEqual([w.step, w.options, w.question, JSON.parse(w.recommendation).option, w.answered_at], ["core:plan", "retry|drop", Q_PLAN, "retry", null]);
+  assert.deepEqual(posts(h, key), [`The spec is set aside: no plan from the lead after ${PLAN_S / 60} min. Answer its question to try again or to drop it.`]);
+  await h.tick();
+  assert.equal(spec(h, B).state, "running", "the queue goes on with the next spec");
+  assert.equal(events(h, "lead_turn", B).length, 1);
+}, { caps: CAPS });
+
+run("with no live lead for t_lead_gone_s: the question, long before t_plan_s", async (h) => {
+  await planning(h, { withLead: false });
+  const asked = events(h, "plan_asked")[0].ts;
+  await until(h, asked + GONE_S - 1);
+  assert.equal(spec(h).state, "planning");
+  await h.tick(2);
+  assert.equal(spec(h).state, "awaiting_you");
+  assert.equal(wait(h).question, Q_GONE);
+  assert.ok(h.clock.t < deadline(h));
+}, { caps: CAPS });
+
+run("a lead that is back within t_lead_gone_s stops the clock, and it starts from zero when the lead goes again", async (h) => {
+  await planning(h, { withLead: false });
+  await h.tick(2); // 2 ticks with no lead
+  h.w.panes.push({ ...LEAD });
+  await h.tick(); // back
+  h.drop(LEAD.pane);
+  await h.tick(3); // gone again: 5 ticks without a lead in all, 3 in a row
+  assert.equal(spec(h).state, "planning", "the earlier time without a lead does not count");
+  await h.tick(3);
+  assert.equal(spec(h).state, "awaiting_you");
+  assert.equal(wait(h).question, Q_GONE);
+}, { caps: CAPS });
+
+run("a plan that arrives after the spec was set aside is refused: answer its question first", async (h) => {
+  await planning(h, { withLead: false });
+  await h.tick(6);
+  assert.equal(spec(h).state, "awaiting_you");
+  writePlan(h);
+  const r = await planReady(h);
+  assert.equal(r.rc, 1);
+  assert.equal(r.err, `engine: plan-ready: ${A} is awaiting_you: answer its question first\n`);
+  assert.equal(planRows(h), 0);
+}, { caps: CAPS });
+
+run("`retry` puts the spec back at its turn and asks again; then a plan runs it", async (h) => {
+  await planning(h, { withLead: false, second: true });
+  await h.tick(6);
+  assert.equal(spec(h).state, "awaiting_you");
+  await h.tick(2);
+  assert.equal(spec(h, B).state, "running");
+  h.w.panes.push({ ...LEAD });
+  signal(h, "retry");
+  await h.tick();
+  assert.deepEqual([spec(h).state, spec(h).outcome, wait(h).answer], ["queued", null, "retry"]);
+  assert.deepEqual(queue.done(h.db, B, "kept", h.clock.t), { rc: 0 });
+  await h.tick(2);
+  assert.equal(spec(h).state, "planning", "asked again at its turn");
+  assert.equal(events(h, "plan_asked").length, 2);
+  assert.deepEqual(leadLines(h).filter((l) => l.includes("plan wanted")), [WANTED, WANTED]);
+  assert.equal(deadline(h), events(h, "plan_asked")[1].ts + PLAN_S, "a new ask has a new deadline");
+  writePlan(h, { n: 1 });
+  assert.equal((await planReady(h)).rc, 0);
+  await h.tick(2);
+  assert.equal(events(h, "spec_started").length, 1);
+}, { caps: CAPS });
+
+run("`drop` ends the spec as dropped, and the queue finishes and reports", async (h) => {
+  const key = await planning(h, { withLead: false, second: true });
+  await h.tick(6);
+  h.posts();
+  signal(h, "drop");
+  await h.tick();
+  assert.deepEqual([spec(h).state, spec(h).outcome, wait(h).answer], ["done", "dropped — no plan", "drop"]);
+  assert.equal(events(h, "spec_dropped").length, 1);
+  assert.deepEqual(posts(h, key), ["The spec was stopped before it had a plan: dropped — no plan."]);
+  await h.tick();
+  assert.deepEqual(queue.done(h.db, B, "kept", h.clock.t), { rc: 0 });
+  await h.tick();
+  await h.eng.finish();
+  assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='queue_finished'").get().n, 1, "the queue ends once the spec has left the queue");
+  assert.deepEqual(queue.unfinished(h.db), []);
+}, { caps: CAPS });
+
+// ---- pause, limit hold ---------------------------------------------------------------------------------------------
+
+run("paused: no spec enters planning; unpaused, it does", async (h) => {
+  await queued(h);
+  await h.tick(3);
+  assert.equal(spec(h).state, "queued");
+  assert.equal(events(h, "plan_asked").length, 0);
+  assert.deepEqual(leadLines(h).filter((l) => l.includes("plan wanted")), []);
+  pause(h, false);
+  await h.tick();
+  assert.equal(spec(h).state, "planning");
+}, { caps: CAPS });
+
+run("a pause while planning moves the deadline by its length, and no question is raised for that time", async (h) => {
+  await planning(h, { withLead: false });
+  const due = deadline(h);
+  await h.tick(); // 1 tick with no lead
+  pause(h, true);
+  await h.tick(30); // longer than t_plan_s and t_lead_gone_s
+  assert.equal(spec(h).state, "planning");
+  pause(h, false);
+  await h.tick();
+  assert.equal(spec(h).state, "planning", "the time before and during the pause is not counted against the lead");
+  assert.equal(deadline(h), due + 30 * TICK_S);
+  await h.tick(2);
+  assert.equal(spec(h).state, "planning");
+  await h.tick(3);
+  assert.equal(spec(h).state, "awaiting_you", "t_lead_gone_s from the end of the pause");
+}, { caps: CAPS });
+
+run("under a usage-limit hold nothing is asked, and the hold's time moves the deadline", async (h) => {
+  await queued(h);
+  h.w.panes.find((p) => p.pane === LEAD.pane).screen = LIMIT;
+  pause(h, false);
+  await h.tick(3);
+  assert.equal(spec(h).state, "queued", "no ask under the hold");
+  h.w.panes.find((p) => p.pane === LEAD.pane).screen = [];
+  await h.tick(2);
+  assert.equal(spec(h).state, "planning");
+  const due = deadline(h);
+  h.w.panes.find((p) => p.pane === LEAD.pane).screen = LIMIT;
+  await h.tick(25);
+  assert.equal(spec(h).state, "planning");
+  h.w.panes.find((p) => p.pane === LEAD.pane).screen = [];
+  await h.tick(2);
+  assert.equal(spec(h).state, "planning");
+  assert.ok(deadline(h) >= due + 24 * TICK_S, `${deadline(h)} moved from ${due}`);
+}, { caps: CAPS });
+
+// ---- a deleted thread ----------------------------------------------------------------------------------------------
+
+run("a spec whose thread was deleted still runs", async (h) => {
+  const key = await planning(h);
+  h.deleted(key, h.thread(key).thread_id);
+  await h.tick();
+  assert.equal(h.thread(key).note, "deleted in Discord");
+  writePlan(h, { n: 1 });
+  assert.equal((await planReady(h)).rc, 0);
+  await h.tick(2);
+  assert.equal(events(h, "spec_started").length, 1);
+}, { caps: CAPS });
+
+run("the question of a spec whose thread was deleted is on the pinned board", async (h) => {
+  const key = await planning(h, { withLead: false });
+  h.deleted(key, h.thread(key).thread_id);
+  await h.tick(7);
+  assert.equal(spec(h).state, "awaiting_you");
+  const needs = board.gather(h.db, h.clock.t, { config: {}, lead: null, seenAt: null }).needs;
+  assert.deepEqual(needs.map((q) => [q.spec, q.wait, q.question]), [[A, wait(h).id, Q_GONE]]);
+  assert.deepEqual(questions.openRows(h.db).map((q) => q.options), ["retry|drop"]);
+}, { caps: CAPS });
+
+test("the usage lines name --thread and plan-ready", async () => {
+  const err = [];
+  assert.equal(await cli.main(["enqueue"], { out: () => {}, err: (s) => err.push(s), cwd: process.cwd() }), 2);
+  assert.match(err.join(""), /--batch <id> \[--thread <key>\] \[--gate <id>\]/);
+  err.length = 0;
+  assert.equal(await cli.main(["plan-ready"], { out: () => {}, err: (s) => err.push(s), cwd: process.cwd() }), 2);
+  assert.equal(err.join(""), "engine: plan-ready: usage: engine plan-ready <spec> [--project P]\n");
+});
