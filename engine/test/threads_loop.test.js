@@ -318,6 +318,21 @@ run("usage limit: after the reset a thinker still at its limit screen is typed `
   assert.deepEqual(h.posts(), []);
 });
 
+run("usage limit: a thinker working under a stale limit line is not held again", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  const reset = limitHit(h, key);
+  await h.tick();
+  past(h, reset);
+  await h.tick();
+  assert.deepEqual(h.typed(pane), ["continue"]);
+  h.put(pane, "user", "continue");
+  h.thinker(key).mod = "busy";   // working, the old line still on screen
+  await h.tick(5);
+  h.msg(key, "one more thing");
+  await h.tick(3);
+  assert.ok(h.typed(pane).some((l) => l.startsWith("[Desk] message: read ")), "the message was held: " + JSON.stringify(h.typed(pane)));
+});
+
 run("usage limit: `continue` with no user row is sent again as any other line, and is not typed a second time once taken", async (h) => {
   const { key, pane } = await h.open("alpha");
   limitHit(h, key, -120);   // first seen after its reset: no hold

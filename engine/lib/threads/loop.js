@@ -206,7 +206,8 @@ function tellPaused(l, keys, snap, now) {
 
 // No hold, and an active thinker still shows its limit line: with messages pending, typing them is what wakes it
 // (deliver.js); with none, `continue` is typed, proven and retried as any other line (a `user` row of the transcript).
-// A limit screen that is still there t_deliver_s after the line was taken, or a line never taken, starts the hold again.
+// A limit screen that is still there t_deliver_s after the line was taken, or a line never taken, starts the hold again
+// once the thinker is at its prompt.
 async function unstick(l, th, p, snap, now, pending) {
   const { t, w } = l;
   const mem = memOf(l);
@@ -227,7 +228,7 @@ async function unstick(l, th, p, snap, now, pending) {
   if (!probe.taken && deliver.taken(p.transcript, CONTINUE) > probe.base) { mem.probe.set(key, { taken: true, from: mem.n }); return; }
   const secs = deliver.waited(l, key, "limit", probe.taken ? `${probe.from}|taken` : `${probe.from}|${probe.tries}`);
   if (secs < t.caps.t_deliver_s) return;
-  if (probe.taken || probe.tries >= t.caps.t_deliver_tries) { holdAgain(); return; }
+  if (probe.taken || probe.tries >= t.caps.t_deliver_tries) { if (p.state === "prompt") holdAgain(); return; }   // working: no hold
   if (!atLimit(snap, p) || !deliver.sure(l, key, p.pane, atLimit)) return;
   if (probe.tries === 1) deliver.enter(w, p.pane); else await deliver.typeLine(w, p.pane, CONTINUE);
   probe.tries += 1;
