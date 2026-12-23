@@ -13,6 +13,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const panes = require("../engine/panes");
 const pt = require("../engine/panetable");
+const snapshot = require("../engine/snapshot");
 const store = require("./store");
 const deliver = require("./deliver");
 const { say, home } = require("./say");
@@ -44,11 +45,18 @@ function requestedAt(l, th) {
 // The verified close of one pane. After it the snapshot no longer says what the panes are: the loop reads it again.
 // Before it too: panes.close types no `/exit` into a pane that shows a dialog, and it knows that from the snapshot of
 // its tick, which can be a close or two old by now. The new tick key makes it read the panes as they are.
+// What it read (once more before a second `/exit`) stays in the snapshot's cache, and it still shows the closed
+// session: it is stored as the one the loop has worked on, or an engine tick between two watchdog ticks would run the
+// loop on it and take the closed session for the thread's next one.
 async function close(l, pane, now) {
   l.mem.closed.add(pane);
   l.mem.stale = true;
   l.w.tick = `${l.w.tick}+c${++l.mem.looks}`;
-  try { return await panes.close(l.w, pane, now); } catch (e) { return { outcome: "failed", verified: false, error: String((e && e.message) || e).split("\n")[0] }; }
+  let r;
+  try { r = await panes.close(l.w, pane, now); } catch (e) { r = { outcome: "failed", verified: false, error: String((e && e.message) || e).split("\n")[0] }; }
+  const seen = snapshot.read(l.w, now);   // the cache's: panes.close has read under this key
+  if (seen) l.mem.last = seen;
+  return r;
 }
 
 // The session of a thread ends: its live helpers first (rows whose `owner` is its pane), then the thinker.

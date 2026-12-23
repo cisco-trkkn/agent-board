@@ -12,14 +12,16 @@ const CAPS = { ...caps.DEFAULTS };
 
 // A world with an injected clock (sleep advances it) and seams for tmux keys, kills and process lookup.
 // `dies(world)` decides, on every lookup, whether the pid has left.
-function world({ pid = 4242, cmd = "claude", hasPane = true, inSnap = true, dies = () => false, afterTerm, state } = {}) {
+// `state`: the pane's state in the snapshot; `stateAfterAsk`: its state once the first /exit has been typed.
+function world({ pid = 4242, cmd = "claude", hasPane = true, inSnap = true, dies = () => false, afterTerm, state, stateAfterAsk, tick } = {}) {
   const db = new DatabaseSync(":memory:");
   db.exec(edb.SCHEMA);
   pt.upsertPane(db, { pane: "%3", project: "p", started_at: 1 });
-  const w = { t: 1000, keys: [], kills: [], cmd, pid, termed: false, reused: false, hasPane, db };
+  const w = { t: 1000, keys: [], kills: [], cmd, pid, termed: false, reused: false, hasPane, db, reads: 0 };
+  const stateNow = () => (stateAfterAsk && asks(w) >= 1 ? stateAfterAsk : state);
   w.ctx = {
-    db, project: "p", caps: CAPS,
-    run: () => ({ status: 0, stdout: JSON.stringify({ ts: 1, project: "p", panes: inSnap ? [{ pane: "%3", pid, window: "w", role: "worker", name: "a", session: "s", ...(state ? { state } : {}) }] : [] }) }),
+    db, project: "p", caps: CAPS, ...(tick ? { tick } : {}),
+    run: () => { w.reads += 1; return { status: 0, stdout: JSON.stringify({ ts: w.t, project: "p", panes: inSnap ? [{ pane: "%3", pid, window: "w", role: "worker", name: "a", session: "s", ...(stateNow() ? { state: stateNow() } : {}) }] : [] }) }; },
     clock: { now: () => w.t, sleep: async (s) => { w.t += s; } },
     tmux: (argv) => { w.keys.push(argv); },
     hasPane: () => w.hasPane,
@@ -132,6 +134,27 @@ for (const state of ["prompt", "spinner"]) {
     assert.deepEqual(w.kills, []);
   });
 }
+
+for (const [name, tick] of [["without a tick key", undefined], ["under a caller's tick key", "wd-1@1000"]]) {
+  for (const dialog of ["permission", "question"]) {
+    test(`a ${dialog} dialog that opens after the first /exit gets no second one (${name}): the pane is read again, then killed by pid`, async () => {
+      const w = world({ state: "spinner", stateAfterAsk: dialog, tick, afterTerm: (x) => { x.pid = -1; } });
+      const r = await panes.close(w.ctx, "%3", w.t);
+      assert.deepEqual(r, { outcome: "killed", verified: true });
+      assert.deepEqual(w.keys, [["send-keys", "-t", "%3", "-l", "/exit"], ["send-keys", "-t", "%3", "Enter"]], "the second /exit went into the dialog");
+      assert.deepEqual(w.kills, [[4242, "SIGTERM"]]);
+      assert.ok(w.t - 1000 < 2 * CAPS.r5_close_s, "it waited for a second /exit it never typed");
+    });
+  }
+}
+
+test("a pane still at work after the first /exit gets the second one, after one more read of the panes", async () => {
+  const w = world({ state: "spinner", tick: "wd-1@1000", dies: (x) => asks(x) >= 2 });
+  const r = await panes.close(w.ctx, "%3", w.t);
+  assert.equal(r.outcome, "retried");
+  assert.equal(asks(w), 2);
+  assert.equal(w.reads, 2, "one read when the close begins, one before the second /exit");
+});
 
 test("health json", () => {
   const w = world();

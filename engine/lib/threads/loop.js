@@ -2,7 +2,8 @@
 // The thread loop (spec S3 b threads §1, §5, §6): on an engine tick each idea thread moves on.
 //
 //   opening   Discord has made the thread (its id is known): one thinker is started, with a brief file as its first
-//             message. `active` once the session's transcript shows that brief. No id, or no brief, within t_start_s:
+//             message. `active` once the session's transcript shows that brief (the mark of that start, not of an
+//             earlier one). No id, or no brief, within t_start_s:
 //             the op or the start once more, then `parked` with a line saying why.
 //   active    its messages are handed over (deliver.js); after t_idle_s with nothing going on it is asked to park.
 //   parking   park.js: the summary, then the close; `parked`, or `opening` again when it was asked to reopen.
@@ -42,7 +43,19 @@ const iso = (ts) => new Date(ts * 1000).toISOString().replace(/\.\d+Z$/, "Z");
 const one = (e) => String((e && e.message) || e).split("\n")[0];
 const mtime = (file) => { try { return fs.statSync(file).mtimeMs / 1000; } catch (_) { return null; } };
 const briefFile = (project, key) => path.join(store.dirOf(project, key), "brief.md");
-const briefMark = (project, key) => `Brief: ${briefFile(project, key)}`;
+// The line of a brief that a transcript is searched for. It carries its start's number, so the transcript of an
+// earlier session of the thread never shows it. The number lives in the brief file alone: the last start's mark is
+// the one on disk, whatever the engine remembers.
+const briefMark = (project, key, n) => `Brief: ${briefFile(project, key)} (start ${n})`;
+function lastStart(project, key) {
+  let text;
+  try { text = fs.readFileSync(briefFile(project, key), "utf8"); } catch (_) { return null; }
+  for (const row of text.split("\n")) {
+    const m = /^Brief: .* \(start (\d+)\)$/.exec(row);
+    if (m && row === briefMark(project, key, Number(m[1]))) return { n: Number(m[1]), mark: row };
+  }
+  return null;
+}
 
 function memOf(l) {
   return l.mem || (l.mem = { last: null, at: null, stale: false, n: 0, dt: 0, looks: 0, opening: new Map(), idle: new Map(), miss: new Map(), waits: new Map(),
@@ -57,7 +70,8 @@ function writeBrief(l, th, now) {
   const log = path.join(dir, "log.md");
   const sumAt = mtime(sum);
   const messages = deliver.forBrief(l, th.key, now);
-  const lines = ["[Desk] thread brief", `Thread: ${th.key}`, `Title: ${th.title}`, `Folder: ${dir}`, briefMark(project, th.key), "", "The idea:", String(th.idea || ""), ""];
+  const last = lastStart(project, th.key);
+  const lines = ["[Desk] thread brief", `Thread: ${th.key}`, `Title: ${th.title}`, `Folder: ${dir}`, briefMark(project, th.key, (last ? last.n : 0) + 1), "", "The idea:", String(th.idea || ""), ""];
   if (sumAt === null && mtime(log) === null) lines.push("New idea: no session has worked on this thread yet. Start from the idea.");
   else {
     lines.push("This thread had a session before. Go on from these files alone: read no ledger, plan or source to rebuild context.");
@@ -96,7 +110,8 @@ async function opening(l, th, p, snap, now) {
   }
   if (!o.id) { o.id = true; o.secs = 0; }
   if (p) {
-    if (deliver.taken(p.transcript, briefMark(t.project, th.key))) {
+    const last = lastStart(t.project, th.key);
+    if (last && deliver.taken(p.transcript, last.mark)) {
       deliver.briefShown(l, th.key, () => store.move(t, th.key, "active", { pane: p.pane, session_id: p.session_id || null, note: null, last_activity: now }));
       mem.opening.delete(th.key);
       return;
@@ -170,10 +185,20 @@ function idleFor(l, th, p, snap, pending, dt) {
   return secs;
 }
 
+// The session an `opening` thread waits for, when more than one thinker row carries its key (an earlier session that
+// could not be closed is still on its pane): the one that shows the last start's brief, else the pane that start
+// gave, else the first.
+function openingRow(l, th, snap) {
+  const rows = deliver.thinkersOf(snap, th.key, memOf(l));
+  if (rows.length < 2) return rows[0] || null;
+  const last = lastStart(l.t.project, th.key);
+  return (last && rows.find((x) => deliver.taken(x.transcript, last.mark))) || rows.find((x) => x.pane === th.pane) || rows[0];
+}
+
 async function step(l, th, snap, now, dt) {
   const { t } = l;
   const mem = memOf(l);
-  const p = deliver.thinkerOf(snap, th.key, mem);
+  const p = th.state === "opening" ? openingRow(l, th, snap) : deliver.thinkerOf(snap, th.key, mem);
   if (th.state === "parked") return parked(l, th, p, snap, now);
   if (p) mem.miss.delete(th.key);
   else if (th.state !== "opening" || th.pane) {

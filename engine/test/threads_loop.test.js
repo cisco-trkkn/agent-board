@@ -501,6 +501,84 @@ run("a refresh: the summary is there already, so the session is closed unasked a
   assert.deepEqual(h.posts(), []);
 }, { caps: SUM });
 
+// ---- an engine tick between two watchdog ticks: the loop works on each snapshot once -------------------------------
+
+run("a refresh, then an engine tick 5 s later: the closed session is not taken for the fresh one, and nothing crashes", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  await h.tick();
+  h.summary(key);
+  h.refresh(key);
+  await h.tick();
+  assert.deepEqual([h.typed(pane), h.thread(key).state], [["/exit"], "opening"]);
+  h.clock.t += 5;   // the engine ticks, the watchdog does not: no new snapshot
+  await h.eng.tick();
+  assert.deepEqual([h.thread(key).state, h.thread(key).pane, starts(h, key).length], ["opening", null, 1], "the closed session was taken for the new one");
+  await h.tick();
+  assert.equal(starts(h, key).length, 2);
+  h.boot(key);
+  await h.tick(3);
+  assert.deepEqual([h.thread(key).state, h.thread(key).pane], ["active", starts(h, key).at(-1).pane]);
+  assert.deepEqual(h.posts(), [[key, "Fresh session, same thread."]]);
+}, { caps: SUM });
+
+run("a message during parking, then an engine tick 5 s after the close: a second start and no crash line", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.msg(key, "park");
+  await h.tick();
+  h.msg(key, "wait, one more thing");
+  await h.tick();
+  h.summary(key);
+  await h.tick();
+  assert.deepEqual([exits(h, pane), h.thread(key).state], [1, "opening"]);
+  h.clock.t += 5;
+  await h.eng.tick();
+  assert.deepEqual([h.thread(key).state, h.thread(key).pane, starts(h, key).length], ["opening", null, 1], "the closed session was taken for the new one");
+  await h.tick();
+  assert.equal(starts(h, key).length, 2);
+  h.boot(key);
+  await h.tick(3);
+  assert.deepEqual([h.thread(key).state, h.thread(key).pane], ["active", starts(h, key).at(-1).pane]);
+  assert.deepEqual(h.posts().filter(([, text]) => text === CRASH), []);
+  assert.deepEqual(h.messages(key).map((m) => m.state), ["delivered"]);
+}, { caps: SUM });
+
+// ---- the brief's mark is its start's own ---------------------------------------------------------------------------
+
+run("opening: every start's brief has its own mark", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  const mark = (text) => /^Brief: .+$/m.exec(text)[0];
+  h.drop(pane);
+  await h.tick(2);
+  h.msg(key, "again");
+  await h.tick(2);
+  const [one, two] = starts(h, key);
+  assert.equal(starts(h, key).length, 2);
+  assert.notEqual(mark(one.text), mark(two.text));
+  assert.ok(!mark(two.text).includes(mark(one.text)) && !mark(one.text).includes(mark(two.text)), "one mark is inside the other");
+  assert.ok(mark(two.text).includes(path.join(h.dir(key), "brief.md")));
+});
+
+run("opening: an earlier session of the thread, still on its pane, is not taken for the new one, across an engine restart", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.w.stuck.add(pane);
+  h.w.immortal.add(h.thinker(key).pid);
+  h.msg(key, "park");
+  await h.tick();
+  h.summary(key);
+  await h.tick(2);
+  assert.deepEqual([h.thread(key).state, h.thread(key).note], ["parked", "close failed"]);
+  h.msg(key, "again");
+  await h.tick(2);
+  assert.deepEqual([h.thread(key).state, starts(h, key).length], ["opening", 2]);
+  const fresh = starts(h, key).at(-1);
+  h.restart();   // the engine forgets which pane it could not close
+  await h.tick(2);
+  assert.deepEqual([h.thread(key).state, h.thread(key).pane], ["opening", fresh.pane], "the old session's transcript counted as the new brief");
+  h.put(fresh.pane, "user", fresh.text);   // the new session shows its brief
+  await h.tick();
+  assert.deepEqual([h.thread(key).state, h.thread(key).pane, starts(h, key).length], ["active", fresh.pane, 2]);
+}, { caps: SUM });
+
 run("a refresh with a summary from before this session asks for one first", async (h) => {
   h.say("think alpha");
   await h.tick();

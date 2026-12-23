@@ -1,6 +1,7 @@
 "use strict";
 // Pane lifecycle: start (one launch path, `tmux-ctl _launch`), a verified close (ask, check the process is gone, retry
-// once, kill by PID; a pane that shows a permission or question dialog is not asked, only killed by PID), restart (that close, then that start), the context swap's entry (swap.js runs it) and the health read.
+// once, kill by PID; a pane that shows a permission or question dialog, when the close begins or before the retry, is
+// not asked, only killed by PID), restart (that close, then that start), the context swap's entry (swap.js runs it) and the health read.
 // Every outside effect goes through a ctx seam so tests run on an injected clock:
 //   ctx = { db, project, caps, run, clock:{now, sleep(s)}, tmux(argv) -> {status} or nothing, hasPane(pane), pidCommand(pid), kill(pid, sig),
 //           launch(argv, env) -> {status, stdout, stderr} }
@@ -93,8 +94,15 @@ async function close(ctx, pane, now) {
     ask();
     if (await waitGone(closeS)) outcome = "exited";
     else {
-      ask();
-      outcome = (await waitGone(closeS)) ? "retried" : await killByPid();
+      // The wait was long enough for a dialog to open: the pane is read again, past the caller's tick cache (a caller
+      // that keeps track of the snapshots it has worked on reads the cache after the close, as park.js does).
+      if (ctx.tick !== undefined) ctx.tick = `${ctx.tick}+x`;
+      const again = snapRow(ctx, pane, clock.now());
+      if (again && DIALOG.has(again.state)) outcome = await killByPid();
+      else {
+        ask();
+        outcome = (await waitGone(closeS)) ? "retried" : await killByPid();
+      }
     }
   }
   const t = clock.now();

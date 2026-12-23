@@ -84,7 +84,8 @@ function proof(file, text) {
 
 // The live session of a thread in a snapshot: the row with role `thinker` and that `thread`, never a stored pane id.
 // A pane whose close failed twice (park.js) is not it: its thread has moved on.
-const thinkerOf = (snap, key, mem) => snap.panes.find((x) => x.role === "thinker" && x.thread === key && x.state !== "gone" && !mem.unclosable.has(x.pane)) || null;
+const thinkersOf = (snap, key, mem) => snap.panes.filter((x) => x.role === "thinker" && x.thread === key && x.state !== "gone" && !mem.unclosable.has(x.pane));
+const thinkerOf = (snap, key, mem) => thinkersOf(snap, key, mem)[0] || null;
 
 // The panes as they are now, read past the tick's cache. -> { snap, p: the thread's thinker } or null.
 function look(l, key) {
@@ -239,4 +240,4 @@ function keep(l, key) {
   set(l, key, "kept", waiting(l.t.db, key), { state: "failed" });
 }
 
-module.exports = { TYPE_PAUSE_S, FAILED, line, taken, proof, thinkerOf, sure, waited, typeLine, enter, mayType, tick, forBrief, briefShown, keep, waiting };
+module.exports = { TYPE_PAUSE_S, FAILED, line, taken, proof, thinkersOf, thinkerOf, sure, waited, typeLine, enter, mayType, tick, forBrief, briefShown, keep, waiting };
