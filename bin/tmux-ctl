@@ -1032,7 +1032,8 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     exec python3 -I "${0:A:h:h}/board/metrics.py" "$@" ;;
 
   ""|-h|--help|help)
-    sed -n '2,89p' "$0" | sed 's/^# \{0,1\}//' ;;
+    # title and its "#" line, then the usage list up to the next bare "#" (not a line number)
+    sed -n '2,3p; 4,/^#$/p' "$0" | sed 's/^# \{0,1\}//' ;;
 
   *) die "unknown command '$cmd' (tmux-ctl help)" ;;
 esac
