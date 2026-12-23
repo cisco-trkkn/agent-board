@@ -58,7 +58,7 @@ function dropRefusal(db, spec) {
   if (!s) return `${spec} is not in the queue`;
   if (s.state === "done") return `${spec} is done`;
   const lead = s.runner === "lead";
-  const allowed = s.state === "queued" || s.state === "awaiting_you" || (lead && s.state === "running");
+  const allowed = s.state === "queued" || s.state === "planning" || s.state === "awaiting_you" || (lead && s.state === "running"); // planning runs no job
   const job = !lead && db.prepare("SELECT 1 FROM jobs WHERE spec=? AND state='running' LIMIT 1").get(spec);
   return allowed && !job ? null : `${spec} is ${s.state}: stop its job first`;
 }
@@ -181,10 +181,10 @@ const holder = (db, but) => {
   return s && !(first && yields(db, s, first.wait.answered_at)) ? s : null;
 };
 
-// Why `engine stop` may not end the engine now, or null when it may: a spec at work, integrating or queued. The command
+// Why `engine stop` may not end the engine now, or null when it may: a spec at work, integrating, planning or queued. The command
 // and the core's drain ask the same question; parked and finished specs never refuse it.
 function stopRefusal(db) {
-  const s = db.prepare("SELECT id, state FROM specs WHERE state IN ('running', 'integrating', 'queued') ORDER BY position, created_at LIMIT 1").get();
+  const s = db.prepare("SELECT id, state FROM specs WHERE state IN ('running', 'integrating', 'planning', 'queued') ORDER BY position, created_at LIMIT 1").get();
   return s ? `${s.id} is ${s.state}: stop ends an idle engine; skip or drop it first` : null;
 }
 

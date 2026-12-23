@@ -349,6 +349,58 @@ run("under a usage-limit hold nothing is asked, and the hold's time moves the de
   assert.ok(deadline(h) >= due + 24 * TICK_S, `${deadline(h)} moved from ${due}`);
 }, { caps: CAPS });
 
+// ---- skip, drop, stop ----------------------------------------------------------------------------------------------
+
+run("`engine drop` of a planning spec ends it, tells the lead to stop and says so in the thread", async (h) => {
+  const key = await planning(h, { second: true });
+  const r = await engineCmd(h, ["drop", A, "--outcome", "dropped by the user"]);
+  assert.equal(r.rc, 0, r.err);
+  await h.tick();
+  assert.deepEqual([spec(h).state, spec(h).outcome], ["done", "dropped by the user"]);
+  assert.equal(events(h, "drop_refused").length, 0);
+  assert.deepEqual(leadLines(h).filter((l) => l.includes("drop:")),
+    [`[Engine] drop: ${A} was dropped by the user (dropped by the user). Stop its work, keep its branch, do not merge or push.`]);
+  assert.deepEqual(posts(h, key), ["The spec was stopped before it had a plan: dropped by the user."]);
+  await h.tick();
+  assert.equal(spec(h, B).state, "running");
+}, { caps: CAPS });
+
+run("`engine drop` of a spec set aside for its plan ends it at once, with nothing to finalize", async (h) => {
+  await planning(h, { withLead: false });
+  await h.tick(6);
+  assert.equal(spec(h).state, "awaiting_you");
+  assert.equal((await engineCmd(h, ["drop", A, "--outcome", "dropped by the user"])).rc, 0);
+  await h.tick(2);
+  assert.deepEqual([spec(h).state, spec(h).outcome, wait(h).answer], ["done", "dropped by the user", "dropped"]);
+  assert.equal(h.eng.halted, null);
+}, { caps: CAPS });
+
+run("a desk skip of a planning spec ends it, tells the lead to stop and says so in the thread", async (h) => {
+  const key = await planning(h);
+  h.say("skip alpha");
+  await h.tick();
+  const card = h.db.prepare("SELECT * FROM desk_cards WHERE type='confirm' ORDER BY rowid DESC LIMIT 1").get();
+  h.tap(`ab:desk:${card.id}:confirm:${pass.tag(card.hash)}`);
+  await h.tick(2);
+  assert.deepEqual([spec(h).state, spec(h).outcome], ["done", "failed — skipped by the user"]);
+  assert.equal(h.eng.halted, null);
+  assert.deepEqual(leadLines(h).filter((l) => l.includes("skip:")),
+    [`[Desk] skip: ${A} was skipped from Discord; it ended failed — skipped by the user. Stop its work, keep its branch, do not merge or push.`]);
+  assert.deepEqual(posts(h, key), ["The spec was stopped before it had a plan: failed — skipped by the user."]);
+}, { caps: CAPS });
+
+run("`engine stop` is refused while a spec is planning, and it is work: the engine does not end as idle", async (h) => {
+  await planning(h);
+  assert.equal(queue.stopRefusal(h.db), `${A} is planning: stop ends an idle engine; skip or drop it first`);
+  assert.equal(await h.eng.finish(), false);
+  assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='queue_finished'").get().n, 0);
+  assert.deepEqual(queue.unfinished(h.db), [A]);
+  const st = await engineCmd(h, ["status"]);
+  assert.match(st.out, new RegExp(`^${A}  planning  `, "m"));
+  const doing = board.gather(h.db, h.clock.t, { config: {}, lead: null, seenAt: null }).doing;
+  assert.ok(doing.includes("alpha: waiting for the lead's plan"), JSON.stringify(doing));
+}, { caps: CAPS });
+
 // ---- a deleted thread ----------------------------------------------------------------------------------------------
 
 run("a spec whose thread was deleted still runs", async (h) => {
@@ -371,6 +423,42 @@ run("the question of a spec whose thread was deleted is on the pinned board", as
   assert.deepEqual(needs.map((q) => [q.spec, q.wait, q.question]), [[A, wait(h).id, Q_GONE]]);
   assert.deepEqual(questions.openRows(h.db).map((q) => q.options), ["retry|drop"]);
 }, { caps: CAPS });
+
+// ---- one ordinal (Task 16's carry) ---------------------------------------------------------------------------------
+
+run("the thread's `status` and its queued line give the spec the same place", async (h) => {
+  gitInit(h);
+  const { key } = await h.open("alpha");
+  row(h, B, { runner: "lead" }, "b0");
+  await h.tick();
+  seed(h, "specs", { ...spec(h, B), state: "running" });
+  row(h, A, { thread: key });
+  await h.tick();
+  h.summary(key);
+  await h.tick(2);
+  assert.deepEqual(posts(h, key), ["Spec queued, 2nd in line. Thread parked, reply to reopen."]);
+  h.msg(key, "status");
+  await h.tick();
+  const [status] = posts(h, key);
+  assert.match(status, /\nspec alpha: queued, 2nd in line$/);
+}, { caps: CAPS });
+
+// ---- rule 1, the usage text ----------------------------------------------------------------------------------------
+
+test("rule 1 nudges an idle lead that has a plan to write: `unwritten plan for <spec>`", async (t) => {
+  const w = wd.world(t, { panes: [wd.lead({ since: 1000 + wd.CAPS.tick_s - wd.CAPS.r1_idle_s, open_tasks: 3 })], rules: [require("../lib/engine/watchdog/rule1")] });
+  dbm.put(w.db, "specs", { id: A, position: 0, runner: "engine", state: "planning", integration: "keep", push: 0, plan: null, thread: "idea:alpha", created_at: 1, updated_at: 1 });
+  await wd.tick(w);
+  assert.deepEqual(wd.typed(w, "%1"), [`[Engine] idle 15 min with work pending: unwritten plan for ${A}`]);
+});
+
+test("rule 1 names no plan once the spec has its plan, or is no longer planning", async (t) => {
+  const w = wd.world(t, { panes: [wd.lead({ since: 1000 + wd.CAPS.tick_s - wd.CAPS.r1_idle_s, open_tasks: 3 })], rules: [require("../lib/engine/watchdog/rule1")] });
+  dbm.put(w.db, "specs", { id: A, position: 0, runner: "engine", state: "planning", integration: "keep", push: 0, plan: PLAN, thread: "idea:alpha", created_at: 1, updated_at: 1 });
+  dbm.put(w.db, "specs", { id: B, position: 1, runner: "engine", state: "awaiting_you", integration: "keep", push: 0, plan: null, thread: "idea:beta", created_at: 1, updated_at: 1 });
+  await wd.tick(w);
+  assert.deepEqual(wd.typed(w, "%1"), ["[Engine] idle 15 min with work pending: 3 open tasks"]);
+});
 
 test("the usage lines name --thread and plan-ready", async () => {
   const err = [];

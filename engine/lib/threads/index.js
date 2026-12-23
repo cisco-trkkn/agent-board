@@ -115,6 +115,10 @@ function onSlotTap(dctx, card, i, srcRow = null) {
   return grantSlots(dctx);
 }
 
+// The spec's place in the queue, from 1: among the specs that have not ended, the running and planning ones included.
+// `status` and the queued line both say this one. 0: the spec is not among them.
+const place = (db, specId) => db.prepare("SELECT id FROM specs WHERE state != 'done' ORDER BY position, created_at").all().findIndex((r) => r.id === specId) + 1;
+
 // The linked spec's line of `status`, or "".
 function specLine(db, t) {
   const s = t.spec ? db.prepare("SELECT * FROM specs WHERE id=?").get(t.spec)
@@ -123,8 +127,7 @@ function specLine(db, t) {
   const line = `\nspec ${actions.slug(s.id)}: ${s.state}`;
   if (s.state === "done") return `${line} (${s.outcome})`;
   if (s.state !== "queued") return line;
-  const ids = db.prepare("SELECT id FROM specs WHERE state='queued' ORDER BY position, created_at").all().map((r) => r.id);
-  return `${line}, ${ordinal(ids.indexOf(s.id) + 1)} in line`;
+  return `${line}, ${ordinal(place(db, s.id))} in line`;
 }
 
 function statusText(db, t) {
@@ -235,10 +238,19 @@ const said = (tctx, key, text) => say(tctx, key, text);
 // A spec of a thread, engine-run with no plan, waits for one.
 const needsPlan = (spec) => !!spec.thread && spec.runner === "engine" && !spec.plan;
 
+// A spec that waits for its plan, or was set aside for it: it never started, so a stop of it ends it at once.
+const unplanned = (spec) => spec.state === "planning" || needsPlan(spec);
+// What a spec's thread hears about its plan; a thread deleted in Discord hears nothing.
+function saySpec(tctx, spec, text) {
+  const t = spec.thread ? store.get(tctx.db, spec.thread) : null;
+  if (t && t.note !== DELETED) say(tctx, spec.thread, text);
+}
+const planAside = (tctx, spec, reason) => saySpec(tctx, spec, `The spec is set aside: ${reason}. Answer its question to try again or to drop it.`);
+const planStopped = (tctx, spec, outcome) => saySpec(tctx, spec, `The spec was stopped before it had a plan: ${outcome}.`);
+
 // The line a thread says when its spec is in the queue: its place among the specs that have not ended.
 function queuedLine(db, specId) {
-  const ids = db.prepare("SELECT id FROM specs WHERE state != 'done' ORDER BY position, created_at").all().map((r) => r.id);
-  const n = ids.indexOf(specId) + 1;
+  const n = place(db, specId);
   return `Spec queued${n ? `, ${ordinal(n)} in line` : ""}. Thread parked, reply to reopen.`;
 }
 
@@ -258,4 +270,4 @@ function specQueued(tctx, key, specId, reason) {
 const busy = (db) => !!(db.prepare("SELECT 1 FROM threads WHERE state != 'parked' OR wants_slot IS NOT NULL LIMIT 1").get()
   || db.prepare("SELECT 1 FROM thread_messages WHERE state IN ('new','sent','queued') LIMIT 1").get());
 
-module.exports = { DELETED, PARKED, threadOf, said, needsPlan, queuedLine, specQueued, onRow, think, requestPark, requestOpen, onSlotTap, grantSlots, askThread, update, busy };
+module.exports = { DELETED, PARKED, threadOf, said, needsPlan, unplanned, planAside, planStopped, queuedLine, specQueued, onRow, think, requestPark, requestOpen, onSlotTap, grantSlots, askThread, update, busy };

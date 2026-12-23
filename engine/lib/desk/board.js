@@ -50,7 +50,8 @@ function doingLines(db, now, config, lead, tasks) {
       continue;
     }
     const tasksDone = s.state === "running" && s.runner === "lead" && counts;
-    out.push(`${slug(s.id)}: ${tasksDone ? `tasks ${counts.done}/${counts.total}` : s.state}`);
+    const what = s.state === "planning" ? "waiting for the lead's plan" : s.state;
+    out.push(`${slug(s.id)}: ${tasksDone ? `tasks ${counts.done}/${counts.total}` : what}`);
   }
   // a plan the lead runs without the engine has no row: its own task is all that shows it
   const ids = specIds(db);

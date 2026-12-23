@@ -1081,14 +1081,21 @@ function start(opts) {
     for (const w of all("SELECT w.* FROM waits w JOIN lead_asks a ON w.spec='lead:' || a.id WHERE a.spec=? AND w.answered_at IS NULL", spec.id)) {
       answered.push(["waits", { ...w, answered_at: t, answer: "dropped", note: null }]);
     }
-    if (spec.runner !== "lead" && spec.state === "awaiting_you") {
+    // a spec that waits for its plan, or was set aside for it, never started: nothing to finalize, it ends here
+    const unplanned = threads.unplanned(spec);
+    if (spec.runner !== "lead" && spec.state === "awaiting_you" && !unplanned) {
       emit("drop_accepted", { spec: spec.id, rows: answered, outcome, by: "user", text: outcome });
       return undefined;
     }
     emit("spec_dropped", { spec: spec.id, rows: [["specs", { ...spec, state: "done", outcome, updated_at: t }], ...answered], outcome, by: "user", text: outcome });
     if (spec.runner !== "lead") effects.push(() => recordMetrics(spec, outcome, `metrics_record:${spec.id}`)); // after the drain commits: the step has its own transaction
-    if (spec.runner === "lead" && spec.state === "running" && stopLineDue(db, spec.id)) {
+    // a lead at work on it (its own spec, or the plan it was asked for) is told to stop
+    if (((spec.runner === "lead" && spec.state === "running") || spec.state === "planning") && stopLineDue(db, spec.id)) {
       emit("desk", { step: "drop", spec: spec.id, lead_line: stopLine(`[Engine] drop: ${spec.id} was dropped by the user (${outcome}).`) });
+    }
+    if (unplanned) {
+      leadGone.delete(spec.id);
+      threads.planStopped(tctx(), spec, outcome);
     }
     return undefined;
   }
@@ -2220,11 +2227,6 @@ function start(opts) {
   // lead in the snapshot and starts again from zero after a lead, a hold or an engine restart.
   const planWaitOf = (specId) => parse((get("desk_state", PLAN_KEY + specId) || {}).value) || null;
   const planWaitRow = (specId, w, t) => ["desk_state", { key: PLAN_KEY + specId, value: JSON.stringify(w), updated_at: t }];
-  // What the spec's thread hears; a thread deleted in Discord hears nothing.
-  function tellThread(spec, text) {
-    const th = spec.thread ? threads.threadOf(db, spec.thread) : null;
-    if (th && th.note !== threads.DELETED) threads.said(tctx(), spec.thread, text);
-  }
   const planRefused = (spec, plan, reason) => emit("plan_refused", { spec: spec.id, rows: [["specs", { ...spec, plan: null, updated_at: now() }]], plan, reason,
     text: `${plan}: ${reason}` });
 
@@ -2255,7 +2257,7 @@ function start(opts) {
     const reason = gone ? `no lead running for ${min} min to write the plan` : `no plan from the lead after ${min} min`;
     leadGone.delete(spec.id);
     if (!park(spec, `${reason}: try again, or drop it?`, "core:plan", { kind: "architect_park", options: "retry|drop", recommendation: PLAN_REC })) return;
-    tellThread(spec, `The spec is set aside: ${reason}. Answer its question to try again or to drop it.`);
+    threads.planAside(tctx(), spec, reason);
   }
 
   // The answer to the plan question, applied at once whoever holds the turn: `retry` needs no turn (the spec is queued
@@ -2269,7 +2271,7 @@ function start(opts) {
     if (retry) return;
     emit("spec_dropped", { spec: spec.id, outcome, by: "user", text: outcome });
     effects.push(() => recordMetrics(spec, outcome, `metrics_record:${spec.id}`));
-    tellThread(spec, `The spec was stopped before it had a plan: ${outcome}.`);
+    threads.planStopped(tctx(), spec, outcome);
   }
 
   // After the watchdog's tick, on its snapshot: the ask of the spec startQueued found at its turn, then the clocks of
