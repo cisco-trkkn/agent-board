@@ -179,7 +179,7 @@ for ev in UserPromptSubmit PostToolUse Stop; do
   check "  names the summary and tmux-ctl engine thread refresh" python3 -c 'import sys; t=open(sys.argv[1]).read(); assert "summary" in t and "tmux-ctl engine thread refresh" in t' "$tmp/o"
   check "  never names /handoff" test "$(grep -c '/handoff\|agent-board:handoff' $tmp/o)" = 0
   check "  the 400K size is still named" grep -q '400K' "$tmp/o"
-  # a helper that inherited the thinker variables is a teammate: it must not be told to refresh the thread
+  # a helper does not inherit the thinker variables (probe 2026-12-23); guard: if it did, it is still a teammate and must not refresh
   print -r -- "/x/claude --agent-name h" > "$tmp/args"; TC_TEAMMATE_ARGS_FILE="$tmp/args" guard thinker
   check "context-size-guard thinker's helper $ev (argv --agent-name): the teammate's text" test "$(<$tmp/o)" = "$plain"
 done

@@ -12,8 +12,9 @@
 # Window cap: the threshold is at most CLAUDE_CONTEXT_WARN_WINDOW_PCT (default 75; 0 = no cap) % of a known window.
 # Thinker (AGENT_BOARD_THINKER=1): the text tells it to write its summary and run `tmux-ctl engine thread refresh` (the engine
 # then starts it again from the summary), and never names /handoff; every other session's text is unchanged.
-# A thinker's helper inherits those variables but is a teammate: a process started with --agent-name (the Claude process
-# args, as teammate-remind.sh reads them) gets the ordinary text. Seam: TC_TEAMMATE_ARGS_FILE (args line instead of ps).
+# A thinker's helper does not inherit those variables (probe 2026-12-23). Kept as a guard: a teammate, a process started
+# with --agent-name (the Claude process args, as teammate-remind.sh reads them), gets the ordinary text.
+# Seam: TC_TEAMMATE_ARGS_FILE (args line instead of ps).
 # --scoped (the plugin registration, hook-router.py) always runs. The legacy global registration (no --scoped) defers
 # to it in an agent-board session (AGENT_BOARD=1) and runs in every other session.
 [[ "$1" == --scoped || "$AGENT_BOARD" != 1 ]] || exit 0

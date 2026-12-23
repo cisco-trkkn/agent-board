@@ -13,7 +13,7 @@
 #        prompt (origin.kind "human") in the lead's transcript is newer than its ts -> deny, same text as 2. Never writes the marker.
 #   3. no role and any marker under <state>/remote/ with mtime within 43200 s (12 h)
 #        -> deny, "the user is remote: write the question as plain text and end your turn; it reaches Discord as a Needs you item"
-#   1c. AGENT_BOARD_THINKER=1 (after 1, so a thinker's helper still gets the teammate text) -> deny always, with no marker:
+#   1c. AGENT_BOARD_THINKER=1 (after 1; a helper does not inherit it (probe 2026-12-23), the order is a guard) -> deny always, no marker:
 #           "ask in the thread as a numbered list with tmux-ctl discord send, then end your turn". No marker is written.
 # Otherwise exit 0, no output. Deny = exit 2 with the text on stderr. Any error fails open.
 # PreToolUse(mcp__plugin_discord_discord__reply), spec docs/superpowers/specs/2026-12-15-s4-a-discord-formatter-design.md: tool_name
