@@ -29,7 +29,7 @@ const deskLead = lazy("../desk/lead");
 const watchWaits = lazy("./watchdog/waits");
 
 const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "set-integration", "schedule", "wake", "merge-branch",
-  "repo", "inbox-add", "ask", "question", "say", "pane", "keepalive", "note", "pause", "unpause", "stop"];
+  "repo", "inbox-add", "thread", "ask", "question", "say", "pane", "keepalive", "note", "pause", "unpause", "stop"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
 const ANSWERS = ["approve", "deny", "fail"];
 const OK_OUTCOME = /^(merged|mr|kept)/;
@@ -40,8 +40,8 @@ const TICK_MS_FAKE = 100;
 
 const VALUE_FLAGS = new Set(["--integration", "--batch", "--project", "--backend", "--note", "--script", "--budget-attempts", "--budget-tokens",
   "--runner", "--gate", "--worktree", "--outcome", "--rule", "--skip-if-weekly-usage", "--key", "--proposal", "--session", "--branch",
-  "--until", "--for", "--at", "--window"]);
-const BOOL_FLAGS = new Set(["--push", "--waiting", "--check", "--apply", "--preflight", "--here", "--unfinished", "--dry-run", "--lead", "--keepalive"]);
+  "--until", "--for", "--at", "--window", "--thread"]);
+const BOOL_FLAGS = new Set(["--push", "--waiting", "--check", "--apply", "--preflight", "--here", "--unfinished", "--dry-run", "--lead", "--keepalive", "--json"]);
 
 // `extra`: value flags only this subcommand takes.
 function parseArgs(argv, extra) {
@@ -1038,6 +1038,64 @@ function cmdInboxAdd(args, io) {
   return 0;
 }
 
+// ---- idea threads (S3 b threads): `engine thread list [--json]` and `engine thread refresh [--thread <key>]` -----------------
+
+const THREAD_USAGE = "usage: engine thread list [--json] | engine thread refresh [--thread <key>] [--project P] (--thread defaults to TC_THREAD)";
+
+// The threads as the table has them, read-only: no database, or one from before the threads, has none, and nothing is created or migrated.
+function readThreads(project) {
+  if (!dbExists(project)) return [];
+  const d = new (require("node:sqlite").DatabaseSync)(paths.dbPath(project), { readOnly: true });
+  try {
+    return d.prepare("SELECT t.key, t.state, t.state_since AS since, t.pane, t.spec, " +
+      "(SELECT COUNT(*) FROM thread_messages m WHERE m.key = t.key AND m.state != 'delivered') AS waiting " +
+      "FROM threads t ORDER BY t.created_at, t.rowid").all().map((r) => ({ ...r }));
+  } catch (e) {
+    if (/no such table/.test(String(e.message))) return [];
+    throw e;
+  } finally { d.close(); }
+}
+
+function threadList(q, project, io) {
+  const rows = readThreads(project);
+  if (q.flags.json) io.out(JSON.stringify(rows));
+  else if (!rows.length) io.out("no threads");
+  else for (const r of rows) io.out([r.key, r.state, new Date(r.since * 1000).toISOString(), r.pane || "-", r.spec || "-", r.waiting].join("\t"));
+  return 0;
+}
+
+// One `thread_refresh` row for an active thread; the desk turns it into a park that reopens at once. Two rows before the
+// engine reads them are one refresh (desk/threads onRefresh), so a second ask is not refused while the thread is active.
+function threadRefresh(q, project, io) {
+  const key = q.flags.thread || process.env.TC_THREAD;
+  if (!key) { io.err(`engine: thread: ${THREAD_USAGE}\n`); return 2; }
+  const none = () => { io.err(`engine: thread: no thread ${key}\n`); return 1; };
+  if (!dbExists(project)) return none();
+  const d = db.open(project);
+  let state;
+  try {
+    state = db.tx(d, () => {
+      const t = require("../threads/store").get(d, key);
+      if (!t) return null;
+      if (t.state === "active") inbox.insert(d, { source: "user", source_id: require("node:crypto").randomUUID(), kind: "thread_refresh", payload: { thread_key: key } }, Date.now() / 1000);
+      return t.state;
+    });
+  } finally { d.close(); }
+  if (state === null) return none();
+  if (state !== "active") { io.err(`engine: thread: ${key} is ${state}: only an active thread can refresh\n`); return 1; }
+  if (!engineRunning(project)) io.out("no engine is running: the refresh waits for the engine's next start");
+  return 0;
+}
+
+function cmdThread(args, io) {
+  const [verb, ...rest] = args;
+  const q = parseArgs(rest);
+  if (q.error || q.pos.length || !["list", "refresh"].includes(verb)) { io.err(`engine: thread: ${q.error ? `${q.error}; ` : ""}${THREAD_USAGE}\n`); return 2; }
+  const project = resolveProject(q.flags, io);
+  if (!project) return 2;
+  return verb === "list" ? threadList(q, project, io) : threadRefresh(q, project, io);
+}
+
 // The on-demand lead's calls: `ask --lead "<q>" --option a --option b [--recommend a --why "<r>"]`,
 // `say "<line>"`, `note --file <path>`, `done --lead`. Each is one `lead` row; the desk drops it when no on-demand lead runs.
 // `refusal(db)` is read in the insert's own transaction: a reason it returns is printed, and no row is written (exit 1).
@@ -1273,6 +1331,7 @@ async function main(argv, io0) {
       case "wake": return await cmdWake(rest, io);
       case "merge-branch": return cmdMergeBranch(rest, io);
       case "inbox-add": return cmdInboxAdd(rest, io);
+      case "thread": return cmdThread(rest, io);
       case "ask": return cmdAsk(rest, io);
       case "question": return await require("../questions/cli").main(rest, io, { resolveProject, now: () => Date.now() / 1000,
         tick: (project, out) => require("../questions/tick").cli(project, out, engineRunning) });

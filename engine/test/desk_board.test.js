@@ -51,7 +51,7 @@ test("gather gives needs, doing, next and done, with needs the open rows of the 
     const { row } = store.create(h.db, { ...PERM, key: "k2" }, 1001);
     store.save(h.db, "answered", store.answered(row, "allow", "u", 1002), 1002);
     const b = h.gather(2000);
-    assert.deepEqual(Object.keys(b).sort(), ["doing", "done", "needs", "next"]);
+    assert.deepEqual(Object.keys(b).sort(), ["doing", "done", "needs", "next", "threads"]);
     assert.deepEqual(b.needs, store.openRows(h.db));
     assert.equal(b.needs.length, 1);
     assert.deepEqual(b.done, { items: [], total: 0, counts: {} });
@@ -583,4 +583,49 @@ test("a path still too long for the line loses its start, not its file name", ()
   const deep = `Write: /Users/someone/${"a-long-directory-name/".repeat(5)}gates/K2.md`;
   assert.equal(needsLine(deep, { rule: "write_outside" }),
     "1. k2: approve write to …/a-long-directory-name/gates/K2.md (outside the worktree) · <t:1000:R>");
+});
+
+// ---- idea threads (S3 b threads, Task 15) -----------------------------------------------------------------------
+
+const thr = (db, key, state) => dbm.put(db, "threads", { key, title: key, idea: key, state, state_since: 1, last_activity: 1, created_at: 1 });
+const bare = (h) => h.gather(NOON);
+
+test("gather counts the threads in state active only, with the cap of the watchdog's defaults", () => {
+  const h = mk();
+  try {
+    assert.equal(bare(h).threads, null, "no thread: nothing to show");
+    thr(h.db, "idea:a", "parked");
+    thr(h.db, "idea:b", "opening");
+    thr(h.db, "idea:c", "parking");
+    assert.equal(bare(h).threads, null, "only opening, parking and parked ones: none is active");
+    thr(h.db, "idea:d", "active");
+    thr(h.db, "idea:e", "active");
+    assert.deepEqual(bare(h).threads, { active: 2, max: require("../lib/engine/watch_caps").DEFAULTS.t_max });
+  } finally { h.done(); }
+});
+
+test("the board shows `Threads: <n> of 3 active` when a thread is active, and is unchanged when none is", () => {
+  const h = mk();
+  try {
+    const before = board.render(bare(h), { updated: NOON }).text;
+    assert.doesNotMatch(before, /Threads/);
+    thr(h.db, "idea:a", "parked");
+    assert.equal(board.render(bare(h), { updated: NOON }).text, before);
+    thr(h.db, "idea:b", "active");
+    const text = board.render(bare(h), { updated: NOON }).text;
+    assert.match(text, /^Threads: 1 of 3 active$/m);
+    assert.equal(text.replace("Threads: 1 of 3 active\n\n", ""), before);
+    assert.equal(board.render({ ...bare(h), threads: null }, { updated: NOON }).text, before);
+  } finally { h.done(); }
+});
+
+test("a board that is cut to fit still shows the Threads line", () => {
+  const h = mk();
+  try {
+    thr(h.db, "idea:b", "active");
+    const data = { ...bare(h), doing: Array.from({ length: 80 }, (_, i) => `doing ${i} ${"x".repeat(60)}`) };
+    const op = board.render(data, { updated: NOON });
+    assert.ok(op.text.length <= 1900);
+    assert.match(op.text, /^Threads: 1 of 3 active$/m);
+  } finally { h.done(); }
 });

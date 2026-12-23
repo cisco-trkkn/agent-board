@@ -12,6 +12,7 @@ const store = require("../questions/store");
 const text = require("../questions/text");
 const { isFailure } = require("../engine/integrate");
 const { activeAsk, queueText, slug } = require("./actions");
+const { DEFAULTS } = require("../engine/watch_caps");
 
 const PLAN_RUN = "Plan & run:"; // board/discord_feed.py _PLAN_RUN
 const LEAD_STALE_S = 30; // 3 x the board's 10 s tick
@@ -133,7 +134,15 @@ function doneList(db, now, lead, seenAt) {
   return { items: items.slice(0, DONE_SHOWN).map((i) => ({ text: i.text, ts: i.ts })), total: items.length, counts };
 }
 
-// -> {needs: open question rows, doing: [line], next: [line], done: {items: [{text, ts}], total, counts: {word: n}}}
+// The idea threads that are `active` (not opening or parking) and the cap `list` and the watchdog share, or null with none.
+function threadCount(db) {
+  try {
+    const active = db.prepare("SELECT COUNT(*) AS n FROM threads WHERE state='active'").get().n;
+    return active ? { active, max: DEFAULTS.t_max } : null;
+  } catch (_) { return null; } // a database from before the threads
+}
+
+// -> {needs: open question rows, doing: [line], next: [line], done: {items: [{text, ts}], total, counts: {word: n}}, threads: {active, max} | null}
 // lead: readLead's object or null. seenAt: readSeen's mark or null (then Done is the last 24 h).
 function gather(db, now, { config, lead, seenAt }) {
   const ts = lead && Number.isFinite(lead.ts) ? lead.ts : null;
@@ -142,7 +151,7 @@ function gather(db, now, { config, lead, seenAt }) {
   const doing = doingLines(db, now, config, fresh, tasks);
   if (!fresh) doing.push(ts === null ? "lead side unknown" : `lead side unknown since ${since(ts, now)}`);
   const done = doneList(db, now, fresh, seenAt);
-  return { needs: store.openRows(db), doing: doing.map(oneLine), next: nextLines(db, tasks).map(oneLine),
+  return { needs: store.openRows(db), threads: threadCount(db), doing: doing.map(oneLine), next: nextLines(db, tasks).map(oneLine),
     done: { ...done, items: done.items.map((i) => ({ ...i, text: oneLine(i.text) })) } };
 }
 
@@ -198,7 +207,8 @@ function render(data, { updated, header, items = data.needs.map((r) => ({ row: r
   const all = text.needsLines(items, Infinity);
   const needs = items.length ? [title, ...all.lines].join("\n") : "Nothing needs you";
   const foot = `updated ${pause.fmt(updated, updated)}`;
-  const page = (sections, collapsed) => [header, ...sections, collapsed ? `${HINT}\n${foot}` : foot].filter(Boolean).join("\n\n");
+  const threads = data.threads ? `Threads: ${data.threads.active} of ${data.threads.max} active` : null;
+  const page = (sections, collapsed) => [header, sections[0], threads, ...sections.slice(1), collapsed ? `${HINT}\n${foot}` : foot].filter(Boolean).join("\n\n");
   const fits = (t) => text.textLength(t) <= CARD_MAX;
   const op = (t, rows, full) => ({ op: "needs_you", text: t, rows, full });
 
