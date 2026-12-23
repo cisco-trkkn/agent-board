@@ -385,16 +385,43 @@ check "refresh: a new session is active"               tt_wait 40 is_state oldpa
 check "refresh: with a new pid"                        test "$(fakepid oldpark)" != "$OLD"
 
 # ======== a thinker at its usage limit ========
-DPANE="$(thinker_pane delta)"
-reset_at="$(strftime '%-I:%M%p' $(( EPOCHSECONDS - 60 )))"   # the reset is a minute in the past
-print -r -- "limit ${reset_at:l}" > "$TC_STATE/fake/delta.cmd"
-check "usage limit: the snapshot holds"                tt_wait 20 limit_hold
-say idea:delta "after the reset"
-# a real Claude leaves its limit line on the screen until something is typed: after the reset something must type, or tell
-recovered_or_told() { got delta 'after the reset' || said any '[Ll]imit' }
-check "usage limit: the thinker comes back after the reset, or the user is told" tt_wait 30 recovered_or_told
+# The reset on the fake's limit line is what `.cmd` says. A real line names a time still ahead when it appears, so both
+# cases do: the first stays ahead for the whole case, the second is reached while the test waits, with the line left on
+# the screen as a real Claude leaves it.
+limit_at() {   # limit_at <thread> <seconds ahead>: the line shows a reset that far ahead (to the minute)
+  local at="$(export TZ=America/New_York; strftime '%-I:%M%p' $(( (EPOCHSECONDS + $2) / 60 * 60 )))"
+  print -r -- "limit ${at:l}" > "$TC_STATE/fake/$1.cmd"
+}
+PAUSED='Paused: usage limit until [0-9]{1,2}:[0-9]{2}.*I.ll pick this up after the reset'
+paused_posts() { calls "idea:$1" "$PAUSED" }
+on_screen()    { tt capture-pane -p -t "$(thinker_pane $1)" | grep -q "hit your session limit" }
+typed_count()  { grep -c . "$TC_STATE/fake/$1.lines" 2>/dev/null || true }
+
+# a reset minutes ahead: the hold stays, nothing is typed, the thread is told once
+limit_at delta 300
+check "usage limit, reset ahead: the snapshot holds"       tt_wait 20 limit_hold
+TYPED=$(typed_count delta)
+say idea:delta "while the limit lasts"
+check "usage limit, reset ahead: the thread is told"       tt_wait 30 said idea:delta "$PAUSED"
+check "usage limit, reset ahead: the loop had its turns"   snaps 6
+check "usage limit, reset ahead: it still holds"           limit_hold
+check "usage limit, reset ahead: the message waits"        not got delta 'while the limit lasts'
+check "usage limit, reset ahead: nothing was typed"        test "$(typed_count delta)" = "$TYPED"
+check "usage limit, reset ahead: told once"                test "$(paused_posts delta)" = 1
 print -r -- clear > "$TC_STATE/fake/delta.cmd"
-check "usage limit: once the line is gone the message is delivered" tt_wait 40 got delta 'after the reset'
+check "usage limit, reset ahead: delivered once the line is gone" tt_wait 40 got delta 'while the limit lasts'
+
+# the reset is reached: (1) one line in the thread, then (2) the waiting message, the limit line still on the screen
+limit_at oldpark 150
+check "usage limit, reset reached: the snapshot holds"     tt_wait 20 limit_hold
+say idea:oldpark "after the reset"
+check "usage limit, reset reached: 1. the thread is told"  tt_wait 30 said idea:oldpark "$PAUSED"
+check "usage limit, reset reached: and the message waits until then" not got oldpark 'after the reset'
+check "usage limit, reset reached: 2. the message is delivered after the reset" tt_wait 200 got oldpark 'after the reset'
+check "usage limit, reset reached: its row says delivered"  tt_wait 20 delivered oldpark
+check "usage limit, reset reached: the limit line was never cleared" on_screen oldpark
+check "usage limit, reset reached: the loop had its turns" snaps 4
+check "usage limit, reset reached: told once"              test "$(paused_posts oldpark)" = 1
 
 # ======== nothing is left behind ========
 engine_down
