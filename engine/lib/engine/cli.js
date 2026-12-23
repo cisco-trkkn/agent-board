@@ -737,6 +737,8 @@ function cmdPlanReady(args, io) {
     if (state) return refuse(state);
     const worktree = git(io.cwd, ["rev-parse", "--show-toplevel"]);
     if (!worktree) return refuse("not inside a git checkout: run it from the spec's worktree");
+    const bad = repoStore.check(d, worktree, "plan-ready"); // as `engine enqueue`: a checkout of another repo is not the spec's
+    if (bad) return refuse(`${spec} is not in ${project}'s repo ${repoStore.shown(bad.stored || "")}`);
     const found = planCheck(worktree, spec);
     if (found.why) return refuse(found.why);
     for (const rel of [found.plan, `${found.plan}.tasks.json`]) {

@@ -11,6 +11,7 @@ const iso = (s) => new Date(s * 1000).toISOString();
 const TEXT = {
   lead_turn: (e) => `[Engine] your turn: ${e.spec}`,
   plan_asked: (e) => `[Engine] plan wanted: ${e.spec}`, // a thread's spec at its turn: the lead writes the plan only
+  plan_refused: (e, d) => `[Engine] plan refused: ${e.spec}: ${d.reason}`, // the core's own check of a plan `plan-ready` sent
   awaiting_you: (e, d) => `[Engine] awaiting you: ${e.spec}: ${d.question}`,
   stale_wait: (e, d) => d.text, // core.js writes the whole line: the feed's is the same one (queue-fixes D14)
   answer_held: (e, d) => d.text, // likewise: `[Engine] answered: <spec>: <answer>; resumes after <spec>`

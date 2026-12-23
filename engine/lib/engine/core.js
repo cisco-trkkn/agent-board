@@ -2231,6 +2231,7 @@ function start(opts) {
     text: `${plan}: ${reason}` });
 
   // A drained `plan_ready` row: the command checked the plan, and it is checked again here (it may have changed since).
+  // A refusal is a `plan_refused` event, which is the lead's line `[Engine] plan refused: <spec>: <reason>`; the deadline stays.
   // The plan, and the checkout the lead wrote it in, are recorded; the spec starts at the next tick (startQueued).
   function onPlanReady(row) {
     const spec = row.spec ? get("specs", row.spec) : null;
@@ -2246,7 +2247,11 @@ function start(opts) {
 
   // The planning spec whose plan is in: it starts. A plan that no longer compiles is refused, and the lead's time goes on.
   function startPlanned(spec) {
-    try { plan(spec); } catch (e) { planRefused(spec, spec.plan, String((e && e.message) || e)); return; }
+    try { plan(spec); } catch (e) { // plan() names the spec first; the lead line names it once
+      const msg = String((e && e.message) || e);
+      planRefused(spec, spec.plan, msg.startsWith(`${spec.id}: `) ? msg.slice(spec.id.length + 2) : msg);
+      return;
+    }
     leadGone.delete(spec.id);
     startSpec(spec);
   }
@@ -2291,7 +2296,9 @@ function start(opts) {
     // no snapshot says nothing about the lead: the lead-gone clock neither runs nor starts again
     const live = snap ? snap.panes.some((p) => p.role === "lead" && p.state !== "gone") : null;
     for (const spec of all("SELECT * FROM specs WHERE state='planning' ORDER BY position, created_at")) {
-      if (spec.plan || queue.dropPending(db, spec.id)) continue; // its plan is in (it starts next tick), or it is being dropped
+      // its plan is in (it starts next tick), is on its way (a plan_ready row not drained yet: no deadline overtakes it),
+      // or the spec is being dropped
+      if (spec.plan || queue.planPending(db, spec.id) || queue.dropPending(db, spec.id)) continue;
       let w = planWaitOf(spec.id) || { deadline: t + caps.t_plan_s, held_since: null };
       if (held) {
         leadGone.delete(spec.id);
@@ -2471,8 +2478,11 @@ function start(opts) {
         // the idea threads, on the snapshot the watchdog just read: sessions are started, fed, parked and closed. Its
         // posts are outbox writes, run here. Like the watchdog's, its error is one stderr line.
         // a spec that waits for the lead's plan: asked, and its clocks moved, on that same snapshot
+        // Only its own effects (a thread post) run here, and a failing one is one stderr line, never the engine's error;
+        // what the watchdog left runs where it did before.
+        const mark = effects.length;
         atomic(planTick);
-        for (const f of effects.splice(0)) await f();
+        for (const f of effects.splice(mark)) { try { await f(); } catch (e) { process.stderr.write(`plan: ${String((e && e.message) || e).split("\n")[0]}\n`); } }
         if (lctx) {
           try { await threadLoop.tick(lctx, now()); } catch (e) { process.stderr.write(`threads: ${String((e && e.message) || e).split("\n")[0]}\n`); }
           for (const f of effects.splice(0)) { try { await f(); } catch (e) { process.stderr.write(`threads: ${String((e && e.message) || e).split("\n")[0]}\n`); } }

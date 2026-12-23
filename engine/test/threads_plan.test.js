@@ -424,6 +424,156 @@ run("the question of a spec whose thread was deleted is on the pinned board", as
   assert.deepEqual(questions.openRows(h.db).map((q) => q.options), ["retry|drop"]);
 }, { caps: CAPS });
 
+// ---- fix round 1: races with plan_ready, a failed post, the repo check ------------------------------------------------
+
+const outbox = require("../lib/questions/outbox");
+const repoStore = require("../lib/engine/repo");
+const started = (h) => events(h, "spec_started").length;
+const DROP_LINE = `[Engine] drop: ${A} was dropped by the user (dropped by the user). Stop its work, keep its branch, do not merge or push.`;
+
+run("a plan handed over after the tick's drain is not overtaken by the deadline", async (h) => {
+  await planning(h);
+  writePlan(h, { n: 1 });
+  const due = deadline(h);
+  await until(h, due - 1);
+  // the watchdog's tick runs between the drain and the plan clocks: the row is written there, as a plan-ready typed then
+  h.w.rules.push({ n: 99, check: () => {
+    if (h.clock.t >= due && !planRows(h)) inbox.insert(h.db, { source: "user", source_id: `plan_ready:${A}`, spec: A, kind: "plan_ready", payload: { plan: PLAN, worktree: h.repo, branch: "main" } }, h.clock.t);
+    return [];
+  } });
+  await h.tick();
+  assert.equal(planRows(h), 1);
+  assert.equal(spec(h).state, "planning", "the deadline tick leaves a spec whose plan is on its way");
+  await h.tick(2);
+  assert.equal(started(h), 1);
+  assert.equal(wait(h), undefined);
+}, { caps: CAPS });
+
+run("a thread post that fails when the spec is set aside is one stderr line and never stops the engine", async (h) => {
+  await planning(h, { withLead: false });
+  const write = outbox.write;
+  const err = process.stderr.write;
+  const lines = [];
+  outbox.write = (project, op) => { if (String(op.text || "").startsWith("The spec is set aside")) throw new Error("disk full"); return write(project, op); };
+  process.stderr.write = (text) => { lines.push(String(text)); return true; };
+  try { await h.tick(6); } finally { outbox.write = write; process.stderr.write = err; }
+  assert.equal(h.eng.halted, null);
+  assert.equal(spec(h).state, "awaiting_you");
+  assert.deepEqual(lines.filter((l) => l.includes("disk full")), ["plan: disk full\n"]);
+}, { caps: CAPS });
+
+run("plan-ready from a checkout of another repo is refused", async (h) => {
+  await planning(h);
+  repoStore.check(h.db, h.repo, "test");
+  const other = { repo: fs.mkdtempSync(path.join(require("node:os").tmpdir(), "ethl-other-")) };
+  try {
+    gitInit(other);
+    writePlan(other);
+    const out = []; const err = [];
+    const rc = await cli.main(["plan-ready", A, "--project", P], { out: (x) => out.push(x), err: (x) => err.push(x), cwd: other.repo });
+    assert.equal(rc, 1, out.join("\n"));
+    assert.match(err.join(""), new RegExp(`^engine: plan-ready: ${A} is not in ${P}'s repo `));
+    assert.equal(planRows(h), 0);
+  } finally { fs.rmSync(other.repo, { recursive: true, force: true }); }
+}, { caps: CAPS });
+
+run("a second plan-ready before the engine took the first is refused: one row", async (h) => {
+  await planning(h);
+  writePlan(h, { n: 1 });
+  assert.equal((await planReady(h)).rc, 0);
+  const again = await planReady(h);
+  assert.equal(again.rc, 1);
+  assert.equal(again.err, `engine: plan-ready: ${A} already has its plan\n`);
+  assert.equal(planRows(h), 1);
+  await h.tick();
+  const taken = await planReady(h);
+  assert.equal(taken.err, `engine: plan-ready: ${A} already has its plan\n`);
+  assert.equal(planRows(h), 1);
+}, { caps: CAPS });
+
+run("a plan that breaks between the core's check and the start is refused: the lead gets one line, the deadline stays", async (h) => {
+  await planning(h);
+  const due = deadline(h);
+  writePlan(h, { n: 1 });
+  assert.equal((await planReady(h)).rc, 0);
+  await h.tick();
+  assert.equal(spec(h).plan, PLAN);
+  fs.writeFileSync(path.join(h.repo, `${PLAN}.tasks.json`), "{not json");
+  await h.tick(2);
+  assert.equal(h.eng.halted, null);
+  assert.deepEqual([spec(h).state, spec(h).plan, started(h)], ["planning", null, 0]);
+  const refused = events(h, "plan_refused");
+  assert.equal(refused.length, 1);
+  assert.deepEqual(leadLines(h).filter((l) => l.includes("plan refused")), [`[Engine] plan refused: ${A}: ${refused[0].detail.reason}`]);
+  assert.ok(!refused[0].detail.reason.startsWith(A), refused[0].detail.reason);
+  assert.equal(deadline(h), due);
+}, { caps: CAPS });
+
+run("the core's refusal at the drain gives the lead one line too", async (h) => {
+  await planning(h);
+  writePlan(h);
+  assert.equal((await planReady(h)).rc, 0);
+  fs.writeFileSync(path.join(h.repo, `${PLAN}.tasks.json`), "{not json");
+  await h.tick(3);
+  const [refused] = events(h, "plan_refused");
+  assert.deepEqual(leadLines(h).filter((l) => l.includes("plan refused")), [`[Engine] plan refused: ${A}: ${refused.detail.reason}`]);
+}, { caps: CAPS });
+
+for (const first of ["plan", "drop"]) {
+  run(`a plan-ready and an engine drop in one tick, the ${first} first: the spec ends and never starts`, async (h) => {
+    await planning(h, { second: true });
+    writePlan(h, { n: 1 });
+    const drop = () => engineCmd(h, ["drop", A, "--outcome", "dropped by the user"]);
+    if (first === "plan") { assert.equal((await planReady(h)).rc, 0); assert.equal((await drop()).rc, 0); }
+    else { assert.equal((await drop()).rc, 0); assert.equal((await planReady(h)).rc, 0); }
+    await h.tick(3);
+    assert.equal(h.eng.halted, null);
+    assert.deepEqual([spec(h).state, spec(h).outcome, started(h)], ["done", "dropped by the user", 0]);
+    assert.equal(events(h, "plan_taken").length, first === "plan" ? 1 : 0);
+    assert.deepEqual(leadLines(h).filter((l) => l.includes("drop:")), [DROP_LINE]);
+    assert.equal(spec(h, B).state, "running");
+  }, { caps: CAPS });
+
+  run(`a plan-ready and a desk skip in one tick, the ${first === "drop" ? "skip" : "plan"} first: the spec ends and never starts`, async (h) => {
+    await planning(h);
+    writePlan(h, { n: 1 });
+    h.say("skip alpha");
+    await h.tick();
+    const card = h.db.prepare("SELECT * FROM desk_cards WHERE type='confirm' ORDER BY rowid DESC LIMIT 1").get();
+    const skip = () => h.tap(`ab:desk:${card.id}:confirm:${pass.tag(card.hash)}`);
+    if (first === "plan") { assert.equal((await planReady(h)).rc, 0); skip(); } else { skip(); assert.equal((await planReady(h)).rc, 0); }
+    await h.tick(3);
+    assert.equal(h.eng.halted, null);
+    assert.deepEqual([spec(h).state, spec(h).outcome, started(h)], ["done", "failed — skipped by the user", 0]);
+    assert.equal(leadLines(h).filter((l) => l.includes("skip:")).length, 1);
+  }, { caps: CAPS });
+}
+
+run("an engine restart inside a pause: the deadline moves by the whole pause", async (h) => {
+  await planning(h);
+  const due = deadline(h);
+  pause(h, true);
+  await h.tick(5);
+  h.restart();
+  await h.tick(5);
+  assert.equal(spec(h).state, "planning");
+  pause(h, false);
+  await h.tick();
+  assert.equal(deadline(h), due + 10 * TICK_S);
+  assert.equal(events(h, "plan_asked").length, 1);
+}, { caps: CAPS });
+
+run("a ⏭️ reaction finds the spec that waits for its plan", async (h) => {
+  await planning(h);
+  inbox.insert(h.db, { source: "user", source_id: "1999999", kind: "message", payload: { text: "skip", message_id: "999", author_id: "1", reply_card: null, reaction: true } }, h.clock.t);
+  await h.tick();
+  const card = h.db.prepare("SELECT * FROM desk_cards WHERE type='confirm' ORDER BY rowid DESC LIMIT 1").get();
+  assert.ok(card, "a Confirm card for the skip");
+  h.tap(`ab:desk:${card.id}:confirm:${pass.tag(card.hash)}`);
+  await h.tick(2);
+  assert.deepEqual([spec(h).state, spec(h).outcome], ["done", "failed — skipped by the user"]);
+}, { caps: CAPS });
+
 // ---- one ordinal (Task 16's carry) ---------------------------------------------------------------------------------
 
 run("the thread's `status` and its queued line give the spec the same place", async (h) => {

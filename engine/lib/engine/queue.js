@@ -63,6 +63,9 @@ function dropRefusal(db, spec) {
   return allowed && !job ? null : `${spec} is ${s.state}: stop its job first`;
 }
 
+// A plan `engine plan-ready` sent that the engine has not drained yet: no second one is taken, and no deadline sets the spec aside.
+const planPending = (db, spec) => !!db.prepare("SELECT 1 FROM inbox WHERE spec=? AND source='user' AND kind='plan_ready' AND state='new' LIMIT 1").get(spec);
+
 // Why `engine plan-ready` may not hand over a plan for the spec, or null when it may: only a spec that is `planning`
 // and has no plan yet waits for one. A spec set aside (its question open) takes none until the question is answered.
 function planRefusal(db, spec) {
@@ -70,7 +73,7 @@ function planRefusal(db, spec) {
   if (!s) return `${spec} is not in the queue`;
   if (s.state === "awaiting_you") return `${spec} is awaiting_you: answer its question first`;
   if (s.state !== "planning") return `${spec} is ${s.state}: no plan is wanted for it`;
-  if (s.plan || db.prepare("SELECT 1 FROM inbox WHERE spec=? AND source='user' AND kind='plan_ready' AND state='new' LIMIT 1").get(spec)) return `${spec} already has its plan`;
+  if (s.plan || planPending(db, spec)) return `${spec} already has its plan`;
   return null;
 }
 
@@ -233,4 +236,4 @@ async function run(eng, { project, alwaysOn = false, onFinished = () => {} }) {
   }
 }
 
-module.exports = { reportHooks, enqueue, done, drop, dropRefusal, planRefusal, dropPending, setIntegration, setIntegrationRefusal, integrateOnly, active, atTurn, HOLD_KEY, graceOf, graceText, ENDED_AT_PROMPT, held, yields, runningJob, holder, stopRefusal, openSpecs, unfinished, pendingEnqueue, step, run };
+module.exports = { reportHooks, enqueue, done, drop, dropRefusal, planRefusal, planPending, dropPending, setIntegration, setIntegrationRefusal, integrateOnly, active, atTurn, HOLD_KEY, graceOf, graceText, ENDED_AT_PROMPT, held, yields, runningJob, holder, stopRefusal, openSpecs, unfinished, pendingEnqueue, step, run };

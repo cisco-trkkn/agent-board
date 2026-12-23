@@ -121,7 +121,7 @@ function onMessage(dctx, row, p) {
   // a ⏭️ reaction skips the spec that is running; 🛑 and ▶️ are plain commands
   let running = null;
   if (skip) {
-    running = db.prepare("SELECT id FROM specs WHERE state IN ('running','integrating') ORDER BY position, created_at LIMIT 1").get();
+    running = db.prepare("SELECT id FROM specs WHERE state IN ('running','integrating','planning') ORDER BY position, created_at LIMIT 1").get();
     if (!running) { reply(dctx, "action", "no spec is running", { row: row.id }); return undefined; }
   }
   const m = running ? { action: "skip", args: { spec: running.id } } : typed;
