@@ -120,9 +120,9 @@ check "thread: empty TC_THREAD = none"  test $rc -eq 0 -a "$(op1 | jq -c 'has("t
 clr
 
 run $C discord send --thread idea:nothere -m hi --project tt
-check "idea: unknown key"               test $rc -eq 1 -a "$out" = "send: no idea thread idea:nothere" -a "$(ops)" = 0
+check "idea: unknown key"               test $rc -eq 4 -a "$out" = "send: no idea thread idea:nothere" -a "$(ops)" = 0
 run env TC_THREAD=$K $C discord send -m hi --project other
-check "idea: no idea-threads.json"      test $rc -eq 1 -a "$out" = "send: no idea thread $K" -a "$(ops)" = 0
+check "idea: no idea-threads.json"      test $rc -eq 4 -a "$out" = "send: no idea thread $K" -a "$(ops)" = 0
 check "idea: unknown key makes no folder" test ! -e "$TC_STATE/threads/tt/nothere" -a ! -e "$TC_STATE/threads/other"
 
 # log.md
@@ -182,7 +182,7 @@ check "idea: snap into the thread"      test $rc -eq 0 -a "$(op1 | jq -r .thread
 clr
 before="$(ls $D/tmp)"
 run env TC_THREAD=idea:nothere $C discord snap tt
-check "idea: refused snap leaves no png" test $rc -eq 1 -a "$out" = "send: no idea thread idea:nothere" -a "$(ls $D/tmp)" = "$before"
+check "idea: refused snap leaves no png" test $rc -eq 4 -a "$out" = "send: no idea thread idea:nothere" -a "$(ls $D/tmp)" = "$before"
 
 # --- usage + header
 run $C discord bogus --project tt

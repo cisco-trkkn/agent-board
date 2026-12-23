@@ -403,7 +403,8 @@ _dc_send() {
   if (( rc )); then
     (( delete )) && rm -f "${files[@]}"   # a snapshot that will never be posted
     (( rc == 3 )) && return 3             # idea thread: the text is out of shape, the note is on stderr
-    (( rc == 4 )) || print -u2 "$mode: could not write the post"   # 4: no such idea thread, already said
+    (( rc == 4 )) && return 4             # no such idea thread, already said
+    print -u2 "$mode: could not write the post"
     return 1
   fi
   n=${#files}
