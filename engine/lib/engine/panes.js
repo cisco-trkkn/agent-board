@@ -1,8 +1,8 @@
 "use strict";
 // Pane lifecycle: start (one launch path, `tmux-ctl _launch`), a verified close (ask, check the process is gone, retry
-// once, kill by PID), restart (that close, then that start), the context swap's entry (swap.js runs it) and the health read.
+// once, kill by PID; Claude Code's own "Background work is running" exit dialog is confirmed), restart (that close, then that start), the context swap's entry (swap.js runs it) and the health read.
 // Every outside effect goes through a ctx seam so tests run on an injected clock:
-//   ctx = { db, project, caps, run, clock:{now, sleep(s)}, tmux(argv) -> {status} or nothing, hasPane(pane), pidCommand(pid), kill(pid, sig),
+//   ctx = { db, project, caps, run, clock:{now, sleep(s)}, tmux(argv) -> {status, stdout} or nothing, hasPane(pane), pidCommand(pid), kill(pid, sig),
 //           launch(argv, env) -> {status, stdout, stderr} }
 const cp = require("node:child_process");
 const path = require("node:path");
@@ -15,6 +15,12 @@ function lazyDb() { return new Proxy({}, { get: (_, k) => require("./db")[k] });
 
 const POLL_S = 1;
 
+// Claude Code asks this on `/exit` while a shell, monitor, agent, teammate or scheduled task runs, with no setting to turn
+// it off (2.1.358). Matched only as the last thing on the screen (a session that printed it has its input box below) and
+// only with "Exit and stop tasks" selected, so Enter means that. Enter is the plain exit: the session stops its tasks,
+// notes each in its transcript and runs its SessionEnd hooks. Text that no longer matches is left to the retry and kill.
+const EXIT_DIALOG = /^[ \t]*Background work is running[ \t]*$[\s\S]*?^[ \t]*❯ 1\. Exit and stop tasks[ \t]*\n(?:[ \t]*\d\. (?:Move to background and exit|Stay)[ \t]*\n)*\s*enter to confirm · esc to cancel(?![\s\S]*\S)/m;
+
 const realClock = { now: () => Date.now() / 1000, sleep: (s) => new Promise((r) => setTimeout(r, s * 1000)) };
 
 // The default seams: tmux through tmux-ctl's own server choice, the process table through `ps`, signals to one PID.
@@ -22,7 +28,7 @@ const realClock = { now: () => Date.now() / 1000, sleep: (s) => new Promise((r) 
 const tmuxBase = () => (process.env.TMUX_DASH_TMUX_ARGS || "").split(/\s+/).filter(Boolean);
 const defaults = {
   clock: realClock,
-  tmux: (argv) => { const r = cp.spawnSync("tmux", [...tmuxBase(), ...argv], { env: cleanEnv(), encoding: "utf8", timeout: 10000 }); return { status: r.error ? -1 : r.status }; },
+  tmux: (argv) => { const r = cp.spawnSync("tmux", [...tmuxBase(), ...argv], { env: cleanEnv(), encoding: "utf8", timeout: 10000 }); return { status: r.error ? -1 : r.status, stdout: r.stdout || "" }; },
   hasPane: (pane) => {
     const r = cp.spawnSync("tmux", [...tmuxBase(), "display-message", "-p", "-t", pane, "#{pane_id}"], { env: cleanEnv(), encoding: "utf8", timeout: 10000 });
     return r.status === 0 && r.stdout.trim() === pane;
@@ -65,13 +71,20 @@ async function close(ctx, pane, now) {
   const cmd0 = pid ? pidCommand(pid) : null;
   // Gone: the root PID no longer runs the command it ran when the close began (a reused PID is not the agent); with no PID, no tmux pane.
   const gone = () => (pid ? pidCommand(pid) !== cmd0 : !hasPane(pane));
-  const waitGone = async (secs) => {
+  // `asked`: this wait follows a `/exit`, so the exit dialog on the screen is confirmed, once.
+  const waitGone = async (secs, asked) => {
     const end = clock.now() + secs;
+    let confirm = asked;
     while (clock.now() < end) {
       if (gone()) return true;
+      if (confirm && exitDialog()) { tmux(["send-keys", "-t", pane, "Enter"]); confirm = false; }
       await clock.sleep(Math.min(POLL_S, end - clock.now()));
     }
     return gone();
+  };
+  const exitDialog = () => {
+    const r = tmux(["capture-pane", "-p", "-t", pane, "-S", "-200"]);
+    return !!r && EXIT_DIALOG.test(r.stdout || "");
   };
   const ask = () => { tmux(["send-keys", "-t", pane, "-l", "/exit"]); tmux(["send-keys", "-t", pane, "Enter"]); };
 
@@ -79,10 +92,10 @@ async function close(ctx, pane, now) {
   if (gone()) outcome = "exited";
   else {
     ask();
-    if (await waitGone(closeS)) outcome = "exited";
+    if (await waitGone(closeS, true)) outcome = "exited";
     else {
       ask();
-      if (await waitGone(closeS)) outcome = "retried";
+      if (await waitGone(closeS, true)) outcome = "retried";
       else if (!pid) outcome = "failed";
       else {
         kill(pid, "SIGTERM");

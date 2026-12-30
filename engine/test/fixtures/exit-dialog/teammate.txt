@@ -1,0 +1,44 @@
+
+           Claude Code v2.1.358
+ ▐▛███▛█   Haiku 5.5 with medium effort
+▝▜██████▀  Claude Max
+ ▝▝   ▝▝   ~/exitdlg-scratch/work
+
+  ✉ You've got mail · a letter from the
+  Claude Code team ·
+  /letter to open
+
+❯ Start a teammate with the Agent tool,
+  name "sleeper", run_in_background true,
+  task: run the Bash command sleep 600 in
+  the foreground with timeout 600000. Reply
+  just OK right after starting it.
+
+⏺ Agent(Run sleep 600)
+
+⏺ OK
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Background work is running
+  The following will stop when you exit:
+
+  teammate · Run sleep 600
+
+  ❯ 1. Exit and stop tasks
+    2. Move to background and exit
+    3. Stay
+
+  enter to confirm · esc to cancel
