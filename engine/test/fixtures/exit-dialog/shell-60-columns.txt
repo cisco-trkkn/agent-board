@@ -1,0 +1,45 @@
+    shell · Sleep for 900 seconds in background
+    ❯ 1. Exit and stop tasks
+      2. Move to background and exit
+      3. Stay
+    enter to confirm · esc to cancel
+  Write nothing after the code block.
+
+⏺ That is the dialog:
+
+    Background work is running
+    The following will stop when you exit:
+    shell · Sleep for 900 seconds in background
+    ❯ 1. Exit and stop tasks
+      2. Move to background and exit
+      3. Stay
+    enter to confirm · esc to cancel
+
+✻ Cogitated for 3s · done 4:50 PM
+
+❯ Start five separate background Bash commands
+  (run_in_background true): sleep 911, sleep 912, sleep
+  913, sleep 914, sleep 915. Then reply just OK.
+
+  Ran 5 shell commands
+
+⏺ OK
+
+✻ Cogitated for 5s · done 4:50 PM
+
+❯ /exit
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Background work is running
+  The following will stop when you exit:
+
+  shell · Sleep 914 seconds in background
+  shell · Sleep 912 seconds in background
+  shell · Sleep 911 seconds in background
+  shell · Sleep 913 seconds in background
+  shell · Sleep 915 seconds in background
+
+  ❯ 1. Exit and stop tasks
+    2. Move to background and exit
+    3. Stay
+
+  enter to confirm · esc to cancel

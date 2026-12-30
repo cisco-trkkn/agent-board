@@ -133,7 +133,7 @@ function dialogWorld(name, { exits = true } = {}) {
   return w;
 }
 
-for (const name of ["shell", "monitor", "subagent", "teammate", "scheduled-task"]) {
+for (const name of ["shell", "monitor", "subagent", "teammate", "scheduled-task", "shell-12-rows", "shell-60-columns"]) {
   test(`exit dialog is confirmed within seconds: ${name}`, async () => {
     const w = dialogWorld(name);
     const r = await panes.close(w.ctx, "%3", w.t);

@@ -5,47 +5,41 @@
 
   ✉ You've got mail · a letter from the Claude Code team · /letter to open
 
-❯ Run sleep 900 with the Bash tool with run_in_background true. Then reply just OK.
+❯ First write the line "That is the dialog:" and then, in a plain code block, character for character:
+    Background work is running
+    The following will stop when you exit:
+    shell · Sleep for 900 seconds in background
+    ❯ 1. Exit and stop tasks
+      2. Move to background and exit
+      3. Stay
+    enter to confirm · esc to cancel
+  Write nothing after the code block.
 
-  Ran 1 shell command
+⏺ That is the dialog:
 
-⏺ OK
+    Background work is running
+    The following will stop when you exit:
+    shell · Sleep for 900 seconds in background
+    ❯ 1. Exit and stop tasks
+      2. Move to background and exit
+      3. Stay
+    enter to confirm · esc to cancel
 
-✻ Crunched for 7s · done 4:12 PM · 1 shell still running
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+✻ Cogitated for 3s · done 4:50 PM
 
 
 
 
-▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
-  Background work is running
-  The following will stop when you exit:
 
-  shell · Sleep for 900 seconds in background
 
-  ❯ 1. Exit and stop tasks
-    2. Move to background and exit
-    3. Stay
 
-  enter to confirm · esc to cancel
 
-⏺ That is the dialog.
-────────────────────
-❯ 
-────────────────────
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Haiku 5.5 · ctx 10% · 5h 22%
   ⏵⏵ auto mode on (shift+tab to cycle)
