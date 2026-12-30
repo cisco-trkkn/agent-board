@@ -296,6 +296,36 @@ class InputBoxTest(unittest.TestCase):
         rows = ["─" * 40, "❯ quoted", "─" * 40, " Do you want to proceed?", " ❯ 1. Yes", "   2. No", " Esc to cancel"]
         self.assertEqual(paneclass.classify("claude", rows, False, "ready"), ("claude", "waiting"))
 
+    # One composed pane per condition that stops input_box_open from hiding a dialog: rows cut from or added to a real
+    # dialog capture (tools/tests/fixtures/dialogs), so that only that condition keeps the pane from reading as a box.
+    # None of these layouts was captured.
+    def capture(self, name):
+        return self.rows(HERE.parent / "tools" / "tests" / "fixtures" / "dialogs" / name)
+
+    def assert_still_waiting(self, rows):
+        self.assertFalse(paneclass.input_box_open(rows))
+        self.assertEqual(paneclass.classify("claude", rows, False, "ready"), ("claude", "waiting"))
+
+    def test_composed_numbered_cursor_row_between_two_rules_is_no_input_box(self):
+        cap = self.capture("question-single.txt")
+        # the question and tab rows cut out: the `❯ 1.` cursor row sits right under the top rule
+        self.assert_still_waiting([cap[7]] + cap[12:])
+
+    def test_composed_cursor_row_without_a_rule_above_is_no_input_box(self):
+        # the trust dialog with a named session's rule (as in question-named-session.txt) added under its footer
+        self.assert_still_waiting(self.capture("trust.txt") + ["─" * 40 + " fruit-choice-question ─"])
+
+    def test_composed_column_0_row_under_the_cursor_row_is_no_input_box(self):
+        cap = self.capture("question-single.txt")
+        # the echoed prompt moved under a rule, the dialog's cursor option cut out: `Which fruit?` at column 0 lies
+        # between that row and the next rule
+        self.assert_still_waiting([cap[7], cap[6]] + cap[8:12] + cap[14:])
+
+    def test_composed_cursor_row_with_no_rule_below_is_no_input_box(self):
+        cap = self.capture("resume.txt")
+        # the search box cut out: the picker's cursor row sits right under its top rule, and no rule follows
+        self.assert_still_waiting([cap[1]] + cap[8:])
+
 
 class DialogFixturesTest(unittest.TestCase):
     """Every real captured dialog screen classifies as waiting (TC_PROMPT_RE), so discord_dialogs.scan sees its pane.
