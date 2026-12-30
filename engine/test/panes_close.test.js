@@ -21,7 +21,7 @@ function world({ pid = 4242, cmd = "claude", hasPane = true, inSnap = true, dies
     db, project: "p", caps: CAPS,
     run: () => ({ status: 0, stdout: JSON.stringify({ ts: 1, project: "p", panes: inSnap ? [{ pane: "%3", pid, window: "w", role: "worker", name: "a", session: "s" }] : [] }) }),
     clock: { now: () => w.t, sleep: async (s) => { w.t += s; } },
-    tmux: (argv) => { w.keys.push(argv); },
+    tmux: (argv) => { if (argv[0] !== "capture-pane") w.keys.push(argv); },   // keys: what reaches the pane, not the reads of it
     hasPane: () => w.hasPane,
     pidCommand: (p) => (p === w.pid && !dies(w) ? (w.reused ? "other" : w.cmd) : null),
     kill: (p, sig) => { w.kills.push([p, sig]); if (sig === "SIGTERM" && afterTerm) afterTerm(w); },
@@ -110,4 +110,76 @@ test("health unknown pane exit 2", async () => {
     assert.equal(require("node:fs").existsSync(require("../lib/engine/paths").dbPath("px")), false, "no database made");
     assert.match(err.join(""), /unknown pane %99/);
   } finally { env.restore(); }
+});
+
+// Claude Code's "Background work is running" dialog: what `/exit` shows while a shell, monitor, agent, teammate or
+// scheduled task runs. The fixtures are panes captured from Claude Code 2.1.358.
+const fs = require("node:fs");
+const cp = require("node:child_process");
+const path = require("node:path");
+const screen = (name) => fs.readFileSync(path.join(__dirname, "fixtures", "exit-dialog", `${name}.txt`), "utf8");
+
+// The pane shows `name` once /exit is typed. Only an Enter on top of it can end the session here (`enters` counts those).
+function dialogWorld(name, { exits = true } = {}) {
+  let w;
+  w = world({ dies: () => exits && w.enters > 0 });
+  w.enters = 0;
+  w.ctx.tmux = (argv) => {
+    if (argv[0] === "capture-pane") return { status: 0, stdout: asks(w) ? screen(name) : "❯ \n" };
+    if (argv[0] === "send-keys" && argv[3] === "Enter" && w.keys.at(-1)?.[3] !== "-l") w.enters += 1;
+    w.keys.push(argv);
+    return { status: 0 };
+  };
+  return w;
+}
+
+for (const name of ["shell", "monitor", "subagent", "teammate", "scheduled-task"]) {
+  test(`exit dialog is confirmed within seconds: ${name}`, async () => {
+    const w = dialogWorld(name);
+    const r = await panes.close(w.ctx, "%3", w.t);
+    assert.deepEqual(r, { outcome: "exited", verified: true });
+    assert.equal(asks(w), 1);
+    assert.equal(w.enters, 1);
+    assert.ok(w.t - 1000 <= 5, `took ${w.t - 1000} s`);
+    assert.deepEqual(w.kills, []);
+  });
+}
+
+for (const name of ["permission-dialog", "question-dialog", "exit-selection-moved", "dialog-quoted-above-prompt"]) {
+  test(`no lone Enter is sent to: ${name}`, async () => {
+    const w = dialogWorld(name, { exits: false });
+    await panes.close(w.ctx, "%3", w.t);
+    assert.equal(w.enters, 0);
+  });
+}
+
+test("exit dialog is confirmed once per ask, also when the process stays", async () => {
+  const w = dialogWorld("shell", { exits: false });
+  const r = await panes.close(w.ctx, "%3", w.t);
+  assert.equal(r.outcome, "failed");
+  assert.equal(w.enters, 2);
+  assert.deepEqual(w.kills, [[4242, "SIGTERM"], [4242, "SIGKILL"]]);
+});
+
+test("exit dialog on a real tmux pane, default seams", async () => {
+  const sock = `exitdlg-test-${process.pid}`;
+  const keep = process.env.TMUX_DASH_TMUX_ARGS;
+  process.env.TMUX_DASH_TMUX_ARGS = `-L ${sock} -f /dev/null`;
+  const tmux = (...a) => cp.spawnSync("tmux", ["-L", sock, "-f", "/dev/null", ...a], { encoding: "utf8", env: { ...process.env, TMUX: "" } });
+  try {
+    // reads the typed /exit, shows the dialog, and leaves only on a further Enter
+    const file = path.join(__dirname, "fixtures", "exit-dialog", "shell.txt");
+    const start = tmux("new-session", "-d", "-s", "t", "-x", "160", "-y", "45", "-P", "-F", "#{pane_id} #{pane_pid}", `read a; cat '${file}'; read b`);
+    assert.equal(start.status, 0, start.stderr);
+    const [pane, pid] = start.stdout.trim().split(" ");
+    const db = new DatabaseSync(":memory:");
+    db.exec(edb.SCHEMA);
+    const ctx = { db, project: "p", caps: { ...CAPS, r5_close_s: 8 },
+      run: () => ({ status: 0, stdout: JSON.stringify({ ts: 1, project: "p", panes: [{ pane, pid: Number(pid), window: "w", role: "worker", name: "a", session: "s" }] }) }) };
+    const r = await panes.close(ctx, pane, Date.now() / 1000);
+    assert.deepEqual(r, { outcome: "exited", verified: true });
+  } finally {
+    tmux("kill-server");
+    if (keep === undefined) delete process.env.TMUX_DASH_TMUX_ARGS; else process.env.TMUX_DASH_TMUX_ARGS = keep;
+  }
 });
