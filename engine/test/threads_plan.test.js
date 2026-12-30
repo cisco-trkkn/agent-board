@@ -18,7 +18,7 @@ const queue = require("../lib/engine/queue");
 const board = require("../lib/desk/board");
 const pass = require("../lib/desk/pass");
 const questions = require("../lib/questions/store");
-const { P, TICK_S, run: runWith } = require("./threads_loop_helpers");
+const { P, TICK_S, limitScreen, run: runWith } = require("./threads_loop_helpers");
 const wd = require("./watchdog_helpers");
 
 const run = runWith(test);
@@ -29,7 +29,8 @@ const PLAN_S = 300;
 const GONE_S = 60;
 const CAPS = { t_summary_s: 60, t_plan_s: PLAN_S, t_lead_gone_s: GONE_S };
 const LEAD = { pane: "%1", pid: 100, session: P, window: "claude", sid: "sid-lead", mod: "ready" };
-const LIMIT = ["  ⎿  You've hit your 5-hour limit · resets 3pm (Europe/Madrid)"];
+// a limit screen whose reset is 4 hours ahead of the engine's clock: a fixed time of day has passed for half of every day
+const limitOf = (h) => limitScreen(h.clock.t + 4 * 3600);
 const WANTED = `[Engine] plan wanted: ${A}`;
 const Q_PLAN = `no plan from the lead after ${PLAN_S / 60} min: try again, or drop it?`;
 const Q_GONE = `no lead running for ${GONE_S / 60} min to write the plan: try again, or drop it?`;
@@ -332,7 +333,7 @@ run("a pause while planning moves the deadline by its length, and no question is
 
 run("under a usage-limit hold nothing is asked, and the hold's time moves the deadline", async (h) => {
   await queued(h);
-  h.w.panes.find((p) => p.pane === LEAD.pane).screen = LIMIT;
+  h.w.panes.find((p) => p.pane === LEAD.pane).screen = limitOf(h);
   pause(h, false);
   await h.tick(3);
   assert.equal(spec(h).state, "queued", "no ask under the hold");
@@ -340,7 +341,7 @@ run("under a usage-limit hold nothing is asked, and the hold's time moves the de
   await h.tick(2);
   assert.equal(spec(h).state, "planning");
   const due = deadline(h);
-  h.w.panes.find((p) => p.pane === LEAD.pane).screen = LIMIT;
+  h.w.panes.find((p) => p.pane === LEAD.pane).screen = limitOf(h);
   await h.tick(25);
   assert.equal(spec(h).state, "planning");
   h.w.panes.find((p) => p.pane === LEAD.pane).screen = [];
