@@ -266,6 +266,37 @@ class SpinnerLayoutsTest(unittest.TestCase):
         self.assertEqual(self.cls(rows), ("claude", "waiting"))
 
 
+class InputBoxTest(unittest.TestCase):
+    """A dialog replaces the input box, so prompt words on a pane that shows one are prose or a tool's text."""
+    FX = HERE / "tests" / "fixtures" / "paneclass"
+
+    def rows(self, path):
+        return server._rows(path.read_text(encoding="utf-8"))
+
+    def test_finished_turn_that_quotes_a_prompt_is_not_waiting(self):
+        # real captures: a lead whose answer ends `Do you want to …?`, a finished turn with an empty prompt
+        for name in ("idle-asks-in-text.txt", "idle-quotes-a-prompt.txt"):
+            rows = self.rows(self.FX / name)
+            for mod, want in ((None, "ready"), ("ready", "ready"), ("working", "working")):
+                with self.subTest(fixture=name, mod=mod):
+                    self.assertEqual(paneclass.classify("claude", rows, False, mod), ("claude", want))
+
+    def test_every_dialog_fixture_stays_waiting_under_a_ready_or_busy_record(self):
+        fx = HERE.parent / "tools" / "tests" / "fixtures"
+        dialogs = [p for p in sorted((fx / "dialogs").glob("*.txt")) if p.name != "team-waiting.txt"] + sorted(
+            p for p in (fx / "approve").glob("*.txt") if p.name not in ("no-prompt.txt", "after-yes.txt", "after-no-arrows.txt"))
+        self.assertGreaterEqual(len(dialogs), 16)
+        for p in dialogs:
+            for mod in ("ready", "working"):
+                with self.subTest(fixture=p.name, mod=mod):
+                    self.assertEqual(paneclass.classify("claude", self.rows(p), False, mod), ("claude", "waiting"))
+
+    def test_quoted_input_box_above_an_open_dialog_stays_waiting(self):
+        # a command preview may draw a rule and a `❯` row; the dialog's own cursor row is lower
+        rows = ["─" * 40, "❯ quoted", "─" * 40, " Do you want to proceed?", " ❯ 1. Yes", "   2. No", " Esc to cancel"]
+        self.assertEqual(paneclass.classify("claude", rows, False, "ready"), ("claude", "waiting"))
+
+
 class DialogFixturesTest(unittest.TestCase):
     """Every real captured dialog screen classifies as waiting (TC_PROMPT_RE), so discord_dialogs.scan sees its pane.
     Rows are read the way the board reads a pane: server._rows (right-stripped, trailing empty rows dropped)."""

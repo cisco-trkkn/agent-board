@@ -140,6 +140,24 @@ def input_has_text(rows):
     return False
 
 
+def input_box_open(rows):
+    """True when the pane shows Claude's input box: the lowest `❯` row sits between two rules and is no numbered menu row.
+    A dialog replaces the box, so prompt words on such a pane are prose or a tool's text."""
+    for n in range(len(rows) - 1, 0, -1):
+        cur = rows[n].lstrip()
+        if not cur.startswith("❯"):
+            continue
+        if MENU_RE.match(cur[1:].lstrip()) or not RULE_RE.match(rows[n - 1]):
+            return False
+        for below in rows[n + 1:]:
+            if RULE_RE.match(below):
+                return True
+            if below.strip() and not below[0].isspace():   # not a wrapped row of the typed text
+                return False
+        return False
+    return False
+
+
 def spinner_live(rows):
     """True when the lowest spinner line is in the live area above the input box's rule (see _live_spinner_row)."""
     return _live_spinner_row(rows) is not None
@@ -320,14 +338,15 @@ def classify(cmd, rows, bell, mod=None):
         # the box is ~14 rows tall with the input box under it; it answers nothing here, the lead's own pane carries the dialog
         if WAITING_ON_LEAD_RE.search("\n".join(_above_tasklist(rows)[-20:])):
             return "claude", WAITING_ON_LEAD
+        prompted = not input_box_open(rows) and _waiting(tail_rows)
         if mod:
             # a dialog the mod cannot see (subagent, sandbox network prompt) only shows in the pane: raise to waiting
-            if mod != "waiting" and _waiting(tail_rows):
+            if mod != "waiting" and prompted:
                 return "claude", "waiting"
             return "claude", mod
         if WORKING_RE.search(tail) or spinner_live(rows[-30:]):  # no spinner while a prompt is open
             return "claude", "working"
-        if _waiting(tail_rows):
+        if prompted:
             return "claude", "waiting"
         # Claude also rings the bell when it finishes; a real prompt is caught by WAITING_RE above.
         return "claude", "ready"

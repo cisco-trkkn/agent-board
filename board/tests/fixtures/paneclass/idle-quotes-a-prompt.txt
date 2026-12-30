@@ -1,0 +1,14 @@
+
+
+❯ Reply with exactly this and nothing else, no tools: The brief has only a title. What do you want to exist or change?  
+  I'm waiting for the user's answer.                                                                                    
+
+⏺ The brief has only a title. What do you want to exist or change? I'm waiting for the user's answer.
+
+✻ Baked for 2s · done 4:39 PM
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Haiku 5.5 · ctx 9% · 5h 20%
+  ⏸ manual mode on
