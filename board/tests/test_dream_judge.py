@@ -197,12 +197,22 @@ class RefusedTest(Base):
         p = pack(lines=[fline(2, "2026-12-20", "port = 7701  # set today")])    # the excerpt is in the line
         self.refused("the entry's own record", p=p, records=records, quote="7701  # set today")
 
+    def test_a_list_bullet_does_not_hide_the_winners_record(self):   # mutation: keep the bullet
+        for bullet in ("- ", "* ", "  - "):
+            records = [RECORDS[0], rec("def567", "report:/x/b.md:1", f"{bullet}port = 7701")]
+            p = pack(lines=[fline(2, "2026-12-20", "port = 7701 # main")])
+            self.refused("the entry's own record", p=p, records=records, quote="= 7701 # main")
+
     def test_entry_and_record_text_is_compared_and_shown_redacted(self):
         # Mutation: compare the raw excerpt with the redacted line -> the winner's own record passes as evidence.
         token = "ghp_" + "q" * 36
         records = [RECORDS[0], rec("def567", "report:/x/b.md:1", f"board token {token} set today")]
         p = pack(lines=[fline(2, "2026-12-20", "board token *** set today")])
         self.refused("the entry's own record", p=p, records=records, quote="board token *** set")
+        url = "postgres://admin:hunter22@db.example/board"   # the review's probe
+        records = [RECORDS[0], rec("def567", "report:/x/b.md:1", f"the store is {url}")]
+        p = pack(lines=[fline(2, "2026-12-20", "the store is postgres://admin:***@db.example/board")])
+        self.refused("the entry's own record", p=p, records=records, quote="admin:***@db.example")
         a = f'- the user said "use {token}" · 2026-11-02 · src:abc234'
         for kw in ({"p": pack(a=a)}, {"p": pack(a=a), "quote": "nowhere to be seen"}):
             self.assertNotIn(token, json.dumps(self.judge(**kw)))
@@ -243,6 +253,26 @@ class RefusedTest(Base):
             self.refused("rests on the user's words", p=pack(a=f"- {fact} · 2026-11-02 · src:abc234"))
         self.settled(p=pack(a="- the user picks the port · 2026-11-02 · src:abc234"))
 
+    def test_quoted_and_attributed_user_words(self):
+        facts = ("user (2026-11-02): 'keep port 7700'", "the user\u2019s words: \u201ekeep 7700\u201c",
+                 "the user, 2026-11-02: \u00abkeep 7700\u00bb", "User said keep port 7700",
+                 "per the user's rule, keep port 7700", "the user wants port 7700 kept",
+                 "keep `port 7700`, the user's choice", "the user: \u2018keep 7700\u2019", "the user asked for 7700",
+                 "the user says 7700", "the user wanted 7700", "the user decided on 7700", "the user prefers 7700")
+        for fact in facts:
+            with self.subTest(fact=fact):
+                self.refused("rests on the user's words", p=pack(a=f"- {fact} · 2026-11-02 · src:abc234"))
+                self.refused("rests on the user's words",
+                             records=[rec("abc234", "report:/x/a.md:1", fact), RECORDS[1]])
+
+    def test_near_misses_of_user_words_still_settle(self):
+        facts = ("the user table holds port 7700", "TC_USER is 'board' on port 7700", "the user picks the port",
+                 "the user table's key isn't the port", "`TC_USER` names the owner", "users log in on 7700")
+        for fact in facts:
+            with self.subTest(fact=fact):
+                self.settled(p=pack(a=f"- {fact} · 2026-11-02 · src:abc234"))
+                self.settled(records=[rec("abc234", "report:/x/a.md:1", fact), RECORDS[1]])
+
     def test_a_record_whose_excerpt_quotes_the_user(self):
         records = [rec("abc234", "report:/x/a.md:1", 'the user (2026-11-02): "keep port 7700"'), RECORDS[1]]
         self.refused("rests on the user's words", records=records)
@@ -281,11 +311,16 @@ class UntrustedTest(Base):
 
 class AnswersTest(unittest.TestCase):
     def test_the_first_answer_per_pair(self):
-        one, two = {"pair": "k3v7ab", "verdict": "unproven"}, {"pair": "k3v7ab", "verdict": "a_wrong"}
+        one, two = {"pair": "k3v7ab", "verdict": "a_wrong", "evidence": "e1"}, {"pair": "k3v7ab", "verdict": "a_wrong"}
         self.assertEqual(DJ.answers({"pairs": ["junk", {"pair": 3}, one, two]}, [pack()]), {"k3v7ab": one})
         for report in ({}, {"pairs": None}, {"pairs": {}}):
             self.assertEqual(DJ.answers(report, [pack()]), {})
 
+
+    def test_two_different_verdicts_leave_the_pair_out(self):    # mutation: keep the first answer
+        one, two = {"pair": "k3v7ab", "verdict": "a_wrong"}, {"pair": "k3v7ab", "verdict": "b_wrong"}
+        for found in ([one, two], [two, one], [one, two, one]):
+            self.assertEqual(DJ.answers({"pairs": found}, [pack()]), {})
 
 if __name__ == "__main__":
     unittest.main()

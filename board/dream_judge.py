@@ -19,7 +19,11 @@ import redact  # noqa: E402
 MIN_QUOTE, MIN_LINE = 12, 4   # characters: a quote, or a shorter one that is a whole line
 MIN_HELD = 8   # a shorter record line inside an evidence line does not make that line the record's
 _USER = re.compile(r"\busers?\b", re.I)
-_THE_USER = re.compile(r"\bthe user \(", re.I)
+# a double quote of any language, a backtick, or a span in single quotes (an apostrophe inside a word opens none)
+_QUOTE_MARK = re.compile(r"""["“”„«»‘`]|(?<!\w)'[^']+'(?!\w)""")
+_ATTRIBUTION = re.compile(r"\busers?(\s+\(|,\s*20\d\d|['’]s\s+(words?|rules?)\b"
+                          r"|\s+(said|says|wants|wanted|asked|decided|prefers)\b)", re.I)
+_BULLET = re.compile(r"^\s*[-*+•]\s+")
 
 
 def _fold(text):
@@ -32,7 +36,8 @@ def _clean(text):
 
 
 def _quotes_user(text):
-    return bool(_THE_USER.search(text) or (_USER.search(text) and dream_check.QUOTED_RE.search(text)))
+    """True when `text` names the user and quotes something, or says what the user said or wants."""
+    return bool(_ATTRIBUTION.search(text) or (_USER.search(text) and _QUOTE_MARK.search(text)))
 
 
 def _ref(rec):
@@ -100,7 +105,7 @@ def _is_own(piece, held, quote, pack, records):
     sha = piece.get("sha") or (piece["ref"] if piece["kind"] == "commit" else None)
     if sha and any(sha.startswith(p["sha"]) for k, p in map(_ref, own) if k == "commit"):
         return True
-    said = [t for r in own for t in (_fold(x) for x in _clean(r.get("excerpt")).splitlines()) if t]
+    said = [t for r in own for t in (_fold(_BULLET.sub("", x)) for x in _clean(r.get("excerpt")).splitlines()) if t]
     for line in held:
         for other in said:
             if quote in other or line in other or (len(other) >= MIN_HELD and other in line):
@@ -150,10 +155,12 @@ def judge(pack, answer, records, sections, home=None):
 
 
 def answers(report, packs):
-    """{pair id: answer}: the first answer of `report` for each pair of `packs`."""
-    wanted, out = {p["pair"] for p in packs}, {}
+    """{pair id: answer}: the answer of `report` for each pair of `packs`. A pair with two different verdicts is
+    left out: a model that contradicts itself has proven nothing."""
+    wanted, out, split = {p["pair"] for p in packs}, {}, set()
     found = report.get("pairs")
     for answer in found if isinstance(found, list) else []:
         if isinstance(answer, dict) and isinstance(answer.get("pair"), str) and answer["pair"] in wanted:
-            out.setdefault(answer["pair"], answer)
-    return out
+            if out.setdefault(answer["pair"], answer).get("verdict") != answer.get("verdict"):
+                split.add(answer["pair"])
+    return {pair: answer for pair, answer in out.items() if pair not in split}
