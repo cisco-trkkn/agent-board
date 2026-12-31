@@ -17,11 +17,16 @@ spec = importlib.util.spec_from_file_location("tmux_dash_server_discord", HERE /
 server = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(server)
 import discord_controls  # noqa: E402
+import dream  # noqa: E402
+import newproject  # noqa: E402
+import scout_post  # noqa: E402
 import discord_feed  # noqa: E402
 import discord_merge  # noqa: E402
 import discord_ops  # noqa: E402
 import notify  # noqa: E402
 import tc_env  # noqa: E402
+sys.path.insert(0, str(HERE / "tests"))
+import test_scout_decisions as scout_fixture  # noqa: E402 -- the scratch repo and draft of a waiting scout approval
 
 
 class Base(unittest.TestCase):
@@ -96,6 +101,41 @@ class BridgeKeeperTest(Base):
         server.ensure_discord_bridges([rec("p")])
         server.ensure_discord_bridges([rec("p")])
         self.assertEqual(self.m.call_count, 1)
+
+
+    def test_the_host_bot_starts_without_a_session(self):
+        # no record for agent-board; --keeper is what honours a bridge the user stopped (tools/lib/discord.zsh)
+        self.configure("agent-board")
+        self.configure("q")
+        server.ensure_discord_bridges([])
+        self.assertEqual([c[0][0][1:] for c in self.m.call_args_list],
+                         [["discord", "bridge", "start", "--keeper", "--project", "agent-board"]])
+        self.clock.return_value = 1059.0
+        server.ensure_discord_bridges([])
+        self.assertEqual(self.m.call_count, 1)
+        self.clock.return_value = 1061.0
+        server.ensure_discord_bridges([])
+        self.assertEqual(self.m.call_count, 2)
+
+    def test_the_host_bot_with_a_session_starts_once(self):
+        self.configure("agent-board")
+        server.ensure_discord_bridges([rec("agent-board")])
+        self.m.assert_called_once()
+
+    def test_the_host_bot_without_token_or_channel_never_starts(self):
+        for token, channel in ((False, "1"), (True, "")):
+            with self.subTest(token=token):
+                d = self.configure("agent-board", token=token, channel=channel)
+                server.ensure_discord_bridges([])
+                self.m.assert_not_called()
+                for f in (".env", "bridge.json"):
+                    (d / f).unlink(missing_ok=True)
+
+    def test_kill_switch_covers_the_host_bot(self):
+        self.configure("agent-board")
+        with mock.patch.dict(os.environ, {"TC_DISCORD_BRIDGE": "0"}):
+            server.ensure_discord_bridges([])
+        self.m.assert_not_called()
 
 
 class FeedTickWiringTest(Base):
@@ -654,6 +694,145 @@ class SharedTickTest(OpsBase):
         ops = [json.loads(f.read_text()) for f in sorted((host / "outbox").glob("*.json"))]
         self.assertIn("create_channel", [o["op"] for o in ops])
         self.assertTrue(d.is_dir())
+
+
+class UnattendedHostTest(Base):
+    """The agent-board bot's events when no agent-board session exists: the controls step only, and no lead line."""
+    def setUp(self):
+        super().setUp()
+        server._discord_checked.clear()
+        t = self.tmp.name
+        p = mock.patch.dict(os.environ, {"HOME": t + "/home", "TC_SCOUT_DIR": t + "/scout", "TC_IDEAS_DIR": t + "/ideas",
+                                         "TC_CONTEXT_DIR": t + "/ctx"})
+        p.start()
+        self.addCleanup(p.stop)
+        os.environ.pop("TC_DESK", None)
+        self.m = {}
+        for target, name, kw in ((server, "run_script", {"return_value": ""}), (server, "tmux", {"return_value": ""}),
+                                 (server, "COMMENTS", {}), (server, "_gates", {}), (server.discord_dialogs, "scan", {}),
+                                 (server.discord_feed, "tick", {}), (server.questions, "tick", {}), (server.engine_lines, "tick", {}),
+                                 (server.planview, "lead_entry", {"return_value": ("sid", 5, 6)}),
+                                 (server.planview, "raw_live_list", {"return_value": ("lid", [])}),
+                                 (dream, "resolve_root", {"return_value": None}), (newproject, "_spawn", {}),
+                                 (newproject, "_run", {"return_value": (1, "")}), (newproject, "_http", {"side_effect": OSError}),
+                                 (newproject, "_session_exists", {"return_value": False})):
+            patcher = mock.patch.object(target, name, **kw)
+            self.m[name if name != "tick" else f"{target.__name__}.tick"] = patcher.start()
+            self.addCleanup(patcher.stop)
+        d = tc_env.discord_dir("agent-board")
+        d.mkdir(parents=True)
+        (d / "access.json").write_text(json.dumps({"allowFrom": ["u1"]}))
+
+    def event(self, ev):
+        e = tc_env.discord_dir("agent-board") / "events"
+        e.mkdir(parents=True, exist_ok=True)
+        (e / f"{len(list(e.iterdir())):04d}.json").write_text(json.dumps(ev))
+
+    def lines(self, name):
+        p = tc_env.discord_dir("agent-board") / name
+        return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+    def posts(self):
+        return [json.loads(f.read_text()) for f in sorted((tc_env.discord_dir("agent-board") / "outbox").glob("*.json"))]
+
+    def test_the_step_runs_once_and_nothing_else_does(self):
+        self.configure("agent-board")
+        self.configure("q")
+        with mock.patch.object(server.discord_controls, "step") as step:
+            server.feed_tick([], 1000.0, live=[], limits={})
+        step.assert_called_once()
+        self.assertEqual((step.call_args[0][0], step.call_args[0][2]), ("agent-board", 1000.0))
+        for name in ("discord_feed.tick", "questions.tick", "engine_lines.tick"):
+            self.m[name].assert_not_called()
+        self.m["_gates"].assert_not_called()
+        step.call_args[1]["run"](["x"])
+        self.m["run_script"].assert_called_with(["x"], extra_env={"TC_SESSION": "agent-board"}, timeout=20)
+        step.call_args[1]["lead_run"](["y"])
+        self.m["run_script"].assert_called_with(["y"], timeout=120)
+
+    def test_the_step_runs_once_for_a_host_with_a_session(self):
+        self.configure("agent-board")
+        with mock.patch.object(server.discord_controls, "step") as step:
+            server.feed_tick([rec("agent-board")], 1000.0, live=[], limits={})
+        step.assert_called_once()
+        self.assertIs(step.call_args[1]["add_line"], server.discord_line)
+
+    def test_no_step_without_token_or_channel(self):
+        for token, channel in ((False, "1"), (True, "")):
+            with self.subTest(token=token):
+                d = self.configure("agent-board", token=token, channel=channel)
+                with mock.patch.object(server.discord_controls, "step") as step:
+                    server.feed_tick([], 1000.0, live=[], limits={})
+                step.assert_not_called()
+                for f in (".env", "bridge.json"):
+                    (d / f).unlink(missing_ok=True)
+
+    def test_a_failing_step_is_logged_and_the_shared_work_runs(self):
+        self.configure("agent-board")
+        with mock.patch.object(server.discord_controls, "step", side_effect=RuntimeError("broke")), \
+             mock.patch.object(server, "shared_tick") as shared, mock.patch("sys.stderr") as err:
+            server.feed_tick([], 1000.0, live=[], limits={})
+        shared.assert_called_once()
+        self.assertIn("discord controls failed (agent-board): RuntimeError", "".join(c[0][0] for c in err.write.call_args_list))
+
+    def test_new_project_is_served_without_a_session(self):
+        self.configure("agent-board")
+        (tc_env.discord_dir("agent-board") / "bridge-state.json").write_text(json.dumps({"guild_id": "999"}))
+        self.event({"type": "modal", "form": "new-project", "fields": {"name": "np1", "source": "new", "target": ""},
+                    "user": "u1", "channel_id": "123", "iid": "I1", "ts": 1})
+        server.feed_tick([], 1000.0, live=[], limits={})
+        st = newproject.load("np1")
+        self.assertIsNotNone(st)
+        self.assertEqual((st["user"], st["steps"]["disk"]["state"]), ("u1", "running"))
+
+    def test_a_command_for_the_closed_lead_is_refused(self):
+        for desk in (None, "0"):
+            with self.subTest(TC_DESK=desk), mock.patch.dict(os.environ, {} if desk is None else {"TC_DESK": desk}):
+                d = self.configure("agent-board")
+                before = len(self.posts())
+                self.event({"type": "slash", "command": "pause", "user": "u1", "iid": "I1", "ts": 1})
+                self.event({"type": "react", "emoji": "⏭", "excerpt": "e", "user": "u1", "ts": 2})
+                server.feed_tick([], 1000.0, live=[], limits={})
+                self.m["COMMENTS"].add_line.assert_not_called()
+                posts = [p["text"] for p in self.posts()[before:]]
+                self.assertEqual(len(posts), 2)
+                self.assertTrue(all("no lead is running; not passed on" in t for t in posts), posts)
+                self.assertEqual([r["result"] for r in self.lines("audit.jsonl")[-2:]], ["no lead running"] * 2)
+                self.assertEqual(list((d / "events").glob("*.json")), [])
+
+    def test_an_event_handled_while_closed_is_not_handled_when_the_session_opens(self):
+        d = self.configure("agent-board")
+        self.event({"type": "slash", "command": "pause", "user": "u1", "iid": "I1", "ts": 1})
+        server.feed_tick([], 1000.0, live=[], limits={})
+        self.assertTrue((d / "controls-state.json").is_file())
+        server.feed_tick([rec("agent-board")], 1010.0, live=[], limits={})
+        self.assertEqual(len(self.lines("audit.jsonl")), 1)
+        self.m["COMMENTS"].add_line.assert_not_called()
+
+
+class UnattendedScoutRetryTest(scout_fixture.Base):
+    """The step's scout retry with the session closed: one refusal at most, the approval applied and left for the lead."""
+    def test_two_retries_refuse_once_and_keep_the_approval(self):
+        self.assertEqual(scout_post.PROJECT, "agent-board")
+        server._discord_checked.clear()
+        self.week_branch()
+        draft = self.draft()
+        self.store(draft, pending=[draft["id"]])
+        d = tc_env.discord_dir("agent-board")
+        d.mkdir(parents=True)
+        (d / ".env").write_text("DISCORD_BOT_TOKEN=dummy\n")
+        (d / "bridge.json").write_text(json.dumps({"channel": "123", "user": "u1"}))
+        before = self.commits()
+        with mock.patch.object(dream, "resolve_root", return_value=str(self.root)), \
+             mock.patch.object(server, "run_script", return_value=""), mock.patch.object(server, "tmux", return_value=""), \
+             mock.patch.object(server.discord_dialogs, "scan"), mock.patch.object(server, "COMMENTS") as comments:
+            server.feed_tick([], scout_fixture.NOW, live=[], limits={})
+            server.feed_tick([], scout_fixture.NOW + discord_controls.SCOUT_RETRY_EVERY + 1, live=[], limits={})
+        comments.add_line.assert_not_called()
+        self.assertEqual(["no lead is running; not passed on" in p["text"] for p in self.outbox()], [True])
+        rows = [json.loads(x) for x in (Path(os.environ["TC_SCOUT_DIR"]) / "approved.jsonl").read_text().splitlines()]
+        self.assertEqual([(r["spec"], r["consumed"]) for r in rows], [(scout_fixture.SPEC, False)])
+        self.assertEqual((self.commits(), self.state()["pending_copies"]), (before + 1, []))
 
 
 class SinkTest(Base):

@@ -293,6 +293,21 @@ def discord_line(project, text):
     COMMENTS.add_line(project, text, discord=True)
 
 
+def closed_line(project, text):
+    """add_line of a bot served without a session: always refused, so no line waits for a later lead (desk on or off)."""
+    discord_controls.refuse(project, text)
+    raise discord_controls.NoLead()
+
+
+def sessionless_host(records):
+    """tc_env.HOST_PROJECT when its bot is set up (token and channel) and this tick has no record of it: the board serves
+    that one bot then too, as /new-project runs on it. Else None."""
+    host = tc_env.HOST_PROJECT
+    if any(r["project"] == host for r in records):
+        return None
+    return host if (tc_env.discord_dir(host) / ".env").is_file() and discord_feed.channel_of(host) else None
+
+
 def deliver_comments(sessions):
     for s in sessions:
         if not COMMENTS.pending(s["name"]):
@@ -523,11 +538,12 @@ DISCORD_RECHECK_S = 60
 
 def ensure_discord_bridges(records):
     """For each project with a bot token (<dir>/.env) and a bridge.json channel, run `tmux-ctl discord bridge start` at most
-    once per DISCORD_RECHECK_S (the script is a no-op when the bridge runs). TC_DISCORD_BRIDGE=0: never."""
+    once per DISCORD_RECHECK_S (the script is a no-op when the bridge runs). The host bot (sessionless_host) is kept up
+    without a session too. TC_DISCORD_BRIDGE=0: never."""
     if os.environ.get("TC_DISCORD_BRIDGE") == "0":
         return
-    for r in records:
-        p = r["project"]
+    host = sessionless_host(records)
+    for p in [r["project"] for r in records] + ([host] if host else []):
         try:
             if not ((tc_env.discord_dir(p) / ".env").is_file() and discord_feed.channel_of(p)):
                 continue
@@ -587,8 +603,18 @@ def read_limits(now):
         return None
 
 
+def controls_step(project, record, now, add_line):
+    """One controls step (the bot's inbound events); a failure is logged, never raised."""
+    try:
+        discord_controls.step(project, record, now, run=lambda argv: run_script(argv, extra_env={"TC_SESSION": project}, timeout=20),
+                              add_line=add_line, lead_run=lambda argv: run_script(argv, timeout=120))
+    except Exception as e:   # noqa: BLE001
+        print(f"tmux-dash: discord controls failed ({project}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+
+
 def feed_tick(records, now, live=None, limits=None):
     """The discord feed for each project with a channel: tick (derive, spool, presence, lead-board.json), then the controls step (inbound events); the dialog scan runs once before them, shared_tick once after.
+    A host bot with no session gets the controls step alone, with every lead line refused.
     A failure in one project is logged and never breaks the overview or the next project."""
     home = HOME / ".claude"
     ops_on = discord_ops.configured()
@@ -621,11 +647,7 @@ def feed_tick(records, now, live=None, limits=None):
                               live=live, limits=limits, lead_sid=sid)
         except Exception as e:   # noqa: BLE001
             print(f"tmux-dash: discord feed failed ({p}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-        try:
-            discord_controls.step(p, r, now, run=lambda argv, p=p: run_script(argv, extra_env={"TC_SESSION": p}, timeout=20),
-                                  add_line=discord_line, lead_run=lambda argv: run_script(argv, timeout=120))
-        except Exception as e:   # noqa: BLE001 -- a tick error does not skip the controls step, and vice versa
-            print(f"tmux-dash: discord controls failed ({p}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        controls_step(p, r, now, discord_line)   # a tick error does not skip the controls step, and vice versa
         try:
             if tc_env.desk_on(p):
                 questions.tick(p, lambda argv: run_script(argv, timeout=30), discord_line, time.time())
@@ -636,6 +658,9 @@ def feed_tick(records, now, live=None, limits=None):
                               ENGINE_LINE_STATE.setdefault(p, {}))
         except Exception as e:   # noqa: BLE001 -- engine lines never break the other steps
             print(f"tmux-dash: engine lines failed ({p}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+    host = sessionless_host(records)
+    if host:
+        controls_step(host, {"project": host}, now, closed_line)
     leads = lead_infos([r["project"] for r in records] if ops_on else channelled, lead_sids, lead_pids)
     shared_tick(records, tasks_by_project, now, {p: i for p, i in leads.items() if p in channelled})
     if ops_on:
