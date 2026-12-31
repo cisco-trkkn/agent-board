@@ -96,9 +96,12 @@ class Base(unittest.TestCase):
         d.mkdir(parents=True, exist_ok=True)
         (d / "bridge.json").write_text(json.dumps({"channel": "123"}))
 
-    def ops_on(self):
-        tc_env.ops_dir().mkdir(parents=True, exist_ok=True)
-        (tc_env.ops_dir() / "bridge.json").write_text(json.dumps({"command_center": "1", "approvals": "2"}))
+    def old_folder(self):
+        """A removed bot's folder, fully configured and still on disk: the board must not look at it."""
+        d = tc_env.agent_base() / "discord" / "_ops"   # old ops folder
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "bridge.json").write_text(json.dumps({"command_center": "1", "approvals": "2"}))   # old ops folder
+        return d
 
     def ops(self, d=None):
         box = (d or self.d) / "outbox"
@@ -275,32 +278,27 @@ class RoutingTest(Base):
         self.assertEqual(self.ops(), [])
 
     def test_project_with_a_channel_posts_to_its_own_dir(self):
-        self.ops_on()
+        old = self.old_folder()
         dd.scan([sess()], 100.0, Runner({"%12": SINGLE}))
         self.assertEqual(len(self.ops()), 1)
-        self.assertEqual(self.ops(tc_env.ops_dir()), [])
+        self.assertEqual(self.ops(old), [])
 
-    def test_session_without_a_channel_posts_to_the_ops_dir(self):
-        self.ops_on()
-        dd.scan([sess(name="peer")], 100.0, Runner({"%12": SINGLE}))
-        ops = self.ops(tc_env.ops_dir())
-        self.assertEqual([o["op"] for o in ops], ["dialog"])
-        self.assertTrue(ops[0]["text"].startswith("❓ peer · win: Which fruit?"))
-        self.assertEqual(self.state()[ops[0]["key"]]["dir"], str(tc_env.ops_dir()))
-        self.assertFalse((tc_env.discord_dir("peer") / "outbox").exists())
+    def test_target_dir_is_the_own_folder_with_a_channel_else_none(self):
+        # mutation: fall back to another folder that is configured -> "peer" gets one
+        self.old_folder()
+        self.assertEqual(dd.target_dir("proj"), tc_env.discord_dir("proj"))
+        self.assertIsNone(dd.target_dir("peer"))
 
-    def test_no_channel_and_no_ops_posts_nothing_and_keeps_no_state(self):
-        # mutation: fall back to tc_env.discord_dir(project) when nothing is configured -> an outbox file and a state key appear
+    def test_a_session_without_a_channel_posts_nothing_until_it_has_one(self):
+        # mutation: keep a state key for the unposted dialog -> nothing is posted once the channel is there
+        old = self.old_folder()
         dd.scan([sess(name="peer")], 100.0, Runner({"%12": SINGLE}))
         self.assertEqual(self.state(), {})
         self.assertEqual([str(p) for p in Path(self.tmp.name).rglob("outbox/*.json")], [])
-
-    def test_half_configured_ops_is_not_configured(self):
-        # mutation: target_dir takes "ops bridge.json exists" for configured -> a dialog op in the ops dir
-        tc_env.ops_dir().mkdir(parents=True)
-        (tc_env.ops_dir() / "bridge.json").write_text(json.dumps({"command_center": "1"}))
-        dd.scan([sess(name="peer")], 100.0, Runner({"%12": SINGLE}))
-        self.assertEqual(self.ops(tc_env.ops_dir()), [])
+        self.channel("peer")
+        dd.scan([sess(name="peer")], 110.0, Runner({"%12": SINGLE}))
+        self.assertEqual([o["op"] for o in self.ops(tc_env.discord_dir("peer"))], ["dialog"])
+        self.assertEqual(self.ops(old), [])
 
     def test_every_session_is_covered(self):
         self.channel("other")
@@ -347,10 +345,24 @@ class LifecycleTest(Base):
         self.assertEqual(r.calls, [])   # a pane that is not on the server is not shown
 
     def test_edit_goes_to_the_dir_the_message_was_posted_in(self):
-        self.ops_on()
+        self.channel("peer")
         dd.scan([sess(name="peer")], 100.0, Runner({"%12": SINGLE}))
         dd.scan([], 110.0, Runner({}))
-        self.assertEqual([o["op"] for o in self.ops(tc_env.ops_dir())], ["dialog", "edit"])
+        self.assertEqual([o["op"] for o in self.ops(tc_env.discord_dir("peer"))], ["dialog", "edit"])
+        self.assertEqual(self.ops(), [])
+
+    def test_a_record_of_another_folder_is_dropped_without_an_edit(self):
+        # mutation: remove the drop -> the sweep writes its edit there, and the folder appears
+        key = self.posted()
+        elsewhere = tc_env.agent_base() / "discord" / "_ops"   # old ops folder
+        sp = dd.state_path()
+        st = json.loads(sp.read_text(encoding="utf-8"))
+        st["dialogs"][key]["dir"] = str(elsewhere)
+        sp.write_text(json.dumps(st), encoding="utf-8")
+        dd.scan([], 110.0, Runner({}))
+        self.assertEqual(self.state(), {})
+        self.assertFalse(elsewhere.exists())
+        self.assertEqual([o["op"] for o in self.ops()], ["dialog"])
 
     def test_show_error_keeps_the_key(self):
         # mutation: in _sweep treat ERROR like "no dialog" (drop the `got is ERROR` branch) -> an edit op, and the key is gone
@@ -786,7 +798,7 @@ class DeliveryTest(ConsumerBase):
 
 
 class RoutingConsumeTest(ConsumerBase):
-    """The controls step and the ops consume route dialog clicks and replies; allowFrom is checked first."""
+    """The controls step routes dialog clicks and replies; allowFrom is checked first."""
 
     def events(self, d, *evs):
         e = d / "events"
@@ -811,34 +823,6 @@ class RoutingConsumeTest(ConsumerBase):
         self.assertEqual(self.audit(self.d), [("dialog", "stranger", "rejected"), ("dialog-reply", "stranger", "rejected"),
                                               ("dialog-reply", "u1", "pressed: kiwi"), ("perm", "u1", "unknown")])
         self.assertEqual(len(self.run.presses), 1)
-
-    def test_ops_routes_click_and_reply(self):
-        import discord_ops as ops
-        self.ops_on()
-        d = tc_env.ops_dir()
-        dd.scan([sess(name="nochan")], 100.0, Runner({"%12": SINGLE}))   # no channel: posted to the ops dir
-        key = key_of("%12", SINGLE["lines"])
-        self.assertIn(key, self.state())
-        (d / "access.json").write_text(json.dumps({"allowFrom": ["u1"]}))
-        self.events(d, {"type": "click", "custom_id": f"ab:dlg:{key}:2", "user": "u1", "ts": 1},
-                    {"type": "reply", "key": key, "text": "x", "user": "u1", "ts": 2})
-        ops.consume(lambda *a: None, self.run, 300.0)
-        self.assertEqual(self.audit(d), [("dialog", "u1", "pressed: Pear"), ("dialog-reply", "u1", "already answered")])
-        self.assertEqual(len(self.run.presses), 1)
-    def test_ops_rejects_a_stranger_click_and_reply_and_presses_nothing(self):
-        # mutation: drop the `user in allow` check of the reply route -> the reply presses and is audited `pressed: …`
-        import discord_ops as ops
-        self.ops_on()
-        d = tc_env.ops_dir()
-        dd.scan([sess(name="nochan")], 100.0, Runner({"%12": SINGLE}))
-        key = key_of("%12", SINGLE["lines"])
-        (d / "access.json").write_text(json.dumps({"allowFrom": ["u1"]}))
-        self.events(d, {"type": "click", "custom_id": f"ab:dlg:{key}:2", "user": "evil", "ts": 1},
-                    {"type": "reply", "key": key, "text": "x", "user": "evil", "ts": 2})
-        ops.consume(lambda *a: None, self.run, 300.0)
-        self.assertEqual(self.audit(d), [("dialog", "evil", "rejected"), ("dialog-reply", "evil", "rejected")])
-        self.assertEqual(self.run.presses, [])
-        self.assertIn(key, self.state())
 
 
 class IdleTest(ConsumerBase):
@@ -1141,11 +1125,12 @@ class QuestionTest(ConsumerBase):
         self.open_q.assert_not_called()
         self.assertEqual([o["op"] for o in self.ops() if o["op"] != "edit"], ["dialog"] * 3)
 
-    def test_a_project_without_a_channel_posts_to_the_ops_dir(self):
-        self.ops_on()
+    def test_a_project_without_a_channel_gets_no_row_and_no_message(self):
+        self.old_folder()
         dd.scan([sess(name="peer")], 100.0, Runner({"%12": PERM}))
         self.open_q.assert_not_called()
-        self.assertEqual([o["op"] for o in self.ops(tc_env.ops_dir())], ["dialog"])
+        self.assertEqual(self.state(), {})
+        self.assertEqual([str(p) for p in Path(self.tmp.name).rglob("outbox/*.json")], [])
 
     def test_open_q_failure_falls_back_to_the_dialog_op(self):
         self.open_q.side_effect = RuntimeError("engine: down")
