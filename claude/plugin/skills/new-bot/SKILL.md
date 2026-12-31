@@ -7,7 +7,9 @@ description: Make a Discord bot in Chrome, with the user only at the captcha and
 
 Claude drives the Developer Portal with Claude in Chrome; the user is at the Mac.
 
-**The user's part.** Claude never solves a captcha, never reads or types a token and never uses the clipboard for it. At each captcha and each token, say what to do and stop until the user says it is done. From **Reset Token** until then, take no screenshot and read nothing of that tab: the token is on it.
+**The user's part.** Claude never solves a captcha, never reads or types a token and never uses the clipboard for it. At each captcha and each token, say what to do and stop until the user says it is done.
+
+**After Reset Token.** The page keeps showing the token, so from that press on its tab is off limits for good: the user closes the tab before saying done, you never screenshot or read it again, and any later portal step opens a new tab. The terminal the user pastes into is theirs: leave it unread (`tmux-ctl read` too). The token goes into the hidden prompt and nowhere else, never into this chat; one that lands anywhere else is reset again.
 
 ## Which bot
 
@@ -25,7 +27,7 @@ Ask once for the user's yes to all of these together: the bot names, Discord's d
 Keep one tab per bot.
 
 1. Developer Portal, Applications, **New Application**: type the name, tick the terms, **Create**.
-2. **User:** the captcha ("I am human") in every tab. The application exists only after it.
+2. **User:** the captcha ("I am human") in every tab. The application exists only after it. Then note `<app id>` from the page's address; later steps need it.
 3. **Installation:** set Install Link to **None** and save. This comes before step 4: a bot with an install link cannot be made private.
 4. **Bot:** turn Public Bot off and Message Content Intent on, save. Scroll, then click each switch by its position (a click by element reference does nothing). Reload and check both.
 5. **Invite:** open `https://discord.com/oauth2/authorize?client_id=<app id>&scope=bot&permissions=2252109051440192&guild_id=<server id>&disable_guild_select=true`, Continue, compare the listed permissions with the ones the user approved, Authorize.
