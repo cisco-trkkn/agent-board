@@ -544,3 +544,103 @@ test("a nudge that can never be delivered ends the attempt after it was reported
   assert.equal(h.of("job_failed")[0].detail.reason, "no_report");
 });
 // mutation: the guard holds after the report too → the job never ends
+
+// the worker stays busy in one turn with no tool (its heartbeat goes on) for `seconds` more
+const busyFor = async (h, jobId, seconds) => {
+  const j = h.job(jobId);
+  const turnStartedAt = h.clock.t;
+  const beat = async () => {
+    h.backend.push({ handle: { job: j.id, window: j.window, pane: j.pane }, type: "status", state: "busy", updatedAt: h.clock.t,
+      tool: null, lastToolAt: null, turnStartedAt });
+    await h.step();
+  };
+  await beat();
+  h.clock.t += seconds - 60;
+  for (let i = 0; i < 14; i++) await beat();
+};
+
+test("an undelivered no-progress nudge does not count against the worker", async (t) => {
+  const h = mk(t, { realTell: true });
+  h.add();
+  await h.until(() => h.running(HELD));
+  refuse(h, true);
+  await busyFor(h, HELD, core.NO_PROGRESS_S);
+  assert.equal(h.detail(HELD).untold.stamp, "nudged_at");
+  const nudged = h.detail(HELD).nudged_at;
+  const j = h.job(HELD);
+  h.clock.t = nudged + 310; // past the nudge grace, the report to the lead not yet made
+  h.backend.push({ handle: { job: j.id, window: j.window, pane: j.pane }, type: "status", state: "busy", updatedAt: h.clock.t,
+    tool: null, lastToolAt: null, turnStartedAt: nudged - core.NO_PROGRESS_S });
+  await h.step();
+  assert.equal(h.of("tell_failed").length, 0);
+  assert.equal(h.of("job_failed").length, 0);
+});
+// mutation: no `waitsForTell` guard on the no_progress failure → the job fails before the worker was told
+
+test("a no-progress nudge never replaces an undelivered approval", async (t) => {
+  const { h } = await held(t, { realTell: true });
+  refuse(h, true);
+  h.signal("approve");
+  await h.step(2);
+  await busyFor(h, HELD, core.NO_PROGRESS_S + 30);
+  assert.equal(h.detail(HELD).untold.stamp, "answered");
+  assert.equal(h.detail(HELD).nudged_at, undefined);
+});
+// mutation: no `waitsForTell` guard on the nudge → `untold` holds the nudge and the approval is lost
+
+test("a report nudge never replaces an undelivered approval, also after it was reported", async (t) => {
+  const { h, id } = await held(t, { realTell: true });
+  await stopWorker(h, HELD, id); // idle at its prompt, so no heartbeat clock runs
+  refuse(h, true);
+  h.signal("approve");
+  await h.step(60);
+  assert.equal(h.of("tell_failed").length, 1);
+  await ready(h, HELD);
+  assert.equal(h.job(HELD).state, "running");
+  assert.equal(h.of("report_nudge").length, 0);
+  assert.equal(h.detail(HELD).untold.stamp, "answered");
+});
+// mutation: no `answered`/`retold` clause in waitsForTell → the nudge takes the approval's place
+
+test("a report nudge never replaces an undelivered retold answer", async (t) => {
+  const { h, id } = await held(t, { realTell: true });
+  h.signal("approve");
+  await h.step(2);
+  refuse(h, true);
+  await stopWorker(h, HELD, id); // the blocked report it wrote on being held: told again, and refused
+  await h.step(60);
+  assert.equal(h.of("tell_failed").length, 1);
+  await ready(h, HELD);
+  assert.equal(h.job(HELD).state, "running");
+  assert.equal(h.of("report_nudge").length, 0);
+  assert.equal(h.detail(HELD).untold.stamp, "retold");
+});
+
+test("a worker held again is not typed the old answer", async (t) => {
+  const { h } = await held(t, { realTell: true });
+  refuse(h, true);
+  h.signal("approve");
+  await h.step(2);
+  assert.equal(hook(h, HELD, bash("git push origin other")).decision, "deny");
+  await h.step();
+  assert.ok(h.detail(HELD).held);
+  refuse(h, false);
+  const n = tellCalls(h);
+  await h.step(10);
+  assert.equal(tellCalls(h), n);
+});
+// mutation: no `held` skip in retryTells → the old answer is typed to a worker that waits for a new one
+
+test("a retried job does not inherit the failed one's undelivered line", async (t) => {
+  const { h } = await held(t, { realTell: true });
+  refuse(h, true);
+  h.signal("approve");
+  await h.step(2);
+  const j = h.job(HELD);
+  assert.ok(h.detail(HELD).untold);
+  h.backend.push({ handle: { job: j.id, window: j.window, pane: j.pane }, type: "gone" });
+  await h.step(2);
+  assert.equal(h.job(HELD).state, "failed");
+  assert.equal(h.detail("demo:implement1:2").untold, undefined);
+});
+// mutation: `untold` kept in the retry carry → the new worker is typed an approval it never asked for

@@ -46,6 +46,28 @@ check "it says why"                          zsh -c "print -r -- ${(q)out} | gre
 sleep 0.5
 check "and nothing is typed over it"         test ! -s $S/typed.got
 
+agent placeholder $FX/tell/real-placeholder.txt 1
+tell placeholder "approval c9 granted"
+check "the dim Try placeholder does not refuse"  test $rc = 0
+
+for draft in empty-first try multi; do
+  agent $draft $FX/tell/real-draft-$draft.txt 1
+  tell $draft "approval c9 granted"
+  check "a draft refuses ($draft)"           test $rc != 0
+  sleep 0.5
+  check "and nothing is typed ($draft)"      test ! -s $S/$draft.got
+done
+
+# a dialog only the agent-status mod reports: the input box is still on screen
+agent needsyou $FX/tell/input-suggestion.txt 0
+mkdir -p $TC_STATE/agent-status
+pane="$(tt display -p -t '=tt:needsyou' '#{pane_id}')"
+print -r -- "{\"pane\":\"$pane\",\"state\":\"needs-you\",\"updatedAt\":$(date +%s)}" > $TC_STATE/agent-status/scratch.json
+tell needsyou "approval c9 granted"
+check "a needs-you state refuses with the box open"  test $rc != 0
+sleep 0.5
+check "and nothing is typed (needs-you)"     test ! -s $S/needsyou.got
+
 agent unknown $S/plain.txt 1
 tell unknown "approval c9 granted"
 check "a bell with no input box refuses"     test $rc != 0

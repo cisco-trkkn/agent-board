@@ -327,6 +327,22 @@ def dialog_kind(rows):
     return "permission" if PERMISSION_RE.search("\n".join(tail_rows)) else "question"
 
 
+def box_has_text(raw_rows):
+    """True when the open input box (input_box_open) holds anything not drawn dim, on its `❯` row or a row below it down
+    to the closing rule. Stricter than input_has_text, which reads the `❯` row and takes `Try "` for the placeholder by
+    its words: a line typed over a draft would submit it. Claude's own suggestion and placeholder are dim."""
+    rows = [_plain_and_dim(r) for r in raw_rows]
+    top = next((n for n in range(len(rows) - 1, -1, -1) if rows[n][0].lstrip().startswith("❯")), len(rows))
+    for n in range(top, len(rows)):
+        plain, dim = rows[n]
+        if n > top and RULE_RE.match(plain):
+            break
+        start = plain.index("❯") + 1 if n == top else 0
+        if any(not ch.isspace() and not d for ch, d in zip(plain[start:], dim[start:])):
+            return True
+    return False
+
+
 def tell_refusal(raw_rows, bell, mod=None):
     """Why no line may be typed into this Claude pane, or None. raw_rows: `capture-pane -e` rows. An open input box means
     no dialog is up (a dialog replaces it), so the bell a finished turn leaves says nothing; without one the bell and the
@@ -337,7 +353,7 @@ def tell_refusal(raw_rows, bell, mod=None):
     box = input_box_open(rows)
     if mod == "waiting" or (not box and (bell or _waiting(_above_tasklist(rows)[-25:]))):
         return "is waiting on the user (permission prompt or question) — tell the user, don't answer it"
-    if box and input_has_text(raw_rows[:len(rows)]):
+    if box and box_has_text(raw_rows[:len(rows)]):
         return "has text in its input box — not typing over it"
     return None
 
