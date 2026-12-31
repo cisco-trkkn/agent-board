@@ -1,4 +1,3 @@
-# tier: fast
 """/new-project's bot step with a spare bot (board/discord_spares.py): the claim, the rename, the dead token, Retry after a
 crash, the card without a spare, and the leak test. Fake Discord and fake tmux-ctl from test_newproject; scratch TC_STATE.
 The one real call is _http's PATCH against a server on 127.0.0.1."""

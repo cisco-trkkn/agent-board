@@ -1,4 +1,3 @@
-# tier: fast
 """discord_spares: the store of spare bots in discord/_spare/. Scratch TC_STATE and HOME; Discord is a fake `_http`, or a
 closed local port for the one real failing call. The tokens are dummies."""
 import base64
