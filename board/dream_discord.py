@@ -25,7 +25,7 @@ FILED_MAX = 150   # characters of a filed proposal in the post
 FILED_LINES = 8   # filed proposals named in the post
 REF_MAX, QUOTE_MAX = 40, 25   # characters of the evidence's ref, and of its quote in a line that is cut
 PART_MIN = 24   # characters each entry keeps in a settled line: enough to reach its first difference
-LINE_ENOUGH = 200   # characters of a settled line that the transcript list may not take away
+LINE_ENOUGH = 170   # characters of a settled line that the transcript list may not take away
 SETTLED_LINE = '⚖️ {}: kept "{}" over "{}" · {} {}, {}: "{}"'
 SUMMARY_MIN = 150   # characters of the summary that the lists leave free
 
@@ -140,17 +140,30 @@ def _settled_file(res):
     return out
 
 
+def _more_learned(count):
+    return f"… and {count} more from transcripts (see diff.txt)\n"
+
+
+def _cut_learned(learned, room):
+    """The transcript list in `room` characters: whole entries, then how many are left out. When not even one fits,
+    that count stands alone, without the header."""
+    if len(learned) <= room:
+        return learned
+    header, *entries = learned.splitlines(keepends=True)
+    for shown in range(len(entries) - 1, 0, -1):
+        cut = header + "".join(entries[:shown]) + _more_learned(len(entries) - shown)
+        if len(cut) <= room:
+            return cut
+    return _more_learned(len(entries))
+
+
 def _fit(res, learned, room):
     """The transcript list, the filed lines and the summary in `room` characters, for a post with settled lines: the
     filed list shrinks first, then the summary; a transcript line that would crowd out the summary goes whole, so no
-    `drop <id>` id is cut."""
+    `drop <id>` id is cut, and is counted."""
     summary = res.get("summary") or ""
     keep = min(len(summary), SUMMARY_MIN)
-    most = max(room - keep - len(_filed_lines(res, 0)), 0)
-    if len(learned) > most:
-        learned = learned[:learned[:most].rfind("\n") + 1]
-        if "\n+ " not in learned:   # the header alone says nothing
-            learned = ""
+    learned = _cut_learned(learned, room - keep - len(_filed_lines(res, 0)))
     shown = FILED_LINES
     filed = _filed_lines(res, shown)
     while shown and len(learned) + len(filed) + len(summary) > room:
@@ -186,7 +199,9 @@ def post_run(res):
     if res.get("settled"):
         left = (TEXT_MAX - len(tail) - len(head) - min(len(res.get("summary") or ""), SUMMARY_MIN)
                 - len(_filed_lines(res, 0)))
-        head += _settled_block(res, max(left - len(learned), min(left, len(res["settled"]) * LINE_ENOUGH)))
+        count = len(res.get("from_sessions") or [])
+        most = left - (min(len(learned), len(_more_learned(count))) if count else 0)   # the count line always has room
+        head += _settled_block(res, max(left - len(learned), min(most, len(res["settled"]) * LINE_ENOUGH)))
         text = head + _fit(res, learned, TEXT_MAX - len(tail) - len(head))
     else:
         text = head + learned + _filed_lines(res) + (res.get("summary") or "")

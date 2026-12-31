@@ -295,10 +295,31 @@ class PostRunTest(unittest.TestCase):
         self.assertIn("```sh rm```", Path(op["files"][1]).read_text())
 
     def test_no_transcript_header_without_an_entry(self):   # mutation: keep the header
-        r = self.quiet(settled=[self.late(i) for i in range(8)], from_sessions=[{"entry": "y" * 300, "id": "abc234"}])
+        r = self.quiet(settled=[self.late(i) for i in range(8)], from_sessions=[{"entry": "y" * 900, "id": "abc234"}])
         r["summary"] = "s" * 3000
         DD.notify(r)
         self.assertNotIn("from lead transcripts", self.text())
+        self.assertIn("\n… and 1 more from transcripts (see diff.txt)\n", self.text())   # not silently
+
+    def test_eight_long_pairs_count_the_transcript_entries_left_out(self):   # mutation: a floor of 200; no count line
+        for count in (1, 3):
+            for f in (self.d / "outbox").glob("*.json"):
+                f.unlink()
+            items = [{"entry": f"learned {i} " + "y" * 70, "id": f"abc23{i}"} for i in range(count)]
+            r = self.quiet(settled=[self.pair(i, long=True) for i in range(8)], from_sessions=items)
+            r["summary"] = "s" * 3000
+            DD.notify(r)
+            t = self.text()
+            lines = t.split("\n")
+            self.assertLessEqual(len(t), DD.TEXT_MAX)
+            self.assertEqual(len([l for l in lines if l.startswith("⚖️")]), 8)
+            shown = [l for l in lines if l.startswith("+ ")]
+            self.assertEqual(shown, [f"+ {i['entry']} · src:{i['id']}" for i in items[:len(shown)]])
+            more = [l for l in lines if "more from transcripts" in l]
+            left = count - len(shown)
+            self.assertEqual(more, [f"… and {left} more from transcripts (see diff.txt)"] if left else [])
+            self.assertEqual((len(shown) >= 1, bool(left)), (True, count == 3))
+            self.assertIn("\n" + "s" * DD.SUMMARY_MIN, t)
 
 
 if __name__ == "__main__":
