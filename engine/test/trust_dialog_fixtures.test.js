@@ -6,7 +6,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { DIALOG_LINE } = require("../lib/engine/trust");
+const { DIALOG_LINE, shows } = require("../lib/engine/trust");
 
 const CAPTURES = [
   path.join(__dirname, "fixtures", "trust-dialog.txt"),
@@ -24,3 +24,18 @@ for (const file of CAPTURES) {
     assert.ok(text.includes(DIALOG_LINE), `${path.basename(file)} does not contain ${JSON.stringify(DIALOG_LINE)}`);
   });
 }
+
+// Claude Code 2.1.358 words the dialog differently (tools/tests/fixtures/dialogs/README.md: trust-new.txt is not a byte capture).
+const NEW = fs.readFileSync(path.join(__dirname, "..", "..", "tools", "tests", "fixtures", "dialogs", "trust-new.txt"), "utf8");
+
+test("shows: the 2.1.358 dialog, also wrapped narrow", () => {
+  assert.equal(shows(NEW), true);
+  assert.equal(shows(NEW.replace(/(.{24}) /g, "$1\n")), true);
+});
+
+// Mutation: match the new title alone, or title plus option -> a pane quoting them is reported as the dialog.
+test("shows: the new title without the rest of the dialog is not the dialog", () => {
+  assert.equal(shows("Trust this folder?\n"), false);
+  assert.equal(shows("The post asks `Trust this folder?` and offers `Yes, I trust this folder`.\n"), false);
+  assert.equal(shows("Trust this folder?\nFiles here can run code without asking.\n"), false);
+});

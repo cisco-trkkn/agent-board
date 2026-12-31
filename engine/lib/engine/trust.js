@@ -8,6 +8,11 @@ const cp = require("node:child_process");
 // for an answer nobody gives. test/trust_dialog_fixtures.test.js holds it against real captures.
 const DIALOG_LINE = "Is this a project you created or one you trust?";
 
+// The same from the dialog of Claude Code 2.1.358: its title, then the sentence under the folder. Both are needed, as a
+// title this short is easy to quote.
+const TITLE_LINE = "Trust this folder?";
+const WARNING_LINE = "Files here can run code without asking";
+
 // The dialog's accepting option, drawn below the question. A pane can quote the question (a brief, a document on the
 // screen); the dialog is the question with this row after it.
 const OPTION_LINE = "Yes, I trust this folder";
@@ -16,8 +21,14 @@ const OPTION_LINE = "Yes, I trust this folder";
 // (newlines included) counts as one space.
 function shows(text) {
   const flat = String(text || "").replace(/\s+/g, " ");
-  const q = flat.indexOf(DIALOG_LINE);
-  return q >= 0 && flat.indexOf(OPTION_LINE, q + DIALOG_LINE.length) >= 0;
+  return [[DIALOG_LINE, OPTION_LINE], [TITLE_LINE, WARNING_LINE, OPTION_LINE]].some((parts) => {
+    let at = 0;
+    return parts.every((part) => {
+      const i = flat.indexOf(part, at);
+      at = i + part.length;
+      return i >= 0;
+    });
+  });
 }
 
 const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
