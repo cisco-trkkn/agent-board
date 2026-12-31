@@ -8,7 +8,8 @@
 #   permission  "Do you want…"/"Would you like…", the run 1. 2. …, then only the `Esc to cancel` footer (approve.zsh's rule)
 #   question    AskUserQuestion (footer `Enter to select · … · Esc to cancel`), and the plan-approval dialog
 #               (`… Would you like to proceed?`, footer `ctrl+g to edit in …`)
-#   trust       the folder-trust screen (`Accessing workspace:`, footer `Enter to confirm · Esc to cancel`); its rows have no numbers
+#   trust       the folder-trust screen; its rows have no numbers. Two wordings: `Accessing workspace:` with the footer
+#               `Enter to confirm · Esc to cancel`, and (2.1.358) `Trust this folder?` with `enter to confirm · esc to cancel`
 #   resume      the `claude --resume` picker (`Resume session`, footer `… Enter to resume · Esc to close`); its rows have no numbers
 #   unknown     any other numbered run with the cursor on one of its rows (the generic parse), and a permission prompt whose
 #               preview could fake its own frame (approve's X:ambiguous). Every row of an unknown dialog is permanent: true.
@@ -182,20 +183,30 @@ _dlg_parse() {
       return emit("question", join(qs + 1, q), s + 1, p - 1, 0)
     }
 
-    # trust (dialogs/trust.txt): the rows right above the footer, at one indent, exactly one of them under the cursor; they
-    # carry no numbers on screen and are numbered 1, 2, … in screen order. The question is the first sentence of the check.
-    function trust(   i, s, qi, qt, ind, b, nc) {
+    # trust (dialogs/trust.txt, trust-new.txt): the rows right above the footer, at one indent, exactly one of them under
+    # the cursor; they carry no numbers on screen and are numbered 1, 2, … in screen order. The question is the first
+    # sentence of the check, or the title of the 2.1.358 dialog; there every row must also begin with Yes or No.
+    function trust(   i, s, qi, qt, ind, b, nc, titled) {
       reset()
-      if (N2 < 5 || l[N2] !~ /^[ \t]*Enter to confirm · Esc to cancel$/) return 0
-      s = 0; for (i = N2 - 1; i >= 1; i--) if (isdiv(l[i]) && l[i+1] ~ /^[ \t]*Accessing workspace:$/) { s = i; break }
-      if (!s) return 0
-      qi = 0; for (i = s + 1; i < N2; i++) if (l[i] ~ /^[ \t]*Quick safety check: /) { qi = i; break }
-      if (!qi) return 0
-      qt = ltrim(l[qi]); sub(/\?.*$/, "?", qt)
+      if (N2 < 5) return 0
+      titled = (l[N2] ~ /^[ \t]*enter to confirm · esc to cancel$/)
+      if (titled) {
+        qi = 0; for (i = N2 - 1; i >= 1; i--) if (l[i] ~ /^[ \t]*Trust this [^?]*\?$/) { qi = i; break }
+        if (!qi) return 0
+        s = qi - 1; qt = ltrim(l[qi])
+      } else {
+        if (l[N2] !~ /^[ \t]*Enter to confirm · Esc to cancel$/) return 0
+        s = 0; for (i = N2 - 1; i >= 1; i--) if (isdiv(l[i]) && l[i+1] ~ /^[ \t]*Accessing workspace:$/) { s = i; break }
+        if (!s) return 0
+        qi = 0; for (i = s + 1; i < N2; i++) if (l[i] ~ /^[ \t]*Quick safety check: /) { qi = i; break }
+        if (!qi) return 0
+        qt = ltrim(l[qi]); sub(/\?.*$/, "?", qt)
+      }
       ind = indent(l[N2-1]); b = N2 - 1
       while (b - 1 > qi && indent(l[b-1]) == ind) b--
       nc = 0; for (i = b; i < N2; i++) if (hascur(l[i])) nc++
       if (N2 - b < 2 || nc != 1) return 0
+      if (titled) for (i = b; i < N2; i++) if (ltrim(nocur(l[i])) !~ /^(Yes|No)(,| |$)/) return 0
       for (i = b; i < N2; i++) addopt(i - b + 1, ltrim(nocur(l[i])))
       return emit("trust", qt, s + 1, N2 - 1, 0)
     }

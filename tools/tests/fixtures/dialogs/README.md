@@ -24,6 +24,7 @@ hello.txt containing hi, then present the plan for approval." in `--permission-m
 | file | screen |
 |---|---|
 | `trust.txt` | folder-trust dialog: `❯ No, exit` is the default row, 2 `Yes, I trust this folder`; footer `Enter to confirm · Esc to cancel` |
+| `trust-new.txt` | folder-trust dialog of Claude Code 2.1.358, NOT a byte capture: typed from a live pane's text read with its blank lines removed (the pane had been answered before a fixture could be taken), path and user name invented; blank rows and indentation are assumed. Title `Trust this folder?`, `❯ No, exit` is the default row, footer `enter to confirm · esc to cancel` in lower case |
 | `question-single.txt` | AskUserQuestion, 1 question, 2 options: rows 1 Apple, 2 Pear, 3 `Type something.` (the Other row, ends with a period), and below a rule 4 `Chat about this`; footer `Enter to select · ↑/↓ to navigate · Esc to cancel` |
 | `question-named-session.txt` | AskUserQuestion as `question-single.txt` (1 question, Apple / Pear / `Type something.` / `Chat about this`) on Claude Code 2.1.329 in a session with a name: one more row under the footer, a rule ending in the session name `──…── fruit-choice-question ─`; the question row reads `Which fruit do you want: Apple or Pear?`, tab chip `☐ Fruit` |
 | `question-multi.txt` | multiSelect: `N. [ ] label` rows 1-3, 4 `[ ] Type something` (no period), an unnumbered `Submit` row, below a rule 5 `Chat about this` |

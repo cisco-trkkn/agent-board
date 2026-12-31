@@ -9,8 +9,8 @@ rows() { sed -n "$2,$3p" $1 | sed -e 's/ *$//' | grep -a -v '^$' }
 # its top rule up to the key-hint footer, never the scrollback above it
 # mutation: start `lines` at the first screen row → every "lines are" check below fails
 typeset -A FROM TO
-FROM=(question-review 8 trust 3 question-single 9 question-named-session 10 question-multi 28 question-two 38 question-handoff 38 plan 6 resume 3 resume-80 3 resume-70 3 team-request 38)
-TO=(question-review 16 trust 15 question-single 19 question-named-session 20 question-multi 41 question-two 48 question-handoff 48 plan 48 resume 13 resume-80 13 resume-70 13 team-request 47)
+FROM=(question-review 8 trust 3 trust-new 1 question-single 9 question-named-session 10 question-multi 28 question-two 38 question-handoff 38 plan 6 resume 3 resume-80 3 resume-70 3 team-request 38)
+TO=(question-review 16 trust 15 trust-new 9 question-single 19 question-named-session 20 question-multi 41 question-two 48 question-handoff 48 plan 48 resume 13 resume-80 13 resume-70 13 team-request 47)
 # team-waiting.txt is the teammate's own "Waiting for team lead approval" box, not a dialog (Task 3's pane-class fixture): no oracle
 ran=0
 for f in $FXD/*.txt; do
@@ -29,7 +29,7 @@ for f in $FXD/*.txt; do
   check "$n: lines are fixture rows $FROM[$n]-$TO[$n]"  test "$(lines_of)" = "$(rows $f $FROM[$n] $TO[$n])"
   check "$n: nothing on stderr"                test -z "$err"
 done
-check "all 12 dialogs fixtures ran"            test $ran -eq 12 -a "$(print -rl -- $FXD/expect/*.json | wc -l | tr -d ' ')" = 12
+check "all 13 dialogs fixtures ran"            test $ran -eq 13 -a "$(print -rl -- $FXD/expect/*.json | wc -l | tr -d ' ')" = 13
 
 # --- Claude Code 2.1.329 draws one more row under the footer in a named session: a rule ending in the session name
 # mutation: accept only ` @name ─` as the trailing rule → question-named-session: dialog none, exit 1
@@ -245,6 +245,23 @@ sed -e 's/^ ❯ No, exit/   No, exit/' -e 's/^   Yes, I trust/ ❯ Yes, I trust/
 check "trust-cur2 variant moved the cursor"    test "$(grep -a -c '^ ❯ Yes, I trust this folder' $S/trust-cur2.txt)" = 1
 replay t-c2 $S/trust-cur2.txt; dl t-c2 show
 check "trust, cursor on Yes: equals the oracle"  same_as $FXD/expect/trust.json
+
+# --- the trust dialog of Claude Code 2.1.358 (trust-new.txt)
+sed -e 's/^ ❯ No, exit/   No, exit/' -e 's/^   Yes, I trust/ ❯ Yes, I trust/' $FXD/trust-new.txt > $S/tn-cur2.txt
+check "trust-new cur2 variant moved the cursor"  test "$(grep -a -c '^ ❯ Yes, I trust this folder' $S/tn-cur2.txt)" = 1
+replay tn-c2 $S/tn-cur2.txt; dl tn-c2 show
+check "trust-new, cursor on Yes: equals the oracle"  same_as $FXD/expect/trust-new.json
+# nothing sure: each of these is no dialog
+sed 's/❯/ /' $FXD/trust-new.txt > $S/tn-nocur.txt
+grep -a -v 'No, exit' $FXD/trust-new.txt | sed 's/^   Yes/ ❯ Yes/' > $S/tn-one.txt
+grep -a -v 'enter to confirm' $FXD/trust-new.txt > $S/tn-nofoot.txt
+# a text row at the options' indent is not an option
+sed 's/^ Files here/   Files here/' $FXD/trust-new.txt > $S/tn-text.txt
+{ cat $FXD/trust-new.txt; print -r -- '❯ typed below' } > $S/tn-quoted.txt
+for n in nocur one nofoot text quoted; do
+  replay tn-$n $S/tn-$n.txt; dl tn-$n show
+  check "trust-new $n: no dialog"  test $rc -eq 1 -a "$err" = "dialog: none in tn-$n" -a -z "$out"
+done
 
 # --- <win> may be a pane id; LC_ALL=C gives the same bytes
 for n in question-multi plan trust resume; do
