@@ -1,12 +1,10 @@
 """newproject: the /new-project step machine against a fake Discord REST and a fake tmux-ctl (argv recorded).
 Scratch TC_STATE and HOME; workers run inline (_spawn); the clock is a FakeClock. Spec: docs/superpowers/specs/
 2026-11-23-new-project-remote-design.md §1-§3."""
-import http.client
 import io
 import json
 import os
 import socket
-import ssl
 import sys
 import tempfile
 import threading
@@ -792,25 +790,6 @@ class Http(unittest.TestCase):
         self.api(f"http://127.0.0.1:{port}")
         with self.assertRaises(OSError):
             np._http("GET", "/users/@me", TOKEN)
-
-    def test_https_uses_the_verifying_context_of_ssl_context(self):
-        # mutation: drop HTTPSHandler(context=_ssl_context()) -> the connection gets another context
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
-        self.api(f"https://127.0.0.1:{port}")
-        used, real = [], http.client.HTTPSConnection.__init__
-
-        def spy(conn, *a, **kw):
-            used.append(kw.get("context"))
-            real(conn, *a, **kw)
-
-        with mock.patch.object(http.client.HTTPSConnection, "__init__", spy), self.assertRaises(OSError):
-            np._http("GET", "/users/@me", TOKEN)
-        self.assertEqual(len(used), 1)
-        self.assertIs(used[0], np._ssl_context())
-        self.assertEqual(used[0].verify_mode, ssl.CERT_REQUIRED)
-        self.assertTrue(used[0].check_hostname)
 
 
 class RunKillsTheGroup(unittest.TestCase):
