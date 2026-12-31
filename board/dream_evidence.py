@@ -110,7 +110,7 @@ def record_day(rec, root, home=None):
     elif kind == "report":   # an old report sourced today must not count as new
         days += [d for d in re.findall(r"\d{4}-\d{2}-\d{2}", parts["path"]) if _is_day(d)]
     elif kind == "commit":
-        out = _git(root, "log", "-1", "--format=%at %ct", parts["sha"] + "^{commit}", "--")
+        out = _git(root, "log", "-1", "--no-show-signature", "--format=%at %ct", parts["sha"] + "^{commit}", "--")
         if not out:
             return None
         days.append(_older_day(*_text(out).split()))
@@ -208,7 +208,7 @@ def _file_piece(root, ref, name, words, scores, deadline):
 
 
 def _gone_piece(root, ref, name):
-    out = _text(_git(root, "log", "-1", "--no-renames", "--diff-filter=D", "--format=%H%x09%at%x09%ct%x09%s",
+    out = _text(_git(root, "log", "-1", "--no-show-signature", "--no-renames", "--diff-filter=D", "--format=%H%x09%at%x09%ct%x09%s",
                      ref, "--", name)).rstrip("\n")   # the tab before an empty subject stays
     if not out:
         return None
@@ -254,7 +254,7 @@ def _message(body):
 
 def _commit_pieces(root, ref, names, since):
     # NUL separated: the one byte a commit message cannot hold
-    fields = _text(_git(root, "log", "-z", f"-{COMMITS}", f"--since={since}T00:00:00", "--format=%H%x00%at%x00%ct%x00%B",
+    fields = _text(_git(root, "log", "--no-show-signature", "-z", f"-{COMMITS}", f"--since={since}T00:00:00", "--format=%H%x00%at%x00%ct%x00%B",
                         ref, "--", *names)).split("\0")
     return [{"kind": "commit", "ref": sha, "day": _older_day(author, committer), "text": _message(body)}
             for sha, author, committer, body in zip(*[iter(fields)] * 4)]
@@ -377,14 +377,14 @@ def gather_all(root, todo, lines, records, home=None, failed=None):
     GATHER_SECONDS and returns the packs it has: a run has 15 minutes. A pair that the time ran out in is left out,
     not judged on half its evidence, and so is a pair that raises: it must not stop the others. Each pair that raised
     is appended to the list `failed` as (pair id, error text)."""
-    deadline, out = time.monotonic() + GATHER_SECONDS, []
+    deadline, out, raised = time.monotonic() + GATHER_SECONDS, [], 0
     for pair, line_a, line_b, both_archived in todo:
         if time.monotonic() >= deadline:
             break
         try:
             pack = gather(root, pair, line_a, line_b, lines, records, both_archived, home=home, deadline=deadline)
         except Exception as e:  # noqa: BLE001
-            why = f"{type(e).__name__}: {e}"
+            why, raised = f"{type(e).__name__}: {e}", raised + 1
             print(f"dream: no evidence for pair {pair.get('id')}: {why}", file=sys.stderr)
             if failed is not None:
                 failed.append((pair.get("id"), why))
@@ -392,6 +392,9 @@ def gather_all(root, todo, lines, records, home=None, failed=None):
         if time.monotonic() >= deadline:
             break
         out.append(pack)
+    left = len(todo) - len(out) - raised
+    if left:
+        print(f"dream: no evidence for {left} pair(s): gathering passed {GATHER_SECONDS} s", file=sys.stderr)
     return out
 
 

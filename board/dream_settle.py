@@ -204,6 +204,11 @@ def _answer(project, pid, choice, now, seen):
     if not pair:
         return "withdrawn", "unknown pair"
     done = ("applied", f"memory {pid}: {LABELS[choice]}")
+
+    def refused(why):
+        pair["asked"] = None   # the question goes with its withdrawn answer: ask again while the pair stands
+        dream_pairs.save(project, data)
+        return "withdrawn", why
     loser = {"a": "b", "b": "a", "both": None}[choice]
     if pair["state"] != "open":
         same = pair["state"] == "answered" and pair["closed"]["loser"] == loser
@@ -214,20 +219,20 @@ def _answer(project, pid, choice, now, seen):
                        for l in lines):
         was = None   # nothing of it was written, or its text is gone: the note binds no answer
     if was and was["loser"] != loser:   # half settled: only the first answer finishes it
-        return "withdrawn", "the pair was closed meanwhile"
+        return refused("the pair was closed meanwhile")
     want = seen or {k: dream_check.text_id(pair[k]["text"]) for k in ("a", "b")}
     if not all(found.values()) or any(dream_check.text_id(dream_check.base(found[k])) != want.get(k) for k in found):
-        pair.update(judged=None, asked=None, missed=0)   # judged again, on the text it has now
-        dream_pairs.save(project, data)
-        return "withdrawn", "an entry changed since the question"
+        pair.update(judged=None, missed=0)   # judged again, on the text it has now
+        return refused("an entry changed since the question")
     if any(dream_check.superseded_by(found[k]) for k in found if k != loser):
-        return "withdrawn", "an entry is already superseded"
+        return refused("an entry is already superseded")
     if not loser:
         dream_pairs.close(pair, "answered", "user", now)
         dream_pairs.save(project, data)
         return done
     line = found[loser]
     winner = found["a" if loser == "b" else "b"]
+    note = pair.get("pending")
     if not (was and dream_check.superseded_by(line)):
         # noted before the files change: after a stop the marked line no longer says where the loser was
         in_core = dream_check.base(line) in {dream_check.base(l) for l in _lines(texts[:1])}
@@ -235,7 +240,10 @@ def _answer(project, pid, choice, now, seen):
     try:
         new = settle_texts(*texts, line, winner, context._today(now))
     except ValueError as e:
-        return "withdrawn", str(e)
+        pair["pending"] = note   # nothing was written: the note stays as it was
+        if not note:
+            del pair["pending"]
+        return refused(str(e))
     dream_pairs.save(project, data)
     _write(project, texts, new, core_first=False)
     del pair["pending"]

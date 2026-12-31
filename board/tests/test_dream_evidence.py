@@ -482,6 +482,21 @@ class GatherAllTest(Base):
     def test_no_pair_starts_after_120_seconds(self):
         self.assertEqual(self.run_all(121), ([], [10]))
 
+    def said(self, spent):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.run_all(spent)
+        return err.getvalue()
+
+    def test_nothing_is_said_when_every_pair_is_gathered(self):
+        self.assertEqual(self.said(1), "")
+
+    def test_a_pair_the_time_ran_out_in_is_said(self):   # mutation: a silent break
+        self.assertEqual(self.said(115), "dream: no evidence for 1 pair(s): gathering passed 120 s\n")
+
+    def test_pairs_never_started_are_counted(self):
+        self.assertEqual(self.said(121), "dream: no evidence for 2 pair(s): gathering passed 120 s\n")
+
 
 class GatherAllIsolationTest(Base):
     def test_a_pair_that_raises_leaves_the_others(self):   # mutation: no try -> gather_all raises
@@ -503,6 +518,24 @@ class GatherAllIsolationTest(Base):
         self.assertEqual(([p["pair"] for p in out], failed),
                          (["good22"], [("bad222", "AttributeError: 'NoneType' object has no attribute 'group'")]))
         self.assertIn("bad222", err.getvalue())
+
+
+class ShownSignatureTest(Base):
+    """Minor 5: with git's log.showSignature on, a signed commit's log output carries the verification in front."""
+    def test_evidence_is_read_from_signed_commits(self):   # mutation: drop --no-show-signature from a log call
+        key = self.t / "key"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True, capture_output=True)
+        for k, v in (("gpg.format", "ssh"), ("user.signingkey", str(key)), ("commit.gpgsign", "true"),
+                     ("log.showSignature", "true")):
+            self.git("config", k, v)
+        sha = self.commit("docs/ports.md", "port = 7701\n", "2026-12-20T10:00:00", message="move the port")
+        self.assertIn("signature", self.git("log", "-1", "--format=%H"), "the setup shows no signature")
+        self.assertEqual((self.piece("commit")["ref"], self.piece("commit")["day"]), (sha, "2026-12-20"))
+        self.assertEqual(DE.record_day(record("ghi234", "x", "2026-12-25T10:00:00Z", f"commit:{sha}"), str(self.repo),
+                                       home=self.home),
+                         "2026-12-20")
+        self.commit("docs/ports.md", None, "2026-12-21T10:00:00")
+        self.assertEqual(self.piece("gone")["day"], "2026-12-21")
 
 
 class SignatureTest(Base):

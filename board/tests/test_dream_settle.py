@@ -430,6 +430,27 @@ class HalfSettledTest(Base):
             self.assertNotIn("pending", self.pair())
 
 
+class WithdrawnTest(Base):
+    """Minor 6: a withdrawn answer takes its question with it, so the pair may not count as asked any more."""
+    def asked(self):
+        data = dream_pairs.load("p", self.lines(), NOW)
+        data["pairs"][self.pid].update(judged="sig", asked="2026-12-30T01:00:00Z")
+        dream_pairs.save("p", data)
+
+    def test_a_loser_already_marked_for_another_entry(self):   # mutation: leave `asked` set -> never asked again
+        self.asked()
+        self.arch.write_text(text("a", [L + " · archived 2026-12-01 · superseded by zzz234"]))
+        self.assertEqual(self.apply("a"), ("withdrawn", "superseded by another entry"))
+        self.assertEqual((self.pair()["state"], self.pair()["asked"], "pending" in self.pair()), ("open", None, False))
+
+    def test_the_other_entry_already_superseded(self):
+        self.asked()
+        self.core.write_text(text("c", [L]))
+        self.arch.write_text(text("a", [W + " · archived 2026-12-01 · superseded by zzz234"]))
+        self.assertEqual(self.apply("a"), ("withdrawn", "an entry is already superseded"))
+        self.assertIsNone(self.pair()["asked"])
+
+
 class RealTableTest(Base):
     """reopen and on_reverted against the real question table: a row answered and not applied must not survive them."""
     def setUp(self):
