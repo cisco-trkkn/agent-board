@@ -13,18 +13,20 @@ from pathlib import Path
 
 CAP = 3500   # context.CAP; test_cap_matches_context keeps them equal
 SECTIONS = ("Map", "How to run", "Gotchas", "Decisions")
+MARK_ID = r"~?[a-z2-7]{6}"
+MARK = r" · superseded by " + MARK_ID   # the last suffix of an archive line; context.py builds its ENTRY_RE with it
 # context.ENTRY_RE's grammar: only the src: group and the archive suffixes may follow the entry's date
 ENTRY_RE = re.compile(r"^- .+ · (\d{4}-\d{2}-\d{2})( · src:[a-z2-7]{6}(?:,[a-z2-7]{6})*)?"
-                      r"( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?( · superseded by ~?[a-z2-7]{6})?$")
+                      r"( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?(" + MARK + r")?$")
 SRC_RE = re.compile(r" · src:([a-z2-7]{6}(?:,[a-z2-7]{6})*)")
 REF_RE = re.compile(r"inputs/(?:ledgers/[^/]+/progress\.md|reports/[^/]+\.md|sessions/[A-Za-z0-9_-]+\.md):[1-9]\d*")
 QUOTED_RE = re.compile(r'"([^"]*)"|“([^”]*)”')
 REF_FORMS = ("inputs/ledgers/<n>/progress.md:<line>, inputs/reports/<f>.md:<line> "
              "or inputs/sessions/<id>.md:<line>")
-SUFFIX_RE = re.compile(r"( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?( · superseded by ~?[a-z2-7]{6})?$")
-SUPERSEDED_RE = re.compile(r" · superseded by (~?[a-z2-7]{6})$")
+SUFFIX_RE = re.compile(r"( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?(" + MARK + r")?$")
+SUPERSEDED_RE = re.compile(r" · superseded by (" + MARK_ID + r")$")
 FILES_RE = re.compile(r"\(files: ([^)]*)\)")
-STALE_RE = re.compile(r" · stale: .+ gone(?= · superseded by ~?[a-z2-7]{6}$|$)")
+STALE_RE = re.compile(r" · stale: .+ gone(?=" + MARK + r"$|$)")
 SKELETON = "".join(f"## {s}\n\n" for s in SECTIONS)
 
 

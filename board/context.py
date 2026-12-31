@@ -52,7 +52,7 @@ DATED_RE = re.compile(DATE_PAT + r"(?:" + SRC_GROUP + r")?$")
 SRC_RE = re.compile(r" · src:([a-z2-7]{6}(?:,[a-z2-7]{6})*)")
 # a whole entry line: `head` ends at the entry's own date, which only the src: group and the archive suffixes may follow
 ENTRY_RE = re.compile(r"^(?P<head>- .+" + DATE_PAT + r")(?P<src>" + SRC_GROUP + r")?"
-                      r"(?: · archived \d{4}-\d{2}-\d{2})?(?: · stale: .+ gone)?(?: · superseded by ~?[a-z2-7]{6})?$")
+                      r"(?: · archived \d{4}-\d{2}-\d{2})?(?: · stale: .+ gone)?(?:" + dream_check.MARK + r")?$")
 PROJECT_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")   # the same key rule as ideas.ideas_path
 
 
@@ -139,15 +139,21 @@ def search(project, words):
 
 
 def superseded_notes(project, rid):
-    """One line for each mark on an entry citing `rid`, naming the entry that superseded it."""
+    """One line for each superseded entry citing `rid`, naming the entry that replaced it. When several entries cite
+    `rid`, each line starts with the start of the replaced entry."""
     lines = [line for _, _, line in _all_entries(project)]
-    refs = dict.fromkeys(dream_check.superseded_by(l) for l in lines if rid in ids_of(l))
+    citing = [l for l in lines if rid in ids_of(l)]
+    shared = len({dream_check.base(l) for l in citing}) > 1
     out = []
-    for ref in filter(None, refs):
+    for loser in citing:
+        ref = dream_check.superseded_by(loser)
+        if not ref:
+            continue
         winner = dream_check.find_entry(ref, lines)
-        out.append(f"superseded by {ref}: {dream_check.base(winner)}" if winner
-                   else f"superseded by {ref} (that entry is gone)")
-    return out
+        who = f"{dream_check.base(loser)[:60]} · " if shared else ""
+        out.append(f"{who}superseded by {ref}: {dream_check.base(winner)}" if winner
+                   else f"{who}superseded by {ref} (that entry is gone)")
+    return list(dict.fromkeys(out))
 
 
 def unsourced(project):

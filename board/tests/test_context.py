@@ -583,6 +583,19 @@ class SupersededTest(SourcedBase):
     def test_recall_says_when_the_winner_is_gone(self):
         self.assertEqual(self.recall_with("def567", []), "superseded by def567 (that entry is gone)\n")
 
+    def test_recall_of_a_shared_id_names_the_superseded_entry(self):
+        # Mutation: print the bare line -> the current entry that cites the same id reads as replaced.
+        winner = "- port is 7701 · 2026-12-01 · src:def567"
+        loser = self.sourced("the board listens on port 7700 and nothing else, for every project here", words="keep")
+        rid = context.ids_of(loser)[0]
+        current = f"- logs are in state/ · 2026-11-01 · src:{rid}"
+        self.p.write_text(f"## Map\n{current}\n{winner}\n")
+        self.arch.write_text(f"## Map\n{loser}{self.ARCH} · superseded by def567\n")
+        rc, out, err = self.main("recall", "--project", "p", rid)
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(out, context_sources.recall_text("p", rid)[0]
+                         + f"\n{loser[:60]} · superseded by def567: {winner}\n")
+
 
 class AppendMissingTest(unittest.TestCase):
     def test_appends_to_the_end_of_each_section(self):
