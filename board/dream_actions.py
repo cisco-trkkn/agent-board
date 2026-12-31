@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import context  # noqa: E402
+import dream_check  # noqa: E402
 import dream_paths as P  # noqa: E402
 import redact  # noqa: E402
 
@@ -55,6 +56,77 @@ def _idle(project):
         fd.close()
 
 
+def _keyed(texts):
+    """{(base, n): (file, section, line)} for the entries of (core, archive); n counts a repeated base."""
+    out, seen = {}, {}
+    for file, text in enumerate(texts):
+        for section, line in context.entries(text):
+            b = dream_check.base(line)
+            seen[b] = seen.get(b, -1) + 1
+            out[(b, seen[b])] = (file, section, line)
+    return out
+
+
+def _edited(text, title, gone, new):
+    """`text` without the lines of the `gone` entries (their positions among its bullets) and with the `new` rows."""
+    if new and not text.strip():   # the file did not exist before the run
+        text = f"{title}\n\n{dream_check.SKELETON}"
+    lines, n = [], -1
+    for l in text.splitlines(keepends=True):
+        if l.startswith("- "):
+            n += 1
+            if n in gone:
+                continue
+        lines.append(l)
+    return context.append_missing("".join(lines), new)
+
+
+def _title(text, fallback):
+    first = text.split("\n", 1)[0]
+    return first if first.startswith("# ") else fallback
+
+
+def three_way(before, after, live, merged):
+    """(core, archive) after undoing one run: `before` it, plus every change made since `after` it, taken from `live`.
+    Each of the three is (core text, archive text), "" for a file that did not exist; `merged` is the run report's
+    changed.merged. The texts of `before` come back untouched when nothing changed since the run."""
+    old, then, now = _keyed(before), _keyed(after), _keyed(live)
+    changed = {k for k in set(then) | set(now) if then.get(k) != now.get(k)}
+    if not changed:
+        return before
+    result = dict(old)
+    for k in changed:
+        if k in now:
+            result[k] = now[k]
+        else:
+            result.pop(k, None)
+    for m in merged:   # a merged line touched since the run stands for its originals, so they stay gone
+        into = {k for k, v in then.items() if v[2][:60] == m.get("into")}
+        if into & changed:
+            for k in [k for k, v in old.items() if v[2][:60] in m.get("from", []) and k not in into]:
+                if k not in changed:
+                    result.pop(k, None)
+    todo = list(result.values())
+    while todo:   # the winner a mark names must exist; it may carry a mark of its own
+        ref = dream_check.superseded_by(todo.pop()[2])
+        if not ref or dream_check.find_entry(ref, [v[2] for v in result.values()]):
+            continue
+        winner = dream_check.find_entry(ref, [v[2] for v in now.values()])
+        for k, v in now.items():
+            if v[2] == winner:
+                result[k] = v
+                todo.append(v)
+                break
+    out = []
+    for file, text in enumerate(before):
+        mine = [k for k, v in old.items() if v[0] == file]   # in the order of the file's bullets
+        gone = {n for n, k in enumerate(mine) if result.get(k) != old[k]}
+        new = [(v[1], v[2]) for k, v in result.items() if v[0] == file and old.get(k) != v]
+        title = _title(live[file], "# archived agent context" if file else "# shared agent context")
+        out.append(_edited(text, title, gone, new) if gone or new else text)
+    return tuple(out)
+
+
 def revert(project, run):
     with _idle(project) as idle:
         if not idle:
@@ -84,16 +156,20 @@ def _revert(project, run):
         cp, ap = context.context_path(project), context.archive_path(project)
         live_core = cp.read_text() if cp.is_file() else ""
         live_arch = ap.read_text() if ap.is_file() else None
-        kept = {l for _, l in context.entries(after.read_text())}
-        extra = [(s, l) for s, l in context.entries(live_core) if l not in kept]
-        new_core = context.append_missing(bc.read_text(), extra)
-        arch_before = ba.read_text()
+        kept_arch = after.with_name("archive.after.md")   # a run from before it was kept: the live archive stands in
+        then = (after.read_text(), kept_arch.read_text() if kept_arch.is_file() else live_arch or "")
+        try:
+            report = json.loads(after.with_name("report.json").read_text())
+            merged = [m for m in report["changed"]["merged"] if isinstance(m, dict)]
+        except (OSError, ValueError, KeyError, TypeError):
+            merged = []
+        new_core, new_arch = three_way((bc.read_text(), ba.read_text()), then, (live_core, live_arch or ""), merged)
         for path, text in ((P.backups_dir() / f"{project}.md.{run}.pre-revert", live_core),
                            (P.backups_dir() / f"{project}.archive.md.{run}.pre-revert", live_arch or "")):
             if not path.exists():   # a crashed first attempt already saved the real pre-revert state
                 path.write_text(text)
-        if arch_before:
-            _atomic(ap, arch_before)
+        if new_arch:
+            _atomic(ap, new_arch)
         else:
             ap.unlink(missing_ok=True)
         _atomic(cp, new_core)

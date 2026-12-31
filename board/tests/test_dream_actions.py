@@ -22,6 +22,7 @@ sys.path.insert(0, str(HERE.parent))
 import context  # noqa: E402
 import dream  # noqa: E402
 import dream_actions as A  # noqa: E402
+import dream_check  # noqa: E402
 import dream_paths as P  # noqa: E402
 import ideas  # noqa: E402
 import redact  # noqa: E402
@@ -79,6 +80,76 @@ class Base(DreamBase):
         s.chmod(0o755)
         os.environ["TC_OBSERVER_SCRIPT"] = str(s)
         return obs
+
+
+def texts(core_lines, archive_lines, title="p"):
+    """(core, archive) texts with the lines under Gotchas; an archive without lines is "" (no file)."""
+    def file(name, lines):
+        heads = "".join(f"## {s}\n" + ("".join(l + "\n" for l in lines) if s == "Gotchas" else "") + "\n"
+                        for s in ("Map", "How to run", "Gotchas", "Decisions"))
+        return f"# {title}: {name}\n\n{heads}"
+    return file("shared agent context", core_lines), file("archived agent context", archive_lines) if archive_lines else ""
+
+
+W = "- the board listens on 7701 (files: docs/ports.md) · 2026-11-20 · src:def567"
+L = "- the board listens on 7700 (files: docs/ports.md) · 2026-11-02 · src:abc234"
+LX = L + " · archived 2026-12-30 · superseded by def567"
+
+
+class ThreeWayTest(unittest.TestCase):
+    def test_nothing_changed_returns_the_texts_before_the_run(self):   # mutation: rebuild the files -> other bytes
+        before = ("# p\n## Gotchas\n" + L, "")                          # no final newline, no other headings
+        after = texts([], [LX])
+        self.assertEqual(A.three_way(before, after, after, []), before)
+
+    def test_the_runs_own_settlement_is_undone(self):   # mutation: take live for every key -> L stays superseded
+        core, arch = A.three_way(texts([W, L], []), texts([W], [LX]), texts([W], [LX]), [])
+        self.assertIn(L + "\n", core)
+        self.assertNotIn("superseded", arch)
+
+    def test_an_answer_after_the_run_is_kept(self):           # mutation: restore the archive whole -> fails
+        core, arch = A.three_way(texts([W, L], []), texts([W], [L + " · archived 2026-12-30"]), texts([W], [LX]), [])
+        self.assertNotIn(L + "\n", core)
+        self.assertIn(LX, arch)
+
+    def test_the_winner_named_by_a_kept_answer_is_kept(self):  # mutation: drop the winner rule -> W is gone
+        core, arch = A.three_way(texts([L], []), texts([W, L], []), texts([W], [LX]), [])
+        self.assertIn(W, core)
+        self.assertIn(LX, arch)
+        self.assertNotIn(L + "\n", core)
+
+    def test_a_winner_named_by_a_text_id_is_kept(self):
+        w = "- the port is 7701 · 2026-11-20"
+        mark = L + f" · superseded by ~{dream_check.text_id(w)}"
+        core, _ = A.three_way(texts([L], []), texts([w, L], []), texts([w], [mark]), [])
+        self.assertIn(w + "\n", core)
+
+    def test_an_entry_dropped_after_the_run_stays_dropped(self):   # mutation: start and end with `before` -> L is back
+        core, arch = A.three_way(texts([W, L], []), texts([W, L], []), texts([W], []), [])
+        self.assertNotIn(L, core + arch)
+        self.assertIn(W, core)
+
+    def test_an_entry_added_to_the_archive_after_the_run_is_kept(self):
+        new = "- an added archive fact · 2026-12-30 · archived 2026-12-30"
+        old = "- an old archived fact · 2026-10-01 · archived 2026-11-01"
+        _, arch = A.three_way(texts([W], [old]), texts([W], [old]), texts([W], [old, new]), [])
+        self.assertIn(old + "\n" + new + "\n", arch)
+
+    def test_an_archive_that_did_not_exist_gets_its_title_and_headings(self):   # mutation: insert into "" -> ValueError
+        _, arch = A.three_way(texts([W, L], []), texts([W, L], []), texts([W], [LX]), [])
+        self.assertTrue(arch.startswith("# p: archived agent context\n\n## Map\n"), arch)
+        self.assertIn("## Gotchas\n" + LX + "\n", arch)
+
+    def test_a_merge_answered_after_the_run_stays_merged(self):   # mutation: drop the merge rule -> both originals return
+        a = "- first original fact about the port · 2026-11-01"
+        b = "- second original fact about the port · 2026-11-02"
+        m = "- merged fact about the port · 2026-11-02"
+        marked = m + " · archived 2026-12-30 · superseded by def567"
+        merged = [{"into": m[:60], "from": [a[:60], b[:60]]}]
+        core, arch = A.three_way(texts([W, a, b], []), texts([W, m], []), texts([W], [marked]), merged)
+        self.assertIn(marked, arch)
+        self.assertNotIn(a, core + arch)
+        self.assertNotIn(b, core + arch)
 
 
 class RevertTest(Base):
@@ -140,6 +211,32 @@ class RevertTest(Base):
         self.assertEqual(A.revert("p", run), "reverted")
         sec = dict((l, s) for s, l in context.entries(self.core.read_text()))
         self.assertEqual(sec[line], "Gotchas")
+
+    def test_revert_keeps_an_answer_given_after_the_run(self):   # mutation: restore the backup archive -> the mark is lost
+        before = self.core.read_text()
+        run = self.night()
+        winner = context.entries(self.core.read_text())[0][1]
+        ap = context.archive_path("p")
+        loser = context.entries(ap.read_text())[0][1]
+        marked = f"{loser} · superseded by ~{dream_check.text_id(dream_check.base(winner))}"
+        ap.write_text(ap.read_text().replace(loser + "\n", marked + "\n"))
+        self.assertEqual(A.revert("p", run), "reverted")
+        self.assertIn(marked, ap.read_text())
+        core = self.core.read_text()
+        self.assertIn(winner, core)
+        self.assertNotIn(dream_check.base(loser) + "\n", core)
+        others = [l for _, l in context.entries(before) if l != dream_check.base(loser)]
+        self.assertEqual([l for l in others if l not in core], [])
+
+    def test_a_run_without_archive_after_reverts_as_before(self):   # mutation: require the file -> unknown
+        before = self.core.read_text()
+        run = self.night()
+        out = P.run_dir("p", run) / "out"
+        self.assertEqual((out / "archive.after.md").read_text(), context.archive_path("p").read_text())
+        (out / "archive.after.md").unlink()
+        self.assertEqual(A.revert("p", run), "reverted")
+        self.assertEqual(self.core.read_text(), before)
+        self.assertFalse(context.archive_path("p").exists())
 
     def test_revert_restores_an_existing_archive(self):
         arch = context.archive_path("p")
