@@ -143,7 +143,19 @@ def revert(project, run):
     with _idle(project) as idle:
         if not idle:
             return "busy"
-        return _revert(project, run)
+        result = _revert(project, run)
+        if result == "reverted":
+            _reopen_pairs(project, run)
+        return result
+
+
+def _reopen_pairs(project, run):
+    """The pairs the reverted run closed are open again. A failure is printed; the Revert stands."""
+    try:
+        import dream_settle   # here: dream_settle imports this module
+        dream_settle.on_reverted(project, run, time.time())
+    except Exception as e:  # noqa: BLE001
+        print(f"dream: {project}: could not reopen the pairs of run {run}: {e}", file=sys.stderr)
 
 
 def _revert(project, run):

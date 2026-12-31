@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 import discord_dialogs  # noqa: E402
 import discord_merge  # noqa: E402
+import dream_settle  # noqa: E402
 import questions  # noqa: E402
 import scout_post  # noqa: E402
 
@@ -144,6 +145,17 @@ class TickTest(Base):
         self.assertEqual(run.calls[-1], argv("applied", "q1", "--result", "ok"))
 
 
+class LaterTest(Base):
+    def test_a_row_its_owner_leaves_for_later_is_neither_applied_nor_withdrawn(self):   # mutation: the else branch withdraws it
+        self.database()
+        run = FakeRun(rows=[row("q1", "memory", "memory:abc234")])
+        p = mock.patch.object(dream_settle, "apply_answer", lambda *a: ("later", "the nightly run is working"))
+        p.start()
+        self.addCleanup(p.stop)
+        self.assertEqual(questions.tick("p", run, None, 1.0), 0)
+        self.assertEqual([c[3] for c in run.calls], ["tick", "answered"])
+
+
 class RealCliTest(Base):
     """The wrapper against the real `tmux-ctl engine question`, on a temp engine and state dir."""
     def setUp(self):
@@ -162,6 +174,11 @@ class RealCliTest(Base):
         self.assertEqual(questions.answered(run, "p"), [])
         self.assertEqual(questions.tick("p", run, None, 1.0), 0)
         self.assertEqual(questions.withdraw(run, "p", "gone", key="key1"), "withdrawn q1")
+
+    def test_a_memory_question_opens(self):
+        qid = questions.open_q(questions.default_run, "p", "memory", "memory abc234", "memory:abc234", "Which entry is right?",
+                               ["a", "b", "both"], evidence="A: x\nB: y", ref={"a": "aaaaaa", "b": "bbbbbb"})
+        self.assertEqual(qid, "q1")
 
 
 if __name__ == "__main__":

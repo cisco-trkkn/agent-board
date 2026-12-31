@@ -1,7 +1,8 @@
 """questions: the board's side of the one question table (S4 b spec). open_q/withdraw/answered/applied run
 `tmux-ctl engine question …` for the board's writers (discord_dialogs, discord_merge, scout_post). tick() runs the
 question loop once when no engine runs (`engine question tick` decides) and applies the answers the board owns: each
-owner module's apply_answer(project, row, run, add_line, now) -> ("applied", text) | ("withdrawn", reason).
+owner module's apply_answer(project, row, run, add_line, now) -> ("applied", text) | ("withdrawn", reason) |
+("later", why), which leaves the row for a later tick.
 `run(argv) -> stdout` raises on a non-zero exit (server.run_script). Test: tests/test_questions.py."""
 import json
 import subprocess
@@ -11,7 +12,8 @@ from pathlib import Path
 from engine_lines import engine_dir
 
 BIN = Path(__file__).resolve().parent.parent / "bin"
-OWNERS = {"permission": "discord_dialogs", "merge": "discord_merge", "scout": "scout_post"}
+OWNERS = {"permission": "discord_dialogs", "merge": "discord_merge", "scout": "scout_post",
+          "memory": "dream_settle"}
 
 
 def default_run(argv):
@@ -77,6 +79,8 @@ def tick(project, run, add_line, now):
             verdict, text = fn(project, row, run, add_line, now)
         except Exception as e:  # noqa: BLE001 -- one failed answer is withdrawn with its reason, never retried
             verdict, text = "withdrawn", f"failed: {type(e).__name__}"
+        if verdict == "later":
+            continue
         if verdict == "applied":
             applied(run, project, row["id"], text)
         else:
