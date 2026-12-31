@@ -34,7 +34,8 @@ def put(path, content):
 
 
 def tree(root):
-    return {str(p.relative_to(root)): (p.read_bytes() if p.is_file() else None) for p in sorted(root.rglob("*"))}
+    """Every path under root; a file with its bytes and mtime, so that a rewrite of the same bytes shows too."""
+    return {str(p.relative_to(root)): ((p.read_bytes(), p.stat().st_mtime_ns) if p.is_file() else None) for p in sorted(root.rglob("*"))}
 
 
 def alive(pid):
@@ -113,6 +114,9 @@ class Check(Base):
         put(self.old / "bridge.pid", str(p.pid))
         self.sessions.write_text("alpha::\nbeta::\nmy_dotted::\nalpha-bg::1\nview:alpha:\n")
         before = tree(self.state)
+        self.assertEqual(self.run_script("check", "--dry-run").returncode, 0)
+        self.assertEqual(tree(self.state), before)
+        self.calls.unlink()
         r = self.run_script("check")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout.splitlines(), [
@@ -221,6 +225,13 @@ class Copy(Base):
         before = tree(self.state)
         r = self.run_script("copy", "--dry-run")
         self.assertIn("ideas: 2 new", r.stdout)
+        self.assertEqual(tree(self.state), before)
+        self.run_script("copy")                                    # now with a _shared/ and a hash file
+        put(self.old / "ideas" / "open.json", {"bridge": "beta", "answered": True})
+        put(self.old / "ideas" / "third.json", {"bridge": "alpha"})
+        before = tree(self.state)
+        r = self.run_script("copy", "--dry-run")
+        self.assertIn("ideas: 1 new, 1 updated, 1 unchanged, 0 kept, 0 unreadable\n", r.stdout)
         self.assertEqual(tree(self.state), before)
 
 
