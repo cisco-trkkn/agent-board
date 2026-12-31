@@ -127,7 +127,7 @@ def candidates(project, root):
     out = []
     for section, line in dream_check.parse(a.read_text())[0]:
         m = ARCHIVED_RE.search(line)
-        if not m or m.group(1) not in runs or not dream_check.STALE_RE.search(line):
+        if not m or m.group(1) not in runs or not dream_check.STALE_RE.search(line) or dream_check.superseded_by(line):
             continue
         out.append({"section": section, "line": line, "archived": m.group(1), "run": runs[m.group(1)],
                     "files": sorted(dream_check.files_of(line) - {"none"})})

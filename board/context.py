@@ -42,6 +42,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I does not add the script dir
 import context_sources  # noqa: E402
+import dream_check  # noqa: E402
 
 CAP = 3500   # bytes; the core above this is condensed by the nightly run
 SECTIONS = ("Map", "How to run", "Gotchas", "Decisions")
@@ -51,7 +52,7 @@ DATED_RE = re.compile(DATE_PAT + r"(?:" + SRC_GROUP + r")?$")
 SRC_RE = re.compile(r" · src:([a-z2-7]{6}(?:,[a-z2-7]{6})*)")
 # a whole entry line: `head` ends at the entry's own date, which only the src: group and the archive suffixes may follow
 ENTRY_RE = re.compile(r"^(?P<head>- .+" + DATE_PAT + r")(?P<src>" + SRC_GROUP + r")?"
-                      r"(?: · archived \d{4}-\d{2}-\d{2})?(?: · stale: .+ gone)?$")
+                      r"(?: · archived \d{4}-\d{2}-\d{2})?(?: · stale: .+ gone)?(?: · superseded by ~?[a-z2-7]{6})?$")
 PROJECT_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")   # the same key rule as ideas.ideas_path
 
 
@@ -130,9 +131,23 @@ def _all_entries(project):
 
 
 def search(project, words):
-    """[(source, section, line)], core before archive, for entries containing every word (case-insensitive)."""
+    """[(source, section, line)] for entries containing every word (case-insensitive): core before archive,
+    superseded entries after all others."""
     ws = [w.lower() for w in words]
-    return [row for row in _all_entries(project) if all(w in row[2].lower() for w in ws)]
+    rows = [row for row in _all_entries(project) if all(w in row[2].lower() for w in ws)]
+    return sorted(rows, key=lambda row: dream_check.superseded_by(row[2]) is not None)
+
+
+def superseded_notes(project, rid):
+    """One line for each mark on an entry citing `rid`, naming the entry that superseded it."""
+    lines = [line for _, _, line in _all_entries(project)]
+    refs = dict.fromkeys(dream_check.superseded_by(l) for l in lines if rid in ids_of(l))
+    out = []
+    for ref in filter(None, refs):
+        winner = dream_check.find_entry(ref, lines)
+        out.append(f"superseded by {ref}: {dream_check.base(winner)}" if winner
+                   else f"superseded by {ref} (that entry is gone)")
+    return out
 
 
 def unsourced(project):
@@ -267,6 +282,8 @@ def main(argv=None):
                 print(f"context: no source {args.id}", file=sys.stderr)
             else:
                 print(text)
+                for note in superseded_notes(args.project, args.id):
+                    print(note)
             return status
         elif args.cmd == "lint":
             orphans, dangling = lint(args.project)

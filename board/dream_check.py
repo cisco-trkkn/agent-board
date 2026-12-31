@@ -3,7 +3,9 @@
 Pure functions over file texts (G2-G5 of the memory-consolidation plan), plus a `verify` CLI.
 Imports nothing from the board."""
 import argparse
+import base64
 import difflib
+import hashlib
 import json
 import re
 import sys
@@ -13,21 +15,57 @@ CAP = 3500   # context.CAP; test_cap_matches_context keeps them equal
 SECTIONS = ("Map", "How to run", "Gotchas", "Decisions")
 # context.ENTRY_RE's grammar: only the src: group and the archive suffixes may follow the entry's date
 ENTRY_RE = re.compile(r"^- .+ · (\d{4}-\d{2}-\d{2})( · src:[a-z2-7]{6}(?:,[a-z2-7]{6})*)?"
-                      r"( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?$")
+                      r"( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?( · superseded by ~?[a-z2-7]{6})?$")
 SRC_RE = re.compile(r" · src:([a-z2-7]{6}(?:,[a-z2-7]{6})*)")
 REF_RE = re.compile(r"inputs/(?:ledgers/[^/]+/progress\.md|reports/[^/]+\.md|sessions/[A-Za-z0-9_-]+\.md):[1-9]\d*")
 QUOTED_RE = re.compile(r'"([^"]*)"|“([^”]*)”')
 REF_FORMS = ("inputs/ledgers/<n>/progress.md:<line>, inputs/reports/<f>.md:<line> "
              "or inputs/sessions/<id>.md:<line>")
-SUFFIX_RE = re.compile(r"( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?$")
+SUFFIX_RE = re.compile(r"( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?( · superseded by ~?[a-z2-7]{6})?$")
+SUPERSEDED_RE = re.compile(r" · superseded by (~?[a-z2-7]{6})$")
 FILES_RE = re.compile(r"\(files: ([^)]*)\)")
-STALE_RE = re.compile(r" · stale: .+ gone$")
+STALE_RE = re.compile(r" · stale: .+ gone(?= · superseded by ~?[a-z2-7]{6}$|$)")
 SKELETON = "".join(f"## {s}\n\n" for s in SECTIONS)
 
 
 def base(line):
     """The entry without its archive suffixes: what must survive a run byte for byte."""
     return SUFFIX_RE.sub("", line)
+
+
+def superseded_by(line):
+    """The id in the line's superseded mark, or None."""
+    m = SUPERSEDED_RE.search(line)
+    return m.group(1) if m else None
+
+
+def plain(line):
+    """The line without the superseded mark, other suffixes kept."""
+    return SUPERSEDED_RE.sub("", line)
+
+
+def text_id(text):
+    """Six characters of a hash of `text`, for an entry no src id names."""
+    return base64.b32encode(hashlib.sha1(text.encode("utf-8")).digest()).decode().lower()[:6]
+
+
+def entry_id(line, lines):
+    """What a mark names `line` by: its first src id that no other entry of `lines` cites, else "~" + text_id."""
+    others = set().union(*(ids_of(l) for l in lines if base(l) != base(line)))
+    for group in SRC_RE.findall(line):
+        for i in group.split(","):
+            if i not in others:
+                return i
+    return "~" + text_id(base(line))
+
+
+def find_entry(ref, lines):
+    """The line of `lines` a mark's id `ref` names, unmarked ones first, else first in order; None when none does."""
+    if ref.startswith("~"):
+        found = [l for l in lines if text_id(base(l)) == ref[1:]]
+    else:
+        found = [l for l in lines if ref in ids_of(l)]
+    return min(found, key=lambda l: superseded_by(l) is not None, default=None)
 
 
 def ids_of(line):
@@ -174,6 +212,10 @@ def _lines(text):
     return [l for _, l in parse(_archive(text))[0]]
 
 
+def _marks(lines):
+    return {(base(l), superseded_by(l)): l for l in lines if superseded_by(l)}
+
+
 def check(old_core, old_archive, new_core, new_archive, report, root=None):
     """None when G5's file checks pass, else the check text (first failure, in G5's order)."""
     why = report_problem(report)
@@ -195,6 +237,13 @@ def check(old_core, old_archive, new_core, new_archive, report, root=None):
     gone = lost(old, new, report["changed"]["merged"])
     if gone:
         return f"entry lost: {gone[0][:60]}"
+    old_marks, new_marks = _marks(old), _marks(new)   # only the script writes and removes a mark; base() hides it above
+    for key, l in new_marks.items():
+        if key not in old_marks:
+            return f"superseded mark not allowed: {l[:60]}"
+    for key, l in old_marks.items():
+        if key not in new_marks:
+            return f"superseded mark lost: {l[:60]}"
     old_ids = set().union(*map(ids_of, old))
     new_ids = set().union(*map(ids_of, new))
     if old_ids - new_ids:

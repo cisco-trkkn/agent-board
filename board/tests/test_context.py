@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 import context  # noqa: E402
 import context_sources  # noqa: E402
+import dream_check  # noqa: E402
 import ideas  # noqa: E402
 
 SKELETON = ("# p: shared agent context\nLast curated: 2026-10-28\n\n"
@@ -534,6 +535,53 @@ class SearchTest(SourcedBase):
         rc, out, _ = self.main("search", "--project", "p", "--", "usage", "tap")
         self.assertEqual((rc, out), (0, f"[core] Map: {line}\n"))
         self.assertIn(" · src:", out)
+
+
+class SupersededTest(SourcedBase):
+    OLD = "- port is 7700 · 2026-11-01"
+    ARCH = " · archived 2026-12-05"
+
+    def test_search_lists_superseded_last(self):
+        # Mutation: keep plain file order -> the superseded entry comes before the other archive entry.
+        gone = self.OLD + self.ARCH + " · superseded by def567"
+        self.p.write_text("## Map\n- port is 7701 · 2026-12-01\n")
+        self.arch.write_text(f"## Map\n{gone}\n- port is documented · 2026-10-01{self.ARCH}\n")
+        self.assertEqual(context.search("p", ["port"]),
+                         [("core", "Map", "- port is 7701 · 2026-12-01"),
+                          ("archive", "Map", "- port is documented · 2026-10-01" + self.ARCH),
+                          ("archive", "Map", gone)])
+
+    def test_marked_line_is_not_malformed(self):
+        marked = self.OLD + " · src:abc234" + self.ARCH + " · stale: x.py gone · superseded by ~k3v7ab"
+        self.arch.write_text(f"## Map\n{marked}\n")
+        self.assertEqual(context.malformed("p"), [])
+
+    def test_with_id_goes_before_the_mark(self):
+        self.assertEqual(context.with_id(self.OLD + " · superseded by def567", "abc234"),
+                         self.OLD + " · src:abc234 · superseded by def567")
+
+    def recall_with(self, mark, winner_lines):
+        loser = self.sourced("port is 7700", words="it is 7700")
+        rid = context.ids_of(loser)[0]
+        self.p.write_text("## Map\n" + "".join(f"{l}\n" for l in winner_lines))
+        self.arch.write_text(f"## Map\n{loser}{self.ARCH} · superseded by {mark}\n")
+        rc, out, err = self.main("recall", "--project", "p", rid)
+        self.assertEqual((rc, err), (0, ""))
+        record = context_sources.recall_text("p", rid)[0] + "\n"
+        self.assertTrue(out.startswith(record), out)
+        return out[len(record):]
+
+    def test_recall_names_the_winner(self):
+        winner = "- port is 7701 · 2026-12-01 · src:def567"
+        self.assertEqual(self.recall_with("def567", [winner]), f"superseded by def567: {winner}\n")
+
+    def test_recall_finds_a_text_id_winner_and_strips_its_suffixes(self):
+        winner = "- port is 7701 · 2026-12-01"
+        ref = "~" + dream_check.text_id(winner)
+        self.assertEqual(self.recall_with(ref, [winner + self.ARCH]), f"superseded by {ref}: {winner}\n")
+
+    def test_recall_says_when_the_winner_is_gone(self):
+        self.assertEqual(self.recall_with("def567", []), "superseded by def567 (that entry is gone)\n")
 
 
 class AppendMissingTest(unittest.TestCase):

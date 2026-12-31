@@ -196,6 +196,69 @@ class CheckTest(unittest.TestCase):
             self.assertIsNone(self.chk(EMPTY, doc(map=[stale]), EMPTY, doc(map=[stale]), root=root))
 
 
+class SupersededTest(unittest.TestCase):
+    L = "- the board listens on 7700 (files: board/server.py) · 2026-11-02 · src:abc234"
+    W = e("the board listens on 7701", files=["board/server.py"], suffix=" · src:def567")
+
+    def test_the_mark_is_a_suffix(self):
+        L = self.L
+        for tail in (" · archived 2026-11-20", " · archived 2026-11-20 · stale: board/x.py gone", ""):
+            for mark in (" · superseded by def567", " · superseded by ~k3v7ab"):
+                line = L + tail + mark
+                self.assertTrue(dc.ENTRY_RE.match(line), line)
+                self.assertEqual((dc.base(line), dc.plain(line)), (L, L + tail))
+                self.assertEqual(dc.superseded_by(line), mark.rsplit(" ", 1)[1])
+                self.assertEqual(bool(dc.STALE_RE.search(line)), "stale" in tail)
+        self.assertIsNone(dc.superseded_by(L))
+
+    def test_entry_id_skips_a_shared_src_id(self):   # mutation: return the first id always -> fails
+        L = self.L
+        other = "- another fact (files: a) · 2026-11-03 · src:abc234"
+        self.assertEqual(dc.entry_id(L, [L]), "abc234")
+        self.assertEqual(dc.entry_id(L, [L, other]), "~" + dc.text_id(L))
+        self.assertRegex(dc.text_id(L), r"^[a-z2-7]{6}$")
+
+    def test_entry_id_takes_the_first_unshared_id_in_line_order(self):
+        line = "- x · 2026-11-03 · src:zzzzzz,aaaaaa,bbbbbb"
+        self.assertEqual(dc.entry_id(line, [line, "- y · 2026-11-03 · src:zzzzzz"]), "aaaaaa")
+
+    def test_entry_id_does_not_count_the_same_entry_with_suffixes(self):
+        self.assertEqual(dc.entry_id(self.L, [self.L + " · archived 2026-11-20"]), "abc234")
+
+    def test_find_entry(self):
+        a = self.L + " · archived 2026-11-20 · superseded by def567"
+        b = "- shares the id · 2026-11-03 · src:abc234"
+        c = "- shares it too · 2026-11-03 · src:abc234"
+        self.assertEqual(dc.find_entry("abc234", [a, b, c]), b)     # unmarked first, then file order
+        self.assertEqual(dc.find_entry("abc234", [a]), a)
+        self.assertEqual(dc.find_entry("~" + dc.text_id(self.L), [b, a]), a)
+        self.assertIsNone(dc.find_entry("qqqqqq", [a, b]))
+        self.assertIsNone(dc.find_entry("~qqqqqq", [a, b]))
+
+    def test_check_keeps_an_old_mark(self):
+        marked = self.L + " · archived 2026-11-20 · superseded by def567"
+        arch = doc(map=[marked])
+        self.assertIsNone(dc.check(doc(map=[self.W]), arch, doc(map=[self.W]), arch, REPORT))
+
+    def test_check_refuses_a_mark_the_model_wrote(self):
+        old = self.L + " · archived 2026-11-20"
+        new = old + " · superseded by def567"
+        r = dc.check(doc(map=[self.W]), doc(map=[old]), doc(map=[self.W]), doc(map=[new]), REPORT)
+        self.assertEqual(r, "superseded mark not allowed: " + new[:60])
+
+    def test_check_refuses_a_changed_mark(self):
+        old = self.L + " · archived 2026-11-20 · superseded by def567"
+        new = self.L + " · archived 2026-11-20 · superseded by qqqqqq"
+        r = dc.check(doc(map=[self.W]), doc(map=[old]), doc(map=[self.W]), doc(map=[new]), REPORT)
+        self.assertEqual(r, "superseded mark not allowed: " + new[:60])
+
+    def test_check_refuses_a_dropped_mark(self):
+        old = self.L + " · archived 2026-11-20 · superseded by def567"
+        new = self.L + " · archived 2026-11-20"
+        r = dc.check(doc(map=[self.W]), doc(map=[old]), doc(map=[self.W]), doc(map=[new]), REPORT)
+        self.assertEqual(r, "superseded mark lost: " + old[:60])
+
+
 class CountsTest(unittest.TestCase):
     def test_counts_ignore_the_report(self):
         old = [e("first part", files=["a.py"]), e("second part", files=["b.py"]), A, B]
