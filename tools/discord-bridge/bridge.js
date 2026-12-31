@@ -915,10 +915,22 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
         return;
       }
       const member = (id, allow) => ({ id: String(id), type: 1, allow, deny: '0' });
-      const ch = await onceRest().post(`/guilds/${op.guild}/channels`, { body: { name: want, type: 0, permission_overwrites: [
+      const body = { name: want, type: 0, permission_overwrites: [
         { id: String(op.guild), type: 0, allow: '0', deny: VIEW_CHANNEL }, // the @everyone role's id is the guild's
         member(op.user, VIEW_CHANNEL), member(op.bot, String(op.allow)), member(client.user.id, VIEW_CHANNEL),
-      ] } });
+      ] };
+      const post = (b) => onceRest().post(`/guilds/${op.guild}/channels`, { body: b });
+      // the category named Bots, else the one the home channel is in; the overwrites above keep it private in either
+      const parent = list.find((c) => c?.type === 4 && String(c.name).toLowerCase() === 'bots')?.id
+        ?? list.find((c) => c && String(c.id) === String(cfg().channel))?.parent_id;
+      let ch;
+      try {
+        ch = await post(parent ? { ...body, parent_id: String(parent) } : body);
+      } catch (e) {
+        if (!parent || npError(e) !== 'missing permissions') throw e; // the bot may lack Manage Channels on that category only
+        say(`create_channel ${snip(want)}: no permission in the category, creating it outside`);
+        ch = await post(body);
+      }
       npResult(op, { ok: true, channel_id: String(ch.id) });
       say(`create_channel ${snip(want)} created`);
     } catch (e) {

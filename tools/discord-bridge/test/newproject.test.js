@@ -309,6 +309,63 @@ test('create_channel without Manage Channels answers ok false, missing permissio
   assert.strictEqual(s.client.callsOf('restPost').length, 1);
 });
 
+// The category (a new channel goes into "Bots"): C1 is the bridge's home channel.
+const HOME_IN_60 = { id: 'C1', type: 0, name: 'agent-board', parent_id: '60' };
+const BOTS = { id: '50', type: 4, name: 'bOtS' };
+const posted = (s) => s.client.callsOf('restPost').map((c) => c.payload);
+const createWith = async (channels, fail) => {
+  const s = setup();
+  s.client.guildChannels.push(...channels);
+  if (fail) s.client.failNext('restPost', ...fail);
+  s.op(CREATE);
+  await s.bridge.tick();
+  return s;
+};
+
+test('create_channel puts the channel into the category named Bots, in any case', async () => {
+  // mutation: drop parent_id from the body -> the body equals BODY
+  const s = await createWith([{ id: '40', type: 0, name: 'bots', parent_id: '60' }, HOME_IN_60, BOTS]);
+  assert.deepStrictEqual(posted(s), [{ ...BODY, parent_id: '50' }]);
+});
+
+test('without a Bots category the channel goes where the home channel is', async () => {
+  const s = await createWith([{ id: '40', type: 0, name: 'bots', parent_id: '70' }, HOME_IN_60]);
+  assert.deepStrictEqual(posted(s), [{ ...BODY, parent_id: '60' }]);
+});
+
+test('without a Bots category and with a home channel outside any category, the body has no parent_id', async () => {
+  const s = await createWith([{ ...HOME_IN_60, parent_id: null }]);
+  assert.deepStrictEqual(posted(s), [BODY]);
+});
+
+const REFUSALS = [['code 50013', { status: 403, code: 50013 }], ['a bare 403', { status: 403 }]];
+for (const [label, fail] of REFUSALS) {
+  test(`${label} for a create with a category: one more POST without parent_id, same overwrites`, async () => {
+    const s = await createWith([BOTS], [fail]);
+    assert.deepStrictEqual(posted(s), [{ ...BODY, parent_id: '50' }, BODY]);
+    assert.deepStrictEqual(shape(s.events()).map((e) => [e.ok, e.channel_id]), [[true, 'ch1']]);
+  });
+}
+
+test('refused with and without the category: two POSTs, then missing permissions', async () => {
+  const s = await createWith([BOTS], [{ status: 403, code: 50013 }, 2]);
+  assert.strictEqual(posted(s).length, 2);
+  assert.deepStrictEqual(shape(s.events()).map((e) => [e.ok, e.error]), [[false, 'missing permissions']]);
+  assert.deepStrictEqual(s.failed(), []);
+});
+
+test('the create is not retried for another error, nor for missing permissions when no parent_id was sent', async () => {
+  // mutation: drop the retry's parent_id condition -> the second case POSTs twice
+  for (const [channels, fail, error] of [
+    [[BOTS], { status: 400, message: 'Invalid Form Body' }, 'status 400: Invalid Form Body'],
+    [[], { status: 403, code: 50013 }, 'missing permissions'],
+  ]) {
+    const s = await createWith(channels, [fail]);
+    assert.strictEqual(posted(s).length, 1, error);
+    assert.deepStrictEqual(shape(s.events()).map((e) => [e.ok, e.error]), [[false, error]]);
+  }
+});
+
 test('create_channel retries a 500 and then answers once', async () => {
   const s = setup();
   s.client.failNext('restPost', { status: 500 });
