@@ -1,0 +1,62 @@
+[
+  {
+    "a": "docs/superpowers/specs/2026-12-04-run-watch-bg-windows-design.md",
+    "b": "docs/superpowers/specs/2026-12-04-discord-noise-and-scout-sources-design.md",
+    "kind": "order",
+    "why": "Both rework the Watch class's alert path in board/watch.py: discord replaces the lead_idle/teammate-idle latch (watch.py:246-256 self.stalls plus notify.observe) with once-per-open-task-state, run-watch changes the stall token source (watch.py:492-516) and adds bg-window kill lines through the same _alert; run-watch's plan must be written against discord's new latch, not today's."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-12-04-run-watch-bg-windows-design.md",
+    "b": "docs/superpowers/specs/2026-12-04-discord-noise-and-scout-sources-design.md",
+    "kind": "interface",
+    "why": "Run-watch types a new '[Watch] killed ...' line into the lead's pane for shared bg windows, which makes an idle lead busy for a moment: exactly the busy blip discord's rule must not re-arm on; and discord's anti-goal (other watch conditions post as today) means run-watch's kill and 'unknown' stall posts must stay outside the new once-per-state key."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-12-04-run-watch-bg-windows-design.md",
+    "b": "docs/superpowers/specs/2026-12-04-engine-git-safety-design.md",
+    "kind": "interface",
+    "why": "The shared claude/orchestrator.md write is not a textual conflict: engine-git-safety adds '[Engine] drop:' / '[Desk] skip:' to the [Engine] lead-line list (orchestrator.md:116-121), run-watch extends the '[Watch] killed' paragraph (orchestrator.md:271-280); a plan refresh for line numbers is enough."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-12-04-plan-quality-gates-design.md",
+    "b": "docs/superpowers/specs/2026-12-04-engine-git-safety-design.md",
+    "kind": "interface",
+    "why": "Two definitions of 'the spec's own changes' land in one batch: engine-git-safety records pre-merge HEAD and the merged SHA on the merge step row and uses git diff --name-only <pre-HEAD> <sha>; plan-quality-gates goal 3 needs 'the target at the time of the merge' for own-commit touched files and can read that recorded pair instead of deriving it again."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-12-04-plan-quality-gates-design.md",
+    "b": "docs/superpowers/specs/2026-12-04-engine-git-safety-design.md",
+    "kind": "conflict",
+    "why": "Hidden write: engine-git-safety's own finish (and its new finalize of a spec dropped while parked) appends to docs/superpowers/metrics/runs.jsonl and tasks.jsonl, which plan-quality-gates goal 4 rebuilds wholesale and commits; safe only in sequence, and the recompute will restate engine-git-safety's row written by the old touched-files code."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-12-04-discord-noise-and-scout-sources-design.md",
+    "b": "docs/superpowers/specs/2026-12-04-plan-quality-gates-design.md",
+    "kind": "conflict",
+    "why": "Hidden write: discord's finish appends its run and task rows to runs.jsonl/tasks.jsonl, which plan-quality-gates rewrites wholesale; the strict/append waves put discord in wave 0 beside nothing that shows this, so running it parallel to plan-quality-gates would conflict on those files."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-12-04-run-watch-bg-windows-design.md",
+    "b": "docs/superpowers/specs/2026-12-04-plan-quality-gates-design.md",
+    "kind": "conflict",
+    "why": "Hidden write: run-watch's finish appends to runs.jsonl/tasks.jsonl, which plan-quality-gates rewrites wholesale; the two share wave 1 (strict, append) and wave 0 (writes_only), so the waves would run them together and collide on those files."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-12-04-discord-noise-and-scout-sources-design.md",
+    "b": "docs/superpowers/specs/2026-12-04-plan-quality-gates-design.md",
+    "kind": "interface",
+    "why": "Discord is the first engine-run spec measured after plan-quality-gates: the engine spawns tmux-ctl metrics/registry per call (core.js:1185, 1479) so the new touched-files code applies at once, but cli.js requires registry/git.js in-process (cli.js:11), so a change to that module's exports reaches the running engine only after a restart, which plan-quality-gates (lead-run) does not list; its refreshed plan also gets the new split warning from registry validate."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-12-04-run-watch-bg-windows-design.md",
+    "b": "docs/superpowers/specs/2026-12-04-plan-quality-gates-design.md",
+    "kind": "interface",
+    "why": "Run-watch's plan is refreshed after plan-quality-gates merges, so the new split rule in writing-plans-extras and the 'standard task joins deliverables' warning apply to it; goal 4 bundles four minors (M2-M5), the shape the warning targets, so expect a split or an oneDeliverable note."
+  },
+  {
+    "a": "docs/superpowers/specs/2026-12-04-discord-noise-and-scout-sources-design.md",
+    "b": "docs/superpowers/specs/2026-12-04-engine-git-safety-design.md",
+    "kind": "interface",
+    "why": "Engine-git-safety adds feed lines (pull leftovers, drop refused at drain) and reclassifies spec_dropped as progress in engine/lib/engine/feed.js, and those reach Discord through board/discord_feed.py, which discord's plan reads; discord is also the first spec the restarted engine runs under the new park-on-foreign-state rules."
+  }
+]
