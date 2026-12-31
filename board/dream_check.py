@@ -226,8 +226,9 @@ def _marks(lines):
     return {(base(l), superseded_by(l)): l for l in lines if superseded_by(l)}
 
 
-def check(old_core, old_archive, new_core, new_archive, report, root=None):
-    """None when G5's file checks pass, else the check text (first failure, in G5's order)."""
+def check(old_core, old_archive, new_core, new_archive, report, root=None, held=()):
+    """None when G5's file checks pass, else the check text (first failure, in G5's order). `held` are the superseded
+    lines the caller left out of `old_archive`."""
     why = report_problem(report)
     if why:
         return f"report invalid: {why}"
@@ -254,6 +255,11 @@ def check(old_core, old_archive, new_core, new_archive, report, root=None):
     for key, l in old_marks.items():
         if key not in new_marks:
             return f"superseded mark lost: {l[:60]}"
+    superseded = {base(l) for l in [*old, *held] if superseded_by(l)}
+    stood = {base(l) for l in old if not superseded_by(l)}
+    for l in new:
+        if not superseded_by(l) and base(l) in superseded - stood:
+            return f"superseded entry added again: {l[:60]}"
     old_ids = set().union(*map(ids_of, old))
     new_ids = set().union(*map(ids_of, new))
     if old_ids - new_ids:

@@ -275,6 +275,38 @@ class SupersededTest(unittest.TestCase):
         self.assertEqual(r, "superseded mark lost: " + old[:60])
 
 
+class SupersededCopyTest(unittest.TestCase):
+    """T10-1: a held-back (superseded) entry may not come back as a new one."""
+    L = SupersededTest.L
+    W = SupersededTest.W
+    HELD = L + " · archived 2026-11-20 · superseded by def567"
+    REPORT = rep(sources=[{"entry": L[:60], "ref": "inputs/reports/r.md:1"}])
+
+    def chk(self, new_core=(), new_arch=(), old_core=(), old_arch=(), held=None):
+        kw = {} if held is None else {"held": held}
+        return dc.check(doc(map=[self.W, *old_core]), doc(map=list(old_arch)), doc(map=[self.W, *new_core]),
+                        doc(map=list(new_arch)), self.REPORT, **kw)
+
+    def refused(self, line):
+        return "superseded entry added again: " + line[:60]
+
+    def test_a_copy_of_a_held_back_entry_is_refused(self):   # mutation: ignore `held`
+        self.assertEqual(self.chk(new_core=[self.L], held=[self.HELD]), self.refused(self.L))
+        line = self.L + " · archived 2026-12-31"
+        self.assertEqual(self.chk(new_arch=[line], held=[self.HELD]), self.refused(line))
+
+    def test_a_copy_beside_the_marked_line_of_the_old_archive_is_refused(self):   # the `verify` command's case
+        self.assertEqual(self.chk(new_core=[self.L], old_arch=[self.HELD], new_arch=[self.HELD]), self.refused(self.L))
+
+    def test_an_entry_that_stood_unmarked_already_may_stay(self):   # a settlement that stopped between two files
+        self.assertIsNone(self.chk(old_core=[self.L], new_core=[self.L], held=[self.HELD]))
+
+    def test_other_new_entries_pass(self):
+        new = e("the board listens on 7702", files=["board/server.py"])
+        report = rep(sources=[{"entry": new[:60], "ref": "inputs/reports/r.md:1"}])
+        self.assertIsNone(dc.check(doc(map=[self.W]), doc(), doc(map=[self.W, new]), doc(), report, held=[self.HELD]))
+
+
 class CountsTest(unittest.TestCase):
     def test_counts_ignore_the_report(self):
         old = [e("first part", files=["a.py"]), e("second part", files=["b.py"]), A, B]
