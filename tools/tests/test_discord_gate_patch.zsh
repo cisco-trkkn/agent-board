@@ -17,6 +17,7 @@ has() { [[ "$1" == *"$2"* ]] }
 mkdir -p "$BASE/0.0.6" "$BASE/0.0.7" "$BASE/0.0.8"
 if [[ -f "$REAL" ]]; then cp "$REAL" "$BASE/0.0.6/server.ts"; HAVE_REAL=1; else HAVE_REAL=0
   printf '%s\n  return 1\n}\n' "$ANCHOR" > "$BASE/0.0.6/server.ts"; fi
+sed -i.tmp '/agent-board idea-threads begin/,/agent-board idea-threads end/d' "$BASE/0.0.6/server.ts" && rm -f "$BASE/0.0.6/server.ts.tmp"   # the installed plugin may be patched already
 print -r -- 'const x = 1' > "$BASE/0.0.7/server.ts"
 printf '%s\n}\n%s\n}\n' "$ANCHOR" "$ANCHOR" > "$BASE/0.0.8/server.ts"
 cp "$BASE/0.0.7/server.ts" "$D/s7"; cp "$BASE/0.0.8/server.ts" "$D/s8"; cp "$BASE/0.0.6/server.ts" "$D/s6"
