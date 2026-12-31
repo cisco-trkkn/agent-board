@@ -41,5 +41,11 @@ archive was then identical to the one after the run.
 `t3szl5` (branch protection on `main`) has a core side and was not provable from the files, so the second run asked it. The home
 channel holds exactly one card for it, with `A is right`, `B is right` and `Both are true`, and the list behind `/approvals` holds it.
 On GitHub, `main` is protected with the required check `test`.
+The user answered it the same day with `B is right`; the pair closed with entry A superseded.
 
 Three pairs stay open without a question, both sides archived: `nmywxn`, `pcqea4`, `hgwjfl`.
+
+## Decision
+
+The user saw this result and said yes on 2026-12-31. `dream.settle` was created after that yes, so settling is on for every
+project from the next nightly run. The reworded-line finding is filed as an idea.

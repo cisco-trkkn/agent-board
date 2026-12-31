@@ -182,3 +182,4 @@ Ruling: F-5 "per user:" may lose its protection ("per the user:" keeps it) — i
 Ruling: F-6 left: dream-reopen of a reworded "Both are true" note without src says "the entry is gone" — cost: a question instead of a settlement
 Final follow-up: re-review clean (final-followup-review.md); 2 Minors left (a note under 60 characters re-dated by hand and then reworded loses protection, none live; a few more word forms)
 Task 14: push and PR next; the workspace stays until gate 15 is done
+Task 15: gate closed 2026-12-31: runs 20261231-1645 and 20261231-1649, 2 pairs settled, both right by hand; undo tested; t3szl5 answered by the user; dream.settle created after the user's yes. Report: docs/superpowers/reports/2026-12-31-memory-self-resolve-live-run.md
