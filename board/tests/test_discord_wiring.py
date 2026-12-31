@@ -464,6 +464,23 @@ class SharedTickTest(Base):
         self.assertEqual(list(self.views()["leads"]), ["p"])
         self.assertFalse((tc_env.agent_base() / "discord" / "_ops").exists())   # old ops folder
 
+    def test_a_closed_host_is_in_the_views_only_while_it_has_no_session(self):
+        # mutation: drop `closed` in shared_tick -> fails
+        home = Path(self.tmp.name) / "home"
+        for patcher in (mock.patch.dict(os.environ, {"HOME": str(home)}), mock.patch.object(server, "HOME", home)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.configure("p")
+        self.configure("agent-board")
+        server.feed_tick([rec("p")], 1000.0, live=[], limits={})
+        v = self.views()
+        self.assertEqual(v["status"]["agent-board"], "**agent-board** · session closed")
+        self.assertIs(v["approvals"]["agent-board"]["closed"], True)
+        server.feed_tick([rec("p"), rec("agent-board")], 1001.0, live=[], limits={})
+        v = self.views()
+        self.assertNotIn("session closed", v["status"]["agent-board"])
+        self.assertNotIn("closed", v["approvals"]["agent-board"])
+
     def test_one_failing_part_leaves_the_others(self):
         self.configure("p")
         for what, _, _ in self.PARTS:
