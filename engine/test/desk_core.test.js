@@ -207,6 +207,35 @@ test("skip needs a Confirm tap; the tap ends the spec, and a second tap is refus
   } finally { h.done(); }
 });
 
+// Every tap that uses a Confirm card edits it: no buttons, and what happened under its first line.
+// mutation: drop `card: shut(…)` from one of the three emits (cancel, state changed, confirm) -> its part fails
+test("a used Confirm card loses its buttons and says what was chosen", async () => {
+  const h = mk();
+  const edits = () => h.cardsOut().filter((c) => c.edit);
+  const ask = async (text) => { h.say(text); await h.eng.tick(); return h.last(); };
+  const shut = (c, icon, line) => ({ id: c.id, type: "confirm", edit: true, text: `${c.text.split("\n")[0].replace(/^⏸/, icon)}\n• ${line}`, buttons: [] });
+  try {
+    h.spec(A, { position: 0 }); h.spec(B, { position: 1 });
+    const cancelled = await ask("skip alpha");
+    h.tap(cancelled.buttons[1].custom_id);
+    await h.eng.tick();
+    assert.deepEqual(edits(), [shut(cancelled, "ℹ️", "cancelled")]);
+    assert.equal(h.last().text, "ℹ️ cancelled", "the reply still comes, after the edit");
+    const stale = await ask("reorder beta 1");
+    dbm.put(h.db, "specs", { ...h.db.prepare("SELECT * FROM specs WHERE id=?").get(B), position: 7 });
+    h.tap(stale.buttons[0].custom_id);
+    await h.eng.tick();
+    assert.deepEqual(edits().slice(1), [shut(stale, "ℹ️", "not done: the state changed")]);
+    const done = await ask("skip alpha");
+    h.tap(done.buttons[0].custom_id);
+    await h.eng.tick();
+    assert.deepEqual(edits().slice(2), [shut(done, "✅", "confirmed")]);
+    h.tap(done.buttons[0].custom_id); // a second tap edits nothing
+    await h.eng.tick();
+    assert.equal(edits().length, 3);
+  } finally { h.done(); }
+});
+
 // mutation: drop final_review from the reaction's states -> "no spec is running" and this fails
 test("a skip reaction works on a spec in its final review", async () => {
   const h = mk();

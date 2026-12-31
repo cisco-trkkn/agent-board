@@ -113,6 +113,15 @@ test("Approve on a write hold answers at once", async (t) => {
   assert.equal(h.q("SELECT COUNT(*) AS n FROM holds")[0].n, 1); // the pass, as for `engine signal`
 });
 
+// mutation: leave `card: shut(…)` out of the hold branch's emit -> no edit and this fails
+test("an Approve tap takes the buttons off its card", async (t) => {
+  const { h, card } = await parked(t);
+  h.tap(card.buttons[0].custom_id);
+  await h.step();
+  assert.deepEqual(h.cards().filter((c) => c.edit), [{ id: card.id, type: "question", edit: true, buttons: [],
+    text: `${card.text.split("\n")[0].replace(/^⏸/, "✅")}\n• answered approve` }]);
+});
+
 test("Deny answers at once with no pass", async (t) => {
   const { h, card } = await parked(t, BASH);
   h.tap(card.buttons[1].custom_id);
@@ -228,6 +237,9 @@ test("Approve on git push asks for a confirm and only the confirm answers", asyn
   assert.deepEqual(JSON.parse(h.signals()[0].payload), { answer: "approve", note: "from Discord", wait: h.q("SELECT id FROM waits ORDER BY rowid LIMIT 1")[0].id });
   assert.notEqual(used(h, card.id), null);
   assert.notEqual(used(h, c.id), null);
+  // both cards lose their buttons; mutation: drop the `shut` event -> the hold card keeps its own
+  assert.deepEqual(h.cards().filter((x) => x.edit).map((x) => [x.id, x.text.split("\n")[1], x.buttons.length]),
+    [[c.id, "• confirmed", 0], [card.id, "• answered approve", 0]]);
 });
 
 for (const [rule, command] of GITS) {

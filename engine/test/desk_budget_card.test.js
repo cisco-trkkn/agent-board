@@ -77,7 +77,7 @@ async function capped(t) {
   for (let i = 0; i < 400 && !(spec() && spec().state === "awaiting_you" && card()); i++) await step();
   assert.ok(card(), "parked with the cap card");
   assert.equal(q("SELECT step FROM waits WHERE spec=?", A).at(-1).step, "core:budget:cap");
-  return { eng, q, spec, step, card: card(), tap(cid) { inbox.insert(eng.db, { source: "button", source_id: "900001", kind: "tap",
+  return { eng, q, spec, step, card: card(), edits: () => feed().filter((c) => c.edit), tap(cid) { inbox.insert(eng.db, { source: "button", source_id: "900001", kind: "tap",
     payload: { custom_id: cid, message_id: "m", author_id: "1" } }, clock.t); } };
 }
 
@@ -89,9 +89,12 @@ test("a tap on +50% extends the budget and a tap on Stop fails the spec", async 
   assert.equal(h.q("SELECT 1 FROM events WHERE kind='budget_extended'").length, 1);
   assert.notEqual(h.spec().state, "awaiting_you");
   assert.ok(!String(h.spec().outcome || "").startsWith("failed"));
+  const shut = (x, text) => ({ id: x.card.id, type: "question", edit: true, text: `${x.card.text.split("\n")[0].replace(/^⏸/, "✅")}\n• ${text}`, buttons: [] });
+  assert.deepEqual(h.edits(), [shut(h, "answered +50%")]); // mutation: name the answer word instead of the button's -> "answered approve"
 
   const g = await capped(t);
   g.tap(g.card.buttons[1].custom_id);
   for (let i = 0; i < 20 && !String(g.spec().outcome || "").startsWith("failed"); i++) await g.step();
   assert.ok(String(g.spec().outcome || "").startsWith("failed"), `outcome ${g.spec().outcome}`);
+  assert.deepEqual(g.edits(), [shut(g, "answered Stop")]);
 });

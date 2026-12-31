@@ -112,12 +112,14 @@ test("a held answer edits its card: no buttons, the answered line", async (t) =>
   assert.deepEqual(rebuild.check(PROJECT).rc, 0);
 });
 
-// The tap itself uses the card; the message still shows its buttons until the edit.
+// The tap uses the card and shuts it; the held answer then says what it waits for.
 test("an answer tapped on the card edits it too", async (t) => {
   const h = await arrange(t);
   h.tap(h.card.buttons[0].custom_id);
   await h.step(3);
-  assert.deepEqual(h.edits().map((c) => c.text), [editedText(h, h.card.buttons[0].label, answeredAt(h))]);
+  const { label } = h.card.buttons[0];
+  assert.deepEqual(h.edits().map((c) => [c.text, c.buttons]),
+    [[`${h.card.text.split("\n")[0].replace(/^⏸/, "✅")}\n• answered ${label}`, []], [editedText(h, label, answeredAt(h)), []]]);
   assert.equal(rebuild.check(PROJECT).rc, 0);
 });
 

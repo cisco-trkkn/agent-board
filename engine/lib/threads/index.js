@@ -107,7 +107,8 @@ function onSlotTap(dctx, card, i, srcRow = null) {
   if (!wanting || wanting.state !== "parked" || wanting.wants_slot === null) return answer(CHANGED);
   const chosen = keys[i] === undefined ? null : store.get(dctx.db, keys[i]);
   if (card.used_at === null && chosen && park(dctx, chosen, "slot")) {
-    dctx.emit("desk", { step: "slot", row: srcRow, rows: [["desk_cards", { ...card, used_at: dctx.now() }]] });
+    dctx.emit("desk", { step: "slot", row: srcRow, rows: [["desk_cards", { ...card, used_at: dctx.now() }]],
+      card: { ...cards.shut(card, `parking "${chosen.title}"`), ...(thread ? { thread_key: thread } : {}) } });
     answer(`parking "${chosen.title}"; "${wanting.title}" opens when a slot is free`);
     return grantSlots(dctx);
   }

@@ -56,7 +56,7 @@ check "status reposted the board"          test "$(reposts)" = 1
 check "status posted no card: the pause Confirm is the first" test "${$(cards | head -1)%%|*}" = confirm
 check "free text: only its message event"  test "$(steps 1000000001)" = message
 check "free text: its row was handled"     test "$(sql "SELECT state FROM inbox WHERE source_id='1000000001'")" = done
-check "free text: no card beside the pause word's two" test "$(cards | wc -l | tr -d ' ')" = 2
+check "free text: no card beside the pause word's three" test "$(cards | cut -d'|' -f1 | paste -sd ' ' -)" = "confirm confirm reply"   # the card, its edit on the tap, the reply
 check "free text: no lead ask, no reading" test "$(sql "SELECT (SELECT COUNT(*) FROM lead_asks), (SELECT COUNT(*) FROM desk_reads)")" = "0|0"
 check "window claude is at its shell"      at_shell
 check "leak check: no tt database in the real engine dir" test ! -e "$HOME/.local/state/agent-board/engine/tt.sqlite"

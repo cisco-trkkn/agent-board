@@ -30,6 +30,10 @@ function slot(id, waiting, titles, threadKey) {
   return { id, type: "slot", ...shaped(r), buttons, ...(threadKey ? { thread_key: threadKey } : {}) };
 }
 
+// The reached-cap question words its two options for the user; the answers stay approve and fail
+const CAP_WORDS = { approve: "+50%", fail: "Stop" };
+const optionLabel = (wait, option) => (wait.kind === "budget" && wait.step === "core:budget:cap" && CAP_WORDS[option]) || option;
+
 // wait: a waits row. An approval hold (step core:hold:…) gets Approve and Deny, bound to the wait and the call by holdTag
 // (actions.holdTag); typed text and option buttons never answer it. Without a tag it has no buttons. `grace` is the line
 // of a spec that holds the queue for this wait (engine-hold-grace-wait), or nothing.
@@ -37,9 +41,6 @@ function question(id, wait, holdTag, grace) {
   const rec = parse(wait.recommendation) || {};
   const options = String(wait.options || "approve|deny|fail").split("|").filter(Boolean);
   const hold = String(wait.step || "").startsWith("core:hold:");
-  // the reached-cap question words its two options for the user; the answers stay approve and fail
-  const cap = wait.kind === "budget" && wait.step === "core:budget:cap";
-  const words = { approve: "+50%", fail: "Stop" };
   const who = String(wait.spec).startsWith("lead:") ? "on-demand lead" : wait.spec;
   const q = String(wait.question === undefined || wait.question === null ? "" : wait.question);
   const nl = q.indexOf("\n");
@@ -52,7 +53,7 @@ function question(id, wait, holdTag, grace) {
   const buttons = hold ? (holdTag ? [
     { label: "Approve", style: STYLE.success, custom_id: `ab:desk:${id}:hold:approve:${holdTag}` },
     { label: "Deny", style: STYLE.secondary, custom_id: `ab:desk:${id}:hold:deny:${holdTag}` },
-  ] : []) : options.slice(0, 25).map((o, i) => ({ label: (cap && words[o] || o).slice(0, 80), style: o === rec.option ? STYLE.success : STYLE.secondary,
+  ] : []) : options.slice(0, 25).map((o, i) => ({ label: optionLabel(wait, o).slice(0, 80), style: o === rec.option ? STYLE.success : STYLE.secondary,
     custom_id: `ab:desk:${id}:opt:${i}` }));
   return { id, type: "question", ...shaped(r), buttons };
 }
@@ -80,10 +81,16 @@ function closed(id, firstLine, answer, how) {
   return { id, type: "question", edit: true, text: resolved(firstLine, icon, `answered ${answer}; ${how}`), buttons: [] };
 }
 
+// A tapped card (`row`: its desk_cards row): its first line and `line`, no buttons. done: the tap did what the card asked.
+function shut(row, line, done = true) {
+  const { icons } = shape.RULES;
+  return { id: row.id, type: row.type, edit: true, text: resolved(String(row.text).split("\n")[0], done ? icons.done : icons.info, line), buttons: [] };
+}
+
 // phase: started | queued | waiting | done | failed
 function lead(id, phase, ask, more) {
   const r = shape.fit(`on-demand lead ${phase}: ${ask}${more ? ` (${more})` : ""}`, phase === "failed" ? "failed" : phase === "done" ? "done" : "info");
   return { id, type: "lead", ...shaped(r), buttons: [] };
 }
 
-module.exports = { reply, confirm, slot, question, edited, closed, lead, STYLE };
+module.exports = { reply, confirm, slot, question, edited, closed, shut, optionLabel, lead, STYLE };

@@ -181,7 +181,7 @@ test("a desk tap answers an idling engine", async (t) => {
   assert.equal(l.rc, 0);
   assert.deepEqual([h.spec(S1).state, h.spec(S1).outcome], ["done", "kept spec-one"]);
   assert.equal(h.of("queue_finished").length, 1);
-  assert.equal(h.cards("question").length, 1);
+  assert.deepEqual(h.cards("question").map((c) => Boolean(c.edit)), [false, true]);   // asked once; the tap edits that card
 });
 
 // Mutation: "staleWaits runs only while a spec is at work" -> no stale_wait during the idle.
