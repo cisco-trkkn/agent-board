@@ -215,6 +215,37 @@ class HistoryCheckTest(TwoPairs):
         self.assertEqual(self.pair(self.second)["state"], "settled")
 
 
+class IsolationTest(TwoPairs):
+    """T10-4: one pair that raises does not stop the others."""
+    def test_one_raising_pair_leaves_the_others_settled(self):   # mutation: one try around the loop -> none settled
+        for module, name, of_pair in ((dream_judge, "judge", lambda a: a[0]["a"]),
+                                      (dream_evidence, "history_refusal", lambda a: a[1]["a"]),
+                                      (dream_settle, "settle_texts", lambda a: a[2]),
+                                      (dream, "_shown", lambda a: a[0])):   # the last step of a settled pair
+            with self.subTest(name=name):
+                self.core.write_text(doc("shared agent context", {"Gotchas": [L, W, L2, W2]}))
+                self.archive.unlink(missing_ok=True)
+                self.pairs_file.unlink()
+                self.first = self.pair_known(L, W, first_seen="2026-11-21T00:00:00Z")
+                self.second = self.pair_known(L2, W2, first_seen="2026-11-22T00:00:00Z")
+                os.environ["FAKE_PAIRS"] = json.dumps(
+                    {self.first: WRONG, self.second: dict(WRONG, quote="host = alpha2")})
+                real = getattr(module, name)
+
+                def boom(*args, **kwargs):
+                    if "on 7700" in of_pair(args):
+                        raise RuntimeError("boom")
+                    return real(*args, **kwargs)
+                with mock.patch.object(module, name, boom):
+                    self.night("--force")
+                self.assert_left_due(self.first)
+                self.assertEqual(self.pair(self.second)["state"], "settled")
+                self.assertIn(L + "\n", self.core.read_text())
+                self.assertNotIn(L2 + "\n", self.core.read_text())
+                self.assertEqual([s["pair"] for s in self.run_json()["settled"]], [self.second])
+                self.assertEqual(self.run_json()["pairs_error"], f"{self.first}: RuntimeError: boom")
+
+
 class GatherOrderTest(Base):
     """T10-2: gathering has a time limit, so the pair that waited longest goes first."""
     def setUp(self):

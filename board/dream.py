@@ -597,45 +597,50 @@ class Pairs:
                 pid, answer = pack["pair"], given.get(pack["pair"])
                 if pid in answered:
                     continue
-                if answer is None:
-                    missed = self.data["pairs"][pid]["missed"] + 1
-                    updates[pid] = {"missed": missed} if missed < 2 else \
-                        {"missed": 0, "judged": pack["sig"], "why": "the model gave no answer"}
-                    continue
-                sections = {k: self.sections.get(dream_check.base(pack[k])) for k in ("a", "b")}
-                result = dream_judge.judge(pack, answer, self.records, sections, home=self.home)
-                if result["verdict"] == "unproven":
-                    updates[pid] = {"missed": 0, "judged": pack["sig"], "why": result["why"]}
-                elif result["verdict"] == "no_conflict":
-                    updates[pid] = {"state": "no_conflict", "fields": {}}
-                else:
-                    loser = result["loser"]
-                    gone, stays = (dream_check.base(pack[k]) for k in (loser, "b" if loser == "a" else "a"))
-                    # by base: the night may have moved an entry to the archive, which adds a suffix
-                    there = {dream_check.base(l): l for l in _entry_lines(core, arch) if not dream_check.superseded_by(l)}
-                    if gone not in there or stays not in there:
-                        continue   # merged away tonight: the pair stays open and due
-                    if result["evidence"]["kind"] == "file":
-                        if history_s >= HISTORY_RUN_SECONDS:
-                            continue   # not checked: the pair stays open and due
-                        t0 = time.monotonic()
-                        why = dream_evidence.history_refusal(self.root, pack, loser, result["evidence"])
-                        history_s += time.monotonic() - t0
-                        if why:
-                            updates[pid] = {"missed": 0, "judged": pack["sig"], "why": why}
-                            continue
-                    try:
-                        core, arch = dream_settle.settle_texts(core, arch, there[gone], there[stays], context._today(self.now))
-                    except ValueError as e:
-                        print(f"dream: {self.project}: {pid} not settled: {e}", file=sys.stderr)
+                try:   # one pair that raises stays open and due; the others go on
+                    if answer is None:
+                        missed = self.data["pairs"][pid]["missed"] + 1
+                        updates[pid] = {"missed": missed} if missed < 2 else \
+                            {"missed": 0, "judged": pack["sig"], "why": "the model gave no answer"}
                         continue
-                    was = {"loser": loser, "from": "core" if gone in old_core_bases else "archive",
-                           "line": dream_check.plain(old[gone])}
-                    pending[pid] = was
-                    updates[pid] = {"state": "settled", "fields": dict(was, evidence=result["evidence"])}
-                    proof = dict(result["evidence"])
-                    proof["quote"] = redact.redact_text(proof["quote"])
-                    settled.append({"pair": pid, "kept": _shown(stays), "superseded": _shown(gone), "evidence": proof})
+                    sections = {k: self.sections.get(dream_check.base(pack[k])) for k in ("a", "b")}
+                    result = dream_judge.judge(pack, answer, self.records, sections, home=self.home)
+                    if result["verdict"] == "unproven":
+                        updates[pid] = {"missed": 0, "judged": pack["sig"], "why": result["why"]}
+                    elif result["verdict"] == "no_conflict":
+                        updates[pid] = {"state": "no_conflict", "fields": {}}
+                    else:
+                        loser = result["loser"]
+                        gone, stays = (dream_check.base(pack[k]) for k in (loser, "b" if loser == "a" else "a"))
+                        # by base: the night may have moved an entry to the archive, which adds a suffix
+                        there = {dream_check.base(l): l for l in _entry_lines(core, arch) if not dream_check.superseded_by(l)}
+                        if gone not in there or stays not in there:
+                            continue   # merged away tonight: the pair stays open and due
+                        if result["evidence"]["kind"] == "file":
+                            if history_s >= HISTORY_RUN_SECONDS:
+                                continue   # not checked: the pair stays open and due
+                            t0 = time.monotonic()
+                            why = dream_evidence.history_refusal(self.root, pack, loser, result["evidence"])
+                            history_s += time.monotonic() - t0
+                            if why:
+                                updates[pid] = {"missed": 0, "judged": pack["sig"], "why": why}
+                                continue
+                        try:
+                            texts = dream_settle.settle_texts(core, arch, there[gone], there[stays], context._today(self.now))
+                        except ValueError as e:
+                            print(f"dream: {self.project}: {pid} not settled: {e}", file=sys.stderr)
+                            continue
+                        was = {"loser": loser, "from": "core" if gone in old_core_bases else "archive",
+                               "line": dream_check.plain(old[gone])}
+                        proof = dict(result["evidence"])
+                        proof["quote"] = redact.redact_text(proof["quote"])
+                        row = {"pair": pid, "kept": _shown(stays), "superseded": _shown(gone), "evidence": proof}
+                        core, arch = texts
+                        pending[pid] = was
+                        updates[pid] = {"state": "settled", "fields": dict(was, evidence=result["evidence"])}
+                        settled.append(row)
+                except Exception as e:  # noqa: BLE001
+                    self.fail(e, f"{pid}: ")
         except Exception as e:  # noqa: BLE001
             self.fail(e)
             return None, new_core, new_arch
