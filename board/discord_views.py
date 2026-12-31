@@ -27,12 +27,6 @@ def _load(p):
         return {}
 
 
-def _pct(v):
-    if isinstance(v, dict):
-        v = v.get("used_percentage", v.get("utilization"))
-    return f"{round(v)}%" if isinstance(v, (int, float)) and not isinstance(v, bool) else "—"
-
-
 def queue_text(lead_tasks, floor=None):
     """The /queue view: the queue line, then one line per `Plan & run:` task in id order."""
     tasks = [t for t in (lead_tasks or []) if isinstance(t, dict)]
