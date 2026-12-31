@@ -119,6 +119,13 @@ class Check(Base):
             p = self.start("import time; time.sleep(60)", "bridge.js", str(d))
             put(d / "bridge.pid", str(p.pid))
 
+    def test_a_bot_without_a_channel_fails_with_its_bridge_running(self):
+        self.project("alpha", channel=False)
+        self.sessions.write_text("alpha::\n")
+        r = self.run_script("check")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("  alpha: no channel", r.stdout.splitlines())
+
     def test_reports_and_changes_nothing(self):
         self.ops_folder()
         self.project("alpha")

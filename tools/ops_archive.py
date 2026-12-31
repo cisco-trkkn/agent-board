@@ -2,8 +2,8 @@
 """One-off (S4 d3, removing the ops bot): copy what is still used out of the old folder <state>/discord/_ops, stop the old
 bridge and archive the rest. State root: $TC_STATE, else ~/.local/state/agent-board.
 
-  check                  report what stands in the way of going live; changes nothing; exit 1 when a project has a bot but no running
-                         bridge, a Google sign-in is open or a /new-project setup is unfinished
+  check                  report what stands in the way of going live; changes nothing; exit 1 when a project has a bot but no channel
+                         or no running bridge, a Google sign-in is open or a /new-project setup is unfinished
   copy                   ideas/ and evidence/ to discord/_shared/; run again it never overwrites a target changed since the last copy
   archive --main <dir>   copy, stop the old bridge, move the folder to <state>/archive/ops-<date>/ without its secrets
 
@@ -125,7 +125,7 @@ def check():
             continue
         missing = ([] if channel else ["no channel"]) + ([] if running else ["bridge not running"])
         print(f"  {p}: {', '.join(missing)}{'' if bot else ' (no bot)'}")
-        if bot and not running:
+        if bot:
             rc = 1
     pending = [load_dict(d / "gauth-pending.json") for d in (old_dir(), shared_dir())]
     if any(v is None for v in pending):
