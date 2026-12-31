@@ -71,7 +71,8 @@ mkpanek() {
 }
 # replayk <win> <file>: a window showing the fixture and recording every byte sent to it; returns once it is recording
 replayk() { mkpanek $1 $2; tt new-window -d -t '=tt:' -n "$1" -c "$TT_DIR" "zsh $S/pane-$1.zsh"; fwait $S/ready-$1; sleep 0.2 }
-# gotk <win>: GOT:<hex of every byte received> or GOT:NONE
-gotk() { touch $S/stop-$1; local n=50 g; while (( n-- > 0 )); do g="$(tt capture-pane -p -J -t "=tt:$1" | grep -a -o 'GOT:[0-9a-fNOE]*' | tail -1)"; [[ -n "$g" ]] && { print -r -- "$g"; return }; sleep 0.1; done; print -r -- TIMEOUT }
+# gotk <win> [<recorder>]: GOT:<hex of every byte received> or GOT:NONE; polls up to 5 s, then TIMEOUT. recorder: the mkpanek name of
+# the pane now in the window, when the test respawned another one there (its stop file carries that name)
+gotk() { touch $S/stop-${2:-$1}; local n=50 g; while (( n-- > 0 )); do g="$(tt capture-pane -p -J -t "=tt:$1" | grep -a -o 'GOT:[0-9a-fNOE]*' | tail -1)"; [[ -n "$g" ]] && { print -r -- "$g"; return }; sleep 0.1; done; print -r -- TIMEOUT }
 # pshow <win> <fixture>: replayk, then E = the `lines` of `show` on it joined by newlines
 pshow() { replayk $1 $2; dl $1 show; E="$(jget '"\n".join(d["lines"])')" }
