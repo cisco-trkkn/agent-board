@@ -65,8 +65,9 @@ def _check(op):
               "needs_you": ({"op", "text"}, {"rows"}),
               "ireply": ({"op", "iid", "content"}, {"components", "private"}),
               "approval": ({"op", "key", "kind", "text", "mention_user"}, {"link", "project"}),
-              # /new-project (board/newproject.py): the ops bridge creates #<name> and grants the new bot its overwrite
-              "create_channel": ({"op", "guild", "name", "req"}, set()),
+              # /new-project (board/newproject.py): the agent-board bridge creates the private #<name>; channel_overwrite
+              # grants the new bot an existing one the user chose
+              "create_channel": ({"op", "guild", "name", "user", "bot", "allow", "req"}, set()),
               "channel_overwrite": ({"op", "channel", "user", "allow", "name", "req"}, set())}
     if kind not in shapes:
         raise ValueError(f"unknown op {kind!r}")

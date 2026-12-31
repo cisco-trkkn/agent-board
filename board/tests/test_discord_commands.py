@@ -506,6 +506,19 @@ class Commands(Base):
         self.assertEqual(self.results(), ["queued", "answered", "rejected", "idea added"])
         self.assertEqual(self.lines, [("a", PAUSE)])
 
+    def test_a_failing_new_project_event_audits_error_and_prints_only_the_class(self):
+        # mutation: drop the except in _new_project -> the event raises and nothing is audited
+        d = self.project(tc_env.HOST_PROJECT)
+        err = io.StringIO()
+        with mock.patch.object(cmds.newproject, "on_modal", side_effect=RuntimeError("SECRET-TEXT")), mock.patch("sys.stderr", err):
+            ev = {"type": "modal", "form": "new-project", "fields": {"name": "np1"}, "user": "U1", "ts": NOW}
+            result = cmds.handle_event(tc_env.HOST_PROJECT, d, ev, self.add, {"U1"})
+        self.assertEqual(result, "error")
+        self.assertIn("RuntimeError", err.getvalue())
+        self.assertNotIn("SECRET-TEXT", err.getvalue())
+        last = json.loads((d / "audit.jsonl").read_text().splitlines()[-1])
+        self.assertEqual((last["target"], last["result"]), ("np1:new-project", "error"))
+
     def test_slash_pause_and_resume(self):
         self.send(self.slash("pause"))
         self.send(self.slash("resume"))

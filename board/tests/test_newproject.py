@@ -34,6 +34,10 @@ class FakeRest:
         self.flags = 1 << 18
         self.guilds = []
         self.me = (200, {"id": "777", "username": "np1-bot"})
+        self.listing = 200      # status of the new bot's channel list
+        self.channels = []      # that list
+        self.visible = set()    # ids GET /channels/{id} answers 200 for; the rest get self.hidden
+        self.hidden = 403
 
     def __call__(self, method, path, token):
         self.calls.append((method, path))
@@ -45,6 +49,10 @@ class FakeRest:
             return 200, {"id": "777", "flags": self.flags}
         if path == "/users/@me/guilds":
             return 200, [{"id": g} for g in self.guilds]
+        if path == f"/guilds/{GUILD}/channels":
+            return self.listing, list(self.channels) if self.listing == 200 else None
+        if path.startswith("/channels/"):
+            return (200, {"id": path.split("/")[2]}) if path.split("/")[2] in self.visible else (self.hidden, None)
         return 404, None
 
 
@@ -185,11 +193,10 @@ class FullRun(Base):
         np.tick(self.bot, self.clock.t)
         self.assertEqual(self.steps()["joined"], "done")
         cc = self.last_op("create_channel")
-        self.assertEqual({k: cc[k] for k in ("guild", "name")}, {"guild": GUILD, "name": "np1"})
-        self.assertEqual(self.result(cc, ok=True, channel_id="555"), "channel created")
-        ow = self.last_op("channel_overwrite")
-        self.assertEqual({k: ow[k] for k in ("channel", "user", "allow")}, {"channel": "555", "user": "777", "allow": "2252109051432000"})
-        self.assertEqual(self.result(ow, ok=True), "done")
+        self.assertEqual({k: v for k, v in cc.items() if k != "req"},
+                         {"op": "create_channel", "guild": GUILD, "name": "np1", "user": "U1", "bot": "777", "allow": "2252109051432000"})
+        self.assertEqual(self.result(cc, ok=True, channel_id="555"), "done")
+        self.assertEqual([o for o in self.outbox() if o["op"] == "channel_overwrite"], [])
         self.assertEqual(self.ctl.argvs(("discord",))[1:], [
             ["discord", "allow", "U1", "--project", "np1"], ["discord", "policy", "allowlist", "--project", "np1"],
             ["discord", "channel", "555", "--project", "np1"], ["discord", "bridge", "start", "--project", "np1"]])
@@ -324,7 +331,7 @@ class Failures(Base):
         self.to_channel()
         first = self.last_op("create_channel")
         self.assertEqual(self.result(first, ok=False, error="missing permissions"), "failed")
-        self.assertEqual(self.state()["steps"]["channel"]["error"], "the agent-board bot lacks Manage Channels")
+        self.assertEqual(self.state()["steps"]["channel"]["error"], "the agent-board bot needs Manage Channels")
         np.on_click(self.bot, "U1", "ab:np:retry:np1:channel")
         second = self.last_op("create_channel")
         self.assertNotEqual(first["req"], second["req"])
@@ -333,24 +340,14 @@ class Failures(Base):
         self.assertIsNone(self.state()["channel_id"])
         self.result(second, ok=True, channel_id="555")
         self.assertEqual(self.state()["channel_id"], "555")
-
-    def test_overwrite_refused_names_manage_roles_and_retry_skips_the_create(self):
-        self.to_channel()
-        self.result(self.last_op("create_channel"), ok=True, channel_id="555")
-        self.result(self.last_op("channel_overwrite"), ok=False, error="missing permissions")
-        self.assertIn("lacks Manage Roles", self.state()["steps"]["channel"]["error"])
-        n = len([o for o in self.outbox() if o["op"] == "create_channel"])
-        np.on_click(self.bot, "U1", "ab:np:retry:np1:channel")
-        self.assertEqual(len([o for o in self.outbox() if o["op"] == "create_channel"]), n)
-        self.assertEqual(self.result(self.last_op("channel_overwrite"), ok=True), "done")
+        self.assertIn("agent-board bot needs Manage Channels", "\n".join(c["text"] for c in self.cards()))
 
     def test_a_repeated_answer_after_done_changes_nothing(self):
         self.to_channel()
-        self.result(self.last_op("create_channel"), ok=True, channel_id="555")
-        ow = self.last_op("channel_overwrite")
-        self.result(ow, ok=True)
+        cc = self.last_op("create_channel")
+        self.result(cc, ok=True, channel_id="555")
         n = len(self.ctl.calls)
-        self.assertEqual(self.result(ow, ok=True), "stale")
+        self.assertEqual(self.result(cc, ok=True, channel_id="555"), "stale")
         self.assertEqual(len(self.ctl.calls), n)
 
     def test_bridge_that_does_not_start_keeps_the_earlier_steps(self):
@@ -358,7 +355,6 @@ class Failures(Base):
         self.ctl.fail["discord bridge"] = (1, "bridge: node_modules missing (tmux-ctl discord bridge install)")
         self.to_channel()
         self.result(self.last_op("create_channel"), ok=True, channel_id="555")
-        self.result(self.last_op("channel_overwrite"), ok=True)
         self.assertEqual(self.state()["steps"]["start"]["error"], "bridge: bridge: node_modules missing (tmux-ctl discord bridge install)")
         self.assertTrue(all(self.steps()[s] == "done" for s in np.STEPS[:-1]))
         self.assertEqual(self.ctl.argvs(("project", "start")), [])
@@ -368,6 +364,124 @@ class Failures(Base):
         self.assertEqual(len(self.ctl.argvs(("discord", "allow"))), n_access)
         self.assertEqual(self.ctl.argvs(("project", "start")), [["project", "start", "np1"]])
         self.assertTrue(self.state()["done"])
+
+
+class ExistingChannel(Base):
+    def ops(self, kind):
+        return [o for o in self.outbox() if o["op"] == kind]
+
+    def exists(self):
+        """The bridge found #np1: the step failed and nothing was taken."""
+        self.to_channel()
+        self.assertEqual(self.result(self.last_op("create_channel"), ok=False, error="channel exists", channel_id="555"), "failed")
+
+    def buttons(self):
+        return [(b["label"], b["custom_id"]) for r in self.last_card()["rows"] for b in r]
+
+    def error(self):
+        return self.state()["steps"]["channel"]["error"]
+
+    def use(self):
+        return np.on_click(self.bot, "U1", "ab:np:use:np1")
+
+    def assertDone(self):
+        self.assertEqual((self.steps()["channel"], self.state()["channel_id"]), ("done", "555"))
+        self.assertTrue(self.state()["done"])
+
+    def test_existing_channel_waits_for_the_button(self):
+        # mutation: take the existing id at once -> the step is done without a click
+        self.exists()
+        self.assertEqual((self.steps()["channel"], self.error(), self.state()["channel_id"]), ("failed", "channel exists", None))
+        self.assertEqual(self.buttons(), [("Retry channel", "ab:np:retry:np1:channel"), ("Use #np1", "ab:np:use:np1")])
+        self.assertEqual(self.ops("channel_overwrite"), [])
+        self.assertEqual(self.ctl.argvs(("discord", "channel")), [])
+
+    def test_retry_alone_checks_again_and_never_takes_the_channel(self):
+        self.exists()
+        self.rest.visible = {"555"}
+        self.assertEqual(np.on_click(self.bot, "U1", "ab:np:retry:np1:channel"), "retrying")
+        self.assertEqual((len(self.ops("create_channel")), self.steps()["channel"]), (2, "running"))
+        self.result(self.last_op("create_channel"), ok=False, error="channel exists", channel_id="555")
+        self.assertEqual((self.steps()["channel"], self.state()["channel_id"]), ("failed", None))
+
+    def test_a_channel_in_the_new_bots_list_sends_no_create(self):
+        self.rest.channels = [{"id": "555", "type": 0, "name": "NP1"}, {"id": "1", "type": 2, "name": "np1"}]
+        self.to_joined()
+        self.rest.guilds = [GUILD]
+        self.clock.t += np.POLL_S
+        np.tick(self.bot, self.clock.t)
+        self.assertEqual((self.steps()["channel"], self.error()), ("failed", "channel exists"))
+        self.assertEqual(self.ops("create_channel"), [])
+        self.assertIn(("Use #np1", "ab:np:use:np1"), self.buttons())
+
+    def test_an_unreadable_channel_list_fails_the_step_without_a_create(self):
+        self.rest.listing = 403
+        self.to_joined()
+        self.rest.guilds = [GUILD]
+        self.clock.t += np.POLL_S
+        np.tick(self.bot, self.clock.t)
+        self.assertEqual((self.steps()["channel"], self.error()), ("failed", "could not list channels with the new bot (Discord answered 403)"))
+        self.assertEqual(self.ops("create_channel"), [])
+
+    def test_use_when_the_new_bot_sees_the_channel_touches_no_permission(self):
+        self.exists()
+        self.rest.visible = {"555"}
+        self.assertEqual(self.use(), "using")
+        self.assertDone()
+        self.assertEqual(self.ops("channel_overwrite"), [])
+        self.assertIn(("GET", "/channels/555"), self.rest.calls)
+
+    def test_use_when_the_bot_does_not_see_it_tries_one_overwrite(self):
+        self.exists()
+        self.use()
+        ow = self.ops("channel_overwrite")
+        self.assertEqual([(o["channel"], o["user"], o["allow"]) for o in ow], [("555", "777", "2252109051432000")])
+        self.assertEqual(self.result(ow[0], ok=True), "done")
+        self.assertDone()
+
+    def test_a_refused_overwrite_asks_for_access_and_retry_repeats_the_check(self):
+        self.exists()
+        self.use()
+        self.assertEqual(self.result(self.last_op("channel_overwrite"), ok=False, error="missing permissions"), "failed")
+        want = "give np1-bot access to #np1 in Discord, then press Retry"
+        self.assertEqual(self.error(), want)
+        self.assertIn(want, self.last_card()["text"])
+        self.assertIn(("Retry channel", "ab:np:retry:np1:channel"), self.buttons())
+        np.on_click(self.bot, "U1", "ab:np:retry:np1:channel")
+        self.assertEqual(len(self.ops("channel_overwrite")), 2)
+        self.result(self.last_op("channel_overwrite"), ok=False, error="missing permissions")
+        self.rest.visible = {"555"}
+        np.on_click(self.bot, "U1", "ab:np:retry:np1:channel")
+        self.assertDone()
+        self.assertEqual((len(self.ops("create_channel")), len(self.ops("channel_overwrite"))), (1, 2))
+
+    def test_use_on_a_deleted_channel_drops_it_and_retry_creates(self):
+        self.exists()
+        self.rest.hidden = 404
+        self.use()
+        self.assertEqual(self.error(), "#np1 is gone; Retry")
+        self.assertEqual(self.ops("channel_overwrite"), [])
+        self.assertEqual([b[0] for b in self.buttons()], ["Retry channel"])
+        np.on_click(self.bot, "U1", "ab:np:retry:np1:channel")
+        self.assertEqual(len(self.ops("create_channel")), 2)
+
+    def test_use_when_the_step_is_not_failed_does_nothing(self):
+        self.to_channel()
+        self.assertEqual(self.use(), "not failed")
+        self.result(self.last_op("create_channel"), ok=False, error="missing permissions")
+        n, calls = len(self.outbox()), len(self.rest.calls)
+        self.assertEqual(self.use(), "ignored")           # failed, but no channel was found
+        self.assertEqual((len(self.outbox()), len(self.rest.calls)), (n, calls))
+        self.assertEqual(np.on_click(self.bot, "U1", "ab:np:use:ghost"), "unknown")
+
+    def test_a_second_use_click_and_a_late_answer_change_nothing(self):
+        self.to_channel()
+        first = self.last_op("create_channel")
+        self.result(first, ok=False, error="channel exists", channel_id="555")
+        self.use()
+        self.assertEqual(self.use(), "not failed")
+        self.assertEqual(self.result(first, ok=True, channel_id="1"), "stale")
+        self.assertEqual((len(self.ops("channel_overwrite")), self.state()["channel_id"]), (1, None))
 
 
 class Resume(Base):
@@ -489,6 +603,17 @@ class Robustness(Base):
         self.assertEqual(r, "not waiting")
         self.assertFalse(f.exists())
         self.assertEqual(self.ctl.argvs(("discord", "token")), [])
+
+    def test_a_token_for_a_step_that_is_not_waiting_is_not_read(self):
+        # mutation: read the file before the waiting check -> read_text sees the .tok
+        read, orig = [], Path.read_text
+        def spy(p, *a, **kw):
+            read.append(p.name)
+            return orig(p, *a, **kw)
+        with mock.patch.object(Path, "read_text", spy):
+            r, f = self.paste(name="ghost")
+        self.assertEqual((r, f.exists()), ("not waiting", False))
+        self.assertNotIn(f.name, read)
 
     def test_a_file_name_outside_the_token_dir_is_never_read(self):
         secret = self.home / "secret.txt"

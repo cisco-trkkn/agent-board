@@ -352,6 +352,18 @@ class SpecProgressTest(Base):
         self.assertIsNone(df.spec_floor("proj"))
 
 
+class CreateChannelCheckTest(unittest.TestCase):
+    OP = {"op": "create_channel", "guild": "1", "name": "np1", "user": "2", "bot": "3", "allow": "1024", "req": "r"}
+
+    def test_the_op_names_the_user_the_new_bot_and_the_allow_set(self):
+        df._check(dict(self.OP))
+        for k in ("user", "bot", "allow"):
+            with self.assertRaises(ValueError, msg=k):
+                df._check({x: v for x, v in self.OP.items() if x != k})
+            with self.assertRaises(ValueError, msg=k):
+                df._check(dict(self.OP, **{k: 5}))
+
+
 class PresenceCheckTest(unittest.TestCase):
     def test_valid(self):
         df._check({"op": "presence", "text": "x"})

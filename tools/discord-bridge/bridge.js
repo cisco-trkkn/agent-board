@@ -886,16 +886,30 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
   const NP_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/;
   const npResult = (op, extra) => writeEvent({ type: 'np_result', action: op.op, name: String(op.name), req: String(op.req), ...extra, ts: now() });
   const npError = (e) => (e?.code === 50013 || statusOf(e) === 403 ? 'missing permissions' : `status ${statusOf(e) ?? '?'}: ${snip(e?.message)}`);
+  // One POST makes the channel private: everyone is denied View Channel; the user, the new bot and this (the agent-board) bot are
+  // allowed. Without its own overwrite a bot does not see the channel it made, and a repeated op would make a second one.
+  // A channel of that name is only reported: the board asks the user before it uses one.
+  const VIEW_CHANNEL = String(1 << 10);
   async function opCreateChannel(op) {
     if (!isHost) throw new Error('create_channel op needs the agent-board bridge');
-    if (!SNOWFLAKE.test(String(op.guild)) || !NP_NAME.test(String(op.name)) || typeof op.req !== 'string') throw new Error('create_channel: bad guild, name or req');
+    if (![op.guild, op.user, op.bot].every((v) => SNOWFLAKE.test(String(v))) || !/^[0-9]{1,20}$/.test(String(op.allow))
+      || !NP_NAME.test(String(op.name)) || typeof op.req !== 'string') throw new Error('create_channel: bad guild, user, bot, allow, name or req');
     const want = String(op.name).toLowerCase(); // Discord stores text channel names in lower case
     try {
       const list = await client.rest.get(`/guilds/${op.guild}/channels`);
       const have = (Array.isArray(list) ? list : []).find((c) => c?.type === 0 && String(c.name).toLowerCase() === want);
-      const ch = have || await client.rest.post(`/guilds/${op.guild}/channels`, { body: { name: want, type: 0 } });
-      npResult(op, { ok: true, channel_id: String(ch.id), existed: !!have });
-      say(`create_channel ${snip(want)} ${have ? 'existed' : 'created'}`);
+      if (have) {
+        npResult(op, { ok: false, error: 'channel exists', channel_id: String(have.id) });
+        say(`create_channel ${snip(want)} exists`);
+        return;
+      }
+      const member = (id, allow) => ({ id: String(id), type: 1, allow, deny: '0' });
+      const ch = await client.rest.post(`/guilds/${op.guild}/channels`, { body: { name: want, type: 0, permission_overwrites: [
+        { id: String(op.guild), type: 0, allow: '0', deny: VIEW_CHANNEL }, // the @everyone role's id is the guild's
+        member(op.user, VIEW_CHANNEL), member(op.bot, String(op.allow)), member(client.user.id, VIEW_CHANNEL),
+      ] } });
+      npResult(op, { ok: true, channel_id: String(ch.id) });
+      say(`create_channel ${snip(want)} created`);
     } catch (e) {
       if (isRetryable(e)) throw e;
       npResult(op, { ok: false, error: npError(e) });

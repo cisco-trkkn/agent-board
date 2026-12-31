@@ -171,31 +171,60 @@ test('Retry is a click event for the board', async () => {
   assert.deepStrictEqual(shape(s.events()), [{ type: 'click', custom_id: 'ab:np:retry:np1:disk', user: 'U1', message_id: 'm5', channel_id: 'C1' }]);
 });
 
-test('create_channel creates #<name> in lower case and answers with the channel id', async () => {
+const CREATE = { op: 'create_channel', guild: '999', name: 'Np1', user: '42', bot: '777', allow: '2252109051432000', req: 'r1' };
+const VIEW = '1024';
+const BODY = { name: 'np1', type: 0, permission_overwrites: [
+  { id: '999', type: 0, allow: '0', deny: VIEW },
+  { id: '42', type: 1, allow: VIEW, deny: '0' },
+  { id: '777', type: 1, allow: '2252109051432000', deny: '0' },
+  { id: 'BOT', type: 1, allow: VIEW, deny: '0' },
+] };
+
+// Discord lists a private channel only to a bot that has an overwrite in it: the creator gets none by itself.
+function hideChannels(client) {
+  const made = [];
+  client.rest.get = async (route) => { client._record('restGet', route); return made.filter((c) => c.permission_overwrites.some((o) => o.id === client.user.id && o.allow !== '0')).map((c) => ({ ...c })); };
+  const post = client.rest.post;
+  client.rest.post = async (route, o) => { const c = await post(route, o); made.push({ ...c, permission_overwrites: o.body.permission_overwrites }); return c; };
+  return made;
+}
+
+test('create_channel sends one POST that makes #<name> private, and answers with the channel id', async () => {
   const s = setup();
-  s.op({ op: 'create_channel', guild: '999', name: 'Np1', req: 'r1' });
+  s.op(CREATE);
   await s.bridge.tick();
-  assert.deepStrictEqual(s.client.callsOf('restPost').map((c) => [c.target, c.payload]), [['/guilds/999/channels', { name: 'np1', type: 0 }]]);
-  assert.deepStrictEqual(shape(s.events()), [{ type: 'np_result', action: 'create_channel', name: 'Np1', req: 'r1', ok: true, channel_id: 'ch1', existed: false }]);
+  assert.deepStrictEqual(s.client.callsOf('restPost').map((c) => [c.target, c.payload]), [['/guilds/999/channels', BODY]]);
+  assert.deepStrictEqual(s.client.callsOf('restPut'), []);
+  assert.deepStrictEqual(shape(s.events()), [{ type: 'np_result', action: 'create_channel', name: 'Np1', req: 'r1', ok: true, channel_id: 'ch1' }]);
 });
 
-test('create_channel run twice reuses the channel: no second channel', async () => {
-  // mutation: drop the lookup of an existing channel -> two restPost calls
+test('a channel of that name, in any case, is reported and not touched', async () => {
   const s = setup();
-  s.op({ op: 'create_channel', guild: '999', name: 'np1', req: 'r1' });
+  s.client.guildChannels.push({ id: 'voice', type: 2, name: 'np1' }, { id: '555', type: 0, name: 'NP1' });
+  s.op(CREATE);
   await s.bridge.tick();
-  s.op({ op: 'create_channel', guild: '999', name: 'np1', req: 'r2' });
+  assert.deepStrictEqual(['restPost', 'restPut'].map((m) => s.client.callsOf(m).length), [0, 0]);
+  assert.deepStrictEqual(shape(s.events()), [{ type: 'np_result', action: 'create_channel', name: 'Np1', req: 'r1', ok: false, error: 'channel exists', channel_id: '555' }]);
+});
+
+test('an op repeated after a lost answer finds its own hidden channel: never a second one', async () => {
+  // mutation: drop the agent-board bot's overwrite -> it can't see the channel and creates a second one
+  const s = setup();
+  const made = hideChannels(s.client);
+  s.op(CREATE);
   await s.bridge.tick();
-  assert.strictEqual(s.client.callsOf('restPost').length, 1);
-  assert.deepStrictEqual(shape(s.events()).map((e) => [e.req, e.channel_id, e.existed]), [['r1', 'ch1', false], ['r2', 'ch1', true]]);
+  s.op({ ...CREATE, req: 'r2' });
+  await s.bridge.tick();
+  assert.strictEqual(made.length, 1);
+  assert.deepStrictEqual(shape(s.events()).map((e) => [e.req, e.ok, e.error, e.channel_id]), [['r1', true, undefined, 'ch1'], ['r2', false, 'channel exists', 'ch1']]);
 });
 
 test('create_channel without Manage Channels answers ok false, missing permissions; the op is not retried or failed', async () => {
   const s = setup();
   s.client.failNext('restPost', { status: 403, code: 50013, message: 'Missing Permissions' });
-  s.op({ op: 'create_channel', guild: '999', name: 'np1', req: 'r1' });
+  s.op(CREATE);
   await s.bridge.tick();
-  assert.deepStrictEqual(shape(s.events()), [{ type: 'np_result', action: 'create_channel', name: 'np1', req: 'r1', ok: false, error: 'missing permissions' }]);
+  assert.deepStrictEqual(shape(s.events()), [{ type: 'np_result', action: 'create_channel', name: 'Np1', req: 'r1', ok: false, error: 'missing permissions' }]);
   assert.deepStrictEqual(s.failed(), []);
   assert.strictEqual(s.client.callsOf('restPost').length, 1);
 });
@@ -203,7 +232,7 @@ test('create_channel without Manage Channels answers ok false, missing permissio
 test('create_channel retries a 500 and then answers once', async () => {
   const s = setup();
   s.client.failNext('restPost', { status: 500 });
-  s.op({ op: 'create_channel', guild: '999', name: 'np1', req: 'r1' });
+  s.op(CREATE);
   await s.bridge.tick();
   assert.strictEqual(s.client.callsOf('restPost').length, 2);
   assert.deepStrictEqual(shape(s.events()).map((e) => e.ok), [true]);
@@ -227,16 +256,18 @@ test('channel_overwrite refused by Discord answers ok false', async () => {
 
 test('malformed channel ops go to failed/ and answer nothing', async () => {
   const s = setup();
-  s.op({ op: 'create_channel', guild: 'abc', name: 'np1', req: 'r1' });
+  const bad = [{ guild: 'abc' }, { user: 'U1' }, { bot: undefined }, { allow: '1e3' }];
+  for (const b of bad) s.op({ ...CREATE, ...b });
   s.op({ op: 'channel_overwrite', channel: '555', user: '777', allow: '1e3', name: 'np1', req: 'r2' });
   await s.bridge.tick();
-  assert.strictEqual(s.failed().length, 2);
+  assert.strictEqual(s.failed().length, bad.length + 1);
+  assert.deepStrictEqual(s.client.callsOf('restPost'), []);
   assert.deepStrictEqual(s.events(), []);
 });
 
 test('another bridge refuses both channel ops and calls nothing', async () => {
   const p = setup({ project: 'myproj' });
-  p.op({ op: 'create_channel', guild: '999', name: 'np1', req: 'r1' });
+  p.op(CREATE);
   p.op({ op: 'channel_overwrite', channel: '555', user: '777', allow: '1024', name: 'np1', req: 'r2' });
   await p.bridge.tick();
   assert.strictEqual(p.failed().length, 2);

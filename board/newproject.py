@@ -2,8 +2,8 @@
 
 Seven steps, in order: disk, bot, check, joined, channel, access, start. Each step's state is one of pending, running,
 waiting, done, failed; it lives with its last error in <agent_base>/newproject/<name>.json (mode 600), never the token.
-Mac-side steps run tmux-ctl in a worker (`_spawn`); the two Discord-side steps are create_channel / channel_overwrite
-outbox ops on the agent-board bridge, answered by np_result events that carry the op's req. Every worker result is applied only
+Mac-side steps run tmux-ctl in a worker (`_spawn`). The channel step is a create_channel outbox op on the agent-board bridge
+(channel_overwrite for an existing channel the user chose), answered by np_result events that carry the op's req. Every worker result is applied only
 if the step still carries the worker's run id, so a stale or repeated answer changes nothing. The card is one post in the
 agent-board bot's home channel (key np:<name>:<n>), edited after every change. discord_controls and discord_commands
 dispatch that bot's events here; `d` is always that bot's folder.
@@ -229,6 +229,8 @@ def render(st):
     for s in STEPS:
         if _step(st, s)["state"] == "failed":
             row.append({"label": f"Retry {LABELS[s].lower()}", "style": 2, "custom_id": f"ab:np:retry:{st['name']}:{s}"})
+            if s == "channel" and st.get("found"):
+                row.append({"label": f"Use #{st['name']}"[:80], "style": 1, "custom_id": f"ab:np:use:{st['name']}"})
     return "\n".join(lines)[:2000], ([row[:5]] if row else [])
 
 
@@ -515,7 +517,7 @@ def _do_check(st, _):
         raise StepFailed(f"Discord unreachable ({type(e).__name__})")
     if not int(app.get("flags") or 0) & INTENT_FLAGS:
         raise StepFailed("turn on Message Content Intent, then Retry")
-    return {"bot_id": str(me["id"]), "app_id": str(app.get("id") or me["id"])}
+    return {"bot_id": str(me["id"]), "app_id": str(app.get("id") or me["id"]), "bot_name": str(me.get("username") or "")}
 
 
 def _do_access(st, _):
@@ -536,62 +538,93 @@ def _do_start(st, _):
 
 
 def _channel_op(d, name):
-    """Step 5: create_channel, or straight to channel_overwrite when a retry already knows the channel."""
+    """Step 5. A new channel is one create_channel op, private from the start. An existing one is taken only after
+    Use #<name> (st["use"]): done when the new bot sees it, else one channel_overwrite. Both look-ups ask Discord with the
+    new bot's token, in a worker; the bridge looks up with the agent-board bot's. A channel neither bot can see cannot be
+    detected: a second one of that name is made."""
     req = secrets.token_hex(4)
     with _locked(name):
         st = load(name)
         _set(st, "channel", "running", run=req)
         st["req"] = {"channel": req}
+        st.pop("found", None)
         _save(st)
-    if st.get("channel_id"):
-        _overwrite_op(d, st)
-    else:
-        discord_feed.outbox_write(d, {"op": "create_channel", "guild": st["guild"], "name": name, "req": req})
     _card(d, st)
+    _spawn(lambda: _channel_run(d, name, req))
 
 
-def _overwrite_op(d, st):
-    discord_feed.outbox_write(d, {"op": "channel_overwrite", "channel": st["channel_id"], "user": st["bot_id"],
-                                  "allow": str(PERMS), "name": st["name"], "req": st["req"]["channel"]})
+def _channel_run(d, name, req):
+    st = load(name)
+    use = st.get("use")
+    try:
+        code, body = _http("GET", f"/channels/{use}" if use else f"/guilds/{st['guild']}/channels", _env_token(name) or "")
+    except Exception as e:   # noqa: BLE001 -- only the class leaves the worker: the text could echo a token
+        return _channel_end(d, name, req, "failed", f"Discord unreachable ({type(e).__name__})")
+    if use and code == 200:
+        return _channel_end(d, name, req, "done", channel_id=use)
+    if use and code == 404:
+        return _channel_end(d, name, req, "failed", f"#{name} is gone; Retry", use=None)
+    if not use:
+        if code != 200 or not isinstance(body, list):
+            return _channel_end(d, name, req, "failed", f"could not list channels with the new bot (Discord answered {code})")
+        for c in body:
+            if isinstance(c, dict) and c.get("type") == 0 and str(c.get("name")).lower() == name.lower():
+                return _channel_end(d, name, req, "failed", "channel exists", found=str(c.get("id")))
+    st = load(name)
+    if not _current(st, req):
+        return "stale"
+    if use:
+        op = {"op": "channel_overwrite", "channel": use, "user": st["bot_id"], "allow": str(PERMS), "name": name, "req": req}
+    else:
+        op = {"op": "create_channel", "guild": st["guild"], "name": name, "user": st["user"], "bot": st["bot_id"],
+              "allow": str(PERMS), "req": req}
+    discord_feed.outbox_write(d, op)
+
+
+def _current(st, req):
+    """Whether req is the run the channel step is waiting for."""
+    return st is not None and _step(st, "channel")["state"] == "running" and (st.get("req") or {}).get("channel") == req
+
+
+def _channel_end(d, name, req, state, error="", **updates):
+    """End the channel step's run req as done or failed; a stale one changes nothing."""
+    with _locked(name):
+        st = load(name)
+        if not _current(st, req):
+            return "stale"
+        st.update(updates)
+        _set(st, "channel", state, error[:300])
+        _save(st)
+    _card(d, st)
+    _audit(d, st.get("user"), "channel", name, state)
+    if state == "done":
+        _advance(d, name)
+    return state
 
 
 def on_result(d, ev):
     """np_result from the agent-board bridge. Matched by req: a stale, repeated or out-of-order answer is dropped."""
     name, req, action = str(ev.get("name") or ""), str(ev.get("req") or ""), ev.get("action")
-    advance = False
-    with _locked(name) if NAME_RE.match(name) else contextlib.nullcontext():
-        st = load(name)
-        if st is None or _step(st, "channel")["state"] != "running" or (st.get("req") or {}).get("channel") != req:
-            return "stale"
-        if action == "create_channel" and not st.get("channel_id"):
-            if ev.get("ok") and re.match(r"^[0-9]{1,20}$", str(ev.get("channel_id") or "")):
-                st["channel_id"] = str(ev["channel_id"])
-                _save(st)
-                _overwrite_op(d, st)
-                result = "channel created"
-            else:
-                err = "the agent-board bot lacks Manage Channels" if ev.get("error") == "missing permissions" else f"could not create the channel: {ev.get('error')}"
-                _set(st, "channel", "failed", err[:300])
-                _save(st)
-                result = "failed"
-        elif action == "channel_overwrite" and st.get("channel_id"):
-            if ev.get("ok"):
-                _set(st, "channel", "done")
-                result, advance = "done", True
-            else:
-                err = ("the agent-board bot lacks Manage Roles (or one of the eight permissions) for the channel overwrite"
-                       if ev.get("error") == "missing permissions" else f"could not set the channel overwrite: {ev.get('error')}")
-                _set(st, "channel", "failed", err[:300])
-                result = "failed"
-            _save(st)
-        else:
-            return "stale"
-    _card(d, st)
-    if result in ("done", "failed"):
-        _audit(d, st.get("user"), "channel", name, result)
-    if advance:
-        _advance(d, name)
-    return result
+    st = load(name)
+    if not _current(st, req):
+        return "stale"
+    ok, error, use = ev.get("ok"), ev.get("error"), st.get("use")
+    if action == "create_channel" and not use:
+        cid = str(ev.get("channel_id") or "")
+        valid = re.match(r"^[0-9]{1,20}$", cid)
+        if ok and valid:
+            return _channel_end(d, name, req, "done", channel_id=cid)
+        if error == "channel exists" and valid:
+            return _channel_end(d, name, req, "failed", error, found=cid)
+        return _channel_end(d, name, req, "failed", "the agent-board bot needs Manage Channels" if error == "missing permissions"
+                            else f"could not create the channel: {error}")
+    if action == "channel_overwrite" and use:
+        if ok:
+            return _channel_end(d, name, req, "done", channel_id=use)
+        bot = st.get("bot_name") or f"the {name} bot"
+        return _channel_end(d, name, req, "failed", f"give {bot} access to #{name} in Discord, then press Retry"
+                            if error == "missing permissions" else f"could not set the channel overwrite: {error}")
+    return "stale"
 
 
 def drop_token_file(ev):
@@ -605,20 +638,22 @@ def drop_token_file(ev):
 
 
 def on_token(d, ev):
-    """np_token: read the one-shot file, delete it whatever happens, and run the bot step (save) then check."""
+    """np_token: read the one-shot file (only when the bot step waits for it), delete it whatever happens, and run the bot
+    step (save) then check."""
     name, iid = str(ev.get("name") or ""), ev.get("iid")
     tok = ""
     try:
+        st = load(name)
+        waiting = st is not None and _step(st, "bot")["state"] == "waiting"
         f = str(ev.get("file") or "")
-        if TOKEN_FILE_RE.match(f):
+        if waiting and TOKEN_FILE_RE.match(f):
             try:
                 tok = (token_dir() / f).read_text(encoding="utf-8").strip()
             except OSError:
                 tok = ""
     finally:
         drop_token_file(ev)
-    st = load(name)
-    if st is None or _step(st, "bot")["state"] != "waiting":
+    if not waiting:
         _ireply(d, iid, f"No setup of {name} is waiting for a token.")
         return "not waiting"
     if not tok or any(c.isspace() for c in tok):
@@ -635,8 +670,10 @@ def on_token(d, ev):
 
 
 def on_click(d, user, cid):
-    """ab:np:retry:<name>:<step>: rerun only that step, and only when it failed."""
+    """ab:np:retry:<name>:<step>: rerun only that step, and only when it failed. ab:np:use:<name>: take the channel found."""
     parts = cid.split(":")
+    if len(parts) == 4 and parts[:3] == ["ab", "np", "use"]:
+        return _use(d, user, parts[3])
     if len(parts) != 5 or parts[:3] != ["ab", "np", "retry"] or parts[4] not in STEPS:
         return "ignored"
     name, s = parts[3], parts[4]
@@ -652,6 +689,24 @@ def on_click(d, user, cid):
     _audit(d, user, s, name, "retry")
     _advance(d, name)
     return "retrying"
+
+
+def _use(d, user, name):
+    """Use #<name>: the user takes the existing channel the failed channel step found."""
+    if load(name) is None:
+        return "unknown"
+    with _locked(name):
+        st = load(name)
+        if _step(st, "channel")["state"] != "failed":
+            return "not failed"
+        if not st.get("found"):
+            return "ignored"
+        st["use"] = st.pop("found")
+        _set(st, "channel", "pending")
+        _save(st)
+    _audit(d, user, "channel", name, "use")
+    _advance(d, name)
+    return "using"
 
 
 # ---- tick: the joined poll, stale runs, orphan token files ----

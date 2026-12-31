@@ -340,16 +340,20 @@ def _new_project(project, d, ev, user, kind, allow, other):
     file named by an event that is not acted on is deleted. Audited here, never with the token."""
     f = ev.get("fields") if isinstance(ev.get("fields"), dict) else {}
     name = str(ev.get("name") or f.get("name") or "")[:60]
-    if user not in allow:
-        result = "rejected"
-    elif other or project != tc_env.HOST_PROJECT:
-        result = "refused: other project"
-    elif kind == "np_token":
-        result = newproject.on_token(d, ev)
-    elif kind == "slash":
-        result = newproject.on_slash(d, ev)
-    else:
-        result = newproject.on_modal(d, ev)
+    try:
+        if user not in allow:
+            result = "rejected"
+        elif other or project != tc_env.HOST_PROJECT:
+            result = "refused: other project"
+        elif kind == "np_token":
+            result = newproject.on_token(d, ev)
+        elif kind == "slash":
+            result = newproject.on_slash(d, ev)
+        else:
+            result = newproject.on_modal(d, ev)
+    except Exception as e:   # noqa: BLE001 -- the text can echo a token or a URL: only the class is printed
+        print(f"discord_commands: new-project failed: {type(e).__name__}", file=sys.stderr, flush=True)
+        result = "error"
     if kind == "np_token" and result in ("rejected", "refused: other project"):
         newproject.drop_token_file(ev)
     discord_feed.audit_append(d, user, kind, f"{name}:new-project", result)

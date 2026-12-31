@@ -59,7 +59,6 @@ class Leak(Base):
         self.clock.t += np.POLL_S
         np.tick(self.bot, self.clock.t)
         self.through_consume({"type": "np_result", "action": "create_channel", "name": "np1", "req": self.last_op("create_channel")["req"], "ok": True, "channel_id": "555", "ts": 2})
-        self.through_consume({"type": "np_result", "action": "channel_overwrite", "name": "np1", "req": self.last_op("channel_overwrite")["req"], "ok": True, "ts": 3})
         self.assertTrue(self.state()["done"])
         self.assertFalse(f.exists())
         self.assertEqual(list(np.token_dir().iterdir()), [])
@@ -92,6 +91,19 @@ class Leak(Base):
         self.assertEqual(self.steps()["disk"], "done")
         self.through_consume({"type": "click", "custom_id": "ab:np:retry:np1:disk", "user": "EVIL", "message_id": "m1", "channel_id": "CC", "ts": 3})
         self.assertEqual(self.audit()[-1]["result"], "rejected")
+
+    def test_a_use_click_reaches_the_step_machine_through_consume(self):
+        self.through_consume({"type": "modal", "form": "new-project", "fields": {"name": "np1", "source": "new", "target": ""}, "user": "U1", "channel_id": "CC", "iid": "I1", "ts": 1})
+        self.paste_via_consume()
+        self.rest.guilds, self.rest.visible = [GUILD], {"555"}
+        self.clock.t += np.POLL_S
+        np.tick(self.bot, self.clock.t)
+        self.through_consume({"type": "np_result", "action": "create_channel", "name": "np1", "req": self.last_op("create_channel")["req"], "ok": False, "error": "channel exists", "channel_id": "555", "ts": 2})
+        click = {"type": "click", "custom_id": "ab:np:use:np1", "user": "EVIL", "message_id": "m1", "channel_id": "CC", "ts": 3}
+        self.through_consume(click)
+        self.assertEqual((self.audit()[-1]["result"], self.steps()["channel"]), ("rejected", "failed"))
+        self.through_consume(dict(click, user="U1", ts=4))
+        self.assertEqual((self.state()["channel_id"], self.state()["done"]), ("555", True))
 
     def test_a_slash_resume_and_a_repeated_np_result_through_consume(self):
         self.through_consume({"type": "modal", "form": "new-project", "fields": {"name": "np1", "source": "new", "target": ""}, "user": "U1", "channel_id": "CC", "iid": "I1", "ts": 1})
