@@ -112,6 +112,19 @@ class CheckTest(unittest.TestCase):
     def test_unchanged_passes(self):
         self.assertIsNone(self.chk(doc(map=[A]), EMPTY, doc(map=[A]), EMPTY))
 
+    def test_an_entry_may_not_leave_decisions(self):   # mutation: no section check -> None
+        d = e("keep the port", "2026-11-01")
+        old = doc(map=[A], decisions=[d])
+        moved = d + " · archived 2026-12-01"
+        for new_core, new_arch in ((doc(map=[A], gotchas=[d]), EMPTY), (doc(map=[A]), doc(gotchas=[moved], title=""))):
+            self.assertEqual(self.chk(old, EMPTY, new_core, new_arch), "entry left Decisions: " + d[:60])
+
+    def test_a_decision_may_stay_or_be_archived_under_decisions(self):
+        d = e("keep the port", "2026-11-01")
+        self.assertIsNone(self.chk(doc(decisions=[d]), EMPTY, doc(decisions=[d]), EMPTY))
+        self.assertIsNone(self.chk(doc(decisions=[d]), EMPTY, doc(),
+                                   doc(decisions=[d + " · archived 2026-12-01"], title="")))
+
     def test_lost_entry_rejected(self):
         r = self.chk(doc(map=[A, B]), EMPTY, doc(map=[A]), EMPTY)
         self.assertEqual(r, "entry lost: " + B[:60])
