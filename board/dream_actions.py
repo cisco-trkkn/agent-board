@@ -260,6 +260,11 @@ def _filed(project):
         return []
 
 
+def unfiled(project, proposals):
+    """How many of these proposals filed.json does not name."""
+    return len({pid(p["kind"], p["text"]) for p in proposals} - set(_filed(project)))
+
+
 def file_proposals(project, run=None):
     """The `File proposals` click of an old post and the CLI: -> the result text."""
     with _idle(project) as idle:

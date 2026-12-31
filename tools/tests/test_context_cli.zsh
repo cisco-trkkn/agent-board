@@ -20,4 +20,11 @@ check "recall of an unknown id exits 1"              test $rc -eq 1
 check "show --unsourced counts 0"                    sh -c "'$C' context show --unsourced | head -1 | grep -qx '0 unsourced entries'"
 check "plain show prints the file"                   sh -c "'$C' context show | grep -q '^- sourced fact (files: a) · '"
 check "lint is clean"                                sh -c "'$C' context lint | grep -q '^context lint: ok (1 ids cited, 1 records)'"
+# dream-file takes a run: what an older night could not file (no dream.json here, so without a run it is unknown)
+export TC_IDEAS_DIR="$TT_DIR/ideas"
+run="$TC_CONTEXT_DIR/dream/tt/20260101-0300/out"; mkdir -p "$run"
+print -r -- '{"proposals": [{"kind": "idea", "text": "an idea of an old night", "evidence": []}]}' > "$run/report.json"
+out="$(HOME="$TT_DIR" $C context dream-file tt 20260101-0300)"
+check "dream-file passes the run through"            test "$out" = "filed 1"
+check "the old night's idea is in the ideas list"    grep -q 'an idea of an old night' "$TT_DIR/ideas/tt.md"
 tt_done

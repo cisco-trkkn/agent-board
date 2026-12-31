@@ -398,9 +398,28 @@ class AutoFileTest(Base):
                 contextlib.redirect_stderr(io.StringIO()) as err:
             self.night()
         self.assertIn("disk", err.getvalue())
+        self.check_unfiled(2, err)
         r = self.run_json()
         self.assertEqual((r["outcome"], r["filed"]), ("ok", [{"kind": "idea", "text": "script the ledger check"}]))
         self.assertEqual(posted[0]["filed"], r["filed"])
+
+    def check_unfiled(self, n, err):
+        r = self.run_json()
+        note = f"{n} proposals not filed: tmux-ctl context dream-file p {r['run']}"
+        self.assertEqual(r["filed_note"], note)
+        self.assertIn(note, err.getvalue())
+
+    def test_a_busy_lock_is_noted(self):              # mutation: keep file_items' empty note -> filed_note ""
+        busy = lambda project, run, filed=None: {"text": "busy", "filed": filed, "note": ""}
+        with mock.patch.object(A, "file_items", busy), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.night()
+        self.check_unfiled(3, err)
+
+    def test_an_unknown_result_is_noted(self):
+        unknown = lambda project, run, filed=None: {"text": "unknown", "filed": filed, "note": ""}
+        with mock.patch.object(A, "file_items", unknown), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.night()
+        self.check_unfiled(3, err)
 
     def test_more_than_a_hundred_is_noted(self):
         os.environ["WRAP_PROPOSALS"] = json.dumps([{"kind": "idea", "text": f"idea number {i}", "evidence": ["e"]} for i in range(105)])

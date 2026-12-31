@@ -52,7 +52,9 @@ class PostRunTest(unittest.TestCase):
         DD.notify(self.res(proposals=[dict(self.FILED[0], evidence=[])], filed=self.FILED,
                            filed_note="skipped 1 observer (no task-observer script)"))
         [op] = self.ops()
-        self.assertIn('filed: idea "cache the digest"\nskipped 1 observer (no task-observer script)\nfake summary', op["text"])
+        t = op["text"]
+        self.assertLess(t.index("skipped 1 observer (no task-observer script)"), t.index('filed: idea "cache the digest"'))
+        self.assertLess(t.index('filed: idea "cache the digest"'), t.index("fake summary"))
         self.assertEqual([b["label"] for b in op["buttons"]], ["Revert"])
 
     def test_an_unchanged_night_that_filed_posts_one_line_without_buttons(self):
@@ -62,6 +64,22 @@ class PostRunTest(unittest.TestCase):
         self.assertEqual(op["text"], '🌙 memory: no changes\nfiled: idea "cache the digest"')
         self.assertNotIn("buttons", op)
         self.assertTrue(r["posted"])
+
+    def test_a_long_post_keeps_the_note_and_lists_eight(self):   # mutation: note after the lines -> cut away
+        filed = [{"kind": "idea", "text": f"proposal {i:02d} " + "x" * 200} for i in range(30)]
+        note = "5 left over the limit of 100 a run"
+        DD.notify(self.res(filed=filed, filed_note=note, summary="s" * 3000, proposals=filed))
+        t = self.text()
+        self.assertLessEqual(len(t), DD.TEXT_MAX)
+        lines = t.split("\n")
+        self.assertEqual(lines[1], note)
+        self.assertEqual(len([l for l in lines if l.startswith("filed: ")]), 8)
+        self.assertEqual(lines[10], "… and 22 more filed")
+        self.assertTrue(lines[11].startswith("sss"))
+
+    def test_an_unchanged_night_with_only_a_note_is_posted(self):   # mutation: require filed -> nothing posted
+        DD.notify(self.res(outcome="unchanged", counts=None, filed=[], filed_note="3 proposals not filed: x"))
+        self.assertEqual(self.text(), "🌙 memory: no changes\n3 proposals not filed: x")
 
     def test_an_unchanged_night_that_filed_nothing_posts_nothing(self):
         DD.notify(self.res(outcome="unchanged", counts=None, filed=[], filed_note=""))

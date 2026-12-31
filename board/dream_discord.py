@@ -21,6 +21,7 @@ TEXT_MAX = 1900
 CID_MAX = 100
 PAIRS_MAX = 5
 FILED_MAX = 150   # characters of a filed proposal in the post
+FILED_LINES = 8   # filed proposals named in the post
 
 
 def _write(project, op):
@@ -35,24 +36,29 @@ def _post(text, tier, key, mention=False, **extra):
     return dict({"op": "post", "text": text[:TEXT_MAX], "tier": tier, "mention_user": mention, "key": key}, **extra)
 
 
+def _filed_note(res):
+    """Why some proposals were not filed: first in the post, so the cut at TEXT_MAX never takes it."""
+    return res["filed_note"] + "\n" if res.get("filed_note") else ""
+
+
 def _filed_lines(res):
-    """One line per proposal the night filed, then why any were not."""
-    lines = [f'filed: {i["kind"]} "{" ".join(i["text"].split())[:FILED_MAX]}"' for i in res.get("filed") or []]
-    if res.get("filed_note"):
-        lines.append(res["filed_note"])
+    filed = res.get("filed") or []
+    lines = [f'filed: {i["kind"]} "{" ".join(i["text"].split())[:FILED_MAX]}"' for i in filed[:FILED_LINES]]
+    if len(filed) > FILED_LINES:
+        lines.append(f"… and {len(filed) - FILED_LINES} more filed")
     return "".join(l + "\n" for l in lines)
 
 
 def post_run(res):
-    """The changes post and, with contradictions, the decision post. An unchanged night that filed something posts one
-    line without buttons. True when the post was written."""
+    """The changes post and, with contradictions, the decision post. An unchanged night that filed something, or
+    could not, posts one post without buttons. True when the post was written."""
     p, run = res["project"], res["run"]
     if res.get("outcome") not in ("ok", "unchanged") or res.get("dry_run") or not _has_channel(p):
         return False
     if res["outcome"] == "unchanged":
-        if not res.get("filed"):
+        if not (res.get("filed") or res.get("filed_note")):
             return False
-        op = _post("🌙 memory: no changes\n" + _filed_lines(res).rstrip("\n"), "progress", f"dream-{p}-{run}")
+        op = _post(("🌙 memory: no changes\n" + _filed_note(res) + _filed_lines(res)).rstrip("\n"), "progress", f"dream-{p}-{run}")
         discord_feed._check(op)
         _write(p, op)
         return True
@@ -64,7 +70,7 @@ def post_run(res):
     if learned:   # before the summary, so a cut at TEXT_MAX takes the summary, not the list
         learned = "from lead transcripts (reply `drop <id>` to remove one):\n" + learned
     text = (f"🌙 memory: merged {c.get('merged', 0)}, archived {c.get('archived', 0)}, stale {c.get('stale', 0)}, "
-            f"added {c.get('added', 0)}; {k} proposals; {n} contradictions\n{learned}{_filed_lines(res)}{res.get('summary') or ''}")
+            f"added {c.get('added', 0)}; {k} proposals; {n} contradictions\n{_filed_note(res)}{learned}{_filed_lines(res)}{res.get('summary') or ''}")
     extra = {}
     diff = Path(res["run_dir"]) / "out" / "diff.txt" if res.get("run_dir") else None
     if diff and diff.is_file():

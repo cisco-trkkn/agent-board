@@ -937,6 +937,14 @@ class OpenIdeasTest(DreamBase):
         ideas.set_status("p", keys["was dropped"], "dropped")
         self.assertEqual(self.listed(), ("newer open " + "n" * 300)[:200] + "\nolder open\n")
 
+    def test_an_ideas_file_that_does_not_decode_does_not_fail_the_night(self):   # mutation: no guard -> failed
+        p = ideas.ideas_path("p")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"- [ ] 2026-01-01 10:00 \xc2\xb7 bad \xff byte\n")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.listed(), "")
+        self.assertIn("open ideas", err.getvalue())
+
     def test_stops_at_20000_bytes(self):              # mutation: no byte cap -> over 20000
         for i in range(150):
             ideas.add("p", f"idea {i:03d} " + "x" * 190, now=1_700_000_000 + i * 60)

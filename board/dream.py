@@ -177,7 +177,11 @@ def _cited_paths(*texts):
 
 def _open_ideas(project):
     """The titles of the project's open ideas, newest first, one a line: what the model must not propose again."""
-    rows = [i for i in ideas.load(project) if i["status"] == "open"]
+    try:
+        rows = [i for i in ideas.load(project) if i["status"] == "open"]
+    except (OSError, ValueError) as e:   # a hand-edited file must not fail every night
+        print(f"dream: {project}: cannot read the open ideas: {e}", file=sys.stderr)
+        return ""
     out, size = [], 0
     for i in sorted(reversed(rows), key=lambda i: i["ts"], reverse=True):
         line = redact.redact_text(redact.mask_pem_lines(i["text"]))[:TITLE_MAX] + "\n"
@@ -588,10 +592,20 @@ def _write_run_json(out, res):
 
 def _file_proposals(res, project, run):
     """After a good night: file what it proposed. This process holds run.lock, so file_proposals would answer busy."""
+    why = None
     try:
-        res["filed_note"] = dream_actions.file_items(project, run, filed=res["filed"])["note"]
+        r = dream_actions.file_items(project, run, filed=res["filed"])
+        res["filed_note"] = r["note"]
+        if r["text"] in ("busy", "unknown"):
+            why = r["text"]
     except Exception as e:
-        print(f"dream: filing proposals failed: {e}", file=sys.stderr)
+        why = f"{type(e).__name__}: {e}"
+    if why is None:
+        return
+    n = dream_actions.unfiled(project, res["proposals"])
+    if n:   # nothing retries them: say so, with the way to file them by hand
+        res["filed_note"] = f"{n} proposals not filed: tmux-ctl context dream-file {project} {run}"
+    print(f"dream: filing proposals failed ({why}); {res['filed_note']}", file=sys.stderr)
 
 
 def _finish(res, project, state, root, now, run_dir, run):
