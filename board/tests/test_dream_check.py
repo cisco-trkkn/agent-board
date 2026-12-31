@@ -196,6 +196,22 @@ class CheckTest(unittest.TestCase):
             self.assertIsNone(self.chk(EMPTY, doc(map=[stale]), EMPTY, doc(map=[stale]), root=root))
 
 
+class ReportPairsTest(unittest.TestCase):
+    OK = {"pair": "k3v7ab", "verdict": "a_wrong", "evidence": "e1", "quote": "port = 7701"}
+
+    def test_pairs_is_optional_and_checked(self):
+        self.assertIsNone(dc.report_problem(rep()))
+        self.assertIsNone(dc.report_problem(rep(pairs=[])))
+        for v in ("a_wrong", "b_wrong", "unproven", "no_conflict"):
+            self.assertIsNone(dc.report_problem(rep(pairs=[{**self.OK, "verdict": v}])), v)
+
+    def test_malformed_pairs(self):
+        for bad in ("x", {}, None, ["x"], [{**self.OK, "pair": 1}], [{**self.OK, "quote": None}],
+                    [{k: v for k, v in self.OK.items() if k != "evidence"}], [{**self.OK, "verdict": "c_wrong"}],
+                    [{**self.OK, "verdict": ["a_wrong"]}]):
+            self.assertIn("pairs", dc.report_problem(rep(pairs=bad)) or "", bad)
+
+
 class SupersededTest(unittest.TestCase):
     L = "- the board listens on 7700 (files: board/server.py) · 2026-11-02 · src:abc234"
     W = e("the board listens on 7701", files=["board/server.py"], suffix=" · src:def567")

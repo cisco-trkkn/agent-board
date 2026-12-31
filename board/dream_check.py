@@ -27,6 +27,7 @@ SUFFIX_RE = re.compile(r"( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?(
 SUPERSEDED_RE = re.compile(r" · superseded by (" + MARK_ID + r")$")
 FILES_RE = re.compile(r"\(files: ([^)]*)\)")
 STALE_RE = re.compile(r" · stale: .+ gone(?=" + MARK + r"$|$)")
+VERDICTS = ("a_wrong", "b_wrong", "unproven", "no_conflict")
 SKELETON = "".join(f"## {s}\n\n" for s in SECTIONS)
 
 
@@ -178,6 +179,13 @@ def report_problem(report):
             return "proposals evidence is not a list of strings"
     if not isinstance(report.get("summary"), str):
         return "summary is not a string"
+    pairs = report.get("pairs", [])
+    if not isinstance(pairs, list):
+        return "pairs is not a list"
+    for p in pairs:
+        if not (isinstance(p, dict) and all(isinstance(p.get(k), str) for k in ("pair", "evidence", "quote"))
+                and p.get("verdict") in VERDICTS):
+            return f"pairs item needs pair, evidence, quote (strings) and a verdict ({', '.join(VERDICTS)})"
     sources = report.get("sources", [])
     if not isinstance(sources, list):
         return "sources is not a list"
