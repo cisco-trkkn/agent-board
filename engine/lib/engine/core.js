@@ -66,6 +66,9 @@ const threadLoop = require("../threads/loop");
 const TICK_S = 5;
 const HEARTBEAT_S = 120; // no status for this long fails the attempt
 const NO_PROGRESS_S = 900; // busy with no tool for this long: one nudge
+const TELL_RETRY_S = 15; // a refused `tmux-ctl tell` is tried again after this
+const TELL_TRIES = 8; // this many refusals are reported to the lead
+const TELL_SLOW_S = 300; // and it is tried this often from then on
 const NUDGE_GRACE_S = 300; // still no progress this long after the nudge: the attempt fails
 const TOOL_LIMIT_S = { Bash: 900 }; // a tool's own limit plus 5 minutes
 const TOOL_LIMIT_DEFAULT_S = 900;
@@ -278,7 +281,11 @@ function start(opts) {
     if (!text) { fs.rmSync(lockFile, { force: true }); db.close(); throw new Error(`engine: job rule file missing: ${file}`); }
     jobRules[f] = text;
   }
-  const tell = opts.tell || ((handle, text) => { cp.spawnSync(tmuxCtl, ["tell", handle.window, text], { env, encoding: "utf8" }); });
+  // returns why the line was not typed (tmux-ctl tell refused or failed) as a string; anything else is a delivery
+  const tell = opts.tell || ((handle, text) => {
+    const r = cp.spawnSync(tmuxCtl, ["tell", handle.window, text], { env, encoding: "utf8" });
+    return r.status === 0 ? null : String(r.stderr || (r.error && r.error.message) || `exit ${r.status}`).trim().split("\n")[0];
+  });
   const notify = opts.notify || ((text) => process.stderr.write(`${text}\n`));
   const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   // a worktree that is gone (a merged spec's, removed by its finalize) is read from the main checkout, where its work now is
@@ -563,6 +570,53 @@ function start(opts) {
     return future.length ? Math.min(...future) : t + TICK_S;
   }
 
+  // ---- lines for a job's agent ----
+  // `stamp` names what a delivery starts: `nudged_at` or `told_at` (the clock of that nudge), `answered` (the approval
+  // answer of a hold kept in place), `retold` (that answer again). A refused line stays in the job's detail as `untold`
+  // and retryTells types it again; TELL_TRIES refusals are reported to the lead once, and it is still tried.
+  function say(jobId, text, stamp) {
+    const job = get("jobs", jobId);
+    const why = tell(handleOf(job), text);
+    if (typeof why === "string") keepUntold(job, { text, stamp, tries: 0 }, why);
+    else delivered(job, stamp);
+  }
+  function keepUntold(job, u, why) {
+    const tries = u.tries + 1;
+    const failed = tries === TELL_TRIES;
+    const reported = tries >= TELL_TRIES;
+    const untold = { ...u, tries, reported, next: now() + (reported ? TELL_SLOW_S : TELL_RETRY_S) };
+    const text = failed ? `[Engine] could not reach ${job.window} after ${tries} tries (still trying): ${why}` : `not told yet: ${job.id}: ${why}`;
+    emit(failed ? "tell_failed" : "tell_undelivered", { spec: job.spec, job: job.id, why, tries, text,
+      rows: [["jobs", withDetail(job, { ...detailOf(job), untold })]] });
+    if (failed) notify(text);
+  }
+  // The clocks and the log move only when the line was typed. job: the row as it is now.
+  function delivered(job, stamp) {
+    const t = now();
+    const { untold, ...d } = detailOf(job);
+    const nd = { ...d };
+    if (untold && (stamp === "nudged_at" || stamp === "told_at")) nd[stamp] = t; // their grace counts from the delivery
+    if (stamp === "answered" || stamp === "retold") nd.answered = { ...d.answered, at: t };
+    const rows = !untold ? [] : job.needs_you_since === null ? deadlineRows(job, nd, nextDue(job, nd, t)).rows : [["jobs", withDetail(job, nd)]];
+    if (stamp === "answered") {
+      emit("hold_resumed_in_place", { spec: job.spec, job: job.id, rows, hold: d.answered.hold, hold_answer: d.answered.answer,
+        text: `${d.answered.answer}: ${job.id} goes on` });
+    } else if (untold) {
+      emit("tell_delivered", { spec: job.spec, job: job.id, rows, text: `told: ${job.id}` });
+    }
+  }
+  function retryTells() {
+    for (const j of all("SELECT * FROM jobs WHERE state='running' ORDER BY rowid")) {
+      const u = detailOf(j).untold;
+      if (!u || detailOf(j).held || now() < u.next) continue; // held again: its next answer says what matters
+      const why = tell(handleOf(j), u.text);
+      if (typeof why === "string") keepUntold(j, u, why);
+      else delivered(j, u.stamp);
+    }
+  }
+  // While an undelivered line is being tried, its agent is not judged on it; an answer is never overwritten by a nudge.
+  const waitsForTell = (d) => !!d.untold && (d.untold.stamp === "answered" || d.untold.stamp === "retold" || !d.untold.reported);
+
   // A deadline fired: fail the attempt with the clock that ran out, nudge, park, or arm the next deadline.
   function evaluate(job, t) {
     const d = detailOf(job);
@@ -587,15 +641,14 @@ function start(opts) {
     if (!idle && t - Math.max(st ? st.updatedAt || 0 : 0, ref0) >= HEARTBEAT_S) return failAttempt(job, "heartbeat_timeout");
     if (pol.timeout_min && t - job.started_at - (job.needs_you_total || 0) >= pol.timeout_min * 60) return failAttempt(job, "job_timeout");
     if (st && st.tool && t - Math.max(st.lastToolAt || 0, ref0) >= (TOOL_LIMIT_S[st.tool] || TOOL_LIMIT_DEFAULT_S)) return failAttempt(job, "tool_timeout");
-    if (d.told_at && st && st.state === "ready" && t - d.told_at >= REPORT_GRACE_S) return failAttempt(job, "no_report");
+    if (!waitsForTell(d) && d.told_at && st && st.state === "ready" && t - d.told_at >= REPORT_GRACE_S) return failAttempt(job, "no_report");
     const stuck = st && st.state === "busy" && !st.tool &&
       t - Math.max(st.lastToolAt || 0, st.turnStartedAt || 0, ref0) >= NO_PROGRESS_S;
     let nd = d;
-    if (stuck && d.nudged_at && t - d.nudged_at >= NUDGE_GRACE_S) return failAttempt(job, "no_progress");
-    if (stuck && !d.nudged_at) {
+    if (stuck && !waitsForTell(d) && d.nudged_at && t - d.nudged_at >= NUDGE_GRACE_S) return failAttempt(job, "no_progress");
+    if (stuck && !d.nudged_at && !waitsForTell(d)) {
       nd = { ...d, nudged_at: t };
-      const handle = handleOf(job);
-      effects.push(() => tell(handle, `No progress for 15 minutes. Finish the job and write your report to ${job.report}`));
+      effects.push(() => say(job.id, `No progress for 15 minutes. Finish the job and write your report to ${job.report}`, "nudged_at"));
     } else if (!stuck && d.nudged_at) {
       nd = { ...d, nudged_at: null };
     }
@@ -633,7 +686,7 @@ function start(opts) {
     const ny = endNeedsYou(job, t);
     const rows = [...cancelTimers(job.id), ["jobs", { ...job, ...ny.fields, state: "failed", ended_at: t, head: gitHead(wtOf(spec)) }], ...ny.rows];
     const proto = { kind: job.kind, task: job.task === null ? undefined : job.task, tier: job.tier, model: job.model };
-    const carry = { ...d, deadline: undefined, dl: undefined, nudged_at: undefined, told_at: undefined, parked: undefined, resumed_at: undefined, reserved: undefined, pane_resumed_ms: undefined };
+    const carry = { ...d, untold: undefined, deadline: undefined, dl: undefined, nudged_at: undefined, told_at: undefined, parked: undefined, resumed_at: undefined, reserved: undefined, pane_resumed_ms: undefined };
     let next = null;
     let exhausted = false;
     let asked = {}; // trust_dialog: what the park asks, kept with the failure so the replay of its commands reads no disk
@@ -851,20 +904,19 @@ function start(opts) {
       const d = detailOf(cur);
       fs.rmSync(cur.report, { force: true });
       emit("hold_answer_retold", { spec: cur.spec, job: cur.id, hold: d.answered.hold,
-        rows: [["jobs", withDetail(cur, { ...d, answered: { ...d.answered, retold: true } })]], text: `told again: ${cur.id}` });
-      const handle = handleOf(cur);
-      effects.push(() => tell(handle, d.answered.text));
+        rows: [["jobs", withDetail(cur, { ...d, answered: { ...d.answered, retold: true } })]], text: `telling again: ${cur.id}` });
+      effects.push(() => say(cur.id, d.answered.text, "retold"));
       return undefined;
     }
     const st = validReport(cur);
     if (st) { finishJob(cur, st); return undefined; }
     const d = detailOf(cur);
+    if (waitsForTell(d)) return undefined; // it has not heard the last line yet
     if (d.told_at) { failAttempt(cur, "no_report"); return undefined; }
     const nd = { ...d, told_at: t };
     const r = deadlineRows(cur, nd, nextDue(cur, nd, t));
     emit("report_nudge", { spec: cur.spec, job: cur.id, rows: r.rows, text: `no report yet: ${cur.report}` });
-    const handle = handleOf(cur);
-    effects.push(() => tell(handle, `Your report is missing or has no valid json:status block. Write it to ${cur.report}`));
+    effects.push(() => say(cur.id, `Your report is missing or has no valid json:status block. Write it to ${cur.report}`, "told_at"));
     return undefined;
   }
 
@@ -1480,7 +1532,7 @@ function start(opts) {
     } else if (c.type === "retry_job") {
       const old = get("jobs", c.job);
       const job = newJob(spec, { kind: old.kind, task: old.task === null ? undefined : old.task, tier: old.tier, model: old.model },
-        { ...detailOf(old), try: 1, deadline: undefined, dl: undefined, nudged_at: undefined, told_at: undefined, reserved: undefined });
+        { ...detailOf(old), try: 1, untold: undefined, deadline: undefined, dl: undefined, nudged_at: undefined, told_at: undefined, reserved: undefined });
       emit("job_created", { ...base, job: job.id, rows: [["jobs", job]], task: old.task === null ? undefined : old.task, tier: job.tier, retry_of: old.id });
     } else if (c.type === "extend_budget") {
       const cur = get("specs", spec.id);
@@ -1514,15 +1566,16 @@ function start(opts) {
           if (old.report) fs.rmSync(old.report, { force: true });
           const d = detailOf(old);
           const nd = { ...d, held: undefined, keep: undefined, held_at: undefined, resumed_at: t, nudged_at: undefined, told_at: undefined,
-            answered: { hold: c.hold, text, at: t } };
+            untold: undefined, answered: { hold: c.hold, answer: c.answer, text, at: t } };
           // held time is not job time; the new deadline cancels the hold_keep timer
           const r = deadlineRows({ ...old, needs_you_total: (old.needs_you_total || 0) + (t - d.held_at) }, nd, t + HEARTBEAT_S);
-          emit("hold_resumed_in_place", { ...base, job: old.id, rows: r.rows, hold: c.hold, hold_answer: c.answer, text: `${c.answer}: ${old.id} goes on` });
-          tell(handleOf(old), text);
+          // the command's own event (it carries `cause`); hold_resumed_in_place is written when the line was typed
+          emit("hold_answered_in_place", { ...base, job: old.id, rows: r.rows, hold: c.hold, hold_answer: c.answer, text: `${c.answer}: telling ${old.id}` });
+          say(old.id, text, "answered");
           return undefined;
         }
         const job = newJob(spec, { kind: old.kind, task: old.task === null ? undefined : old.task, tier: old.tier, model: old.model },
-          { ...detailOf(old), try: 1, deadline: undefined, dl: undefined, nudged_at: undefined, told_at: undefined, reserved: undefined, parked: undefined,
+          { ...detailOf(old), try: 1, untold: undefined, deadline: undefined, dl: undefined, nudged_at: undefined, told_at: undefined, reserved: undefined, parked: undefined,
             resumed_at: undefined, held: undefined, keep: undefined, held_at: undefined, resume_of: old.id, hold: c.hold, hold_answer: c.answer, resume_text: text });
         emit("job_created", { ...base, job: job.id, rows: [["jobs", job]], task: old.task === null ? undefined : old.task, tier: job.tier,
           resume_of: old.id, hold: c.hold, hold_answer: c.answer });
@@ -1544,7 +1597,7 @@ function start(opts) {
           try { await backend.kill(handleOf(old)); } catch (e) { kill = String((e && e.message) || e); }
         }
         const job = newJob(spec, { kind: old.kind, task: old.task === null ? undefined : old.task, tier: old.tier, model: old.model },
-          { ...detailOf(old), deadline: undefined, dl: undefined, nudged_at: undefined, told_at: undefined, parked: undefined, resumed_at: undefined });
+          { ...detailOf(old), untold: undefined, deadline: undefined, dl: undefined, nudged_at: undefined, told_at: undefined, parked: undefined, resumed_at: undefined });
         emit("job_created", { ...base, job: job.id, rows: [["jobs", job]], task: old.task === null ? undefined : old.task, tier: job.tier,
           trust_retry_of: old.id, trusted, trust_output: output, ...(kill ? { kill_error: kill } : {}),
           text: trusted ? `${output}: ${job.id}` : `trust failed (${output}): ${job.id}` });
@@ -2472,6 +2525,7 @@ function start(opts) {
         }
         staleWaits();
         endHeldWithReport();
+        retryTells();
         await advance();
         // scheduled runs are not jobs: their windows open and their ends are recorded here, and neither waits for the command
         const sctx = { project, tmuxArgs: opts.tmuxArgs, now: now() };

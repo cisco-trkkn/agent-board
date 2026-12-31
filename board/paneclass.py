@@ -3,6 +3,8 @@
 
 Shared by tmux-dash (server.py) and the session helpers (sessions.py), so both read panes the same way.
 CLI: paneclass.py status <pane-id>   -> prints "<kind> <status>"
+     paneclass.py tellable <pane-id> -> exit 0 when a line may be typed into the pane (tmux-ctl tell); else exit 1
+                                        with the reason on stdout
 """
 import json
 import os
@@ -325,6 +327,37 @@ def dialog_kind(rows):
     return "permission" if PERMISSION_RE.search("\n".join(tail_rows)) else "question"
 
 
+def box_has_text(raw_rows):
+    """True when the open input box (input_box_open) holds anything not drawn dim, on its `❯` row or a row below it down
+    to the closing rule. Stricter than input_has_text, which reads the `❯` row and takes `Try "` for the placeholder by
+    its words: a line typed over a draft would submit it. Claude's own suggestion and placeholder are dim."""
+    rows = [_plain_and_dim(r) for r in raw_rows]
+    top = next((n for n in range(len(rows) - 1, -1, -1) if rows[n][0].lstrip().startswith("❯")), len(rows))
+    for n in range(top, len(rows)):
+        plain, dim = rows[n]
+        if n > top and RULE_RE.match(plain):
+            break
+        start = plain.index("❯") + 1 if n == top else 0
+        if any(not ch.isspace() and not d for ch, d in zip(plain[start:], dim[start:])):
+            return True
+    return False
+
+
+def tell_refusal(raw_rows, bell, mod=None):
+    """Why no line may be typed into this Claude pane, or None. raw_rows: `capture-pane -e` rows. An open input box means
+    no dialog is up (a dialog replaces it), so the bell a finished turn leaves says nothing; without one the bell and the
+    prompt words decide."""
+    rows = [_plain_and_dim(r)[0].rstrip() for r in raw_rows]
+    while rows and not rows[-1]:
+        rows.pop()
+    box = input_box_open(rows)
+    if mod == "waiting" or (not box and (bell or _waiting(_above_tasklist(rows)[-25:]))):
+        return "is waiting on the user (permission prompt or question) — tell the user, don't answer it"
+    if box and box_has_text(raw_rows[:len(rows)]):
+        return "has text in its input box — not typing over it"
+    return None
+
+
 def classify(cmd, rows, bell, mod=None):
     """kind: claude | shell | program ; status: waiting | working | ready | idle | running.
     mod: the pane's fresh agent-status state (mod_states()), preferred over pane text for a claude pane."""
@@ -406,9 +439,23 @@ def pane_status(tmux, pane, lines=40):
     return classify(cmd, rows, bell == "1", mod_states().get(pane))
 
 
+def pane_tell_refusal(tmux, pane):
+    info = tmux("display", "-p", "-t", pane, f"#{{pane_id}}{SEP}#{{window_bell_flag}}{SEP}#{{pane_in_mode}}", check=True).strip()
+    pane_id, bell, in_mode = info.split(SEP)
+    if in_mode == "1":
+        return "is in copy mode — keys would not reach the agent"
+    raw = tmux("capture-pane", "-p", "-e", "-J", "-t", pane, "-S", "-40", check=True).splitlines()
+    return tell_refusal(raw, bell == "1", mod_states().get(pane_id))
+
+
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "status":
+    if len(sys.argv) == 3 and sys.argv[1] == "tellable":
+        why = pane_tell_refusal(tmux_runner(), sys.argv[2])
+        if why:
+            print(why)
+            sys.exit(1)
+    elif len(sys.argv) == 3 and sys.argv[1] == "status":
         print(*pane_status(tmux_runner(), sys.argv[2]))
     else:
-        print("usage: paneclass.py status <pane-id>", file=sys.stderr)
+        print("usage: paneclass.py status|tellable <pane-id>", file=sys.stderr)
         sys.exit(2)
