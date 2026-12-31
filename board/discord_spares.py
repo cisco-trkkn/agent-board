@@ -7,7 +7,9 @@ half-written spare: not listed, not claimed. Writes run under _spare/.lock. A to
 module only through token(); no message, exception text or command line holds it. Test: tests/test_discord_spares.py.
 
   discord_spares.py add [<name>]   the token on stdin
-  discord_spares.py list"""
+  discord_spares.py list
+
+TC_DISCORD_API, for a test's fake Discord, replaces the API address only when it is http://127.0.0.1:<port>[/path]."""
 import base64
 import contextlib
 import fcntl
@@ -27,6 +29,7 @@ import tc_env  # noqa: E402
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 PROJECT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")   # no `_spare`, `_shared` or other folder of the board's own
 TOKEN_RE = re.compile(r"[A-Za-z0-9._-]+")   # anything else could break a header, and urllib's error would quote it
+LOCAL_API_RE = re.compile(r"http://127\.0\.0\.1:[0-9]+(/[A-Za-z0-9/._-]*)?")   # as a whole: `127.0.0.1:x@host` is another host
 USAGE = "usage: discord_spares.py add [<name>] (the token is read from stdin) | list"
 
 
@@ -271,6 +274,11 @@ def _command(argv):
     return 0
 
 
+def api_base(value):
+    """The API address for TC_DISCORD_API's value: the value when it is a local fake, else Discord's."""
+    return value if LOCAL_API_RE.fullmatch(value) else newproject.API
+
+
 def main(argv=None):
     try:
         return _command(list(sys.argv[1:] if argv is None else argv))
@@ -281,5 +289,8 @@ def main(argv=None):
     return 1
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":   # the script only: the board imports this module and always calls Discord
+    newproject.API = api_base(os.environ.get("TC_DISCORD_API", ""))
+    if newproject.API.startswith("http://127.0.0.1:"):
+        os.environ["no_proxy"] = "127.0.0.1"   # a proxy would carry the token off the machine
     sys.exit(main())

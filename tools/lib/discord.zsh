@@ -1,11 +1,11 @@
-# discord.zsh — sourced by tmux-ctl for `tmux-ctl discord token|pair|deny|policy|allow|remove|forget|status` (spec 2026-11-11 §6).
+# discord.zsh — sourced by tmux-ctl for `tmux-ctl discord token|pair|deny|policy|allow|remove|forget|status|spare` (spec 2026-11-11 §6).
 # One bot per project: ${TC_STATE:-$HOME/.local/state/agent-board}/discord/<project>/ holds .env (DISCORD_BOT_TOKEN=<token>)
 # and the plugin's access.json (dmPolicy, allowFrom, groups, pending). The token is read from stdin only and never printed.
 # <project> = --project, else the caller's FEEDKEY (inside tmux).
 
 _DC_TOOLS="${${(%):-%x}:A:h:h}"   # file scope: tools/
 _dc_root() { print -r -- "${TC_STATE:-$HOME/.local/state/agent-board}/discord" }
-_dc_usage() { print -u2 "usage: tmux-ctl discord token|pair <code>|deny <code>|policy pairing|allowlist|disabled|allow <id>|remove <id>|forget|status|channel <id>|bridge install|start [--keeper]|stop|audit [--since <ISO>] [--project <name>]|merge-request --project <p> --task <id> --spec <s> --branch <b> [--target main] --tests <line> --verdict <text> [--finding <line>]…|ideas-list [<project>]|ideas-post <file|-> [--dry-run]|uninstall-watch|send [--thread <key>] [<file>…] [-m <text>]|snap [<project>] (the token is read from stdin)"; return 2 }
+_dc_usage() { print -u2 "usage: tmux-ctl discord token|pair <code>|deny <code>|policy pairing|allowlist|disabled|allow <id>|remove <id>|forget|status|channel <id>|bridge install|start [--keeper]|stop|audit [--since <ISO>] [--project <name>]|merge-request --project <p> --task <id> --spec <s> --branch <b> [--target main] --tests <line> --verdict <text> [--finding <line>]…|ideas-list [<project>]|ideas-post <file|-> [--dry-run]|spare add [<name>]|spare list|uninstall-watch|send [--thread <key>] [<file>…] [-m <text>]|snap [<project>] (the token is read from stdin)"; return 2 }
 _dc_tokenish() { [[ "$1" == *.* && ${#1} -ge 50 ]] }
 
 discord_cmd() {
@@ -14,6 +14,7 @@ discord_cmd() {
   [[ "$sub" == (send|snap) ]] && { _dc_send "$sub" "$@"; return $? }   # files out: paths and a message, never a token
   [[ "$sub" == merge-request ]] && { python3 -I "${_DC_TOOLS:h}/board/discord_merge.py" request "$@"; return $? }   # the queue's merge approval: free text (tests, verdict, findings) goes to Python's argv, never a token check or a shell
   [[ "$sub" == (ideas-list|ideas-post) ]] && { python3 -I "${_DC_TOOLS:h}/board/discord_ideas.py" "${sub#ideas-}" "$@"; return $? }   # /ideas: free-text argv goes to Python, never a token check
+  [[ "$sub" == spare ]] && { _dc_spare "$@"; return $? }   # the spare bots: no project
   [[ "$sub" == migrate ]] && { _dc_migrate; return 0 }   # machine cleanup: no project
   [[ "$sub" == uninstall-watch ]] && { _dc_uninstall_watch; return 0 }   # machine cleanup: no project
   local -a pos=()
@@ -87,6 +88,31 @@ _dc_token() {
   chmod 700 "$dir"; chmod 600 "$dir/.env"
   _dc_write "$dir" 'if (.ackReaction // null) == null then .ackReaction = "👀" else . end' || return 1
   print -r -- "discord: token saved for $project in $dir (restart its lead: agent-board lead --continue, or Restart orchestrator on the board)"
+}
+
+# _dc_spare add [<name>] | list: the store of spare bots (board/discord_spares.py). add reads the token here, hidden at a
+# terminal, and pipes it on: it is never on a command line.
+_dc_spare() {
+  local act="$1" name="$2" a tok out root="$(_dc_root)/_spare" py="${_DC_TOOLS:h}/board/discord_spares.py"
+  for a in "$@"; do
+    if _dc_tokenish "$a"; then
+      print -u2 "discord: the token is never taken from the command line; pipe it on stdin: print -r -- \"\$TOK\" | tmux-ctl discord spare add"
+      return 2
+    fi
+  done
+  case "$act" in
+    list) (( $# == 1 )) || { _dc_usage; return 2 }
+          python3 -I "$py" list ;;
+    add)  (( $# <= 2 )) && [[ "$name" != -* ]] || { _dc_usage; return 2 }
+          if (( $# == 2 )) && ! [[ "$name" =~ '^[a-z0-9][a-z0-9-]{0,31}$' ]]; then   # before the prompt names a folder; not echoed
+            print -u2 "discord: a spare name uses lower-case letters, digits and '-' (at most 32)"; return 2
+          fi
+          if [[ -t 0 ]]; then read -rs "tok?Bot token (saved in $root/${name:-<new spare>}): "; print -u2; else read -r tok; fi
+          out="$(print -r -- "$tok" | python3 -I "$py" add ${name:+"$name"})" || return
+          name="${${(f)out}[1]#added }"
+          print -r -- "spare: $name saved in $root/$name" ;;
+    *) _dc_usage; return 2 ;;
+  esac
 }
 
 _dc_pair() {   # _dc_pair <dir> <code>

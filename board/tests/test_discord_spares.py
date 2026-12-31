@@ -410,6 +410,23 @@ class Cli(Base):
         self.assertEqual((lst.returncode, lst.stdout, lst.stderr), (0, "0 left\n", ""))
 
 
+class Api(unittest.TestCase):
+    """TC_DISCORD_API (a test's fake Discord) is taken only as a whole local address. No call is made here."""
+
+    def test_a_local_address_is_taken(self):
+        for v in ("http://127.0.0.1:8123", "http://127.0.0.1:8123/", "http://127.0.0.1:8123/api/v10", "http://127.0.0.1:1/a_b.c-d"):
+            self.assertEqual(sp.api_base(v), v)
+
+    def test_any_other_value_is_ignored(self):
+        for v in ("", "http://127.0.0.1:x@other.example/", "http://127.0.0.1:80@other.example/", "http://other.example:80",
+                  "https://127.0.0.1:8123", "http://127.0.0.1", "http://127.0.0.1:/api", "http://localhost:8123",
+                  "http://127.0.0.1.other.example:80", "http://127.0.0.1:8123\n", "http://127.0.0.1:8123/a\nb",
+                  "http://127.0.0.1:8123?x=1", "http://127.0.0.1:8123/#f", " http://127.0.0.1:8123",
+                  "http://127.0.0.1:\u0668\u0668"):
+            with self.subTest(value=v):
+                self.assertEqual(sp.api_base(v), newproject.API)
+
+
 REAL_HTTP = newproject._http
 
 if __name__ == "__main__":
