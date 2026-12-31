@@ -586,6 +586,69 @@ class Resume(Base):
         self.assertEqual((self.steps()["disk"], len(self.ctl.argvs(("project", "new")))), ("failed", 1))
 
 
+class Races(Base):
+    """A second caller (a resume in the board's thread, a finished worker) arrives after a step was seen as startable and
+    before it is taken."""
+    def during(self, attr, other, when=lambda *a: True):
+        """Patch np.<attr> so that `other` runs once, just before the first matching call goes through."""
+        real, ran = getattr(np, attr), []
+
+        def hooked(*a, **kw):
+            if not ran and when(*a):
+                ran.append(1)
+                other()
+            return real(*a, **kw)
+
+        p = mock.patch.object(np, attr, hooked)
+        p.start()
+        self.addCleanup(p.stop)
+        return ran
+
+    def resume(self):
+        np.on_slash(self.bot, {"name": "np1", "channel_id": "CC", "iid": "I3"})
+
+    def test_a_resume_between_a_workers_next_step_check_and_its_start_starts_it_once(self):
+        ran = self.during("_start", self.resume, lambda d, name, s, *a: s == "check")
+        self.modal()
+        self.paste()
+        self.assertEqual((ran, self.rest.calls.count(("GET", "/applications/@me"))), ([1], 1))
+        self.assertEqual(self.steps()["check"], "done")
+
+    def test_a_resume_at_the_channel_step_writes_one_create_event(self):
+        ran = self.during("_channel_op", self.resume)
+        self.to_channel()
+        self.assertEqual(ran, [1])
+        creates = [o for o in self.outbox() if o["op"] == "create_channel"]
+        self.assertEqual(len(creates), 1)
+        self.assertEqual(self.result(creates[0], ok=True, channel_id="555"), "done")
+
+    def test_two_retries_of_a_failed_step_start_it_once(self):
+        self.ctl.fail["project new"] = (1, "project: disk full")
+        self.modal()
+        del self.ctl.fail["project new"]
+        started, answers = [], []
+        click = lambda: answers.append(np.on_click(self.bot, "U1", "ab:np:retry:np1:disk"))
+        with mock.patch.object(np, "_spawn", started.append):
+            ran = self.during("_locked", click)   # the first lock the first click takes
+            click()
+        self.assertEqual((ran, sorted(answers), len(started)), ([1], ["not failed", "retrying"], 1))
+
+    def test_a_late_bot_step_does_not_end_a_running_one(self):
+        started, spares = [], np._spares()
+
+        def claim(project):
+            if not started:
+                with mock.patch.object(np, "_spares", lambda: mock.Mock(claim=lambda p: {"name": "spare-1"}, left=spares.left)):
+                    self.resume()
+                raise OSError("unreadable")
+            return None
+
+        with mock.patch.object(np, "_spawn", lambda fn: started.append(fn) if np.load("np1")["steps"]["bot"]["state"] == "running" else fn()), \
+                mock.patch.object(np, "_spares", lambda: mock.Mock(claim=claim, left=spares.left)):
+            self.modal()
+        self.assertEqual((len(started), self.steps()["bot"]), (1, "running"))
+
+
 class Corrections(Base):
     def test_the_form_with_a_failed_clone_takes_the_new_url(self):
         self.ctl.fail["project new"] = (1, "project: clone failed: fatal: repository 'bad' not found")

@@ -180,17 +180,33 @@ class Spare(SpareBase):
         self.two()
         real = np._start
 
-        def dies_at_bot(d, name, s, fn, payload=None):
+        def dies_at_bot(d, name, s, *a, **kw):
             if s != "bot":
-                real(d, name, s, fn, payload)
+                real(d, name, s, *a, **kw)
 
         with mock.patch.object(np, "_start", dies_at_bot):
             self.modal()
-        self.assertEqual((self.steps()["bot"], self.state()["spare"], self.saved()), ("pending", "spare-1", []))
+        self.assertEqual((self.steps()["bot"], self.states(), self.saved()),
+                         ("pending", {"spare-1": "claimed", "spare-2": "ok"}, []))
         self.assertEqual(np.on_slash(self.bot, {"name": "np1", "channel_id": "CC", "iid": "I3"}), "resumed")
         self.assertEqual(self.saved(), [ONE + "\n"])
         self.assertEqual(self.states(), {"spare-2": "ok"})
         self.assertEqual((self.steps()["bot"], self.steps()["check"], self.steps()["joined"]), ("done", "done", "waiting"))
+
+    def test_a_resume_between_the_claim_and_the_start_takes_no_second_spare(self):
+        self.two()
+        real, ran = np._start, []
+
+        def resumed_first(d, name, s, *a, **kw):
+            if s == "bot" and not ran:
+                ran.append(1)
+                np.on_slash(self.bot, {"name": "np1", "channel_id": "CC", "iid": "I3"})
+            return real(d, name, s, *a, **kw)
+
+        with mock.patch.object(np, "_start", resumed_first):
+            self.modal()
+        self.assertEqual((ran, self.saved(), self.states()), ([1], [ONE + "\n"], {"spare-2": "ok"}))
+        self.assertEqual((self.steps()["bot"], self.steps()["check"]), ("done", "done"))
 
     def test_a_board_restart_goes_on_with_the_same_spare(self):
         self.two()

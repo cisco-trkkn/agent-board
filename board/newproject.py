@@ -182,6 +182,19 @@ def _set(st, s, state, error="", **kw):
     st["steps"][s] = {"state": state, "error": error, "at": _clock(), **kw}
 
 
+def _take(name, s, state, frm="pending", error="", updates=None, **kw):
+    """The one place a step leaves `frm` (compare-and-set under the state lock), so that of two callers only one acts.
+    The saved state, or None when the step is not in `frm` any more: then do nothing."""
+    with _locked(name):
+        st = load(name)
+        if st is None or _step(st, s)["state"] != frm:
+            return None
+        st.update(updates or {})
+        _set(st, s, state, error, **kw)
+        _save(st)
+        return st
+
+
 def _last_line(out):
     lines = [l.strip() for l in str(out or "").splitlines() if l.strip()]
     return lines[-1][:300] if lines else ""
@@ -400,7 +413,7 @@ def _resume(d, st, iid, source="", target=""):
         return f"refused: {why}"[:80]
     with _locked(name):
         st = load(name)
-        if changed and _step(st, "disk")["state"] != "running":
+        if changed and _step(st, "disk")["state"] not in ("running", "done"):
             st["source"], st["target"], st["dir"] = source, (target if source != "new" else ""), None
             _set(st, "disk", "pending")
         old = st["card"]
@@ -451,12 +464,9 @@ def _advance(d, name):
     elif s == "check":
         _start(d, name, "check", _do_check)
     elif s == "joined":
-        with _locked(name):
-            st = load(name)
-            _set(st, "joined", "waiting")
-            st["join"] = {"since": _clock(), "last": 0, "inflight": None}
-            _save(st)
-        _card(d, st)
+        st = _take(name, "joined", "waiting", updates={"join": {"since": _clock(), "last": 0, "inflight": None}})
+        if st:
+            _card(d, st)
     elif s == "channel":
         _channel_op(d, name)
     elif s == "access":
@@ -473,12 +483,11 @@ def _note(name, **updates):
 
 
 def _bot_end(d, name, state, error="", **updates):
-    with _locked(name):
-        st = load(name)
-        st.update(updates)
-        _set(st, "bot", state, error)
-        _save(st)
-    _card(d, st)
+    """End a pending bot step that needs no worker; False when another caller already moved it."""
+    st = _take(name, "bot", state, error=error, updates=updates)
+    if st:
+        _card(d, st)
+    return bool(st)
 
 
 def _bot_step(d, name):
@@ -487,8 +496,8 @@ def _bot_step(d, name):
     st = load(name)
     if _env_token(name):
         _release_saved(st)
-        _bot_end(d, name, "done")
-        _advance(d, name)
+        if _bot_end(d, name, "done"):
+            _advance(d, name)
         return
     try:
         got = _spares().claim(name)
@@ -498,8 +507,7 @@ def _bot_step(d, name):
     if got is None:
         _bot_end(d, name, "waiting", no_spare=True, spare=None)
         return
-    _note(name, spare=got["name"], no_spare=False)
-    _start(d, name, "bot", _do_spare)
+    _start(d, name, "bot", _do_spare, updates={"spare": got["name"], "no_spare": False})
 
 
 def _release_saved(st):
@@ -559,14 +567,13 @@ def _do_spare(st, _):
         return {"name_note": note}
 
 
-def _start(d, name, s, fn, payload=None):
-    """Mark s running with a fresh run id, then run fn(st, payload) -> dict of state updates in a worker. The result
-    lands only while the step still carries that run id."""
+def _start(d, name, s, fn, payload=None, frm="pending", updates=None):
+    """Take s from frm to running with a fresh run id, then run fn(st, payload) -> dict of state updates in a worker. The
+    result lands only while the step still carries that run id. Starts nothing when s is not in frm."""
     run = secrets.token_hex(4)
-    with _locked(name):
-        st = load(name)
-        _set(st, s, "running", run=run)
-        _save(st)
+    st = _take(name, s, "running", frm=frm, updates=updates, run=run)
+    if st is None:
+        return
     _card(d, st)
 
     def go():
@@ -676,13 +683,9 @@ def _channel_op(d, name):
     new bot's token, in a worker; the bridge looks up with the agent-board bot's. A channel neither bot can see cannot be
     detected: a second one of that name is made."""
     req = secrets.token_hex(4)
-    with _locked(name):
-        st = load(name)
-        _set(st, "channel", "running", run=req)
-        st["req"] = {"channel": req}
-        st.pop("found", None)
-        st.pop("found_type", None)
-        _save(st)
+    st = _take(name, "channel", "running", updates={"req": {"channel": req}, "found": None, "found_type": None}, run=req)
+    if st is None:
+        return
     _card(d, st)
     _spawn(lambda: _channel_run(d, name, req))
 
@@ -800,7 +803,7 @@ def on_token(d, ev):
         _do_token(st, tok)
         # the check step runs next from _advance; a token pasted after a rejected check re-arms that check
         return {"spare": None, "_steps": {"check": ("pending", "")}}   # the pasted bot is nobody's spare
-    _start(d, name, "bot", save, payload=tok)
+    _start(d, name, "bot", save, payload=tok, frm="waiting")
     return "token received"
 
 
@@ -815,12 +818,8 @@ def on_click(d, user, cid):
     st = load(name)
     if st is None:
         return "unknown"
-    if _step(st, s)["state"] != "failed":
+    if not _take(name, s, "pending", frm="failed"):
         return "not failed"
-    with _locked(name):
-        st = load(name)
-        _set(st, s, "pending")
-        _save(st)
     _audit(d, user, s, name, "retry")
     _advance(d, name)
     return "retrying"
