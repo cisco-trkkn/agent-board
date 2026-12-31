@@ -164,7 +164,8 @@ def _project_of(bot_id):
 
 
 def add(tok, name=""):
-    """Check the bot with Discord and file it; returns the spare's name. Nothing is filed when a check fails."""
+    """Check the bot with Discord and file it; returns the spare's name. Nothing is filed when a check fails. A bot that
+    is a `bad` spare gets the new token there, and is `ok` again."""
     if name:
         _folder(name)
     if not (isinstance(tok, str) and TOKEN_RE.fullmatch(tok)):
@@ -178,12 +179,16 @@ def add(tok, name=""):
         raise SpareError("turn on Message Content Intent for this bot first")
     if not any(isinstance(g, dict) and str(g.get("id")) == guild for g in _ask("/users/@me/guilds", tok, list)):
         raise SpareError("the bot is not in the server: invite it first")
-    owner = _project_of(bot_id)
+    project = _project_of(bot_id)
     with _locked():
-        owner = next((n for n, m in _all() if m.get("bot_id") == bot_id), owner)
-        if owner:
-            raise SpareError(f"already used by {owner}")
-        if not name:
+        if project:
+            raise SpareError(f"already used by {project}")
+        own, meta = next(((n, m) for n, m in _all() if m.get("bot_id") == bot_id), ("", None))
+        if own:
+            if meta.get("state") != "bad" or name not in ("", own):
+                raise SpareError(f"already used by {own}")
+            name = own
+        elif not name:
             n = 1
             while _meta(f"spare-{n}"):
                 n += 1
@@ -192,7 +197,8 @@ def add(tok, name=""):
             raise SpareError(f"the spare name is taken: {name}")
         d = _private(_folder(name))
         _write(d / ".env", f"DISCORD_BOT_TOKEN={tok}\n")
-        _save(name, {"app_id": str(app.get("id") or bot_id), "bot_id": bot_id, "added": time.time(), "state": "ok",
+        _save(name, {"app_id": str(app.get("id") or bot_id), "bot_id": bot_id,
+                     "added": meta["added"] if meta else time.time(), "state": "ok",
                      "project": "", "error": ""})
     return name
 

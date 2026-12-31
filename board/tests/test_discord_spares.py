@@ -133,6 +133,52 @@ class Add(Base):
         sp.add(TOKEN)
         self.assertEqual(self.refused(sp.add, token_of(111, "reset")), "already used by spare-1")
 
+    def test_a_bad_spare_takes_a_new_token(self):
+        for name in ("", "spare-1"):
+            with self.subTest(name=name):
+                if not sp.listing():
+                    sp.add(TOKEN)
+                sp.claim("alpha")
+                sp.mark_bad("spare-1", "Discord answered 401")
+                added = self.meta("spare-1")["added"]
+                self.assertEqual(sp.add(token_of(111, f"reset{name}"), name), "spare-1")
+                m = self.meta("spare-1")
+                self.assertEqual((m["state"], m["project"], m["error"], m["added"]), ("ok", "", "", added))
+                self.assertEqual(sp.token("spare-1"), token_of(111, f"reset{name}"))
+                self.assertEqual(len(sp.listing()), 1)
+
+    def test_a_bad_spare_keeps_its_token_when_a_check_fails(self):
+        sp.add(TOKEN)
+        sp.mark_bad("spare-1", "e")
+        self.d.flags = 0
+        self.assertIn("Message Content Intent", self.refused(sp.add, token_of(111, "reset"), "spare-1"))
+        self.assertEqual((sp.token("spare-1"), self.meta("spare-1")["state"]), (TOKEN, "bad"))
+
+    def test_a_claimed_spare_is_still_refused(self):
+        sp.add(TOKEN)
+        sp.claim("alpha")
+        self.assertEqual(self.refused(sp.add, token_of(111, "reset"), "spare-1"), "already used by spare-1")
+        self.assertEqual((sp.token("spare-1"), self.meta("spare-1")["state"]), (TOKEN, "claimed"))
+
+    def test_another_bot_does_not_replace_a_bad_spare(self):
+        sp.add(TOKEN)
+        sp.mark_bad("spare-1", "e")
+        self.assertIn("name is taken", self.refused(sp.add, token_of(222), "spare-1"))
+        self.assertEqual((sp.token("spare-1"), self.meta("spare-1")["state"]), (TOKEN, "bad"))
+
+    def test_a_bad_spares_bot_is_not_filed_under_a_second_name(self):
+        sp.add(TOKEN)
+        sp.mark_bad("spare-1", "e")
+        self.assertEqual(self.refused(sp.add, token_of(111, "reset"), "other"), "already used by spare-1")
+        self.assertEqual([s["name"] for s in sp.listing()], ["spare-1"])
+
+    def test_a_bad_spare_of_a_projects_bot_stays_refused(self):
+        sp.add(TOKEN)
+        sp.mark_bad("spare-1", "e")
+        self.project_token("np1", token_of(111, "its own"))
+        self.assertEqual(self.refused(sp.add, token_of(111, "reset")), "already used by np1")
+        self.assertEqual(sp.token("spare-1"), TOKEN)
+
     def test_a_projects_bot_is_refused(self):
         self.project_token("np1", token_of(111, "older"))     # the same bot, with a token that was reset since
         self.assertEqual(self.refused(sp.add, TOKEN), "already used by np1")
