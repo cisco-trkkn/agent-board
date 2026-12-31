@@ -22,10 +22,11 @@ _USER = re.compile(r"\busers?\b", re.I)
 # a double quote of any language, a backtick, or a span in single quotes (an apostrophe inside a word opens none)
 _QUOTE_MARK = re.compile(r"""["“”„«»‘`]|(?<!\w)'[^']+'(?!\w)""")
 # what a user did with a choice, or has of one; "picks", "browser" or "can" say nothing the user decided
-_ATTRIBUTION = re.compile(r"\busers?(\s+\(|,\s*20\d\d|\s*:"
-                          r"|['’]s\s+(words?|rules?|choice|decision|ruling|request|answer)\b|\s+(decision|ruling|choice)\b"
-                          r"|\s+(said|says|wants?|wanted|asked|decided|prefers|picked|chose|chosen|approved|rejected|confirmed"
-                          r"|requires|required|requested|instructed|ruled|told)\b)"
+_ATTRIBUTION = re.compile(r"\busers?(\s+\(|,\s*20\d\d|(?<!\bgit user)(?<!\bper user)(?<!\bservice user)\s*:"   # account names
+                          r"|['’]s\s+(words?|rules?|choices?|decisions?|rulings?|request|answer|instructions?)\b"
+                          r"|\s+(decisions?|rulings?|choices?)\b"
+                          r"|(\s+(has|have))?(\s+explicitly)?\s+(said|says|wants?|wanted|asked|decided|prefers|picked|chose|chosen"
+                          r"|approved|rejected|confirmed|requires|required|requested|instructed|ruled|told)\b)"
                           r"|\b(per|by)\s+the\s+users?\b", re.I)
 _BULLET = re.compile(r"^\s*[-*+•]\s+")
 
