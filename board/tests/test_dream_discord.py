@@ -19,7 +19,10 @@ class PostRunTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        p = mock.patch.dict(os.environ, {"TC_STATE": tmp.name + "/state", "TC_CONTEXT_DIR": tmp.name + "/ctx"})
+        self.tmp = Path(tmp.name)
+        p = mock.patch.dict(os.environ, {k: f"{tmp.name}/{k.lower()}" for k in
+                            ("TC_STATE", "TC_CONTEXT_DIR", "TC_ENGINE_DIR", "TC_IDEAS_DIR", "HOME",
+                             "TASK_OBSERVER_WORKSPACE")})
         p.start()
         self.addCleanup(p.stop)
         self.d = tc_env.discord_dir("p")
@@ -96,6 +99,134 @@ class PostRunTest(unittest.TestCase):
         t = self.text()
         self.assertEqual(len(t), DD.TEXT_MAX)
         self.assertIn(f"+ {'x' * 80} · src:abc234\n", t)
+
+    def pair(self, i=0, long=False, **evidence):
+        kept, gone = "the board listens on 7701", "the board listens on 7700"
+        if long:
+            kept, gone = kept + " k" * 340, gone + " g" * 340
+        ev = {"kind": "file", "ref": "docs/ports.md", "day": "2026-12-20", "quote": "port = 7701"}
+        if long:
+            ev["quote"] = "port = 7701 " + "q" * 300
+        ev.update(evidence)
+        line = "- {} (files: docs/ports.md) · 2026-11-02 · src:abc234"
+        return {"pair": "k3v7a" + "bcdefghij"[i], "kept": line.format(kept), "superseded": line.format(gone),
+                "evidence": ev}
+
+    def run_dir(self):
+        d = self.tmp / "run"
+        (d / "out").mkdir(parents=True, exist_ok=True)
+        (d / "out" / "diff.txt").write_text("d")
+        return str(d)
+
+    def quiet(self, **kw):
+        """A night that only settled."""
+        kw.setdefault("settled", [self.pair()])
+        return self.res(counts={"merged": 0, "archived": 0, "stale": 0, "added": 0}, summary="fake summary", **kw)
+
+    def test_a_settled_pair_has_its_line_after_the_counts(self):
+        DD.notify(self.quiet(run_dir=self.run_dir()))
+        self.assertEqual(self.text(), "🌙 memory: merged 0, archived 0, stale 0, added 0; 0 proposals; 0 contradictions\n"
+                         "settled with proof (undo one: tmux-ctl context dream-reopen p <pair>):\n"
+                         '⚖️ k3v7ab: kept "the board listens on 7701" over "the board listens on 7700" · '
+                         'file docs/ports.md, 2026-12-20: "port = 7701"\nfake summary')
+
+    def test_a_settled_only_night_posts_progress_with_revert_and_both_files(self):   # mutation: drop `settled` from the gate
+        r = self.quiet(run_dir=self.run_dir(), settled=[self.pair(long=True)])
+        DD.notify(r)
+        [op] = self.ops()
+        self.assertEqual((op["tier"], op["mention_user"], [b["label"] for b in op["buttons"]]), ("progress", False, ["Revert"]))
+        self.assertEqual([Path(f).name for f in op["files"]], ["diff.txt", "settled.txt"])
+        full = Path(op["files"][1]).read_text()
+        for key in ("kept", "superseded"):
+            self.assertIn(r["settled"][0][key], full)
+        self.assertIn("port = 7701 " + "q" * 300, full)
+
+    def test_a_commit_shows_twelve_characters(self):
+        DD.notify(self.quiet(settled=[self.pair(kind="commit", ref="0123456789abcdef0123", quote="move the port")]))
+        self.assertIn('· commit 0123456789ab, 2026-12-20: "move the port"\n', self.text())
+
+    def test_eight_long_pairs_all_keep_their_line(self):   # mutation: a fixed cut per line loses the last pairs
+        pairs = [self.pair(i, long=True) for i in range(8)]
+        DD.notify(self.quiet(settled=pairs))
+        t = self.text()
+        self.assertLessEqual(len(t), DD.TEXT_MAX)
+        lines = [l for l in t.split("\n") if l.startswith("⚖️")]
+        self.assertEqual(len(lines), 8)
+        for i, l in enumerate(lines):
+            self.assertIn(pairs[i]["pair"], l)
+            for part in ('kept "the board', 'over "the board', 'file docs/ports.md, 2026-12-20: "port'):
+                self.assertIn(part, l)
+        self.assertTrue(t.endswith("\nfake summary"))
+
+    def test_a_long_evidence_path_keeps_every_line(self):   # mutation: an uncut path -> the post is over the limit
+        ref = "report:/" + "very-long-folder/" * 20 + "progress.md:14"
+        pairs = [self.pair(i, long=True, kind="record", ref=ref) for i in range(8)]
+        DD.notify(self.quiet(settled=pairs))
+        t = self.text()
+        self.assertLessEqual(len(t), DD.TEXT_MAX)
+        lines = [l for l in t.split("\n") if l.startswith("⚖️")]
+        self.assertEqual(len(lines), 8)
+        for l in lines:
+            self.assertIn("progress.md:14, 2026-12-20", l)
+
+    def test_contradictions_alone_post_nothing(self):   # mutation: keep `or n` in the condition
+        two = [{"a": "x", "b": "y", "note": "n"}] * 2
+        r = self.quiet(settled=[], contradictions=two)
+        DD.notify(r)
+        self.assertEqual((self.ops(), r["posted"]), ([], False))
+
+    def test_contradictions_get_no_decision_post(self):   # mutation: keep the contradictions op
+        DD.notify(self.res(contradictions=[{"a": "x", "b": "y", "note": "n"}]))
+        self.assertEqual([op["tier"] for op in self.ops()], ["progress"])
+
+    def test_settled_lines_note_and_summary_survive_a_hundred_filed(self):   # mutation: cut at the end only
+        filed = [{"kind": "idea", "text": f"proposal {i:02d} " + "x" * 200} for i in range(100)]
+        note = "3 left over the limit of 100 a run"
+        item = {"entry": "y" * 80, "id": "abc234"}
+        DD.notify(self.quiet(settled=[self.pair(i, long=True) for i in range(3)], proposals=filed, filed=filed,
+                             filed_note=note, from_sessions=[item]))
+        t = self.text()
+        self.assertLessEqual(len(t), DD.TEXT_MAX)
+        lines = t.split("\n")
+        self.assertEqual(lines[1], note)
+        self.assertEqual([i for i, l in enumerate(lines) if l.startswith("⚖️")], [3, 4, 5])
+        self.assertEqual(lines[6], "from lead transcripts (reply `drop <id>` to remove one):")
+        self.assertIn(f"+ {'y' * 80} · src:abc234", lines)
+        shown = len([l for l in lines if l.startswith("filed: ")])
+        self.assertLess(shown, 8)
+        self.assertIn(f"… and {100 - shown} more filed", lines)
+        self.assertEqual(lines[-1], "fake summary")
+
+    def test_a_huge_summary_and_list_still_leave_both_in(self):   # mutation: the list may fill the post
+        items = [{"entry": "z" * 200, "id": f"abc{i:03d}"} for i in range(12)]
+        r = self.quiet(settled=[self.pair(i, long=True) for i in range(8)], from_sessions=items)
+        r["summary"] = "s" * 3000
+        DD.notify(r)
+        t = self.text()
+        self.assertEqual(len(t), DD.TEXT_MAX)
+        self.assertEqual(len([l for l in t.split("\n") if l.startswith("⚖️")]), 8)
+        self.assertIn("\n" + "s" * DD.SUMMARY_MIN, t)
+
+    def test_a_long_project_name_keeps_the_revert_command_and_the_settled_lines(self):
+        p = "p" * 90
+        d = tc_env.discord_dir(p)
+        d.mkdir(parents=True)
+        (d / "bridge.json").write_text(json.dumps({"channel": "C1"}))
+        r = self.quiet(project=p, settled=[self.pair(i, long=True) for i in range(3)])
+        r["summary"] = "s" * 3000
+        DD.notify(r)
+        [op] = [json.loads(f.read_text()) for f in (d / "outbox").glob("*.json")]
+        self.assertTrue(op["text"].endswith(f"\nrevert: tmux-ctl context dream-revert {p} {RUN}"))
+        self.assertIn("\n" + "s" * DD.SUMMARY_MIN, op["text"])
+
+    def test_texts_of_a_pair_are_redacted(self):   # mutation: post the texts as they are
+        token = "ghp_" + "a1B2" * 9
+        pair = self.pair(quote="token = " + token)
+        pair["kept"] = f"- the token is {token} · 2026-11-02"
+        DD.notify(self.quiet(settled=[pair], run_dir=self.run_dir()))
+        [op] = self.ops()
+        self.assertNotIn(token, op["text"])
+        self.assertNotIn(token, Path(op["files"][1]).read_text())
 
 
 if __name__ == "__main__":
