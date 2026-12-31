@@ -319,6 +319,14 @@ class RefusedTest(Base):
                 self.refused("the entry's own record", p=pack(**entries, pieces=[neighbour]), evidence="e4",
                              quote="the board listens on 7701", verdict=f"{loser_side}_wrong")
 
+    def test_a_neighbours_record_that_wraps_the_winners_text_is_no_evidence(self):   # mutation: keep the fact's bullet
+        winner = "- the board listens on 7701 (files: docs/ports.md) · 2026-11-20"
+        for text in ("the board listens on 7701.", "Note: the board listens on 7701",
+                     "I noted that the board listens on 7701 today"):
+            with self.subTest(text=text):
+                self.refused("the entry's own record", p=pack(b=winner, pieces=[dict(RECORD, text=text)]),
+                             evidence="e4", quote=text)
+
     def test_a_record_that_says_more_than_the_winner_does_is_evidence(self):
         winner = "- the board listens on 7701 (files: docs/ports.md) · 2026-11-20"
         self.settled(p=pack(b=winner, pieces=[RECORD]), evidence="e4", quote="the board moved to 7701 today")
