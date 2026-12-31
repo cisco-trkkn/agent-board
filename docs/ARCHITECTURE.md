@@ -498,6 +498,13 @@ Runtime state lives in `TC_STATE`, default `${TMPDIR:-/tmp}/tmux-ctl-$UID/`. It 
 | `~/.local/state/agent-board/discord/<p>/last-user-message.json` | bridge (`bridge.js`) | `remote-ask-guard.sh`. `{"ts", "message_id"}` for the newest allowlisted home-channel message |
 | `~/.local/state/agent-board/discord/sent.jsonl` (+ `.1`) | bridge (`engine/lib/discord/sent_log.js`) and `remote-ask-guard.sh` (`board/discord_shape.py` `log_sent`) | nobody yet; kept to measure the message shape. One row per sent message, never its text: `{"ts","path":"engine"\|"board"\|"bridge"\|"reply","writer","length","hash","headline","passed","refusals","forced"}`. Rotated to `.1` at 1,000,000 bytes; `AB_SENT_LOG` overrides the path |
 | `~/.local/state/agent-board/discord/sent-state.json` | `remote-ask-guard.sh` | `remote-ask-guard.sh`. Refusals per reply text hash, `{"<hash>": {"n", "ts"}}`, for the third-send pass; entries older than a day do not count |
+| `~/.local/state/agent-board/discord/_shared/` (mode 700) | the rows below | what the project bots share; no bot runs on it, and `bridge.js` refuses a folder starting with `_` |
+| `…/_shared/views.json` (+ `views.lock`) | board (`discord_views.write`, once per tick) | the bridges (`/status`, `/queue`, `/approvals` and the other listing commands), board (`discord_commands`, `discord_views.known`) |
+| `…/_shared/ideas/` (`req-<id>.json`, `post-<id>.json`, `state.lock`) | `discord_ideas` (board: `/ideas`, clicks, expiry; `tmux-ctl discord ideas-post`) | `discord_ideas` |
+| `…/_shared/gauth-pending.json` | board (`discord_commands`, `/gauth`) | board (`discord_commands.gauth_sweep`, which closes expired ones) |
+| `…/_shared/evidence/<project>-<task>.json` | `tmux-ctl discord merge-request` (`discord_merge`), with the desk on | `discord_merge` when the merge question is answered |
+| `…/_shared/np-token/<ms>-<hex>.tok` (mode 600) | the `agent-board` bridge (`/new-project` Paste token) | board (`newproject`), which deletes it; a file older than 10 min is swept |
+| `~/.local/state/agent-board/discord/_spare/<name>/` (`.env`, `spare.json`; folder 700, files 600) and `_spare/.lock` | `board/discord_spares.py` (`tmux-ctl discord spare add`; `/new-project` claims a spare, marks it bad or deletes it) | board (`newproject`), `tmux-ctl discord spare list`, the engine desk's pinned board of `agent-board` (`engine/lib/desk/board.js`, `spare.json` only) |
 
 Durable user data is in `~/.local/state/agent-board/` (`ideas/`, `handoffs/`, `context/`, `worktree-sweep.log`, the transient `sweep-*.lock`). Board process state (`token`, `server.pid`, `ttyd.pid`, `*.log`) lives in `~/.local/state/tmux-dash/`.
 

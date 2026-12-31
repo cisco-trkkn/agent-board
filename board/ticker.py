@@ -101,28 +101,6 @@ def project_line(record, live, limits, lead_tasks, now, floor=None, lead_sid="")
     return _fit(head, name, " " + prog if prog else "")
 
 
-def ops_line(records, live, limits, tasks_by_project, now, floors=None, lead_sids=None):
-    w, f, resets = _limits(limits, now)
-    pace = _pace(w, resets, now)
-    best = None
-    spends = []
-    running = 0
-    for r in records:
-        name = r.get("project")
-        c = _lead_ctx(live, r.get("path") or "", (lead_sids or {}).get(name, ""))
-        if c is not None and (best is None or c > best[0]):
-            best = (c, name)
-        if _num(r.get("spend_today")):
-            spends.append(r["spend_today"])
-        if _spec((tasks_by_project or {}).get(name), (floors or {}).get(name)) is not None:
-            running += 1
-    c = best[0] if best else None
-    ctx = "ctx max —" if best is None else f"ctx max {c}% {best[1]}"
-    head = _head(w, f, pace, ctx, _warn(w, f, pace, c))
-    total = f"${sum(spends):.2f}" if spends else "$—"
-    return _cap(head + SEP + total + SEP + f"{running} running")
-
-
 def _tmux(*args):
     """tmux stdout; raises on a missing session or tmux."""
     import subprocess
@@ -130,7 +108,7 @@ def _tmux(*args):
 
 
 def main(argv=None, now=None, home=None):
-    """Print each project's status line, then the ops line, from this Mac's live state. Reads only."""
+    """Print each project's status line from this Mac's live state. Reads only."""
     import sys
     import time
     from pathlib import Path
@@ -146,7 +124,6 @@ def main(argv=None, now=None, home=None):
     try:
         prices = usage.load_prices()
         live = usage.live_sessions(conn, prices, usage.thresholds()[0], now)
-        records, tasks_by, floors, sids = [], {}, {}, {}
         for name in argv:
             try:
                 path = _tmux("display", "-p", "-t", f"={name}:", "#{session_path}").strip()
@@ -160,10 +137,7 @@ def main(argv=None, now=None, home=None):
             rec = {"project": name, "path": path,
                    "spend_today": usage.spend_since(conn, path, usage._midnight(now, 0), prices)}
             floor = discord_feed.spec_floor(name)
-            records.append(rec)
-            tasks_by[name], floors[name], sids[name] = tasks, floor, sid
             print(f"project {name}: " + project_line(rec, live, limits, tasks, now, floor=floor, lead_sid=sid))
-        print("ops: " + ops_line(records, live, limits, tasks_by, now, floors=floors, lead_sids=sids))
     finally:
         conn.close()
 
