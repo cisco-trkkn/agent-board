@@ -22,9 +22,9 @@ function setup(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dbo-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const dir = path.join(root, 'alpha');
-  const oldViews = path.join(root, '_ops'); // old ops folder
-  for (const d of [dir, oldViews, path.join(root, '_shared')]) fs.mkdirSync(d, { recursive: true });
-  for (const d of [oldViews, path.join(root, '_shared')]) fs.writeFileSync(path.join(d, 'views.json'), JSON.stringify(VIEWS));
+  for (const d of [dir, path.join(root, '_shared')]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(root, '_shared', 'views.json'), JSON.stringify(VIEWS));
+  fs.mkdirSync(path.join(root, '_ops'), { recursive: true }); fs.writeFileSync(path.join(root, '_ops', 'views.json'), JSON.stringify(VIEWS)); // old ops folder
   fs.writeFileSync(path.join(dir, 'bridge.json'), JSON.stringify({ channel: 'C1', user: 'U1' }));
   fs.writeFileSync(path.join(dir, '.env'), 'DISCORD_BOT_TOKEN=TOK.abc.SECRETSECRETSECRET\n');
   fs.writeFileSync(path.join(dir, 'access.json'), JSON.stringify({ allowFrom: ['U1'] }));
