@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""discord_merge: merge evidence and the merge-approval request for the ops bot (queue mode `integration: ask`).
+"""discord_merge: merge evidence and the merge-approval request (queue mode `integration: ask`).
 
-`tmux-ctl discord merge-request` -> request(): evidence from git (argv lists only, `--` before paths), written to
-<_ops>/evidence/<project>-<task>.json, and one `merge_approval` decision event in the project's feed (discord_ops mirrors it
-into #approvals). For a desk-on project the request is instead a `merge` row of the question table (options merge|keep), no
-feed event, and questions.tick() hands its answer to apply_answer(). on_merge() is discord_ops' Merge-button hook: it re-checks the branch tip and either tells the lead to
-merge or re-posts fresh evidence. Branch, target, task and project values are shape-checked before anything runs.
-Test: tests/test_discord_merge.py."""
+`tmux-ctl discord merge-request` -> request(): evidence from git (argv lists only, `--` before paths). For a desk-on project
+the request is a `merge` row of the question table (options merge|keep): what the answer is checked against goes to
+_shared/evidence/<project>-<task>.json, and questions.tick() hands the answer to apply_answer(). For a desk-off project it
+is one `merge_approval` decision event in the project's feed that ends `answer at the terminal`, and nothing is stored.
+on_merge() re-checks the branch tip and either tells the lead to merge or asks again with fresh evidence. Branch, target,
+task and project values are shape-checked before anything runs. Test: tests/test_discord_merge.py."""
 import json
 import os
 import re
@@ -25,13 +25,12 @@ ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 SRC_RE = re.compile(r"^merge:([A-Za-z0-9._-]+)(?::([0-9a-f]{8}))?$")
 FILES_SHOWN = 25
-DIFF_MAX = 1800
 TEXT_MAX = 1900
 FINDING_MAX = 200
-DIFF_NOTE = "\n… too long, see board"
 GIT_TIMEOUT = 60
 EVIDENCE_MAX = 1500   # CLIP.evidence in engine/lib/questions/store.js
 TIP_MOVED = "branch changed since this was posted"
+AT_TERMINAL = "answer at the terminal"
 
 
 def _ref(v, what):
@@ -63,8 +62,8 @@ def rev_parse(repo, branch):
 
 
 def evidence(repo, branch, target):
-    """{sha, files:[{path, add, del}], stat:[lines], diffs:{path: text}} for `target...branch`. Rename detection is off:
-    a moved file is listed under both its paths. Diffs are kept for the first FILES_SHOWN files (the select menu's options)."""
+    """{sha, files:[{path, add, del}], stat:[lines]} for `target...branch`. Rename detection is off: a moved file is listed
+    under both its paths."""
     _ref(branch, "branch")
     _ref(target, "target")
     sha = rev_parse(repo, branch)
@@ -79,11 +78,7 @@ def evidence(repo, branch, target):
     stat = _git(repo, "diff", "--no-ext-diff", "--no-color", "--stat=200,200", "--no-renames", rng, "--").stdout.splitlines()
     if stat and files:
         stat = stat[:-1]   # the trailing "N files changed" summary: the post carries its own totals
-    diffs = {}
-    for f in files[:FILES_SHOWN]:
-        d = _git(repo, "diff", "--no-ext-diff", "--no-color", "--no-renames", rng, "--", f["path"]).stdout
-        diffs[f["path"]] = d[:DIFF_MAX] + DIFF_NOTE if len(d) > DIFF_MAX else d
-    return {"sha": sha, "files": files, "stat": stat, "diffs": diffs}
+    return {"sha": sha, "files": files, "stat": stat}
 
 
 def post_text(spec, branch, target, ev, tests, verdict, findings):
@@ -98,13 +93,9 @@ def post_text(spec, branch, target, ev, tests, verdict, findings):
     return "\n".join(lines)[:TEXT_MAX]
 
 
-def _ops_configured():
-    import discord_ops
-    return discord_ops.configured()
-
-
 def _write_json(p, obj):
-    p.parent.mkdir(parents=True, exist_ok=True)
+    tc_env.ensure_shared_dir()
+    p.parent.mkdir(mode=0o700, exist_ok=True)
     tmp = p.with_name(p.name + ".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -113,7 +104,7 @@ def _write_json(p, obj):
 
 
 def _evidence_path(project, task):
-    return tc_env.ops_dir() / "evidence" / f"{project}-{task}.json"
+    return tc_env.shared_dir() / "evidence" / f"{project}-{task}.json"
 
 
 def _stored_sha(project, task):
@@ -126,8 +117,8 @@ def _stored_sha(project, task):
 
 def request(project, repo, task, spec, branch, target, tests, verdict, findings, now, run=None):
     """Compute the evidence, then: desk on, withdraw the older question of a moved tip, store it and open the `merge` question ("question": its id in the result); desk off,
-    store it (ops configured) and append the merge_approval feed event.
-    Returns {"spec", "ops": bool, "sha", "src_key"}. RuntimeError when the question cannot be opened. ValueError on a bad value, before anything is written."""
+    append the merge_approval feed event and store nothing.
+    Returns {"spec", "sha", "src_key"}. RuntimeError when the question cannot be opened. ValueError on a bad value, before anything is written."""
     if not isinstance(project, str) or not PROJECT_RE.match(project):
         raise ValueError("invalid project")
     if not isinstance(task, str) or not ID_RE.match(task):
@@ -137,7 +128,6 @@ def request(project, repo, task, spec, branch, target, tests, verdict, findings,
     findings = [" ".join(str(f).split())[:FINDING_MAX] for f in findings if str(f).strip()]
     ev = evidence(repo, branch, target)
     text = post_text(spec, branch, target, ev, tests, verdict, findings)
-    ops = _ops_configured()
     desk = tc_env.desk_on(project)
     refs = {"task": task, "sha": ev["sha"], "branch": branch}
     src_key = discord_feed.merge_key(refs)
@@ -146,29 +136,24 @@ def request(project, repo, task, spec, branch, target, tests, verdict, findings,
         old = _stored_sha(project, task)
         if old and old != ev["sha"]:   # before the store: a failed withdraw leaves the old sha for the retry
             questions.withdraw(run, project, TIP_MOVED, key=discord_feed.merge_key({"task": task, "sha": old}))
-    path = ""
-    if ops or desk:   # the answer is checked against the stored sha, so a question needs it too
-        path = str(_evidence_path(project, task))
-        _write_json(Path(path), {"project": project, "task": task, "spec": spec, "branch": branch, "target": target, "repo": str(repo),
-                                 "tests": tests, "verdict": verdict, "findings": findings, "ts": now, "sha": ev["sha"],
-                                 "files": ev["files"], "diffs": ev["diffs"], "text": text})
-    res = {"spec": spec, "ops": ops, "sha": ev["sha"], "src_key": src_key}
-    if desk:
+    res = {"spec": spec, "sha": ev["sha"], "src_key": src_key}
+    if desk:   # the answer is checked against the stored sha
+        _write_json(_evidence_path(project, task),
+                    {"project": project, "task": task, "spec": spec, "branch": branch, "target": target, "repo": str(repo),
+                     "tests": tests, "verdict": verdict, "findings": findings, "ts": now, "sha": ev["sha"], "text": text})
         res["question"] = questions.open_q(run, project, "merge", spec, src_key, f"merge {branch} into {target}?",
                                            ["merge", "keep"], evidence=text[:EVIDENCE_MAX], ref=dict(refs))
         return res
-    if path:
-        refs["evidence"] = path
+    text = f"{text[:TEXT_MAX - len(AT_TERMINAL) - 1]}\n{AT_TERMINAL}"
     discord_feed.append_event(project, {"ts": now, "project": project, "spec": spec, "kind": "merge_approval", "tier": "decision",
                                         "text": text, "refs": refs})
     return res
 
 
 def on_merge(project, src_key, rec, add_line, now):
-    """The Merge button. Same branch tip as posted -> `[Discord] merge approved for <spec> @ <full sha>` to the lead (the sha
+    """A `merge` answer. Same branch tip as posted -> `[Discord] merge approved for <spec> @ <full sha>` to the lead (the sha
     just checked: the lead merges that sha, never the branch name); a moved or deleted
-    branch -> nothing is sent, and a moved one gets a fresh request. Returns {"result", "text"} for discord_ops, which edits
-    both copies; never touches the ops state (its lock is held)."""
+    branch -> nothing is sent, and a moved one gets a fresh request. Returns {"result", "text"}."""
     m = SRC_RE.match(str(src_key))
     stale = {"result": "stale", "text": TIP_MOVED}
     if not m or not PROJECT_RE.match(str(project)):
@@ -192,7 +177,7 @@ def on_merge(project, src_key, rec, add_line, now):
 
 
 def apply_answer(project, row, run, add_line, now):
-    """The answer of a `merge` question row (questions.tick calls this). `merge` is the Merge button: on_merge's tip re-check;
+    """The answer of a `merge` question row (questions.tick calls this). `merge` is on_merge's tip re-check;
     `keep` tells the lead to keep the branch. -> ("applied", text) | ("withdrawn", reason)."""
     answer = row.get("answer")
     if answer == "merge":
@@ -257,7 +242,7 @@ def main(argv):
     if "question" in res:
         print(f"merge-request: asked {res['question']} for {res['spec']}")
         return 0
-    print(f"merge-request: posted {res['spec']}" + ("" if res["ops"] else " (ops bot not set up: project channel only)"))
+    print(f"merge-request: posted {res['spec']}")
     return 0
 
 
