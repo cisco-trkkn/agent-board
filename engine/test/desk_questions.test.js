@@ -213,6 +213,21 @@ test("the Needs you op follows the open set and is written only on change", () =
   } finally { h.done(); }
 });
 
+// mutation: show the raw option in onQuestionTap or buttonsOf -> the label assertions fail
+test("a memory row's pinned buttons and tap reply show labels; the stored answer stays a", () => {
+  const h = mk();
+  try {
+    store.create(h.db, { source: "memory", subject: "memory k3v7ab", key: "memory:p:k3v7ab", question: "Which entry is right?",
+      options: ["a", "b", "both"] }, 1000);
+    questions.tick(h.dctx);
+    assert.deepEqual(h.pinned().at(-1).rows[0].map((b) => b.label), ["1. A is right", "1. B is right", "1. Both are true"]);
+    inbox.insert(h.db, { source: "button", source_id: "s9", kind: "tap", payload: { custom_id: "ab:desk:q1:opt:0", message_id: "m", author_id: "1" } }, 1001);
+    desk.handle(h.dctx, h.db.prepare("SELECT * FROM inbox WHERE source_id='s9'").get());
+    assert.ok(h.cards().some((c) => c.type === "reply" && c.text === "ℹ️ answered q1 (memory k3v7ab): A is right"), JSON.stringify(h.cards()));
+    assert.equal(h.q(1).answer, "a");
+  } finally { h.done(); }
+});
+
 // The board ops one tick at t writes
 const step = (h, seen, t) => { h.clock.t = t; questions.tick(h.dctx); return fresh(h, seen); };
 const state = (h, key) => Number((h.db.prepare("SELECT value FROM desk_state WHERE key=?").get(key) || {}).value);

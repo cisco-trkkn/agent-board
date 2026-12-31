@@ -61,6 +61,8 @@ try:
             return p == rel or (not is_dir and rel.startswith(p + "/"))
         entries = []
         for line in text.splitlines():
+            if re.search(r" · superseded by ~?[a-z2-7]{6}$", line):   # a newer entry replaced this one
+                continue
             m = re.match(r"^- .+ · (\d{4}-\d{2}-\d{2})(?: · archived \d{4}-\d{2}-\d{2})?(?: · stale: .+ gone)?$", line)
             if not m:
                 continue

@@ -22,8 +22,10 @@ sys.path.insert(0, str(HERE.parent))
 import context  # noqa: E402
 import dream  # noqa: E402
 import dream_actions as A  # noqa: E402
+import dream_check  # noqa: E402
 import dream_paths as P  # noqa: E402
 import ideas  # noqa: E402
+import redact  # noqa: E402
 from test_dream import DreamBase, listing, sha  # noqa: E402
 
 PROPOSALS = [{"kind": "idea", "text": "script the ledger check", "evidence": ["spec-a ledger", "spec-b ledger"]},
@@ -64,6 +66,13 @@ class Base(DreamBase):
     def files(self):
         return listing(self.D)
 
+    def unfile(self):
+        """Forget what a night filed by itself, so a manual call starts from nothing."""
+        (self.D / "dream/p/filed.json").unlink(missing_ok=True)
+        ideas.ideas_path("p").unlink(missing_ok=True)
+        for f in (self.tmp / "obsdir").glob("*.md"):
+            f.unlink()
+
     def observer_script(self, body=None):
         s = self.tmp / "new-observation.sh"
         obs = self.tmp / "obsdir"
@@ -71,6 +80,88 @@ class Base(DreamBase):
         s.chmod(0o755)
         os.environ["TC_OBSERVER_SCRIPT"] = str(s)
         return obs
+
+
+def texts(core_lines, archive_lines, title="p"):
+    """(core, archive) texts with the lines under Gotchas; an archive without lines is "" (no file)."""
+    def file(name, lines):
+        heads = "".join(f"## {s}\n" + ("".join(l + "\n" for l in lines) if s == "Gotchas" else "") + "\n"
+                        for s in ("Map", "How to run", "Gotchas", "Decisions"))
+        return f"# {title}: {name}\n\n{heads}"
+    return file("shared agent context", core_lines), file("archived agent context", archive_lines) if archive_lines else ""
+
+
+W = "- the board listens on 7701 (files: docs/ports.md) · 2026-11-20 · src:def567"
+L = "- the board listens on 7700 (files: docs/ports.md) · 2026-11-02 · src:abc234"
+LX = L + " · archived 2026-12-30 · superseded by def567"
+
+
+class ThreeWayTest(unittest.TestCase):
+    def test_nothing_changed_returns_the_texts_before_the_run(self):   # mutation: rebuild the files -> other bytes
+        before = ("# p\n## Gotchas\n" + L, "")                          # no final newline, no other headings
+        after = texts([], [LX])
+        self.assertEqual(A.three_way(before, after, after, []), before)
+
+    def test_the_runs_own_settlement_is_undone(self):   # mutation: take live for every key -> L stays superseded
+        core, arch = A.three_way(texts([W, L], []), texts([W], [LX]), texts([W], [LX]), [])
+        self.assertIn(L + "\n", core)
+        self.assertNotIn("superseded", arch)
+
+    def test_an_answer_after_the_run_is_kept(self):           # mutation: restore the archive whole -> fails
+        core, arch = A.three_way(texts([W, L], []), texts([W], [L + " · archived 2026-12-30"]), texts([W], [LX]), [])
+        self.assertNotIn(L + "\n", core)
+        self.assertIn(LX, arch)
+
+    def test_the_winner_named_by_a_kept_answer_is_kept(self):  # mutation: drop the winner rule -> W is gone
+        core, arch = A.three_way(texts([L], []), texts([W, L], []), texts([W], [LX]), [])
+        self.assertIn(W, core)
+        self.assertIn(LX, arch)
+        self.assertNotIn(L + "\n", core)
+
+    def test_a_winner_named_by_a_text_id_is_kept(self):
+        w = "- the port is 7701 · 2026-11-20"
+        mark = L + f" · superseded by ~{dream_check.text_id(w)}"
+        core, _ = A.three_way(texts([L], []), texts([w, L], []), texts([w], [mark]), [])
+        self.assertIn(w + "\n", core)
+
+    def test_an_entry_dropped_after_the_run_stays_dropped(self):   # mutation: start and end with `before` -> L is back
+        core, arch = A.three_way(texts([W, L], []), texts([W, L], []), texts([W], []), [])
+        self.assertNotIn(L, core + arch)
+        self.assertIn(W, core)
+
+    def test_an_entry_added_to_the_archive_after_the_run_is_kept(self):
+        new = "- an added archive fact · 2026-12-30 · archived 2026-12-30"
+        old = "- an old archived fact · 2026-10-01 · archived 2026-11-01"
+        _, arch = A.three_way(texts([W], [old]), texts([W], [old]), texts([W], [old, new]), [])
+        self.assertIn(old + "\n" + new + "\n", arch)
+
+    def test_an_archive_that_did_not_exist_gets_its_title_and_headings(self):   # mutation: insert into "" -> ValueError
+        _, arch = A.three_way(texts([W, L], []), texts([W, L], []), texts([W], [LX]), [])
+        self.assertTrue(arch.startswith("# p: archived agent context\n\n## Map\n"), arch)
+        self.assertIn("## Gotchas\n" + LX + "\n", arch)
+
+    def test_a_merge_keeps_an_entry_that_only_starts_like_an_original(self):   # mutation: pop by prefix alone -> O2 gone
+        start = "- the nightly job writes its report under the run directory, "
+        o1, o2 = start + "as JSON · 2026-11-01", start + "and a diff · 2026-11-02"
+        s = "- the diff is plain text · 2026-11-03"
+        m = "- the report is JSON, the diff plain text · 2026-11-03"
+        marked = m + " · archived 2026-12-30 · superseded by def567"
+        merged = [{"into": m[:60], "from": [o1[:60], s[:60]]}]
+        core, arch = A.three_way(texts([W, o1, o2, s], []), texts([W, o2, m], []), texts([W, o2], [marked]), merged)
+        self.assertIn(o2 + "\n", core)
+        self.assertNotIn(o1, core + arch)
+        self.assertNotIn(s, core + arch)
+
+    def test_a_merge_answered_after_the_run_stays_merged(self):   # mutation: drop the merge rule -> both originals return
+        a = "- first original fact about the port · 2026-11-01"
+        b = "- second original fact about the port · 2026-11-02"
+        m = "- merged fact about the port · 2026-11-02"
+        marked = m + " · archived 2026-12-30 · superseded by def567"
+        merged = [{"into": m[:60], "from": [a[:60], b[:60]]}]
+        core, arch = A.three_way(texts([W, a, b], []), texts([W, m], []), texts([W], [marked]), merged)
+        self.assertIn(marked, arch)
+        self.assertNotIn(a, core + arch)
+        self.assertNotIn(b, core + arch)
 
 
 class RevertTest(Base):
@@ -133,6 +224,78 @@ class RevertTest(Base):
         sec = dict((l, s) for s, l in context.entries(self.core.read_text()))
         self.assertEqual(sec[line], "Gotchas")
 
+    def test_revert_keeps_an_answer_given_after_the_run(self):   # mutation: restore the backup archive -> the mark is lost
+        before = self.core.read_text()
+        run = self.night()
+        winner = context.entries(self.core.read_text())[0][1]
+        ap = context.archive_path("p")
+        loser = context.entries(ap.read_text())[0][1]
+        marked = f"{loser} · superseded by ~{dream_check.text_id(dream_check.base(winner))}"
+        ap.write_text(ap.read_text().replace(loser + "\n", marked + "\n"))
+        self.assertEqual(A.revert("p", run), "reverted")
+        self.assertIn(marked, ap.read_text())
+        core = self.core.read_text()
+        self.assertIn(winner, core)
+        self.assertNotIn(dream_check.base(loser) + "\n", core)
+        others = [l for _, l in context.entries(before) if l != dream_check.base(loser)]
+        self.assertEqual([l for l in others if l not in core], [])
+
+    def half_revert(self, run):
+        """A Revert that writes the archive and fails on the core."""
+        real = A._atomic
+        def boom(path, text):
+            if path == context.context_path("p"):
+                raise OSError("disk")
+            real(path, text)
+        with mock.patch.object(A, "_atomic", boom), self.assertRaises(OSError):
+            A.revert("p", run)
+
+    def test_a_retried_revert_loses_nothing(self):   # mutation: read the half-reverted archive as `live` -> entries gone
+        before = self.core.read_text()
+        run = self.night()
+        self.half_revert(run)
+        self.assertEqual(A.revert("p", run), "reverted")
+        self.assertEqual(self.core.read_text(), before)
+        self.assertFalse(context.archive_path("p").exists())
+
+    def test_what_is_written_between_the_two_attempts_is_kept(self):   # mutation: use only the pre-revert copies -> lost
+        before = [l for _, l in context.entries(self.core.read_text())]
+        run = self.night()
+        winner = context.entries(self.core.read_text())[0][1]
+        self.half_revert(run)
+        added = context.add("p", "Gotchas", "added between the two attempts")
+        live = self.core.read_text()
+        marked = f"{winner} · archived 2026-12-30 · superseded by def567"
+        self.core.write_text(live.replace(winner + "\n", ""))
+        ap = context.archive_path("p")
+        ap.write_text(f"# p: archived agent context\n\n## Map\n{marked}\n\n## How to run\n\n## Gotchas\n\n## Decisions\n\n")
+        self.assertEqual(A.revert("p", run), "reverted")
+        core, arch = self.core.read_text(), ap.read_text()
+        self.assertIn(added, core)
+        self.assertIn(marked, arch)
+        self.assertEqual([l for l in before if l != winner and l not in core], [])
+
+    def test_an_old_runs_revert_keeps_a_mark_on_an_entry_archived_earlier(self):   # mutation: stand-in keeps marks -> lost
+        old = "- an entry archived long ago · 2026-10-01 · archived 2026-11-01"
+        ap = context.archive_path("p")
+        ap.write_text(f"# p: archived agent context\n\n## Map\n{old}\n\n## How to run\n\n## Gotchas\n\n## Decisions\n\n")
+        run = self.night()
+        (P.run_dir("p", run) / "out" / "archive.after.md").unlink()
+        marked = old + " · superseded by def567"
+        ap.write_text(ap.read_text().replace(old + "\n", marked + "\n"))
+        self.assertEqual(A.revert("p", run), "reverted")
+        self.assertIn(marked, ap.read_text())
+
+    def test_a_run_without_archive_after_reverts_as_before(self):   # mutation: require the file -> unknown
+        before = self.core.read_text()
+        run = self.night()
+        out = P.run_dir("p", run) / "out"
+        self.assertEqual((out / "archive.after.md").read_text(), context.archive_path("p").read_text())
+        (out / "archive.after.md").unlink()
+        self.assertEqual(A.revert("p", run), "reverted")
+        self.assertEqual(self.core.read_text(), before)
+        self.assertFalse(context.archive_path("p").exists())
+
     def test_revert_restores_an_existing_archive(self):
         arch = context.archive_path("p")
         arch.write_text("# p: archived agent context\n\n" + "".join(f"## {s}\n\n" for s in ("Map", "How to run", "Gotchas", "Decisions")))
@@ -184,8 +347,8 @@ class RevertTest(Base):
         context.add("p", "Map", "night two fact " + "z" * 200 + " (files: board/gone-two.py)")
         real = dream.run_model
         seen = []
-        def mid(*args):
-            r = real(*args)
+        def mid(*args, **kw):
+            r = real(*args, **kw)
             before = self.files()
             seen.append((A.revert("p", a), A.file_proposals("p"), before == self.files()))
             return r
@@ -231,11 +394,119 @@ class RevertTest(Base):
         self.assertEqual(self.dj()["reverted"], a)
 
 
+class AutoFileTest(Base):
+    """A good night files its proposals itself."""
+    def run_json(self):
+        return json.loads((max((self.D / "dream/p").glob("2*"), key=lambda d: d.name) / "out" / "run.json").read_text())
+
+    def texts(self):
+        return [i["text"] for i in ideas.load("p")]
+
+    def test_a_good_night_files_its_proposals_once(self):     # mutation: skip filed.json -> the second night files again
+        self.observer_script()
+        self.night(); self.night()
+        self.assertEqual(self.texts(), ["script the ledger check", "cache the digest"])
+        self.assertEqual(len(list((self.tmp / "obsdir").glob("*.md"))), 1)
+        self.assertEqual(self.run_json()["filed"], [])
+
+    def test_run_json_names_what_was_filed(self):
+        self.observer_script()
+        self.night()
+        r = self.run_json()
+        self.assertEqual(r["filed"], [{"kind": p["kind"], "text": p["text"]} for p in PROPOSALS])
+        self.assertEqual(r["filed_note"], "")
+
+    def test_dry_run_and_a_failed_night_file_nothing(self):
+        self.run_dream("--dry-run", "--force"); self.run_dream("--force", mode="lost")
+        self.assertEqual(ideas.load("p"), [])
+
+    def test_a_skipped_night_files_nothing(self):
+        self.night()
+        (self.D / "dream/p/filed.json").unlink()
+        ideas.ideas_path("p").unlink()
+        rc, out = self.run_dream()
+        self.assertIn("skipped", out)
+        self.assertEqual(ideas.load("p"), [])
+
+    def test_an_unchanged_night_files_too(self):      # mutation: file only on outcome ok -> nothing
+        self.night()
+        (self.D / "dream/p/filed.json").unlink()
+        ideas.ideas_path("p").unlink()
+        rc, out = self.run_dream("--force", mode="unchanged")
+        self.assertIn("no changes", out)
+        self.assertEqual(self.texts(), ["script the ledger check", "cache the digest"])
+
+    def test_no_observer_script_is_noted_and_ideas_are_filed(self):
+        with mock.patch.object(A, "_observer_script", return_value=None):
+            self.night()
+        r = self.run_json()
+        self.assertEqual(r["filed_note"], "skipped 1 observer (no task-observer script)")
+        self.assertEqual([f["kind"] for f in r["filed"]], ["idea", "idea"])
+
+    def test_a_filing_error_fails_neither_the_run_nor_the_post(self):   # mutation: let it raise -> no run.json, no notify
+        real = ideas.add
+        n = []
+        def boom(*a, **k):
+            n.append(1)
+            if len(n) == 2:
+                raise OSError("disk")
+            return real(*a, **k)
+        posted = []
+        with mock.patch.object(ideas, "add", boom), mock.patch.object(dream, "notify", posted.append), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.night()
+        self.assertIn("disk", err.getvalue())
+        self.check_unfiled(2, err)
+        r = self.run_json()
+        self.assertEqual((r["outcome"], r["filed"]), ("ok", [{"kind": "idea", "text": "script the ledger check"}]))
+        self.assertEqual(posted[0]["filed"], r["filed"])
+
+    def check_unfiled(self, n, err):
+        r = self.run_json()
+        note = f"{n} proposals not filed: tmux-ctl context dream-file p {r['run']}"
+        self.assertEqual(r["filed_note"], note)
+        self.assertIn(note, err.getvalue())
+
+    def test_a_busy_lock_is_noted(self):              # mutation: keep file_items' empty note -> filed_note ""
+        busy = lambda project, run, filed=None: {"text": "busy", "filed": filed, "note": ""}
+        with mock.patch.object(A, "file_items", busy), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.night()
+        self.check_unfiled(3, err)
+
+    def test_an_unknown_result_is_noted(self):
+        unknown = lambda project, run, filed=None: {"text": "unknown", "filed": filed, "note": ""}
+        with mock.patch.object(A, "file_items", unknown), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.night()
+        self.check_unfiled(3, err)
+
+    def test_more_than_a_hundred_is_noted(self):
+        os.environ["WRAP_PROPOSALS"] = json.dumps([{"kind": "idea", "text": f"idea number {i}", "evidence": ["e"]} for i in range(105)])
+        self.night()
+        r = self.run_json()
+        self.assertEqual((len(r["filed"]), r["filed_note"]),
+                         (100, f"5 left over the limit of 100 a run: tmux-ctl context dream-file p {r['run']}"))
+
+    def test_the_same_text_twice_in_one_report_is_filed_once(self):
+        os.environ["WRAP_PROPOSALS"] = json.dumps([PROPOSALS[0], PROPOSALS[0]])
+        self.night()
+        self.assertEqual(self.texts(), ["script the ledger check"])
+
+    def test_a_secret_in_a_proposal_is_filed_redacted(self):
+        raw = "rotate it: export API_TOKEN=abcdef0123456789abcdef0123456789"
+        self.assertNotEqual(redact.redact_text(raw), raw)
+        os.environ["WRAP_PROPOSALS"] = json.dumps([{"kind": "idea", "text": raw, "evidence": [raw]}])
+        self.night()
+        stored = ideas.ideas_path("p").read_text() + json.dumps(self.run_json()["filed"])
+        self.assertNotIn("abcdef0123456789", stored)
+
+
 class FileTest(Base):
+    """File proposals by hand (old posts and the CLI): filed.json and what the night filed are removed first."""
     def setUp(self):
         super().setUp()
         self.obs = self.observer_script()
         self.run = self.night()
+        self.unfile()
 
     def idea_text(self):
         p = ideas.ideas_path("p")
@@ -337,11 +608,12 @@ class FileTest(Base):
         self.assertEqual(A.file_proposals("p", "20200101-0000"), "unknown")
         self.assertEqual(A.file_proposals("nobody"), "unknown")
 
-    def test_at_most_twenty_per_call(self):
-        os.environ["WRAP_PROPOSALS"] = json.dumps([{"kind": "idea", "text": f"idea number {i}", "evidence": ["e"]} for i in range(25)])
+    def test_at_most_a_hundred_per_call(self):
+        os.environ["WRAP_PROPOSALS"] = json.dumps([{"kind": "idea", "text": f"idea number {i}", "evidence": ["e"]} for i in range(105)])
         context.add("p", "Map", "night two fact " + "z" * 200 + " (files: board/gone-two.py)")
         self.night()
-        self.assertEqual(A.file_proposals("p"), "filed 20")
+        self.unfile()
+        self.assertEqual(A.file_proposals("p"), "filed 100")
         self.assertEqual(A.file_proposals("p"), "filed 5")
 
     def test_busy_when_lock_held(self):
@@ -364,7 +636,7 @@ class PostedTest(Base):
         run = self.night()
         ops = [json.loads(f.read_text()) for f in self.box()]
         self.assertEqual([o["key"] for o in ops], [f"dream-p-{run}"])
-        self.assertEqual([b["label"] for b in ops[0]["buttons"]], ["Revert", "File proposals"])
+        self.assertEqual([b["label"] for b in ops[0]["buttons"]], ["Revert"])
         self.assertTrue(json.loads((self.D / "dream/p" / run / "out" / "run.json").read_text())["posted"])
 
     def test_no_channel_no_post_and_report_still_prints(self):
@@ -381,6 +653,7 @@ class CliTest(Base):
     def test_cli_twins_print_results(self):
         self.observer_script()
         run = self.night()
+        self.unfile()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(dream.main(["file", "p"]), 0)

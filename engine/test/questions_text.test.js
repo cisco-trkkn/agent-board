@@ -19,6 +19,15 @@ test("card: the question, its evidence and one q button per option", () => {
   assert.equal(text.card("c8", R({ evidence: "x".repeat(5000) })).text.length, 1900);
 });
 
+const M = R({ id: 4, source: "memory", subject: "memory k3v7ab", question: "Which entry is right?", options: "a|b|both", evidence: "A: x\nB: y" });
+test("a memory row shows labels, and stores its options", () => {
+  assert.deepEqual(text.card("c1", M).buttons, [
+    { label: "A is right", style: 2, custom_id: "ab:desk:q4:opt:0" }, { label: "B is right", style: 2, custom_id: "ab:desk:q4:opt:1" },
+    { label: "Both are true", style: 2, custom_id: "ab:desk:q4:opt:2" }]);
+  assert.equal(text.closedLine({ ...M, answered_at: 1000, answer: "a", answered_by: "<@77>" }), "answered A is right at 00:16Z by <@77>");
+  assert.equal(text.labelOf("permission", "a"), "a");
+});
+
 test("closedLine and closed: answered, withdrawn (wins), open", () => {
   const ans = R({ answered_at: 1000, answer: "allow", answered_by: "<@77>" }); // 1000 s after the epoch is 00:16 UTC
   assert.equal(text.closedLine(ans), "answered allow at 00:16Z by <@77>");

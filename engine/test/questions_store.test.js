@@ -60,7 +60,15 @@ test("openRows, forBoard and byWait read the right rows", () => withDb((d) => {
   assert.equal(store.parseQid("12"), null);
 }));
 
-test("build refuses a source outside the seven paths", () => withDb((d) => {
+test("a memory row is the board's to apply once it is answered", () => withDb((d) => {
+  const m = store.create(d, { source: "memory", subject: "memory k3v7ab", key: "memory:p:k3v7ab", question: "Which entry is right?",
+    options: ["a", "b", "both"] }, 100).row;
+  assert.deepEqual(store.forBoard(d), []);
+  store.save(d, "answered", store.answered(m, "a", "<@1>", 101), 101);
+  assert.deepEqual(store.forBoard(d).map((r) => [r.source, r.answer]), [["memory", "a"]]);
+}));
+
+test("build refuses a source outside the eight paths", () => withDb((d) => {
   assert.throws(() => store.build(d, { ...F, source: "ops" }, 1), /not a question source: ops/);
 }));
 

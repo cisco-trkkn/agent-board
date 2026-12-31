@@ -12,18 +12,21 @@ const cut = (s, n) => { const t = String(s ?? ""); return t.length > n ? `${t.sl
 const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 const hm = (t) => new Date(t * 1000).toISOString().slice(11, 16);
 const optionsOf = (row) => String(row.options || "").split("|").filter(Boolean);
+// the words a source shows for its options (which may hold no space); the stored answer stays the option
+const LABELS = { memory: { a: "A is right", b: "B is right", both: "Both are true" } };
+const labelOf = (source, option) => LABELS[source]?.[option] ?? option;
 const head = (row) => `${row.subject}: ${oneLine(row.question)}`;
 
 function card(cardId, row) {
   const body = row.evidence ? `${head(row)}\n${row.evidence}` : head(row);
-  const buttons = optionsOf(row).slice(0, 25).map((o, i) => ({ label: cut(o, 80), style: 2, custom_id: `ab:desk:q${row.id}:opt:${i}` }));
+  const buttons = optionsOf(row).slice(0, 25).map((o, i) => ({ label: cut(labelOf(row.source, o), 80), style: 2, custom_id: `ab:desk:q${row.id}:opt:${i}` }));
   return { id: cardId, type: "question", text: cut(body, TEXT_MAX), buttons };
 }
 
 // The state of a closed row in one line; null while it is open. A withdrawal after an answer wins.
 function closedLine(row) {
   if (row.withdrawn_at !== null && row.withdrawn_at !== undefined) return `withdrawn: ${row.withdrawn_reason || "no reason given"}`;
-  if (row.answered_at !== null && row.answered_at !== undefined) return `answered ${row.answer} at ${hm(row.answered_at)}Z by ${row.answered_by || "you"}`;
+  if (row.answered_at !== null && row.answered_at !== undefined) return `answered ${labelOf(row.source, row.answer)} at ${hm(row.answered_at)}Z by ${row.answered_by || "you"}`;
   return null;
 }
 
@@ -116,4 +119,4 @@ function ping(rows, threadKey) {
     : { op: "post", text: `${t} (see Needs you, pinned)`, tier: "decision", mention_user: true };
 }
 
-module.exports = { card, closed, closedLine, needsLines, needsYou, ping, textLength, cut, TEXT_MAX, BUDGET, LINK_LEN };
+module.exports = { card, closed, closedLine, needsLines, needsYou, ping, textLength, cut, labelOf, TEXT_MAX, BUDGET, LINK_LEN };

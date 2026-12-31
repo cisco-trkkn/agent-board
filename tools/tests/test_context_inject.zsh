@@ -128,4 +128,8 @@ rf_run() { rfile_payload "$1" | TC_TMUX="$TT_BIN" "$R_FILE" >"$TT_DIR/o" 2>"$TT_
 want_rf=$'Archived project context for a.txt:\n- sourced fact (files: a.txt) · 2026-12-02'
 rf_run rf1
 check "recall-file: sourced archive entry is emitted without its src group"  test "$(hook_ctx "$out")" = "$want_rf"
+# mutation: let the hook's line pattern accept the mark -> the superseded entry is injected
+print -rn -- $'- old fact (files: a.txt) · 2026-12-03 · src:def567 · archived 2026-12-04 · superseded by abc234\n- sourced fact (files: a.txt) · 2026-12-02 · src:abc234\n' > "$TC_CONTEXT_DIR/tt.archive.md"
+rf_run rf2
+check "recall-file: a superseded entry is left out"  test "$(hook_ctx "$out")" = "$want_rf"
 tt_done

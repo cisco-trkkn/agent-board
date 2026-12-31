@@ -163,6 +163,7 @@ tmux-ctl context dream-schedule uninstall
 `install` backs up an existing plist as `.bak-YYYYMMDD` and points the job at `~/.local/bin/tmux-ctl`, else the `tmux-ctl` beside this checkout. Its output goes to `~/.local/state/agent-board/dream.launchd.log` (`$TC_STATE/` when set). The plist carries `TC_STATE` when it was set at install time, else the installing shell's `TMPDIR`, so the weekly-usage guard finds the statusline tap. macOS only: elsewhere the command prints `macOS only` and exits 2.
 
 - **Switches.** `TC_DREAM=0` in the job's environment, or an empty file `~/.local/state/agent-board/context/dream.off`, makes every run do nothing; remove either to resume.
+- **Settling contradictions.** Off by default: a run records the contradictions it finds and settles none. An empty file `~/.local/state/agent-board/context/dream.settle` turns settling on for every project (remove it to turn it off); `TC_DREAM_SETTLE=1` or `0` in the job's environment wins over the file. When on, a run marks a proven wrong entry ` · superseded by <id>` in the archive and asks about the others; `tmux-ctl context dream-report` lists the pairs, `dream-answer` and `dream-reopen` change them.
 - **It runs whatever branch the main checkout holds.** The job executes the code of the checkout `tmux-ctl` links into, so keep `main` checked out there while the job is installed.
 
 ### Weekly execution analytics (optional)

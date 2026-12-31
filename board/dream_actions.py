@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dream_actions: Revert and File proposals of the nightly memory run (Task 5, G8-G9, S10).
+"""dream_actions: Revert, and the filing of proposals, of the nightly memory run (Task 5, G8-G9, S10).
 
 Both take the context lock for at most 3 s (`busy` when it stays held: the board's overview tick must not wait longer) and
 return the result text the Discord click audits and the CLI prints. Path helpers come from dream_paths, never dream.py.
@@ -18,10 +18,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import context  # noqa: E402
+import dream_check  # noqa: E402
 import dream_paths as P  # noqa: E402
+import redact  # noqa: E402
 
 WAIT = 3
-MAX_FILE = 20
+MAX_FILE = 100
 OBSERVER_TIMEOUT = 10
 
 
@@ -54,11 +56,106 @@ def _idle(project):
         fd.close()
 
 
+def _keyed(texts):
+    """{(base, n): (file, section, line)} for the entries of (core, archive); n counts a repeated base."""
+    out, seen = {}, {}
+    for file, text in enumerate(texts):
+        for section, line in context.entries(text):
+            b = dream_check.base(line)
+            seen[b] = seen.get(b, -1) + 1
+            out[(b, seen[b])] = (file, section, line)
+    return out
+
+
+def _edited(text, title, gone, new):
+    """`text` without the lines of the `gone` entries (their positions among its bullets) and with the `new` rows."""
+    if new and not text.strip():   # the file did not exist before the run
+        text = f"{title}\n\n{dream_check.SKELETON}"
+    lines, n = [], -1
+    for l in text.splitlines(keepends=True):
+        if l.startswith("- "):
+            n += 1
+            if n in gone:
+                continue
+        lines.append(l)
+    return context.append_missing("".join(lines), new)
+
+
+def _title(live, file):
+    first = live.split("\n", 1)[0]
+    return first if first.startswith("# ") else f"# {'archived' if file else 'shared'} agent context"
+
+
+def _since(pre, before, live):
+    """The (core, archive) of a Revert that stopped between its two writes: what they were before the first attempt
+    (`pre`), plus the entries written since, which are in neither `pre` nor the run's `before`."""
+    known = {l for t in (*pre, *before) for _, l in context.entries(t)}
+    new = [[(s, l) for s, l in context.entries(t) if l not in known] for t in live]
+    replaced = {dream_check.base(l) for rows in new for _, l in rows}
+    out = []
+    for file, text in enumerate(pre):
+        gone = {n for n, (_, l) in enumerate(context.entries(text)) if dream_check.base(l) in replaced}
+        out.append(_edited(text, _title(live[file], file), gone, new[file]) if gone or new[file] else text)
+    return tuple(out)
+
+
+def three_way(before, after, live, merged):
+    """(core, archive) after undoing one run: `before` it, plus every change made since `after` it, taken from `live`.
+    Each of the three is (core text, archive text), "" for a file that did not exist; `merged` is the run report's
+    changed.merged. The texts of `before` come back untouched when nothing changed since the run."""
+    old, then, now = _keyed(before), _keyed(after), _keyed(live)
+    changed = {k for k in set(then) | set(now) if then.get(k) != now.get(k)}
+    if not changed:
+        return before
+    result = dict(old)
+    for k in changed:
+        if k in now:
+            result[k] = now[k]
+        else:
+            result.pop(k, None)
+    for m in merged:   # a merged line touched since the run stands for its originals, so they stay gone
+        into = {k for k, v in then.items() if v[2][:60] == m.get("into")}
+        if into & changed:
+            for k in [k for k, v in old.items() if v[2][:60] in m.get("from", [])]:
+                if k not in then and k not in now:   # an original the run itself removed, not one that starts like it
+                    result.pop(k)
+    todo = list(result.values())
+    while todo:   # the winner a mark names must exist; it may carry a mark of its own
+        ref = dream_check.superseded_by(todo.pop()[2])
+        if not ref or dream_check.find_entry(ref, [v[2] for v in result.values()]):
+            continue
+        winner = dream_check.find_entry(ref, [v[2] for v in now.values()])
+        for k, v in now.items():
+            if v[2] == winner:
+                result[k] = v
+                todo.append(v)
+                break
+    out = []
+    for file, text in enumerate(before):
+        mine = [k for k, v in old.items() if v[0] == file]   # in the order of the file's bullets
+        gone = {n for n, k in enumerate(mine) if result.get(k) != old[k]}
+        new = [(v[1], v[2]) for k, v in result.items() if v[0] == file and old.get(k) != v]
+        out.append(_edited(text, _title(live[file], file), gone, new) if gone or new else text)
+    return tuple(out)
+
+
 def revert(project, run):
     with _idle(project) as idle:
         if not idle:
             return "busy"
-        return _revert(project, run)
+        result = _revert(project, run)
+        if result == "reverted":
+            _reopen_pairs(project, run)
+        return result
+
+
+def _reopen_pairs(project, run):
+    """The pairs the reverted run closed are open again. A failure is printed; the Revert stands."""
+    try:
+        import dream_settle   # here: dream_settle imports this module
+        dream_settle.on_reverted(project, run, time.time())
+    except Exception as e:  # noqa: BLE001
+        print(f"dream: {project}: could not reopen the pairs of run {run}: {e}", file=sys.stderr)
 
 
 def _revert(project, run):
@@ -81,18 +178,28 @@ def _revert(project, run):
         if newer != run:
             return f"stale: newer run {newer}"
         cp, ap = context.context_path(project), context.archive_path(project)
-        live_core = cp.read_text() if cp.is_file() else ""
-        live_arch = ap.read_text() if ap.is_file() else None
-        kept = {l for _, l in context.entries(after.read_text())}
-        extra = [(s, l) for s, l in context.entries(live_core) if l not in kept]
-        new_core = context.append_missing(bc.read_text(), extra)
-        arch_before = ba.read_text()
-        for path, text in ((P.backups_dir() / f"{project}.md.{run}.pre-revert", live_core),
-                           (P.backups_dir() / f"{project}.archive.md.{run}.pre-revert", live_arch or "")):
-            if not path.exists():   # a crashed first attempt already saved the real pre-revert state
-                path.write_text(text)
-        if arch_before:
-            _atomic(ap, arch_before)
+        before = (bc.read_text(), ba.read_text())
+        live = (cp.read_text() if cp.is_file() else "", ap.read_text() if ap.is_file() else "")
+        pre = (P.backups_dir() / f"{project}.md.{run}.pre-revert", P.backups_dir() / f"{project}.archive.md.{run}.pre-revert")
+        if all(p.is_file() for p in pre):   # an earlier attempt stopped: the live files may be half reverted
+            live = _since(tuple(p.read_text() for p in pre), before, live)
+        else:
+            for path, text in zip(pre, live):
+                _atomic(path, text)
+        kept_arch = after.with_name("archive.after.md")
+        if kept_arch.is_file():
+            then_arch = kept_arch.read_text()
+        else:   # a run from before it was kept: the live archive stands in, without marks, which no such run wrote
+            then_arch = "".join(l for l in live[1].splitlines(keepends=True)
+                                if not (l.startswith("- ") and dream_check.superseded_by(l.rstrip("\n"))))
+        try:
+            report = json.loads(after.with_name("report.json").read_text())
+            merged = [m for m in report["changed"]["merged"] if isinstance(m, dict)]
+        except (OSError, ValueError, KeyError, TypeError):
+            merged = []
+        new_core, new_arch = three_way(before, (after.read_text(), then_arch), live, merged)
+        if new_arch:
+            _atomic(ap, new_arch)
         else:
             ap.unlink(missing_ok=True)
         _atomic(cp, new_core)
@@ -183,57 +290,83 @@ def _filed(project):
         return []
 
 
+def unfiled(project, proposals):
+    """How many of these proposals filed.json does not name."""
+    return len({pid(p["kind"], p["text"]) for p in proposals} - set(_filed(project)))
+
+
 def file_proposals(project, run=None):
+    """The `File proposals` click of an old post and the CLI: -> the result text."""
     with _idle(project) as idle:
         if not idle:
             return "busy"
-        return _file_proposals(project, run)
+        return file_items(project, run)["text"]
 
 
-def _file_proposals(project, run=None):
+def _clean(text):
+    return redact.redact_text(redact.mask_pem_lines(str(text)))
+
+
+def file_items(project, run=None, filed=None):
+    """File the run's proposals that filed.json does not name yet. -> {"text": str, "filed": [{"kind", "text"}], "note": str}.
+    `filed` receives each item as it is filed, so a caller still knows them when a later one raises. It does not check
+    run.lock: file_proposals does, and the nightly run (which holds it) calls this directly."""
     import ideas
+    filed = [] if filed is None else filed
+
+    def out(text, note=""):
+        return {"text": text, "filed": filed, "note": note}
+
     try:
         lock = context.locked(project, wait=WAIT)
         lock.__enter__()
     except ValueError as e:
-        return "busy" if "locked by another writer" in str(e) else "unknown"
+        return out("busy" if "locked by another writer" in str(e) else "unknown")
     try:
         run = run or P.load(project).get("run")
         if not P.RUN_ID_RE.match(run or ""):
-            return "unknown"
+            return out("unknown")
         rp = P.run_dir(project, run) / "out" / "report.json"
         try:
             props = json.loads(rp.read_text()).get("proposals")
         except (OSError, ValueError, AttributeError):
-            return "unknown"
+            return out("unknown")
         props = [p for p in props or [] if isinstance(p, dict) and p.get("kind") in ("idea", "observer") and p.get("text")]
         if not props:
-            return "no proposals"
+            return out("no proposals")
         done = _filed(project)
         todo = [p for p in props if pid(p["kind"], p["text"]) not in done]
         if not todo:
-            return "already filed"
+            return out("already filed")
         n = skipped = 0
         script = None
         for p in todo[:MAX_FILE]:
             ident = pid(p["kind"], p["text"])
+            if ident in done:   # the same text twice in one report
+                continue
+            clean = dict(p, text=_clean(p["text"]), evidence=[_clean(e) for e in p.get("evidence", [])])
             if p["kind"] == "idea":
-                ideas.add(project, p["text"], detail="evidence: " + "; ".join(str(e) for e in p.get("evidence", [])))
+                ideas.add(project, clean["text"], detail="evidence: " + "; ".join(clean["evidence"]))
             else:
                 script = script or _observer_script()
                 if not script:
                     skipped += 1
                     reason = "no task-observer script"
                     continue
-                why = _file_observer(script, p, run)
+                why = _file_observer(script, clean, run)
                 if why:
                     skipped += 1
                     reason = why
                     continue
+            filed.append({"kind": p["kind"], "text": clean["text"]})
             done.append(ident)
             P.project_dir(project).mkdir(parents=True, exist_ok=True)
             _atomic(_filed_path(project), json.dumps(done))
             n += 1
-        return f"filed {n}" + (f", skipped {skipped} observer ({reason})" if skipped else "")
+        notes = [f"skipped {skipped} observer ({reason})"] if skipped else []
+        if len(todo) > MAX_FILE:
+            notes.append(f"{len(todo) - MAX_FILE} left over the limit of {MAX_FILE} a run: "
+                         f"tmux-ctl context dream-file {project} {run}")
+        return out(f"filed {n}" + (f", skipped {skipped} observer ({reason})" if skipped else ""), "; ".join(notes))
     finally:
         lock.__exit__(None, None, None)

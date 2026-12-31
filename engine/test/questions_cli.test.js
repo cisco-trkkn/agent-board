@@ -29,14 +29,27 @@ test("question open writes one row per live key and prints its id", async () => 
   } finally { e.restore(); }
 });
 
+test("question open takes a memory row with its three options, and answered lists it", async () => {
+  const e = tmpEnv();
+  try {
+    const argv = ["question", "open", "Which entry is right?", "--source", "memory", "--subject", "memory k3v7ab", "--key", "memory:p:k3v7ab",
+      "--option", "a", "--option", "b", "--option", "both", "--project", "p"];
+    assert.deepEqual(await run(argv), { rc: 0, out: ["q1"], err: "" });
+    const d = dbm.open("p");
+    try { store.save(d, "answered", store.answered(store.get(d, 1), "both", "<@77>", 200), 200); } finally { d.close(); }
+    const a = await run(["question", "answered", "--project", "p"]);
+    assert.deepEqual(a.out.map((l) => JSON.parse(l)).map((r) => [r.id, r.source, r.key, r.answer]), [["q1", "memory", "memory:p:k3v7ab", "both"]]);
+  } finally { e.restore(); }
+});
+
 // mutation: accept --source hold in open -> the first case exits 0 and p.sqlite exists
 test("question open refuses the engine's own sources and bad options, and writes nothing", async () => {
   const e = tmpEnv();
   try {
     const one = OPEN.filter((a, i) => !(a === "--option" && OPEN[i + 1] === "deny") && a !== "deny");
     for (const [argv, why] of [
-      [at(OPEN, "--source", "hold"), /--source must be permission, merge, scout or prompt/],
-      [at(OPEN, "--source", "lead"), /--source must be permission, merge, scout or prompt/],
+      [at(OPEN, "--source", "hold"), /--source must be permission, merge, scout, prompt or memory/],
+      [at(OPEN, "--source", "lead"), /--source must be permission, merge, scout, prompt or memory/],
       [at(OPEN, "--option", "one spec"), /options are 1-40 characters of A-Za-z0-9._-/],
       [one, /give 2 to 10 options/],
       [at(OPEN, "--option", "deny"), /options must differ/],

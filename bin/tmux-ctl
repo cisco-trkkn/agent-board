@@ -36,9 +36,11 @@
 #   tmux-ctl context lint                  malformed src: lines, ids with no record (exit 1); uncited source records are listed, no failure
 #   tmux-ctl context search <words…>       entries of the core and the archive containing every word
 #   tmux-ctl context dream <project>|--all [--dry-run] [--force]  the nightly consolidation run (works outside tmux; --dry-run changes nothing)
-#   tmux-ctl context dream-report [project]  the last run's record, summary, proposals and contradictions
-#   tmux-ctl context dream-file [project]  file the last run's proposals as ideas and observer notes, each once (prints filed <n>)
+#   tmux-ctl context dream-report [project]  the last run's record, summary, proposals and contradictions; then the contradiction pairs
+#   tmux-ctl context dream-file [project [run]]  files what the night could not file: the last run's (or <run>'s) proposals, each once (prints filed <n>)
 #   tmux-ctl context dream-revert <project> <run>  put back the core and archive of that run (prints reverted | already reverted | stale: … | unknown)
+#   tmux-ctl context dream-reopen <project> <pair>  undo how a contradiction pair was closed and ask about it (prints reopened <pair> | not closed | unknown pair | the entry is gone | busy)
+#   tmux-ctl context dream-answer <project> <pair> a|b|both  answer a pair's question: a or b supersedes the other entry, both keeps the two
 #   tmux-ctl context dream-schedule install|status|uninstall  the LaunchAgent that runs context dream --all at 03:30 (macOS only; status prints loaded | not loaded first)
 #   tmux-ctl awake on [--queue | --pid N] [--lid] [--lead]|off [--all]|status|sleeps <since> [--all]|lid-setup
 #                                          hold the Mac awake (caffeinate) while the queue runs (--queue: bound to the tmux server, survives a relay); sleeps lists the real sleep periods since a time (--all: every Sleep/Wake line)
@@ -461,19 +463,27 @@ if [[ "$cmd" == metrics && ( "$1" == schedule || "$1" == weekly ) ]]; then   # n
   fi
   exec python3 -I "${0:A:h:h}/board/metrics.py" "$@"
 fi
-if [[ "$cmd" == context && ( "$1" == dream || "$1" == dream-report || "$1" == dream-file || "$1" == dream-revert || "$1" == dream-schedule ) ]]; then   # no tmux needed (launchd runs it)
+if [[ "$cmd" == context && ( "$1" == dream || "$1" == dream-report || "$1" == dream-file || "$1" == dream-revert || "$1" == dream-reopen || "$1" == dream-answer || "$1" == dream-schedule ) ]]; then   # no tmux needed (launchd runs it)
   dsub="$1"; shift
   if [[ "$dsub" == dream-schedule ]]; then
     [[ "$1" == (install|status|uninstall) ]] || die 'usage: tmux-ctl context dream-schedule install|status|uninstall'
     python3 -I "${0:A:h:h}/board/dream_schedule.py" "$1"; exit $?
   fi
   if [[ "$dsub" == dream-file ]]; then
-    [[ -n "${1:-$FEEDKEY}" ]] || die 'usage: tmux-ctl context dream-file [project]'
-    python3 -I "${0:A:h:h}/board/dream.py" file "${1:-$FEEDKEY}"; exit $?
+    [[ -n "${1:-$FEEDKEY}" ]] || die 'usage: tmux-ctl context dream-file [project [run]]'
+    python3 -I "${0:A:h:h}/board/dream.py" file "${1:-$FEEDKEY}" ${2:+"$2"}; exit $?
   fi
   if [[ "$dsub" == dream-revert ]]; then
     [[ -n "$1" && -n "$2" ]] || die 'usage: tmux-ctl context dream-revert <project> <run>'
     python3 -I "${0:A:h:h}/board/dream.py" revert "$1" "$2"; exit $?
+  fi
+  if [[ "$dsub" == dream-reopen ]]; then
+    [[ -n "$1" && -n "$2" ]] || die 'usage: tmux-ctl context dream-reopen <project> <pair>'
+    python3 -I "${0:A:h:h}/board/dream.py" reopen "$1" "$2"; exit $?
+  fi
+  if [[ "$dsub" == dream-answer ]]; then
+    [[ -n "$1" && -n "$2" && -n "$3" ]] || die 'usage: tmux-ctl context dream-answer <project> <pair> a|b|both'
+    python3 -I "${0:A:h:h}/board/dream.py" answer "$1" "$2" "$3"; exit $?
   fi
   if [[ "$dsub" == dream ]]; then
     [[ -n "$1" ]] || die 'usage: tmux-ctl context dream <project>|--all [--dry-run] [--force]'

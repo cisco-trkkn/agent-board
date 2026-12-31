@@ -218,6 +218,15 @@ class ListTest(Base):
         self.assertEqual((self.ctx / "p.md").read_text(), CORE)
 
 
+class SupersededTest(ListTest):
+    def test_a_superseded_entry_is_never_restored(self):
+        """Mutation: drop the superseded_by() skip -> 'kept fact' is a candidate again."""
+        (self.ctx / "p.archive.md").write_text(
+            ARCH.replace("stale: a.txt gone\n", "stale: a.txt gone · superseded by def567\n"))
+        self.assertEqual([r["line"].split(" (")[0][2:] for r in R.candidates("p", self.own)],
+                         ["truly gone", "second fact"])
+
+
 class RestoreTest(ListTest):
     def test_restore_moves_only_entries_whose_files_exist(self):
         rc, out, _ = self.cli("restore", "p", "--root", str(self.own))

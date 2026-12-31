@@ -3,7 +3,9 @@
 Pure functions over file texts (G2-G5 of the memory-consolidation plan), plus a `verify` CLI.
 Imports nothing from the board."""
 import argparse
+import base64
 import difflib
+import hashlib
 import json
 import re
 import sys
@@ -11,23 +13,68 @@ from pathlib import Path
 
 CAP = 3500   # context.CAP; test_cap_matches_context keeps them equal
 SECTIONS = ("Map", "How to run", "Gotchas", "Decisions")
+MARK_ID = r"~?[a-z2-7]{6}"
+MARK = r" · superseded by " + MARK_ID   # the last suffix of an archive line; context.py builds its ENTRY_RE with it
 # context.ENTRY_RE's grammar: only the src: group and the archive suffixes may follow the entry's date
 ENTRY_RE = re.compile(r"^- .+ · (\d{4}-\d{2}-\d{2})( · src:[a-z2-7]{6}(?:,[a-z2-7]{6})*)?"
-                      r"( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?$")
+                      r"( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?(" + MARK + r")?$")
 SRC_RE = re.compile(r" · src:([a-z2-7]{6}(?:,[a-z2-7]{6})*)")
 REF_RE = re.compile(r"inputs/(?:ledgers/[^/]+/progress\.md|reports/[^/]+\.md|sessions/[A-Za-z0-9_-]+\.md):[1-9]\d*")
 QUOTED_RE = re.compile(r'"([^"]*)"|“([^”]*)”')
 REF_FORMS = ("inputs/ledgers/<n>/progress.md:<line>, inputs/reports/<f>.md:<line> "
              "or inputs/sessions/<id>.md:<line>")
-SUFFIX_RE = re.compile(r"( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?$")
+SUFFIX_RE = re.compile(r"( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?(" + MARK + r")?$")
+SUPERSEDED_RE = re.compile(r" · superseded by (" + MARK_ID + r")$")
 FILES_RE = re.compile(r"\(files: ([^)]*)\)")
-STALE_RE = re.compile(r" · stale: .+ gone$")
+_DATE_TAIL = re.compile(r" · \d{4}-\d{2}-\d{2}( · src:[a-z2-7]{6}(?:,[a-z2-7]{6})*)?$")
+STALE_RE = re.compile(r" · stale: .+ gone(?=" + MARK + r"$|$)")
+VERDICTS = ("a_wrong", "b_wrong", "unproven", "no_conflict")
 SKELETON = "".join(f"## {s}\n\n" for s in SECTIONS)
 
 
 def base(line):
     """The entry without its archive suffixes: what must survive a run byte for byte."""
     return SUFFIX_RE.sub("", line)
+
+
+def superseded_by(line):
+    """The id in the line's superseded mark, or None."""
+    m = SUPERSEDED_RE.search(line)
+    return m.group(1) if m else None
+
+
+def fact(line):
+    """The entry's text alone: without its `(files: …)`, date, src: and suffixes, whitespace collapsed."""
+    return " ".join(FILES_RE.sub("", _DATE_TAIL.sub("", base(line))).split())
+
+
+def plain(line):
+    """The line without the superseded mark, other suffixes kept."""
+    return SUPERSEDED_RE.sub("", line)
+
+
+def text_id(text):
+    """Six characters of a hash of `text`, for an entry no src id names."""
+    return base64.b32encode(hashlib.sha1(text.encode("utf-8")).digest()).decode().lower()[:6]
+
+
+def entry_id(line, lines):
+    """What a mark names `line` by: its first src id that no other entry of `lines` cites, else "~" + text_id."""
+    others = set().union(*(ids_of(l) for l in lines if base(l) != base(line)))
+    for group in SRC_RE.findall(line):
+        for i in group.split(","):
+            if i not in others:
+                return i
+    return "~" + text_id(base(line))
+
+
+def find_entry(ref, lines):
+    """The line of `lines` a mark's id `ref` names, unmarked ones first, else first in order; None when none does."""
+    if ref.startswith("~"):
+        found = [l for l in lines if text_id(base(l)) == ref[1:]]
+    else:
+        found = [l for l in lines if ref in ids_of(l)]
+    return min(found, key=lambda l: superseded_by(l) is not None, default=None)
 
 
 def ids_of(line):
@@ -103,7 +150,8 @@ def _is_count(v):
 
 
 def report_problem(report):
-    """None when the report has G4's shape, else the reason."""
+    """None when the report has G4's shape, else the reason. `pairs` is not looked at: one sloppy answer about a pair
+    must not lose the night (dream_judge.answers skips it)."""
     if not isinstance(report, dict):
         return "report is not an object"
     ch = report.get("changed")
@@ -174,8 +222,13 @@ def _lines(text):
     return [l for _, l in parse(_archive(text))[0]]
 
 
-def check(old_core, old_archive, new_core, new_archive, report, root=None):
-    """None when G5's file checks pass, else the check text (first failure, in G5's order)."""
+def _marks(lines):
+    return {(base(l), superseded_by(l)): l for l in lines if superseded_by(l)}
+
+
+def check(old_core, old_archive, new_core, new_archive, report, root=None, held=()):
+    """None when G5's file checks pass, else the check text (first failure, in G5's order). `held` are the superseded
+    lines the caller left out of `old_archive`."""
     why = report_problem(report)
     if why:
         return f"report invalid: {why}"
@@ -195,6 +248,28 @@ def check(old_core, old_archive, new_core, new_archive, report, root=None):
     gone = lost(old, new, report["changed"]["merged"])
     if gone:
         return f"entry lost: {gone[0][:60]}"
+    old_entries, new_entries = parse(_archive(old_core))[0] + parse(_archive(old_archive))[0], entries + a_entries
+    stays = {base(l) for s, l in new_entries if s == "Decisions"}
+    left = [l for s, l in old_entries if s == "Decisions" and base(l) not in stays]
+    for l in new:   # out of Decisions an entry loses its protection against being superseded
+        if base(l) in {base(o) for o in left}:
+            return f"entry left Decisions: {base(l)[:60]}"
+    kept = {l[:60] for s, l in new_entries if s == "Decisions"}
+    for m in report["changed"]["merged"]:   # nor through a merge or a rewording; whole lines, as `lost` matches them
+        if m["into"] not in kept and {l[:60] for l in left} & set(m["from"]):
+            return f"decision merged out of Decisions: {m['into']}"
+    old_marks, new_marks = _marks(old), _marks(new)   # only the script writes and removes a mark; base() hides it above
+    for key, l in new_marks.items():
+        if key not in old_marks:
+            return f"superseded mark not allowed: {l[:60]}"
+    for key, l in old_marks.items():
+        if key not in new_marks:
+            return f"superseded mark lost: {l[:60]}"
+    superseded = {fact(l) for l in [*old, *held] if superseded_by(l)}   # a copy with a new date or src: is still one
+    superseded -= {fact(l) for l in old if not superseded_by(l)}   # a text still live before the night adds nothing false
+    for l in new:
+        if not superseded_by(l) and fact(l) in superseded:
+            return f"superseded entry added again: {l[:60]}"
     old_ids = set().union(*map(ids_of, old))
     new_ids = set().union(*map(ids_of, new))
     if old_ids - new_ids:
