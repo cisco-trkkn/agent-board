@@ -51,7 +51,7 @@ test("gather gives needs, doing, next and done, with needs the open rows of the 
     const { row } = store.create(h.db, { ...PERM, key: "k2" }, 1001);
     store.save(h.db, "answered", store.answered(row, "allow", "u", 1002), 1002);
     const b = h.gather(2000);
-    assert.deepEqual(Object.keys(b).sort(), ["doing", "done", "needs", "next", "threads"]);
+    assert.deepEqual(Object.keys(b).sort(), ["doing", "done", "needs", "next", "spares", "threads"]);
     assert.deepEqual(b.needs, store.openRows(h.db));
     assert.equal(b.needs.length, 1);
     assert.deepEqual(b.done, { items: [], total: 0, counts: {} });
@@ -628,4 +628,63 @@ test("a board that is cut to fit still shows the Threads line", () => {
     assert.ok(op.text.length <= 1900);
     assert.match(op.text, /^Threads: 1 of 3 active$/m);
   } finally { h.done(); }
+});
+
+// ---- spare bots (S4 d3, Task 17) -----------------------------------------------------------------------------
+
+const SPARE_LINE = (n) => `Spare bots: ${n} left, top up at the Mac`;
+// <state>/discord/_spare/<name>/spare.json as board/discord_spares.py writes it; `body` null: no spare.json yet
+const spare = (e, name, body) => {
+  const dir = path.join(e.state, "discord", "_spare", name);
+  fs.mkdirSync(dir, { recursive: true });
+  if (body !== null) fs.writeFileSync(path.join(dir, "spare.json"), typeof body === "string" ? body : JSON.stringify(body));
+};
+const okSpare = { app_id: "1", bot_id: "2", added: 1, state: "ok", project: "", error: "" };
+
+test("spares: one left shows a line", () => {
+  const e = tmpEnv();
+  try {
+    assert.equal(board.readSpares("agent-board"), 0, "no folder");
+    spare(e, "spare-1", okSpare);
+    spare(e, "spare-2", { ...okSpare, state: "claimed", project: "alpha" });
+    spare(e, "spare-3", { ...okSpare, state: "bad" });
+    spare(e, "spare-4", "{not json");
+    spare(e, "spare-5", "null");
+    spare(e, "spare-6", null);
+    fs.writeFileSync(path.join(e.state, "discord", "_spare", ".lock"), "");
+    assert.equal(board.readSpares("agent-board"), 1);
+    spare(e, "spare-7", okSpare);
+    assert.equal(board.readSpares("agent-board"), 2);
+  } finally { e.restore(); }
+  for (const n of [0, 1]) {
+    const out = draw(data({ spares: n }));
+    assert.ok(sections(out.text).includes(SPARE_LINE(n)), out.text);
+    assert.equal(out.full, out.text);
+  }
+  const plain = draw(data()).text;
+  for (const spares of [2, 3, null]) assert.equal(draw(data({ spares })).text, plain, String(spares));
+  const h = mk();
+  try {
+    assert.equal(h.gather(NOON).spares, null, "not given: no line");
+    assert.equal(board.gather(h.db, NOON, { config: OFF, lead: null, seenAt: null, spares: 1 }).spares, 1);
+  } finally { h.done(); }
+});
+
+test("spares: another project never shows it", () => {
+  const e = tmpEnv();
+  try {
+    spare(e, "spare-1", okSpare);
+    for (const project of ["p", "alpha", "agent-board2"]) assert.equal(board.readSpares(project), null, project);
+  } finally { e.restore(); }
+});
+
+test("spares: a board cut to CARD_MAX keeps the line", () => {
+  const long = { needs: [], doing: lines("doing", 50), next: lines("next", 15), done: doneOf(9) };
+  const needs = Array.from({ length: 30 }, (_, i) => row(i + 1, { question: "x".repeat(200) }));
+  for (const d of [data({ doing: lines("doing", 5), next: lines("next", 8), done: doneOf(9) }), data(long), data({ needs })]) {
+    const out = draw({ ...d, spares: 1 });
+    assert.ok(out.text.includes(HINT), "this board was cut");
+    assert.ok(sections(out.text).includes(SPARE_LINE(1)), out.text);
+    assert.ok(sections(out.full).includes(SPARE_LINE(1)), out.full);
+  }
 });
