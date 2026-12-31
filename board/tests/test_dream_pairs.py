@@ -25,20 +25,31 @@ def rep(a, b):
     return [{"a": a, "b": b, "note": "ports differ"}]
 
 
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        env = {k: os.path.join(self.tmp.name, k.lower()) for k in
+               ("TC_STATE", "TC_ENGINE_DIR", "TC_IDEAS_DIR", "TASK_OBSERVER_WORKSPACE")}
+        p = mock.patch.dict(os.environ, {**env, "TC_CONTEXT_DIR": self.tmp.name, "HOME": self.tmp.name})
+        p.start()
+        self.addCleanup(p.stop)
+
+
 def one(lines=(A, B), a=A, b=B):
     d = DP.new()
     [pid] = DP.record(d, list(lines), rep(a, b), NOW)
     return d, pid
 
 
-class RecordTest(unittest.TestCase):
+class RecordTest(Base):
     def test_the_record(self):
         d = DP.new()
         [pid] = DP.record(d, [A, B], rep(A, B), NOW, sections={A: "Gotchas", B: "Map"})
         self.assertEqual(d, {"v": 1, "pairs": {pid: {
             "id": pid, "note": "ports differ", "first_seen": "2026-12-31T00:00:00Z",
-            "a": {"ids": ["abc234"], "text": A, "section": "Gotchas"},
-            "b": {"ids": ["def567"], "text": B, "section": "Map"},
+            "a": {"ids": ["abc234"], "text": A, "section": "Gotchas", "others": []},
+            "b": {"ids": ["def567"], "text": B, "section": "Map", "others": []},
             "state": "open", "judged": None, "why": None, "missed": 0, "asked": None, "ask_only": False,
             "closed": None}}})
         self.assertRegex(pid, r"^[a-z2-7]{6}$")
@@ -95,13 +106,34 @@ class RecordTest(unittest.TestCase):
                          ("open", None, None, None, 0, False))
         self.assertEqual(len(d["pairs"]), 1)
 
+    def test_a_reverted_pair_stays_ask_only_when_it_goes_and_comes_back(self):
+        d, pid = one()
+        DP.reopen(d["pairs"][pid], NOW)
+        DP.sync(d, [B], NOW)
+        DP.record(d, [A, B], rep(A, B), NOW)
+        self.assertEqual((d["pairs"][pid]["state"], d["pairs"][pid]["ask_only"]), ("open", True))
+
+    def test_a_deleted_entrys_pair_does_not_swallow_a_report_about_its_sibling(self):
+        d, pid = one([A, TWIN, B])
+        DP.close(d["pairs"][pid], "no_conflict", "run", NOW)
+        self.assertEqual(len(DP.record(d, [TWIN, B], rep(TWIN, B), NOW)), 1)
+
+    def test_an_open_pair_is_preferred_over_its_gone_twin(self):
+        # Mutation: reopen any gone pair that matches -> the twin opens beside the open one.
+        d, pid = one()
+        twin = json.loads(json.dumps(d["pairs"][pid]))
+        twin.update(id="aaaaaa", state="gone")
+        d["pairs"] = {"aaaaaa": twin, **d["pairs"]}
+        self.assertEqual(DP.record(d, [A, B], rep(A, B), NOW), [])
+        self.assertEqual([p["id"] for p in DP.open_pairs(d)], [pid])
+
     def test_the_note_is_redacted(self):
         d = DP.new()
         [pid] = DP.record(d, [A, B], [{"a": A, "b": B, "note": "token ghp_" + "a" * 36}], NOW)
         self.assertNotIn("a" * 36, d["pairs"][pid]["note"])
 
 
-class SyncTest(unittest.TestCase):
+class SyncTest(Base):
     def test_nothing_changed(self):
         d, pid = one()
         before = json.dumps(d)
@@ -132,6 +164,66 @@ class SyncTest(unittest.TestCase):
     def test_gone_when_two_lines_cite_the_id_and_neither_has_the_text(self):
         self.gone([TWIN, "- the board port · 2026-12-01 · src:abc234", B])
 
+    def test_a_deleted_side_does_not_move_to_a_sibling(self):
+        # Mutation: keep the sibling in the id fallback -> the pair follows TWIN, an entry nobody reported.
+        d, pid = one([A, TWIN, B])
+        self.assertEqual(DP.sync(d, [TWIN, B], NOW), {"closed": [pid], "changed": []})
+        self.assertEqual((d["pairs"][pid]["state"], d["pairs"][pid]["a"]["text"]), ("gone", A))
+
+    def test_a_reworded_side_with_a_sibling_is_still_followed(self):
+        d, pid = one([A, TWIN, B])
+        new = A.replace("listens on", "serves on")
+        self.assertEqual(DP.sync(d, [TWIN + ARCH, new, B], NOW), {"closed": [], "changed": [pid]})
+        self.assertEqual(d["pairs"][pid]["a"]["text"], new)
+
+    def test_a_sibling_added_later_is_remembered(self):
+        d, pid = one()
+        DP.sync(d, [A, TWIN, B], NOW)
+        self.assertEqual(DP.sync(d, [TWIN, B], NOW), {"closed": [pid], "changed": []})
+
+    def merged(self, asked=None, ask_only=None):
+        """Two pairs (A, B) and (C, B), then A and C merged into one line -> (data, older id, newer id, result)."""
+        c = "- the board port is 7702 · 2026-11-03 · src:ghi234"
+        d = DP.new()
+        [old] = DP.record(d, [A, B, c], rep(A, B), NOW - 86400)
+        [new] = DP.record(d, [A, B, c], rep(c, B), NOW)
+        ids = {"old": old, "new": new}
+        if asked:
+            d["pairs"][ids[asked]]["asked"] = "2026-12-01T00:00:00Z"
+        if ask_only:
+            d["pairs"][ids[ask_only]]["ask_only"] = True
+        return d, old, new, DP.sync(d, [M, B], NOW)
+
+    def check_kept(self, d, res, keep, drop):
+        self.assertEqual(res, {"closed": [drop], "changed": [keep]})
+        self.assertEqual((d["pairs"][drop]["state"], d["pairs"][drop]["closed"]["by"]), ("gone", "run"))
+        self.assertEqual([p["id"] for p in DP.open_pairs(d)], [keep])
+
+    def test_two_open_pairs_on_the_same_lines_keep_the_oldest(self):
+        d, old, new, res = self.merged()
+        self.check_kept(d, res, old, new)
+        self.assertEqual(DP.record(d, [M, B], rep(M, B), NOW), [])
+        self.assertEqual([p["id"] for p in DP.open_pairs(d)], [old])
+
+    def test_the_twin_with_a_question_or_ask_only_is_kept(self):
+        d, old, new, res = self.merged(asked="new")
+        self.check_kept(d, res, new, old)
+        d, old, new, res = self.merged(ask_only="new")
+        self.check_kept(d, res, new, old)
+
+    def test_the_kept_twin_takes_over_ask_only(self):
+        d, old, new, res = self.merged(asked="old", ask_only="new")
+        self.check_kept(d, res, old, new)
+        self.assertTrue(d["pairs"][old]["ask_only"])
+
+    def test_a_mark_for_another_entry_closes_the_pair_as_gone(self):
+        # Mutation: settled on any mark -> the (A, TWIN) contradiction can never be reported again.
+        d, pid = one([A, B, TWIN], A, TWIN)
+        self.assertEqual(DP.sync(d, [A + ARCH + MARK, B, TWIN], NOW), {"closed": [pid], "changed": []})
+        self.assertEqual(d["pairs"][pid]["state"], "gone")
+        DP.record(d, [A, B, TWIN], rep(A, TWIN), NOW)
+        self.assertEqual(d["pairs"][pid]["state"], "open")
+
     def test_a_marked_side_closes_as_settled(self):
         d, pid = one()
         self.assertEqual(DP.sync(d, [B, A + ARCH + MARK], NOW), {"closed": [pid], "changed": []})
@@ -148,7 +240,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(json.dumps(d), before)
 
 
-class StateTest(unittest.TestCase):
+class StateTest(Base):
     def test_open_pairs_oldest_first_then_id(self):
         d = DP.new()
         for pid, seen, state in (("ccc", "2026-12-02", "open"), ("bbb", "2026-12-01", "open"),
@@ -168,13 +260,9 @@ class StateTest(unittest.TestCase):
                          ("open", True, None, None, None))
 
 
-class FileTest(unittest.TestCase):
+class FileTest(Base):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        p = mock.patch.dict(os.environ, {"TC_CONTEXT_DIR": self.tmp.name, "HOME": self.tmp.name})
-        p.start()
-        self.addCleanup(p.stop)
+        super().setUp()
         self.f = Path(self.tmp.name) / "dream" / "p" / "pairs.json"
 
     def run_dir(self, run, outcome, contradictions):

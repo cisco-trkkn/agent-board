@@ -3,7 +3,8 @@
 (spec docs/superpowers/specs/2026-12-31-memory-self-resolve-design.md).
 
 A pair is two entries of the core and the archive. It is followed by the entries' text, else by their src ids, so
-it is recorded once however often it is reported. States: open, settled, answered, no_conflict, gone.
+it is recorded once however often it is reported. A side's `others` names the other entries that cited its ids
+(text_id), which the id fallback skips: a deleted entry's pair must not move to one of them. States: open, settled, answered, no_conflict, gone.
 `lines` are always the entry lines of the core and the archive; `sections` is {entry without suffixes: section}.
 
 The caller holds the project's run.lock around load, the changes and save: nothing here locks."""
@@ -68,15 +69,23 @@ def _ids(line):
     return [i for group in dream_check.SRC_RE.findall(line) for i in group.split(",")]
 
 
+def _others(lines, ids, text):
+    """text_id of every entry but `text` that cites one of `ids`."""
+    return sorted({dream_check.text_id(dream_check.base(l)) for l in lines
+                   if dream_check.base(l) != text and dream_check.ids_of(l) & set(ids)})
+
+
 def find(lines, side):
-    """The line a pair's side stands for now: the one with its text, else the only one citing all its ids; None."""
+    """The line a pair's side stands for now: the one with its text, else the only one that cites all its ids and
+    is not one of its `others`; None."""
     for line in lines:
         if dream_check.base(line) == side["text"]:
             return line
     ids = set(side["ids"])
     found = {}
     for line in lines:
-        if ids and ids <= dream_check.ids_of(line):
+        if ids and ids <= dream_check.ids_of(line) \
+                and dream_check.text_id(dream_check.base(line)) not in side.get("others", ()):
             found.setdefault(dream_check.base(line), line)
     return next(iter(found.values())) if len(found) == 1 else None
 
@@ -93,9 +102,10 @@ def _reported(lines, text):
     return next(iter(found.values())) if len(found) == 1 else None
 
 
-def _side(line, sections):
+def _side(line, lines, sections):
     text = dream_check.base(line)
-    return {"ids": _ids(text), "text": text, "section": (sections or {}).get(text)}
+    ids = _ids(text)
+    return {"ids": ids, "text": text, "section": (sections or {}).get(text), "others": _others(lines, ids, text)}
 
 
 def _resolves_to(pair, lines, bases):
@@ -116,7 +126,7 @@ def record(data, lines, contradictions, now, sections=None):
         bases = {dream_check.base(a), dream_check.base(b)}
         if len(bases) != 2:
             continue
-        sides = [_side(a, sections), _side(b, sections)]
+        sides = [_side(a, lines, sections), _side(b, lines, sections)]
         pid = dream_check.text_id(json.dumps(sorted([s["ids"], s["text"]] for s in sides), ensure_ascii=False))
         known = [p for i, p in data["pairs"].items() if i == pid or _resolves_to(p, lines, bases)]
         if known:
@@ -131,18 +141,31 @@ def record(data, lines, contradictions, now, sections=None):
     return added
 
 
+def _loser(lines, a, b):
+    """The side ("a" or "b") whose mark names the other side; None."""
+    for key, line, other in (("a", a, b), ("b", b, a)):
+        ref = dream_check.superseded_by(line)
+        winner = ref and dream_check.find_entry(ref, lines)
+        if winner and dream_check.base(winner) == dream_check.base(other):
+            return key
+    return None
+
+
 def sync(data, lines, now, sections=None):
-    """Bring the open pairs up to the files -> {"closed": [ids], "changed": [ids]}. A pair is `gone` when a side
-    is missing or both are one line, and `settled` when a side already carries the superseded mark (a run that
-    stopped after writing the files). A changed pair loses its judgment and its question."""
+    """Bring the open pairs up to the files -> {"closed": [ids], "changed": [ids]}. A pair is `settled` when a side
+    already carries the mark naming the other one (a run that stopped after writing the files). It is `gone` when a
+    side is missing, both are one line, a side is marked for another entry, or another open pair is on the same two
+    lines. A changed pair loses its judgment and its question."""
     res = {"closed": [], "changed": []}
+    held = {p["id"]: bool(p["asked"] or p["ask_only"]) for p in open_pairs(data)}
     for pair in open_pairs(data):
         a, b = find(lines, pair["a"]), find(lines, pair["b"])
-        if not a or not b or dream_check.base(a) == dream_check.base(b):
+        marked = a and b and (dream_check.superseded_by(a) or dream_check.superseded_by(b))
+        loser = _loser(lines, a, b) if marked else None
+        if not a or not b or dream_check.base(a) == dream_check.base(b) or (marked and not loser):
             close(pair, "gone", "run", now)
             res["closed"].append(pair["id"])
             continue
-        loser = "a" if dream_check.superseded_by(a) else "b" if dream_check.superseded_by(b) else None
         if loser:
             close(pair, "settled", "run", now, loser=loser, line=dream_check.plain(a if loser == "a" else b),
                   **{"from": "archive"})
@@ -158,6 +181,21 @@ def sync(data, lines, now, sections=None):
         if changed:
             pair.update(judged=None, asked=None, missed=0)
             res["changed"].append(pair["id"])
+    bases = {dream_check.base(l) for l in lines}
+    for pair in data["pairs"].values():   # remember who cites the ids now, for the sides that are where they were
+        for side in (pair["a"], pair["b"]):
+            if side["text"] in bases:
+                side["others"] = _others(lines, side["ids"], side["text"])
+    kept = {}
+    for pair in sorted(open_pairs(data), key=lambda p: not held[p["id"]]):   # stable: then oldest first
+        first = kept.setdefault(frozenset((pair["a"]["text"], pair["b"]["text"])), pair)
+        if first is pair:
+            continue
+        first["ask_only"] = first["ask_only"] or pair["ask_only"]
+        close(pair, "gone", "run", now)
+        res["closed"].append(pair["id"])
+        if pair["id"] in res["changed"]:
+            res["changed"].remove(pair["id"])
     return res
 
 
