@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 import analytics_post
+import discord_commands
 import discord_dialogs
 import discord_feed
 import discord_ideas
@@ -74,23 +75,6 @@ def _load(p):
 def _allow(d):
     a = _load(d / "access.json").get("allowFrom")
     return {str(x) for x in a} if isinstance(a, list) else set()
-
-
-def _ops(fn, *args):
-    """Call discord_ops.<fn> (a no-op there when the ops bot is not configured); a failure never breaks the controls step."""
-    try:
-        import discord_ops
-        return getattr(discord_ops, fn)(*args)
-    except Exception as e:  # noqa: BLE001
-        print(f"discord_controls: ops {fn} failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-
-
-def _cross_denied(own, ev, user):
-    """An event naming a project other than this bot's own needs the user in the ops bot's allowlist too (missing file: nobody)."""
-    target = ev.get("project")
-    if not target or target == own:
-        return False
-    return user not in _allow(tc_env.ops_dir())
 
 
 def _scout(project, ev, allow, add_line):
@@ -195,10 +179,11 @@ def consume_events(d, project, state, run, add_line, lead_run=None, spawn=None):
                     add_line(project, f"[Discord] missed while offline ({_hm(ev.get('created'))}Z): {' '.join(str(ev.get('text') or '').split())}")
                     result = "queued"
                 discord_feed.audit_append(d, user, "missed", str(ev.get("message_id") or ""), result)
-            elif kind in ("slash", "modal", "read", "rejected") and _cross_denied(project, ev, user):
-                discord_feed.audit_append(d, user, kind, f"{ev.get('project')}:{ev.get('command') or ev.get('form') or ev.get('what') or ''}", "rejected")
             elif kind in ("slash", "modal", "read", "rejected"):
-                _ops("handle_event_locked", project, d, ev, add_line, allow, lead_run or run, spawn)
+                try:
+                    discord_commands.handle_event(project, d, ev, add_line, allow, run=lead_run or run, spawn=spawn)
+                except Exception as e:  # noqa: BLE001 -- a failed command never breaks the controls step
+                    print(f"discord_controls: command failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
             elif kind == "click" and str(ev.get("custom_id") or "").startswith("ab:dream:"):
                 cid = str(ev.get("custom_id"))
                 discord_feed.audit_append(d, user, "click", cid, dream_discord.click(project, user, cid, time.time()) if user in allow else "rejected")

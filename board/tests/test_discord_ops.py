@@ -1477,53 +1477,6 @@ class LeadGauth(Base):
         self.assertIn("a", json.loads((self.ops / "gauth-pending.json").read_text()))
 
 
-class ControlsHooks(Base):
-    """The hook discord_controls has into discord_ops (slash/modal/read/rejected events), driven through the real controls step."""
-    SRC = "%5:" + hashlib.sha1(b"x").hexdigest()
-
-    def setUp(self):
-        super().setUp()
-        self.configure()
-        self.pd = self.project("a")
-        (self.pd / "access.json").write_text(json.dumps({"allowFrom": ["U1"]}))
-        self.shows = {"w1": "T:Bash\nP:x\n", "w2": "T:Edit\nP:y\n"}
-
-    def run_(self, argv):
-        if argv[3] == "show":
-            if self.shows.get(argv[2]) is None:
-                raise RuntimeError("approve: no permission prompt")
-            return self.shows[argv[2]]
-        return ""
-
-    def step(self, needs=("w1",)):
-        import discord_controls as dc
-        r = {"needs_you": [{"window": w, "pane": "%5", "kind": "claude", "reason": ""} for w in needs]}
-        dc.step("a", r, NOW, self.run_, self.add)
-
-    def test_slash_modal_read_rejected_routed_to_handle_event(self):
-        # mutation: delete the routing branch in consume_events -> these fall to the click audit and the results differ
-        evs = [{"type": "slash", "command": "pause", "project": "a", "user": "U1", "ts": NOW},
-               {"type": "read", "what": "/status", "user": "U1", "ts": NOW},
-               {"type": "rejected", "what": "/pause", "user": "EVIL", "ts": NOW}]
-        for i, e in enumerate(evs):
-            self.event(f"{i}.json", e, d=self.pd)
-        with mock.patch.object(ops.ideas, "add"):
-            self.event("3.json", {"type": "modal", "form": "idea", "fields": {"title": "T", "text": "d"}, "user": "U1", "ts": NOW}, d=self.pd)
-            self.step(needs=())
-        au = [json.loads(l) for l in (self.pd / "audit.jsonl").read_text().splitlines()]
-        self.assertEqual([a["result"] for a in au], ["queued", "answered", "rejected", "idea added"])
-        self.assertEqual(self.lines, [("a", PAUSE)])
-
-    def test_controls_pause_sets_and_resume_clears_paused_by_ops(self):
-        # mutation: controls call handle_event instead of handle_event_locked -> paused_by_ops stays empty
-        self.event("0.json", {"type": "slash", "command": "pause", "project": "a", "user": "U1", "ts": NOW}, d=self.pd)
-        self.step(needs=())
-        self.assertEqual(list(self.state()["paused_by_ops"]), ["a"])
-        self.event("1.json", {"type": "slash", "command": "resume", "project": "a", "user": "U1", "ts": NOW}, d=self.pd)
-        self.step(needs=())
-        self.assertEqual(self.state()["paused_by_ops"], {})
-
-
 class FeedChanges(Base):
     def test_check_accepts_approval_and_post_key(self):
         df._check({"op": "approval", "key": "k", "kind": "perm", "text": "t", "mention_user": True})
