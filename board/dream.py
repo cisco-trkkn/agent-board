@@ -837,7 +837,7 @@ def _attempt(res, project, now, root, state, run_dir, run, dry_run, pairs, timeo
         new_arch = (Path(run_dir) / "archive.md").read_text()
     except OSError:
         return "core invalid: core.md or archive.md is missing"
-    bad = dream_check.check(old_core, seen, new_core, new_arch, report, root)
+    bad = dream_check.check(old_core, seen, new_core, new_arch, report, root, held=[l for _, l in held])
     if bad:
         return bad
     res["counts"] = dream_check.counts(old_core, seen if old_arch is not None else "", new_core, new_arch, report)

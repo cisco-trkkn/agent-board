@@ -43,7 +43,8 @@ class Base(DreamBase):
         self.commit_repo("fix: the board listens on 7701")
         os.environ["REAL_FAKE"] = str(FAKE)
         os.environ["TC_DREAM_CLAUDE"] = str(FAKE.with_name("claude_pairs"))
-        self.addCleanup(lambda: [os.environ.pop(k, None) for k in ("REAL_FAKE", "FAKE_PAIRS", "FAKE_PAIRS_RAW", "FAKE_CONTRADICTIONS")])
+        self.addCleanup(lambda: [os.environ.pop(k, None) for k in ("REAL_FAKE", "FAKE_PAIRS", "FAKE_PAIRS_RAW", "FAKE_CONTRADICTIONS",
+                                                 "FAKE_COPY_SUPERSEDED")])
         self.asked_argv, self.answered_rows = [], []
         p = mock.patch.object(questions, "default_run", self.fake_run)
         p.start()
@@ -244,6 +245,19 @@ class IsolationTest(TwoPairs):
                 self.assertNotIn(L2 + "\n", self.core.read_text())
                 self.assertEqual([s["pair"] for s in self.run_json()["settled"]], [self.second])
                 self.assertEqual(self.run_json()["pairs_error"], f"{self.first}: RuntimeError: boom")
+
+
+class CopiedBackTest(Base):
+    """T10-1: the superseded lines the model was not given may not come back as new ones."""
+    def test_a_superseded_entry_copied_back_fails_the_night(self):   # mutation: no held= in the check -> night ok
+        self.core.write_text(doc("shared agent context", {"Gotchas": [W]}))
+        self.archive.write_text(doc("archived agent context", {"Gotchas": [LX]}))
+        os.environ["FAKE_COPY_SUPERSEDED"] = "1"
+        before = self.snapshot()
+        rc, out = self.run_dream("--force", mode="unchanged")
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.snapshot()[:2], before[:2])
+        self.assertIn("superseded entry added again: " + L[:40], self.run_json()["check"])
 
 
 class MalformedPairsTest(Base):
