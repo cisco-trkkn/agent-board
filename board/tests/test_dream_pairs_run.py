@@ -734,5 +734,63 @@ class CommandTest(Base):
         self.pairs_file.write_text("{")
         self.assertEqual(self.main("report", "p")[0], 1)
 
+
+WU = "- the board listens on 7701 (files: docs/ports.md) · 2026-11-20"   # no source: it can lose to a file
+W3 = "- the board listens on 7702 (files: docs/ports.md) · 2026-11-25"
+
+
+class ConfirmedTest(Base):
+    """I1: the job never overrules an entry the user confirmed. A later pair's proof may be older than the tap."""
+    def setUp(self):
+        super().setUp()
+        (self.repo / "docs/ports.md").write_text("# ports\n\nport = 7702\n")
+        self.commit_repo("fix: the board listens on 7702")
+        self.fresh()
+        self.on()
+
+    def fresh(self):
+        self.core.write_text(doc("shared agent context", {"Gotchas": [L, WU, W3]}))
+        self.archive.unlink(missing_ok=True)
+        self.pairs_file.unlink(missing_ok=True)
+
+    def later_night(self, confirmed, **first_fields):
+        """A pair against the confirmed entry, with a file that proves the other side."""
+        second = self.pair_known(confirmed, W3, **first_fields)
+        os.environ["FAKE_PAIRS"] = json.dumps({second: dict(WRONG, quote="port = 7702")})
+        self.night("--force")
+        p = self.pair(second)
+        self.assertEqual((p["state"], p["why"]), ("open", "the user confirmed this entry"))
+        self.assertIsNotNone(p["asked"])
+        self.assertIn(confirmed + "\n", self.core.read_text())
+        self.assertEqual(self.run_json()["settled"], [])
+
+    def test_the_side_the_user_chose_is_not_settled_the_next_night(self):   # mutation: no confirmed check -> settled
+        first = self.pair_known(L, WU)
+        self.assertEqual(dream_settle.answer("p", first, "b", self.now, "you")[0], "applied")
+        self.later_night(WU)
+
+    def test_both_are_true_protects_both_sides(self):   # mutation: protect only the winner of a or b
+        for side in (L, WU):
+            with self.subTest(side=side):
+                self.fresh()
+                first = self.pair_known(L, WU)
+                self.assertEqual(dream_settle.answer("p", first, "both", self.now, "you")[0], "applied")
+                self.later_night(side)
+
+    def test_an_answer_still_waiting_protects_both_sides(self):   # mutation: only closed pairs protect
+        for side in (L, WU):
+            with self.subTest(side=side):
+                self.fresh()
+                first = self.pair_known(L, WU, asked="2026-12-30T01:00:00Z")
+                self.answered_rows = [{"source": "memory", "key": f"memory:{first}"}]
+                self.later_night(side)
+
+    def test_a_confirmed_entry_with_a_new_date_is_still_protected(self):   # mutation: compare the whole line
+        first = self.pair_known(L, WU)
+        self.assertEqual(dream_settle.answer("p", first, "b", self.now, "you")[0], "applied")
+        newer = WU.replace("2026-11-20", "2026-11-21")
+        self.core.write_text(self.core.read_text().replace(WU, newer))
+        self.later_night(newer)
+
 if __name__ == "__main__":
     unittest.main()

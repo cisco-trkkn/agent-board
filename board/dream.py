@@ -541,6 +541,17 @@ class Pairs:
         rows = questions.answered(questions.default_run, self.project)
         return {str(r.get("key")).partition(":")[2] for r in rows if r.get("source") == "memory"}
 
+    def _confirmed(self, waiting):
+        """The texts the user's word stands behind, which the job may not supersede: the sides of an `answered` pair
+        that did not lose, and both sides of a pair in `waiting`, whose answer is not applied yet."""
+        lines, out = self._live()[0], set()
+        for pid, pair in self.data["pairs"].items():
+            answered = pair["state"] == "answered"
+            if answered or pid in waiting:
+                lost = pair["closed"]["loser"] if answered else None
+                out |= {dream_check.fact(dream_pairs.find(lines, pair[k]) or pair[k]["text"]) for k in "ab" if k != lost}
+        return out
+
     def choose(self, failures):
         """Gather the evidence of the pairs to judge; `packs` are those with evidence that was not judged yet."""
         limit = 8 >> max(failures, 0)   # a model that times out on the evidence must recover by itself
@@ -599,6 +610,7 @@ class Pairs:
         history_s = 0.0
         try:
             answered, given = self._answered(), dream_judge.answers(report, self.packs)
+            confirmed = self._confirmed(answered)
             old_core_bases = {dream_check.base(l) for l in _entry_lines(old_core)}
             old = {dream_check.base(l): l for l in _entry_lines(old_arch, old_core) if not dream_check.superseded_by(l)}
             for pack in self.packs:
@@ -620,6 +632,9 @@ class Pairs:
                     else:
                         loser = result["loser"]
                         gone, stays = (dream_check.base(pack[k]) for k in (loser, "b" if loser == "a" else "a"))
+                        if dream_check.fact(gone) in confirmed:
+                            updates[pid] = {"missed": 0, "judged": pack["sig"], "why": "the user confirmed this entry"}
+                            continue
                         # by base: the night may have moved an entry to the archive, which adds a suffix
                         there = {dream_check.base(l): l for l in _entry_lines(core, arch) if not dream_check.superseded_by(l)}
                         if gone not in there or stays not in there:
