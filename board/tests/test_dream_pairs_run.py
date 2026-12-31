@@ -153,6 +153,48 @@ class SwitchTest(Base):
         self.assertEqual((self.snapshot(), self.asked_argv, self.calls()), (h, [], []))
 
 
+class GatherOrderTest(Base):
+    """T10-2: gathering has a time limit, so the pair that waited longest goes first."""
+    def setUp(self):
+        super().setUp()
+        self.on()
+        other = "- the port file is docs/ports.md (files: docs/ports.md) · 2026-11-03"
+        self.core.write_text(doc("shared agent context", {"Gotchas": [L, W, other]}))
+        self.old = self.pair_known(L, W, first_seen="2026-11-21T00:00:00Z")
+        self.young = self.pair_known(L, other, first_seen="2026-11-22T00:00:00Z")
+        self.orders, self.fits = [], 1
+
+    def gather_some(self, root, todo, *args, **kwargs):
+        """The real gathering, cut after `fits` pairs as its time limit cuts it."""
+        self.orders.append([t[0]["id"] for t in todo])
+        return self.real(root, todo[:self.fits], *args, **kwargs)
+
+    def gathered_night(self, day, save=True):
+        self.real = dream_evidence.gather_all
+        pairs = dream.Pairs({"pairs_error": "", "asked": []}, "p", self.repo, self.now + day * 86400)
+        with mock.patch.object(dream_evidence, "gather_all", self.gather_some):
+            pairs.load()
+            pairs.choose(0)
+        if save:
+            pairs.skipped()
+
+    def test_a_pair_the_time_ran_out_before_goes_first_the_next_night(self):   # mutation: oldest first always
+        for day in (0, 1, 2):
+            self.gathered_night(day)
+        self.assertEqual([o[0] for o in self.orders], [self.old, self.young, self.old])
+
+    def test_a_pair_too_slow_to_gather_does_not_hold_the_head(self):   # mutation: mark only the packed ones
+        self.fits = 0
+        self.gathered_night(0)
+        self.gathered_night(1)
+        self.assertEqual([o[0] for o in self.orders], [self.old, self.young])
+
+    def test_nothing_is_stored_before_the_night_saves(self):   # mutation: save in choose -> a failed night moves the order
+        before = self.pairs_file.read_bytes()
+        self.gathered_night(0, save=False)
+        self.assertEqual(self.pairs_file.read_bytes(), before)
+
+
 class UnchangedSourcesTest(Base):
     def setUp(self):
         super().setUp()

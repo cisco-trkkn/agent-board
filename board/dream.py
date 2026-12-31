@@ -554,8 +554,14 @@ class Pairs:
                 todo.append((pair, a, b, both_archived))
             if not todo:
                 return
+            # gathering has a time limit: never gathered first, then the longest ago, so every pair gets its turn
+            todo.sort(key=lambda t: t[0].get("gathered", ""))   # stable: then oldest first
             self.records = context_sources.load(self.project)
             packs = dream_evidence.gather_all(self.root, todo, lines, self.records, home=self.home)
+            # one too slow to gather even as the first goes to the back too, or it would hold the head every night
+            for pid in [p["pair"] for p in packs] or [todo[0][0]["id"]]:
+                self.data["pairs"][pid]["gathered"] = P.iso_utc(self.now)
+            self.dirty = True
             due = [p for p in packs if p["sig"] != self.data["pairs"][p["pair"]]["judged"]]
             self.packs = dream_evidence.choose(due, limit)
         except Exception as e:  # noqa: BLE001
