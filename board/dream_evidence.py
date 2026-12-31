@@ -34,7 +34,7 @@ def _git(root, *args):
     """The stdout bytes of a read-only git call in `root`, or None when it fails."""
     try:
         r = subprocess.run(["git", "-C", str(root), "--literal-pathspecs", *args], capture_output=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):   # ValueError: a NUL in a cited name
         return None
     return r.stdout if r.returncode == 0 else None
 
@@ -43,10 +43,14 @@ def _text(out):
     return (out or b"").decode("utf-8", "replace")
 
 
+def _branch(name):
+    return f"refs/heads/{name}"   # git reads a bare `main` as a tag of that name first
+
+
 def main_ref(root):
     """"main", else "master", else None."""
     for name in ("main", "master"):
-        if _git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}^{{commit}}") is not None:
+        if _git(root, "rev-parse", "--verify", "--quiet", f"{_branch(name)}^{{commit}}") is not None:
             return name
     return None
 
@@ -83,8 +87,16 @@ def _session_day(sid, line, home):
     return None
 
 
+def _is_day(text):
+    try:
+        time.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        return False
+    return True
+
+
 def record_day(rec, root, home=None):
-    """The oldest of the day the record was stored and the day its source names; None when the source (a commit
+    """The oldest of the day the record was stored and the day its source names (a report: in its file name); None when the source (a commit
     or a session message) cannot be read any more."""
     try:
         kind, parts = context_sources.parse_ref(rec["ref"])
@@ -93,6 +105,8 @@ def record_day(rec, root, home=None):
     days = [_iso_day(rec.get("added_at"))]
     if kind == "user":
         days.append(parts["date"])
+    elif kind == "report":   # an old report sourced today must not count as new
+        days += [d for d in re.findall(r"\d{4}-\d{2}-\d{2}", posixpath.basename(parts["path"])) if _is_day(d)]
     elif kind == "commit":
         out = _git(root, "log", "-1", "--format=%at %ct", parts["sha"] + "^{commit}", "--")
         if not out:
@@ -139,8 +153,10 @@ def _excerpt(texts, words):
 
 
 def _blame_days(root, ref, name):
-    """{line number: day} of a file on `ref`; a moved or re-indented line keeps its old day."""
-    out, n, author, days = _git(root, "blame", "-w", "-M", "--line-porcelain", ref, "--", name), 0, 0, {}
+    """{line number: day} of a file on `ref`; a re-indented line, or one moved inside the file or from another one,
+    keeps its old day. The low scores err towards older. {} when git fails or times out."""
+    out = _git(root, "blame", "-w", "-M1", "-C1", "-C1", "--line-porcelain", ref, "--", name)
+    n, author, days = 0, 0, {}
     for line in _text(out).split("\n"):
         head = re.match(r"[0-9a-f]{40,64} \d+ (\d+)", line)
         if head:
@@ -194,14 +210,11 @@ def _message(body):
 
 
 def _commit_pieces(root, ref, names, since):
-    out = _text(_git(root, "log", f"-{COMMITS}", f"--since={since}T00:00:00", "--format=%H%x1f%at%x1f%ct%x1f%B%x1e",
-                     ref, "--", *names))
-    pieces = []
-    for row in out.split("\x1e"):
-        if row.strip():
-            sha, author, committer, body = row.strip("\n").split("\x1f", 3)
-            pieces.append({"kind": "commit", "ref": sha, "day": _older_day(author, committer), "text": _message(body)})
-    return pieces
+    # NUL separated: the one byte a commit message cannot hold
+    fields = _text(_git(root, "log", "-z", f"-{COMMITS}", f"--since={since}T00:00:00", "--format=%H%x00%at%x00%ct%x00%B",
+                        ref, "--", *names)).split("\0")
+    return [{"kind": "commit", "ref": sha, "day": _older_day(author, committer), "text": _message(body)}
+            for sha, author, committer, body in zip(*[iter(fields)] * 4)]
 
 
 def _record_pieces(root, line_a, line_b, lines, records, home):
@@ -215,7 +228,8 @@ def _record_pieces(root, line_a, line_b, lines, records, home):
     files = dream_check.files_of(line_a) | dream_check.files_of(line_b)
     near = set()
     for l in lines:
-        if dream_check.base(l) not in pair and dream_check.files_of(l) & (files - {"none"}):
+        if dream_check.base(l) not in pair and not dream_check.superseded_by(l) \
+                and dream_check.files_of(l) & (files - {"none"}):
             near |= dream_check.ids_of(l)
 
     def piece(rid, extra):
@@ -289,7 +303,8 @@ def gather(root, pair, line_a, line_b, lines, records, both_archived, home=None)
     """The evidence pack of `pair`, whose entries are `line_a` and `line_b`; `lines` are the entry lines of the core
     and the archive, `records` the project's provenance records. `sig` changes when the evidence does; with
     `both_archived` the records of other entries do not count for it."""
-    ref = main_ref(root)
+    branch = main_ref(root)
+    ref = branch and _branch(branch)
     names = _cited(line_a, line_b) if ref else []
     words, scores, files, gone = _words(line_a, line_b), {}, [], []
     for name in names:
@@ -303,7 +318,7 @@ def gather(root, pair, line_a, line_b, lines, records, both_archived, home=None)
     since = min(dream_check.date_of(line_a), dream_check.date_of(line_b))
     commits = _commit_pieces(root, ref, names, since) if names else []   # no path at all would list every commit
     other, own = _record_pieces(root, line_a, line_b, lines, records, home)
-    pack = {"pair": pair["id"], "a": line_a, "b": line_b, "branch": ref, "pieces": files + commits + gone + other + own}
+    pack = {"pair": pair["id"], "a": line_a, "b": line_b, "branch": branch, "pieces": files + commits + gone + other + own}
     _number(pack["pieces"])
     while len(_render(pack).encode("utf-8")) > PACK_BYTES and _drop_one(pack["pieces"], scores):
         _number(pack["pieces"])

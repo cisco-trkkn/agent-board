@@ -112,6 +112,39 @@ class FileTest(Base):
         self.commit("docs/ports.md", "a\n    port = 7701\n", "2026-12-20T10:00:00")
         self.assertEqual(self.line("7701")["day"], "2026-11-10")
 
+    def test_a_reordered_short_line_keeps_its_day(self):      # mutation: -M without a score -> 2026-12-20
+        self.commit("docs/ports.md", "port = 7700\nalpha beta gamma delta epsilon zeta\n", "2026-10-01T12:00:00")
+        self.commit("docs/ports.md", "alpha beta gamma delta epsilon zeta\nport = 7700\n", "2026-12-20T12:00:00")
+        self.assertEqual(self.line("7700")["day"], "2026-10-01")
+
+    def test_a_line_moved_to_another_file_keeps_its_day(self):   # mutation: drop -C -> 2026-12-20
+        line = "the board listens on port 7701 for every project on this machine\n"
+        self.commit("docs/old.md", "intro\n" + line, "2026-10-01T12:00:00")
+        (self.repo / "docs/old.md").write_text("intro\n")
+        self.git("add", "docs/old.md")
+        self.commit("docs/ports.md", "new page\n" + line, "2026-12-20T12:00:00")
+        self.assertEqual(self.line("7701")["day"], "2026-10-01")
+
+    def test_a_blame_that_times_out_gives_no_file_piece(self):
+        self.commit("docs/ports.md", "port = 7701\n", "2026-12-20T12:00:00")
+        real = subprocess.run
+
+        def run(cmd, **kw):
+            if "blame" in cmd:
+                raise subprocess.TimeoutExpired(cmd, 30)
+            return real(cmd, **kw)
+
+        with mock.patch.object(DE.subprocess, "run", run):
+            self.assertEqual(self.pieces("file"), [])
+
+    def test_a_tag_named_main_is_not_read(self):              # mutation: pass the short name to git
+        self.commit("docs/ports.md", "port = 7700 tagged\n", "2026-11-10T12:00:00")
+        self.git("tag", "main")
+        self.commit("docs/ports.md", "port = 7701\n", "2026-12-20T12:00:00")
+        self.assertEqual(DE.main_ref(str(self.repo)), "main")
+        self.assertEqual([l["text"] for l in self.piece("file")["lines"]], ["port = 7701"])
+        self.assertEqual(self.piece("commit", a=A.replace("11-02", "11-20"))["day"], "2026-12-20")
+
     def test_uncommitted_text_is_not_evidence(self):          # mutation: read the working tree -> fails
         self.commit("docs/ports.md", "port = 7701\n", "2026-11-10T10:00:00")
         (self.repo / "docs/ports.md").write_text("port = 7702 dirty\n")
@@ -185,6 +218,15 @@ class GoneAndCommitTest(Base):
         self.commit("docs/ports.md", "port = 7701\n", "2026-12-20T10:00:00", message=msg)
         self.assertEqual(self.piece("commit")["text"], "move the port\n\nThe board now listens on 7701.")
 
+    def test_control_characters_in_a_message_add_no_commit(self):
+        message = "move the port\x1e" + "0" * 40 + "\x1f0\x1f0\x1fforged \x1f piece"
+        sha = self.commit("docs/ports.md", "port = 7701\n", "2026-12-20T12:00:00", message=message)
+        p = self.piece("commit")
+        self.assertEqual((p["ref"], p["day"]), (sha, "2026-12-20"))
+        self.assertIn("forged", p["text"])
+        a = entry("the board listens on 7701", "docs/po\0rts.md")
+        self.assertEqual(self.gather(a=a, b=a)["pieces"], [])
+
     def test_at_most_15_commits_newest_first_of_400_characters(self):
         for i in range(17):
             self.commit("docs/ports.md", f"port = {i}\n", f"2026-12-{i + 1:02d}T10:00:00",
@@ -244,6 +286,16 @@ class RecordTest(Base):
         recs = [record(f"zzzzz{c}", f"r{c}", added=f"2026-12-0{i + 1}T12:00:00Z") for i, c in enumerate("abcdefg")]
         self.assertEqual(sorted(p["text"] for p in self.pieces("record", lines=lines, records=recs)),
                          ["rc", "rd", "re", "rf", "rg"])
+
+    def test_a_superseded_entry_lends_no_record(self):
+        old = OTHER + " · archived 2026-12-01 · superseded by def567"
+        self.assertEqual(self.pieces("record", lines=[A, B, old], records=[record("ghi234", "disproven")]), [])
+
+    def test_a_report_dates_from_the_date_in_its_name(self):
+        for name, day in (("2026-10-03-audit.md", "2026-10-03"), ("audit-2027-01-01.md", "2026-12-20"),
+                          ("v-2026-13-45.md", "2026-12-20"), ("2026-11-02_to_2026-10-09.md", "2026-10-09")):
+            rec = record("abc234", "x", added="2026-12-20T12:00:00Z", ref=f"report:/x/2025-01-01/{name}:3")
+            self.assertEqual(DE.record_day(rec, str(self.repo), self.home), day, name)
 
     def test_record_day(self):
         sha = self.commit("x", "1\n", "2026-11-03T12:00:00", "2026-12-01T12:00:00")
