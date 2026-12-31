@@ -494,6 +494,16 @@ class GatherAllIsolationTest(Base):
         self.assertEqual([p["pair"] for p in out], ["good22"])
         self.assertIn("bad222", err.getvalue())
 
+    def test_the_caller_gets_the_pairs_that_raised(self):   # mutation: append nothing
+        self.commit("docs/ports.md", "port = 7701\n", "2026-12-20T12:00:00")
+        todo = [({"id": "bad222"}, "- no date at all (files: docs/ports.md)", B, False), ({"id": "good22"}, A, B, False)]
+        failed, err = [], io.StringIO()
+        with contextlib.redirect_stderr(err):
+            out = DE.gather_all(str(self.repo), todo, [A, B], [], home=self.home, failed=failed)
+        self.assertEqual(([p["pair"] for p in out], failed),
+                         (["good22"], [("bad222", "AttributeError: 'NoneType' object has no attribute 'group'")]))
+        self.assertIn("bad222", err.getvalue())
+
 
 class SignatureTest(Base):
     def test_the_same_until_a_cited_file_gets_a_commit(self):

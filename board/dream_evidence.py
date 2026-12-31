@@ -372,10 +372,11 @@ def gather(root, pair, line_a, line_b, lines, records, both_archived, home=None,
     return pack
 
 
-def gather_all(root, todo, lines, records, home=None):
+def gather_all(root, todo, lines, records, home=None, failed=None):
     """The packs of `todo`, a list of (pair, line_a, line_b, both_archived), oldest pair first. It stops after
     GATHER_SECONDS and returns the packs it has: a run has 15 minutes. A pair that the time ran out in is left out,
-    not judged on half its evidence, and so is a pair that raises: it must not stop the others."""
+    not judged on half its evidence, and so is a pair that raises: it must not stop the others. Each pair that raised
+    is appended to the list `failed` as (pair id, error text)."""
     deadline, out = time.monotonic() + GATHER_SECONDS, []
     for pair, line_a, line_b, both_archived in todo:
         if time.monotonic() >= deadline:
@@ -383,7 +384,10 @@ def gather_all(root, todo, lines, records, home=None):
         try:
             pack = gather(root, pair, line_a, line_b, lines, records, both_archived, home=home, deadline=deadline)
         except Exception as e:  # noqa: BLE001
-            print(f"dream: no evidence for pair {pair.get('id')}: {type(e).__name__}: {e}", file=sys.stderr)
+            why = f"{type(e).__name__}: {e}"
+            print(f"dream: no evidence for pair {pair.get('id')}: {why}", file=sys.stderr)
+            if failed is not None:
+                failed.append((pair.get("id"), why))
             continue
         if time.monotonic() >= deadline:
             break
