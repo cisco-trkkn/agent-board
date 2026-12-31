@@ -14,7 +14,7 @@ D="$TC_STATE/discord"; R="$D/_spare"
 
 # the fake: the bot id is the token's first part; 401 is rejected, 500 and 600 answer with the token in the error
 cat > "$S/fake.py" <<'PY'
-import base64, http.server, json, sys
+import base64, http.server, json, socketserver, sys
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -35,7 +35,11 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
-s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+class S(http.server.ThreadingHTTPServer):
+    def server_bind(self):   # no socket.getfqdn(): it takes 30 s+ on the macOS CI runner, past the wait for the port below
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+s = S(("127.0.0.1", 0), H)
 with open(sys.argv[1], "w") as f:
     f.write(str(s.server_address[1]))
 s.serve_forever()

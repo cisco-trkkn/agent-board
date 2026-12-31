@@ -359,7 +359,7 @@ class Cli(Base):
             try:
                 sp.add(TOKEN)
             except sp.SpareError as e:
-                shown = "".join(traceback.format_exception(e))
+                shown = "".join(traceback.format_exception(type(e), e, e.__traceback__))   # CI runs 3.9
                 self.assertIsNone(e.__context__)
         self.assertIn("ValueError", shown)
         self.assertNotIn(TOKEN, shown)
