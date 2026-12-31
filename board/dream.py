@@ -30,6 +30,7 @@ import dream_check  # noqa: E402
 import dream_discord  # noqa: E402
 import dream_paths as P  # noqa: E402
 import dream_sessions  # noqa: E402
+import ideas  # noqa: E402
 import metrics  # noqa: E402
 import metrics_lead  # noqa: E402
 import paneclass  # noqa: E402
@@ -46,6 +47,8 @@ REAP = 5     # seconds to collect the killed child's pipes
 WEEKLY_MAX = 85
 KEEP_DAYS = 14
 FIRST_RUN_DAYS = 30
+TITLE_MAX = 200           # characters of an open idea's title in inputs/open-ideas.txt
+TITLES_BYTES = 20_000     # and of the whole file
 SCRUB = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_MESSAGING_SOCKET",
          "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_CHILD_SESSION", "TMUX", "TMUX_PANE")
 FILES_RE = dream_check.FILES_RE
@@ -172,6 +175,19 @@ def _cited_paths(*texts):
     return out
 
 
+def _open_ideas(project):
+    """The titles of the project's open ideas, newest first, one a line: what the model must not propose again."""
+    rows = [i for i in ideas.load(project) if i["status"] == "open"]
+    out, size = [], 0
+    for i in sorted(reversed(rows), key=lambda i: i["ts"], reverse=True):
+        line = redact.redact_text(redact.mask_pem_lines(i["text"]))[:TITLE_MAX] + "\n"
+        size += len(line.encode())
+        if size > TITLES_BYTES:
+            break
+        out.append(line)
+    return "".join(out)
+
+
 def prepare(run_dir, project, root, state, core, archive, now):
     """Build the run dir the prompt reads (the `inputs/ contract` of Task 3's report). core and archive are the texts.
     -> {session id: last JSONL line read} for the lead sessions written under inputs/sessions/."""
@@ -209,6 +225,7 @@ def prepare(run_dir, project, root, state, core, archive, now):
     missing = sorted(p for p in _cited_paths(core, archive)
                      if p != "none" and not p.startswith(("~/", "/")) and not (Path(root) / p).exists())
     (inp / "missing-files.txt").write_text("".join(m + "\n" for m in missing))
+    (inp / "open-ideas.txt").write_text(_open_ideas(project))
     msgs, marks = dream_sessions.gather(transcript_dir(root), state, now,
                                         lead_ids(project, root, dream_sessions.since_of(state, now), now))
     dream_sessions.write_inputs(inp / "sessions", msgs)
@@ -447,7 +464,7 @@ def run_project(project, now, dry_run=False, force=False, root=None):
     res = {"project": project, "run": run, "outcome": "skipped", "dry_run": dry_run, "failures": 0, "at": P.iso_utc(now),
            "check": None, "counts": None, "cost_usd": None, "tokens": None, "duration_s": 0, "proposals": [],
            "contradictions": [], "posted": False, "message": None, "diff": "", "notice": None, "summary": "", "lint": None,
-           "from_sessions": [], "session_lines": None}
+           "from_sessions": [], "session_lines": None, "filed": [], "filed_note": ""}
     state = P.load(project)
     res["failures"] = state.get("failures", 0) if isinstance(state.get("failures"), int) else 0
     root = resolve_root(project, state, root)
@@ -564,8 +581,16 @@ def _attempt(res, project, now, root, state, run_dir, run, dry_run):
 
 def _write_run_json(out, res):
     keys = ("project", "run", "outcome", "check", "counts", "cost_usd", "tokens", "duration_s", "proposals", "contradictions", "posted",
-            "lint", "from_sessions")
+            "lint", "from_sessions", "filed", "filed_note")
     _json_safe_write(out / "run.json", {k: res[k] for k in keys})
+
+
+def _file_proposals(res, project, run):
+    """After a good night: file what it proposed. This process holds run.lock, so file_proposals would answer busy."""
+    try:
+        res["filed_note"] = dream_actions.file_items(project, run, filed=res["filed"])["note"]
+    except Exception as e:
+        print(f"dream: filing proposals failed: {e}", file=sys.stderr)
 
 
 def _finish(res, project, state, root, now, run_dir, run):
@@ -599,6 +624,8 @@ def _finish(res, project, state, root, now, run_dir, run):
     finally:
         if lock:
             lock.__exit__(None, None, None)
+    if ok and res.get("proposals"):   # outside the context lock above: file_items takes it itself
+        _file_proposals(res, project, run)
     try:
         if out and res["diff"] is not None:
             (out / "diff.txt").write_text(res["diff"])

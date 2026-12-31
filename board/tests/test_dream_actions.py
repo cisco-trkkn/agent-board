@@ -24,6 +24,7 @@ import dream  # noqa: E402
 import dream_actions as A  # noqa: E402
 import dream_paths as P  # noqa: E402
 import ideas  # noqa: E402
+import redact  # noqa: E402
 from test_dream import DreamBase, listing, sha  # noqa: E402
 
 PROPOSALS = [{"kind": "idea", "text": "script the ledger check", "evidence": ["spec-a ledger", "spec-b ledger"]},
@@ -63,6 +64,13 @@ class Base(DreamBase):
 
     def files(self):
         return listing(self.D)
+
+    def unfile(self):
+        """Forget what a night filed by itself, so a manual call starts from nothing."""
+        (self.D / "dream/p/filed.json").unlink(missing_ok=True)
+        ideas.ideas_path("p").unlink(missing_ok=True)
+        for f in (self.tmp / "obsdir").glob("*.md"):
+            f.unlink()
 
     def observer_script(self, body=None):
         s = self.tmp / "new-observation.sh"
@@ -231,11 +239,99 @@ class RevertTest(Base):
         self.assertEqual(self.dj()["reverted"], a)
 
 
+class AutoFileTest(Base):
+    """A good night files its proposals itself."""
+    def run_json(self):
+        return json.loads((max((self.D / "dream/p").glob("2*"), key=lambda d: d.name) / "out" / "run.json").read_text())
+
+    def texts(self):
+        return [i["text"] for i in ideas.load("p")]
+
+    def test_a_good_night_files_its_proposals_once(self):     # mutation: skip filed.json -> the second night files again
+        self.observer_script()
+        self.night(); self.night()
+        self.assertEqual(self.texts(), ["script the ledger check", "cache the digest"])
+        self.assertEqual(len(list((self.tmp / "obsdir").glob("*.md"))), 1)
+        self.assertEqual(self.run_json()["filed"], [])
+
+    def test_run_json_names_what_was_filed(self):
+        self.observer_script()
+        self.night()
+        r = self.run_json()
+        self.assertEqual(r["filed"], [{"kind": p["kind"], "text": p["text"]} for p in PROPOSALS])
+        self.assertEqual(r["filed_note"], "")
+
+    def test_dry_run_and_a_failed_night_file_nothing(self):
+        self.run_dream("--dry-run", "--force"); self.run_dream("--force", mode="lost")
+        self.assertEqual(ideas.load("p"), [])
+
+    def test_a_skipped_night_files_nothing(self):
+        self.night()
+        (self.D / "dream/p/filed.json").unlink()
+        ideas.ideas_path("p").unlink()
+        rc, out = self.run_dream()
+        self.assertIn("skipped", out)
+        self.assertEqual(ideas.load("p"), [])
+
+    def test_an_unchanged_night_files_too(self):      # mutation: file only on outcome ok -> nothing
+        self.night()
+        (self.D / "dream/p/filed.json").unlink()
+        ideas.ideas_path("p").unlink()
+        rc, out = self.run_dream("--force", mode="unchanged")
+        self.assertIn("no changes", out)
+        self.assertEqual(self.texts(), ["script the ledger check", "cache the digest"])
+
+    def test_no_observer_script_is_noted_and_ideas_are_filed(self):
+        with mock.patch.object(A, "_observer_script", return_value=None):
+            self.night()
+        r = self.run_json()
+        self.assertEqual(r["filed_note"], "skipped 1 observer (no task-observer script)")
+        self.assertEqual([f["kind"] for f in r["filed"]], ["idea", "idea"])
+
+    def test_a_filing_error_fails_neither_the_run_nor_the_post(self):   # mutation: let it raise -> no run.json, no notify
+        real = ideas.add
+        n = []
+        def boom(*a, **k):
+            n.append(1)
+            if len(n) == 2:
+                raise OSError("disk")
+            return real(*a, **k)
+        posted = []
+        with mock.patch.object(ideas, "add", boom), mock.patch.object(dream, "notify", posted.append), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.night()
+        self.assertIn("disk", err.getvalue())
+        r = self.run_json()
+        self.assertEqual((r["outcome"], r["filed"]), ("ok", [{"kind": "idea", "text": "script the ledger check"}]))
+        self.assertEqual(posted[0]["filed"], r["filed"])
+
+    def test_more_than_twenty_is_noted(self):
+        os.environ["WRAP_PROPOSALS"] = json.dumps([{"kind": "idea", "text": f"idea number {i}", "evidence": ["e"]} for i in range(25)])
+        self.night()
+        r = self.run_json()
+        self.assertEqual((len(r["filed"]), r["filed_note"]), (20, "5 left over the limit of 20 a run"))
+
+    def test_the_same_text_twice_in_one_report_is_filed_once(self):
+        os.environ["WRAP_PROPOSALS"] = json.dumps([PROPOSALS[0], PROPOSALS[0]])
+        self.night()
+        self.assertEqual(self.texts(), ["script the ledger check"])
+
+    def test_a_secret_in_a_proposal_is_filed_redacted(self):
+        raw = "rotate it: export API_TOKEN=abcdef0123456789abcdef0123456789"
+        self.assertNotEqual(redact.redact_text(raw), raw)
+        os.environ["WRAP_PROPOSALS"] = json.dumps([{"kind": "idea", "text": raw, "evidence": [raw]}])
+        self.night()
+        stored = ideas.ideas_path("p").read_text() + json.dumps(self.run_json()["filed"])
+        self.assertNotIn("abcdef0123456789", stored)
+
+
 class FileTest(Base):
+    """File proposals by hand (old posts and the CLI): filed.json and what the night filed are removed first."""
     def setUp(self):
         super().setUp()
         self.obs = self.observer_script()
         self.run = self.night()
+        self.unfile()
 
     def idea_text(self):
         p = ideas.ideas_path("p")
@@ -341,6 +437,7 @@ class FileTest(Base):
         os.environ["WRAP_PROPOSALS"] = json.dumps([{"kind": "idea", "text": f"idea number {i}", "evidence": ["e"]} for i in range(25)])
         context.add("p", "Map", "night two fact " + "z" * 200 + " (files: board/gone-two.py)")
         self.night()
+        self.unfile()
         self.assertEqual(A.file_proposals("p"), "filed 20")
         self.assertEqual(A.file_proposals("p"), "filed 5")
 
@@ -364,7 +461,7 @@ class PostedTest(Base):
         run = self.night()
         ops = [json.loads(f.read_text()) for f in self.box()]
         self.assertEqual([o["key"] for o in ops], [f"dream-p-{run}"])
-        self.assertEqual([b["label"] for b in ops[0]["buttons"]], ["Revert", "File proposals"])
+        self.assertEqual([b["label"] for b in ops[0]["buttons"]], ["Revert"])
         self.assertTrue(json.loads((self.D / "dream/p" / run / "out" / "run.json").read_text())["posted"])
 
     def test_no_channel_no_post_and_report_still_prints(self):
@@ -381,6 +478,7 @@ class CliTest(Base):
     def test_cli_twins_print_results(self):
         self.observer_script()
         run = self.night()
+        self.unfile()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(dream.main(["file", "p"]), 0)

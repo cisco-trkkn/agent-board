@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""dream_discord: the nightly memory run's Discord side (Task 5, G11): the changes post with Revert and File proposals,
-the contradictions post, the critical line after three failed nights, and the click handler.
+"""dream_discord: the nightly memory run's Discord side (Task 5, G11): the changes post with Revert and the filed
+proposals, the contradictions post, the critical line after three failed nights, and the click handler.
 
 Structure follows discord_ideas. Differences that change behaviour: the outbox is always the project's own
 (tc_env.discord_dir), results are new `post` ops (the bridge's `edit` would drop the other button), there is no request
@@ -20,6 +20,7 @@ CID_RE = re.compile(r"^ab:dream:(revert|file):([A-Za-z0-9][A-Za-z0-9._-]*):(\d{8
 TEXT_MAX = 1900
 CID_MAX = 100
 PAIRS_MAX = 5
+FILED_MAX = 150   # characters of a filed proposal in the post
 
 
 def _write(project, op):
@@ -34,11 +35,27 @@ def _post(text, tier, key, mention=False, **extra):
     return dict({"op": "post", "text": text[:TEXT_MAX], "tier": tier, "mention_user": mention, "key": key}, **extra)
 
 
+def _filed_lines(res):
+    """One line per proposal the night filed, then why any were not."""
+    lines = [f'filed: {i["kind"]} "{" ".join(i["text"].split())[:FILED_MAX]}"' for i in res.get("filed") or []]
+    if res.get("filed_note"):
+        lines.append(res["filed_note"])
+    return "".join(l + "\n" for l in lines)
+
+
 def post_run(res):
-    """The changes post and, with contradictions, the decision post. True when the changes post was written."""
+    """The changes post and, with contradictions, the decision post. An unchanged night that filed something posts one
+    line without buttons. True when the post was written."""
     p, run = res["project"], res["run"]
-    if res.get("outcome") != "ok" or res.get("dry_run") or not _has_channel(p):
+    if res.get("outcome") not in ("ok", "unchanged") or res.get("dry_run") or not _has_channel(p):
         return False
+    if res["outcome"] == "unchanged":
+        if not res.get("filed"):
+            return False
+        op = _post("🌙 memory: no changes\n" + _filed_lines(res).rstrip("\n"), "progress", f"dream-{p}-{run}")
+        discord_feed._check(op)
+        _write(p, op)
+        return True
     c = res.get("counts") or {}
     k, n = len(res.get("proposals") or []), len(res.get("contradictions") or [])
     if not (any(c.get(x, 0) for x in ("merged", "archived", "stale", "added")) or k or n):
@@ -47,17 +64,17 @@ def post_run(res):
     if learned:   # before the summary, so a cut at TEXT_MAX takes the summary, not the list
         learned = "from lead transcripts (reply `drop <id>` to remove one):\n" + learned
     text = (f"🌙 memory: merged {c.get('merged', 0)}, archived {c.get('archived', 0)}, stale {c.get('stale', 0)}, "
-            f"added {c.get('added', 0)}; {k} proposals; {n} contradictions\n{learned}{res.get('summary') or ''}")
+            f"added {c.get('added', 0)}; {k} proposals; {n} contradictions\n{learned}{_filed_lines(res)}{res.get('summary') or ''}")
     extra = {}
     diff = Path(res["run_dir"]) / "out" / "diff.txt" if res.get("run_dir") else None
     if diff and diff.is_file():
         extra["files"] = [os.path.abspath(diff)]
-    ids = [("Revert", 4, f"ab:dream:revert:{p}:{run}")] + ([("File proposals", 1, f"ab:dream:file:{p}:{run}")] if k else [])
-    if any(len(i[2]) > CID_MAX for i in ids):
+    cid = f"ab:dream:revert:{p}:{run}"
+    if len(cid) > CID_MAX:
         tail = f"\nrevert: tmux-ctl context dream-revert {p} {run}"
         text = text[:TEXT_MAX - len(tail)] + tail
     else:
-        extra["buttons"] = [{"label": l, "style": s, "custom_id": i} for l, s, i in ids]
+        extra["buttons"] = [{"label": "Revert", "style": 4, "custom_id": cid}]
     changes = _post(text, "progress", f"dream-{p}-{run}", **extra)
     discord_feed._check(changes)
     ops = [changes]
@@ -83,7 +100,7 @@ def post_failure(res):
 def notify(res):
     if res.get("outcome") == "failed":
         post_failure(res)
-    elif res.get("outcome") == "ok":
+    elif res.get("outcome") in ("ok", "unchanged"):
         res["posted"] = post_run(res)
 
 

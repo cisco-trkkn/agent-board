@@ -1,5 +1,5 @@
 """dream.py: the nightly memory consolidation run, against the fake model board/tests/fixtures/dream/claude.
-Every test points TC_CONTEXT_DIR, TC_STATE, HOME and TASK_OBSERVER_WORKSPACE at temp dirs (G14)."""
+Every test points TC_CONTEXT_DIR, TC_STATE, TC_IDEAS_DIR, TC_ENGINE_DIR, HOME and TASK_OBSERVER_WORKSPACE at temp dirs (G14)."""
 import contextlib
 import fcntl
 import hashlib
@@ -25,6 +25,7 @@ import context_sources  # noqa: E402
 import dream  # noqa: E402
 import dream_check  # noqa: E402
 import dream_paths  # noqa: E402
+import ideas  # noqa: E402
 import metrics  # noqa: E402
 
 FAKE = HERE / "tests" / "fixtures" / "dream" / "claude"
@@ -65,6 +66,7 @@ class DreamBase(unittest.TestCase):
         self.make_repo(self.repo)
         env = {"TC_CONTEXT_DIR": str(self.D), "TC_STATE": str(self.tmp / "state"), "HOME": str(self.tmp / "home"),
                "TASK_OBSERVER_WORKSPACE": str(self.tmp / "obs"), "TC_TMUX": "/nonexistent/tmux",
+               "TC_IDEAS_DIR": str(self.tmp / "ideas"), "TC_ENGINE_DIR": str(self.tmp / "engine"),
                "TC_DREAM_CLAUDE": str(FAKE), "FAKE_DREAM_LOG": str(self.log)}
         p = mock.patch.dict(os.environ, env)
         p.start()
@@ -918,6 +920,30 @@ class ReportTest(DreamBase):
             self.assertEqual(dream.main(["report", "p"]), 0)
         for s in ("outcome", "ok", "cost_usd", "fake summary", "proposals", "contradictions"):
             self.assertIn(s, out.getvalue())
+
+
+class OpenIdeasTest(DreamBase):
+    def listed(self):
+        rc, out = self.run_dream("--force")
+        self.assertEqual(rc, 0, out)
+        return (self.rundir() / "inputs" / "open-ideas.txt").read_text()
+
+    def test_lists_only_open_titles_newest_first(self):   # mutation: drop the status filter -> done and dropped listed
+        ideas.add("p", "older open", detail="more", now=1_700_000_000)
+        ideas.add_done("p", "was done", "specs/a.md", now=1_700_000_100)
+        ideas.add("p", "was dropped", now=1_700_000_200)
+        ideas.add("p", "newer open " + "n" * 300, now=1_700_000_300)
+        keys = {i["text"]: i["key"] for i in ideas.load("p")}
+        ideas.set_status("p", keys["was dropped"], "dropped")
+        self.assertEqual(self.listed(), ("newer open " + "n" * 300)[:200] + "\nolder open\n")
+
+    def test_stops_at_20000_bytes(self):              # mutation: no byte cap -> over 20000
+        for i in range(150):
+            ideas.add("p", f"idea {i:03d} " + "x" * 190, now=1_700_000_000 + i * 60)
+        text = self.listed()
+        self.assertLessEqual(len(text.encode()), 20000)
+        self.assertGreater(len(text.encode()), 19700)
+        self.assertTrue(text.startswith("idea 149 "))
 
 
 if __name__ == "__main__":

@@ -43,6 +43,30 @@ class PostRunTest(unittest.TestCase):
                                       "from lead transcripts (reply `drop <id>` to remove one):\n"
                                       f"+ {item['entry']} · src:abc234\nfake summary")
 
+    def ops(self):
+        return [json.loads(f.read_text()) for f in sorted((self.d / "outbox").glob("*.json"))]
+
+    FILED = [{"kind": "idea", "text": "cache the digest"}]
+
+    def test_filed_proposals_are_listed_and_the_only_button_is_revert(self):   # mutation: keep File proposals -> 2 buttons
+        DD.notify(self.res(proposals=[dict(self.FILED[0], evidence=[])], filed=self.FILED,
+                           filed_note="skipped 1 observer (no task-observer script)"))
+        [op] = self.ops()
+        self.assertIn('filed: idea "cache the digest"\nskipped 1 observer (no task-observer script)\nfake summary', op["text"])
+        self.assertEqual([b["label"] for b in op["buttons"]], ["Revert"])
+
+    def test_an_unchanged_night_that_filed_posts_one_line_without_buttons(self):
+        r = self.res(outcome="unchanged", counts=None, filed=self.FILED, filed_note="")
+        DD.notify(r)
+        [op] = self.ops()
+        self.assertEqual(op["text"], '🌙 memory: no changes\nfiled: idea "cache the digest"')
+        self.assertNotIn("buttons", op)
+        self.assertTrue(r["posted"])
+
+    def test_an_unchanged_night_that_filed_nothing_posts_nothing(self):
+        DD.notify(self.res(outcome="unchanged", counts=None, filed=[], filed_note=""))
+        self.assertEqual(self.ops(), [])
+
     def test_no_list_without_transcript_entries(self):
         self.assertTrue(DD.post_run(self.res()))
         self.assertEqual(self.text(), "🌙 memory: merged 0, archived 0, stale 0, added 1; 0 proposals; 0 contradictions\n"

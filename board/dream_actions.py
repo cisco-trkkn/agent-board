@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dream_actions: Revert and File proposals of the nightly memory run (Task 5, G8-G9, S10).
+"""dream_actions: Revert, and the filing of proposals, of the nightly memory run (Task 5, G8-G9, S10).
 
 Both take the context lock for at most 3 s (`busy` when it stays held: the board's overview tick must not wait longer) and
 return the result text the Discord click audits and the CLI prints. Path helpers come from dream_paths, never dream.py.
@@ -19,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import context  # noqa: E402
 import dream_paths as P  # noqa: E402
+import redact  # noqa: E402
 
 WAIT = 3
 MAX_FILE = 20
@@ -184,56 +185,76 @@ def _filed(project):
 
 
 def file_proposals(project, run=None):
+    """The `File proposals` click of an old post and the CLI: -> the result text."""
     with _idle(project) as idle:
         if not idle:
             return "busy"
-        return _file_proposals(project, run)
+        return file_items(project, run)["text"]
 
 
-def _file_proposals(project, run=None):
+def _clean(text):
+    return redact.redact_text(redact.mask_pem_lines(str(text)))
+
+
+def file_items(project, run=None, filed=None):
+    """File the run's proposals that filed.json does not name yet. -> {"text": str, "filed": [{"kind", "text"}], "note": str}.
+    `filed` receives each item as it is filed, so a caller still knows them when a later one raises. It does not check
+    run.lock: file_proposals does, and the nightly run (which holds it) calls this directly."""
     import ideas
+    filed = [] if filed is None else filed
+
+    def out(text, note=""):
+        return {"text": text, "filed": filed, "note": note}
+
     try:
         lock = context.locked(project, wait=WAIT)
         lock.__enter__()
     except ValueError as e:
-        return "busy" if "locked by another writer" in str(e) else "unknown"
+        return out("busy" if "locked by another writer" in str(e) else "unknown")
     try:
         run = run or P.load(project).get("run")
         if not P.RUN_ID_RE.match(run or ""):
-            return "unknown"
+            return out("unknown")
         rp = P.run_dir(project, run) / "out" / "report.json"
         try:
             props = json.loads(rp.read_text()).get("proposals")
         except (OSError, ValueError, AttributeError):
-            return "unknown"
+            return out("unknown")
         props = [p for p in props or [] if isinstance(p, dict) and p.get("kind") in ("idea", "observer") and p.get("text")]
         if not props:
-            return "no proposals"
+            return out("no proposals")
         done = _filed(project)
         todo = [p for p in props if pid(p["kind"], p["text"]) not in done]
         if not todo:
-            return "already filed"
+            return out("already filed")
         n = skipped = 0
         script = None
         for p in todo[:MAX_FILE]:
             ident = pid(p["kind"], p["text"])
+            if ident in done:   # the same text twice in one report
+                continue
+            clean = dict(p, text=_clean(p["text"]), evidence=[_clean(e) for e in p.get("evidence", [])])
             if p["kind"] == "idea":
-                ideas.add(project, p["text"], detail="evidence: " + "; ".join(str(e) for e in p.get("evidence", [])))
+                ideas.add(project, clean["text"], detail="evidence: " + "; ".join(clean["evidence"]))
             else:
                 script = script or _observer_script()
                 if not script:
                     skipped += 1
                     reason = "no task-observer script"
                     continue
-                why = _file_observer(script, p, run)
+                why = _file_observer(script, clean, run)
                 if why:
                     skipped += 1
                     reason = why
                     continue
+            filed.append({"kind": p["kind"], "text": clean["text"]})
             done.append(ident)
             P.project_dir(project).mkdir(parents=True, exist_ok=True)
             _atomic(_filed_path(project), json.dumps(done))
             n += 1
-        return f"filed {n}" + (f", skipped {skipped} observer ({reason})" if skipped else "")
+        notes = [f"skipped {skipped} observer ({reason})"] if skipped else []
+        if len(todo) > MAX_FILE:
+            notes.append(f"{len(todo) - MAX_FILE} left over the limit of {MAX_FILE} a run")
+        return out(f"filed {n}" + (f", skipped {skipped} observer ({reason})" if skipped else ""), "; ".join(notes))
     finally:
         lock.__exit__(None, None, None)
