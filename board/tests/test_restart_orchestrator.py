@@ -54,6 +54,9 @@ class RestartOrchestratorTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"TC_STATE": tmp.name + "/state"})   # _act reads the agent-status files: never the live ones
+        env.start()
+        self.addCleanup(env.stop)
         self.root = str(Path(tmp.name).resolve() / "root")
         os.makedirs(self.root + "/sub")
         subprocess.run(["git", "-C", self.root, "init", "-q"], check=True, capture_output=True)
