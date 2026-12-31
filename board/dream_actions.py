@@ -22,7 +22,7 @@ import dream_paths as P  # noqa: E402
 import redact  # noqa: E402
 
 WAIT = 3
-MAX_FILE = 20
+MAX_FILE = 100
 OBSERVER_TIMEOUT = 10
 
 

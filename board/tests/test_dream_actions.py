@@ -305,11 +305,11 @@ class AutoFileTest(Base):
         self.assertEqual((r["outcome"], r["filed"]), ("ok", [{"kind": "idea", "text": "script the ledger check"}]))
         self.assertEqual(posted[0]["filed"], r["filed"])
 
-    def test_more_than_twenty_is_noted(self):
-        os.environ["WRAP_PROPOSALS"] = json.dumps([{"kind": "idea", "text": f"idea number {i}", "evidence": ["e"]} for i in range(25)])
+    def test_more_than_a_hundred_is_noted(self):
+        os.environ["WRAP_PROPOSALS"] = json.dumps([{"kind": "idea", "text": f"idea number {i}", "evidence": ["e"]} for i in range(105)])
         self.night()
         r = self.run_json()
-        self.assertEqual((len(r["filed"]), r["filed_note"]), (20, "5 left over the limit of 20 a run"))
+        self.assertEqual((len(r["filed"]), r["filed_note"]), (100, "5 left over the limit of 100 a run"))
 
     def test_the_same_text_twice_in_one_report_is_filed_once(self):
         os.environ["WRAP_PROPOSALS"] = json.dumps([PROPOSALS[0], PROPOSALS[0]])
@@ -433,12 +433,12 @@ class FileTest(Base):
         self.assertEqual(A.file_proposals("p", "20200101-0000"), "unknown")
         self.assertEqual(A.file_proposals("nobody"), "unknown")
 
-    def test_at_most_twenty_per_call(self):
-        os.environ["WRAP_PROPOSALS"] = json.dumps([{"kind": "idea", "text": f"idea number {i}", "evidence": ["e"]} for i in range(25)])
+    def test_at_most_a_hundred_per_call(self):
+        os.environ["WRAP_PROPOSALS"] = json.dumps([{"kind": "idea", "text": f"idea number {i}", "evidence": ["e"]} for i in range(105)])
         context.add("p", "Map", "night two fact " + "z" * 200 + " (files: board/gone-two.py)")
         self.night()
         self.unfile()
-        self.assertEqual(A.file_proposals("p"), "filed 20")
+        self.assertEqual(A.file_proposals("p"), "filed 100")
         self.assertEqual(A.file_proposals("p"), "filed 5")
 
     def test_busy_when_lock_held(self):
