@@ -175,8 +175,12 @@ def sync(data, lines, now, sections=None):
             res["closed"].append(pair["id"])
             continue
         if loser:
-            close(pair, "settled", "run", now, loser=loser, line=dream_check.plain(a if loser == "a" else b),
-                  **{"from": "archive"})
+            line = dream_check.plain(a if loser == "a" else b)
+            was = {"from": "archive", "line": line}
+            note = pair.get("pending")   # of the run or answer that stopped here: the mark does not say where it was
+            if note and note["loser"] == loser and dream_check.base(note["line"]) == dream_check.base(line):
+                was = {"from": note["from"], "line": note["line"]}
+            close(pair, "settled", "run", now, loser=loser, **was)
             res["closed"].append(pair["id"])
             continue
         changed = False
@@ -216,6 +220,7 @@ def open_pairs(data):
 
 def close(pair, state, by, now, **fields):
     """`by` is "run" or "user"; `fields` fill closed.run, loser, from, line and evidence."""
+    pair.pop("pending", None)
     pair["state"] = state
     pair["closed"] = {"at": P.iso_utc(now), "by": by, "run": None, "loser": None, "from": None, "line": None,
                       "evidence": None, **fields}
@@ -223,4 +228,5 @@ def close(pair, state, by, now, **fields):
 
 def reopen(pair, now):
     """Open a closed pair again, to be asked: the next run must not settle it the same way."""
+    pair.pop("pending", None)
     pair.update(state="open", ask_only=True, asked=None, judged=None, closed=None)

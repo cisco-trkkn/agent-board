@@ -271,6 +271,36 @@ class SyncTest(Base):
         self.assertEqual(p["closed"], {"at": "2026-12-31T00:00:00Z", "by": "run", "run": None, "loser": "a",
                                        "from": "archive", "line": A + ARCH, "evidence": None})
 
+    def noted(self, loser="a", line=A, origin="core"):
+        d, pid = one()
+        d["pairs"][pid]["pending"] = {"loser": loser, "from": origin, "line": line}
+        return d, pid
+
+    def test_a_pending_note_of_the_marked_side_says_where_the_loser_was(self):
+        d, pid = self.noted()
+        DP.sync(d, [B, A + ARCH + MARK], NOW)
+        p = d["pairs"][pid]
+        self.assertEqual((p["state"], p["closed"]["loser"], p["closed"]["from"], p["closed"]["line"]),
+                         ("settled", "a", "core", A))
+        self.assertNotIn("pending", p)
+
+    def test_a_pending_note_of_another_side_or_line_is_not_used(self):   # mutation: use any note
+        for note in ({"loser": "b"}, {"line": A.replace("7700", "7000")}):
+            d, pid = self.noted(**note)
+            DP.sync(d, [B, A + ARCH + MARK], NOW)
+            p = d["pairs"][pid]
+            self.assertEqual((p["closed"]["loser"], p["closed"]["from"], p["closed"]["line"]),
+                             ("a", "archive", A + ARCH), note)
+            self.assertNotIn("pending", p)
+
+    def test_close_and_reopen_remove_the_pending_note(self):
+        d, pid = self.noted()
+        DP.close(d["pairs"][pid], "answered", "user", NOW)
+        self.assertNotIn("pending", d["pairs"][pid])
+        d, pid = self.noted()
+        DP.reopen(d["pairs"][pid], NOW)
+        self.assertNotIn("pending", d["pairs"][pid])
+
     def test_a_closed_pair_is_left_alone(self):
         d, pid = one()
         DP.close(d["pairs"][pid], "answered", "user", NOW)
