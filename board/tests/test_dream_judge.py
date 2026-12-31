@@ -197,6 +197,16 @@ class RefusedTest(Base):
         p = pack(lines=[fline(2, "2026-12-20", "port = 7701  # set today")])    # the excerpt is in the line
         self.refused("the entry's own record", p=p, records=records, quote="7701  # set today")
 
+    def test_entry_and_record_text_is_compared_and_shown_redacted(self):
+        # Mutation: compare the raw excerpt with the redacted line -> the winner's own record passes as evidence.
+        token = "ghp_" + "q" * 36
+        records = [RECORDS[0], rec("def567", "report:/x/b.md:1", f"board token {token} set today")]
+        p = pack(lines=[fline(2, "2026-12-20", "board token *** set today")])
+        self.refused("the entry's own record", p=p, records=records, quote="board token *** set")
+        a = f'- the user said "use {token}" · 2026-11-02 · src:abc234'
+        for kw in ({"p": pack(a=a)}, {"p": pack(a=a), "quote": "nowhere to be seen"}):
+            self.assertNotIn(token, json.dumps(self.judge(**kw)))
+
     def test_user_source(self):                               # mutation: drop the rule
         self.refused("rests on the user's words", records=[rec("abc234", "user:2026-11-02"), RECORDS[1]])
 

@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import context_sources  # noqa: E402
 import dream_check  # noqa: E402
 import dream_sessions  # noqa: E402
+import redact  # noqa: E402
 
 MIN_QUOTE, MIN_LINE = 12, 4   # characters: a quote, or a shorter one that is a whole line
 MIN_HELD = 8   # a shorter record line inside an evidence line does not make that line the record's
@@ -23,6 +24,11 @@ _THE_USER = re.compile(r"\bthe user \(", re.I)
 
 def _fold(text):
     return " ".join(str(text).split())
+
+
+def _clean(text):
+    """The redacted form, in which all text from files and records is compared."""
+    return redact.redact_text(redact.mask_pem_lines(str(text)))
 
 
 def _quotes_user(text):
@@ -59,7 +65,7 @@ def user_words(line, section, records, home=None):
         return why + "its section is unknown"
     if section == "Decisions":
         return why + "it stands in Decisions"
-    if _quotes_user(dream_check.base(line)):
+    if _quotes_user(_clean(dream_check.base(line))):
         return why + "its text quotes the user"
     for rid in sorted(dream_check.ids_of(line)):
         found = [r for r in records if r.get("id") == rid]
@@ -73,7 +79,7 @@ def user_words(line, section, records, home=None):
                 return why + f"src:{rid} is the user's"
             if kind == "session" and not _said_by_assistant(parts["sid"], parts["line"], home):
                 return why + f"src:{rid} is not clearly the assistant's message"
-            if _quotes_user(str(rec.get("excerpt"))):
+            if _quotes_user(_clean(rec.get("excerpt"))):
                 return why + f"the record of src:{rid} quotes the user"
     return None
 
@@ -94,7 +100,7 @@ def _is_own(piece, held, quote, pack, records):
     sha = piece.get("sha") or (piece["ref"] if piece["kind"] == "commit" else None)
     if sha and any(sha.startswith(p["sha"]) for k, p in map(_ref, own) if k == "commit"):
         return True
-    said = [t for r in own for t in (_fold(x) for x in str(r.get("excerpt")).splitlines()) if t]
+    said = [t for r in own for t in (_fold(x) for x in _clean(r.get("excerpt")).splitlines()) if t]
     for line in held:
         for other in said:
             if quote in other or line in other or (len(other) >= MIN_HELD and other in line):
