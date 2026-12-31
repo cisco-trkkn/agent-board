@@ -231,6 +231,11 @@ for start in 1 2; do
     check "new trust, cursor $start, option $opt: selected"   test "$(chose $w)" = "$want[$opt]"
   done
 done
+pshow p-repo $FXD/trust-repo.txt; pr p-repo --option 2
+check "repository trust: option 2 is Down, Enter"     test $rc -eq 0 -a "$out" = 'dialog: p-repo: chose "Yes, I trust this repository"' -a "$(gotk p-repo)" = "GOT:${DOWN}${ENTER}"
+sed 's/❯/ /' $FXD/trust-repo.txt > $S/repo-nocur.txt
+replayk p-repon $S/repo-nocur.txt; dl p-repon press --expect x --option 2
+check "repository trust without a cursor: nothing sent"  test $rc -eq 1 -a "$(gotk p-repon)" = GOT:NONE
 # the cursor moves between the two reads: another screen than --expect, so nothing is pressed
 fake fmv 1; export TC_DIALOG_BEFORE_SEND="$TT_BIN send-keys -t '=tt:fmv' Down; sleep 0.5"
 pr fmv --option 1; unset TC_DIALOG_BEFORE_SEND

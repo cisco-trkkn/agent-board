@@ -9,8 +9,8 @@ rows() { sed -n "$2,$3p" $1 | sed -e 's/ *$//' | grep -a -v '^$' }
 # its top rule up to the key-hint footer, never the scrollback above it
 # mutation: start `lines` at the first screen row → every "lines are" check below fails
 typeset -A FROM TO
-FROM=(question-review 8 trust 3 trust-new 3 question-single 9 question-named-session 10 question-multi 28 question-two 38 question-handoff 38 plan 6 resume 3 resume-80 3 resume-70 3 team-request 38)
-TO=(question-review 16 trust 15 trust-new 10 question-single 19 question-named-session 20 question-multi 41 question-two 48 question-handoff 48 plan 48 resume 13 resume-80 13 resume-70 13 team-request 47)
+FROM=(question-review 8 trust 3 trust-new 3 trust-repo 3 question-single 9 question-named-session 10 question-multi 28 question-two 38 question-handoff 38 plan 6 resume 3 resume-80 3 resume-70 3 team-request 38)
+TO=(question-review 16 trust 15 trust-new 10 trust-repo 11 question-single 19 question-named-session 20 question-multi 41 question-two 48 question-handoff 48 plan 48 resume 13 resume-80 13 resume-70 13 team-request 47)
 # team-waiting.txt is the teammate's own "Waiting for team lead approval" box, not a dialog (Task 3's pane-class fixture): no oracle
 ran=0
 for f in $FXD/*.txt; do
@@ -29,7 +29,7 @@ for f in $FXD/*.txt; do
   check "$n: lines are fixture rows $FROM[$n]-$TO[$n]"  test "$(lines_of)" = "$(rows $f $FROM[$n] $TO[$n])"
   check "$n: nothing on stderr"                test -z "$err"
 done
-check "all 13 dialogs fixtures ran"            test $ran -eq 13 -a "$(print -rl -- $FXD/expect/*.json | wc -l | tr -d ' ')" = 13
+check "all 14 dialogs fixtures ran"            test $ran -eq 14 -a "$(print -rl -- $FXD/expect/*.json | wc -l | tr -d ' ')" = 14
 
 # --- Claude Code 2.1.329 draws one more row under the footer in a named session: a rule ending in the session name
 # mutation: accept only ` @name ─` as the trailing rule → question-named-session: dialog none, exit 1
@@ -251,6 +251,10 @@ sed -e 's/^ ❯ No, exit/   No, exit/' -e 's/^   Yes, I trust/ ❯ Yes, I trust/
 check "trust-new cur2 variant moved the cursor"  test "$(grep -a -c '^ ❯ Yes, I trust this folder' $S/tn-cur2.txt)" = 1
 replay tn-c2 $S/tn-cur2.txt; dl tn-c2 show
 check "trust-new, cursor on Yes: equals the oracle"  same_as $FXD/expect/trust-new.json
+# the home-folder wording is read from the 2.1.358 binary, not captured: a VARIANT of trust-repo.txt
+sed -e 's/Trust this repository?/Trust this repository and your home folder?/' -e 's/Yes, I trust this repository$/Yes, I trust this repository and my home folder/' $FXD/trust-repo.txt > $S/tn-home.txt
+replay tn-home $S/tn-home.txt; dl tn-home show
+check "VARIANT home-folder wording: title and rows read from the screen"  test "$(jget '"|".join([d["kind"], d["question"]] + [o["label"] for o in d["options"]])')" = "trust|Trust this repository and your home folder?|No, exit|Yes, I trust this repository and my home folder"
 # nothing sure: each of these is no dialog
 sed 's/❯/ /' $FXD/trust-new.txt > $S/tn-nocur.txt
 grep -a -v 'No, exit' $FXD/trust-new.txt | sed 's/^   Yes/ ❯ Yes/' > $S/tn-one.txt
