@@ -74,12 +74,29 @@ class Base(unittest.TestCase):
         self.addCleanup(p.kill)
         return p
 
+    def load_script(self):
+        spec = importlib.util.spec_from_file_location("ops_archive", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def run_in_process(self, mod, *args):
+        """(exit code, output) of the loaded script, so a test can make one of its calls fail."""
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(out):
+            rc = mod.main(list(args))
+        self.output += out.getvalue()
+        return rc, out.getvalue()
+
+    def token_holders(self):
+        return [p.name for p in self.state.rglob("*") if p.is_file() and TOKEN.encode() in p.read_bytes()]
+
     def ops_folder(self):
         put(self.old / ".env", f"DISCORD_BOT_TOKEN={TOKEN}\n")
         put(self.old / "bridge.json", {"user": "U1"})
         put(self.old / "access.json", {"allowFrom": ["U1"]})
         put(self.old / "np-token" / "1-00000000.tok", PASTED)
-        put(self.old / "gauth-pending.json", {"alpha": {"code": CODE}, "beta": {}})
+        put(self.old / "gauth-pending.json", {"alpha": {"code": CODE, "url_ts": time.time()}, "beta": {"url_ts": time.time()}})
         put(self.old / "ideas" / "state.lock", "")
         put(self.old / "ideas" / "answered.json", {"bridge": "alpha", "answered": True})
         put(self.old / "ideas" / "open.json", {"bridge": "beta", "answered": False})
@@ -142,11 +159,17 @@ class Check(Base):
     def test_an_open_sign_in_exits_1(self):
         for folder in (self.old, self.shared):
             with self.subTest(folder=folder.name):
-                put(folder / "gauth-pending.json", {"alpha": {}})
+                put(folder / "gauth-pending.json", {"alpha": {"url_ts": time.time() - 500}})
                 r = self.run_script("check")
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn("open Google sign-ins: 1 (alpha)\n", r.stdout)
                 (folder / "gauth-pending.json").unlink()
+
+    def test_a_sign_in_past_its_window_is_not_open(self):
+        put(self.old / "gauth-pending.json", {"alpha": {"url_ts": time.time() - 700}, "beta": {}, "gamma": {"url_ts": "junk"}})
+        r = self.run_script("check")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("open Google sign-ins: 0\n", r.stdout)
 
     def test_an_unreadable_sign_in_file_exits_1(self):
         put(self.old / "gauth-pending.json", "{not json")
@@ -249,6 +272,23 @@ class Copy(Base):
         self.assertFalse((self.shared / "evidence" / "alpha-bad.json").exists())
         self.assert_nothing_secret_printed()
 
+    def test_a_copy_that_fails_part_way_keeps_the_hashes_of_what_it_wrote(self):
+        self.ops_folder()
+        mod = self.load_script()
+        write = mod.write_private
+
+        def fail_on_evidence(target, data):
+            if target.parent.name == "evidence":
+                raise OSError("disk full")
+            write(target, data)
+
+        with mock.patch.object(mod, "write_private", fail_on_evidence):
+            rc, out = self.run_in_process(mod, "copy")
+        self.assertEqual(rc, 1, out)
+        put(self.old / "ideas" / "open.json", {"bridge": "beta", "answered": True})
+        r = self.run_script("copy")
+        self.assertIn("ideas: 0 new, 1 updated, 1 unchanged, 0 kept, 0 unreadable\n", r.stdout)
+
     def test_dry_run_writes_nothing(self):
         self.ops_folder()
         before = tree(self.state)
@@ -311,6 +351,52 @@ class Archive(Base):
         self.assertEqual(holders, [])
         self.assert_nothing_secret_printed()
 
+    def test_a_delete_that_fails_leaves_no_token_in_the_archive_of_the_next_run(self):
+        self.ops_folder()
+        put(self.old / ".env.bak", f"DISCORD_BOT_TOKEN={TOKEN}\n")
+        put(self.old / "bridge.log", f"login with {TOKEN}\n")
+        mod = self.load_script()
+        unlink = Path.unlink
+
+        def fail_on_the_copy(p, *a, **kw):
+            if p.name == ".env.bak":
+                raise PermissionError("locked")
+            unlink(p, *a, **kw)
+
+        with mock.patch.object(Path, "unlink", fail_on_the_copy):
+            rc, out = self.run_in_process(mod, "archive", "--main", str(self.main))
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.archived(), [])
+        r = self.archive()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.token_holders(), [])
+        self.assert_nothing_secret_printed()
+
+    def test_a_bridge_that_the_pid_file_does_not_name_stops_the_archive(self):
+        for pid_file in (None, "999999", "named-and-a-second"):
+            with self.subTest(pid_file=pid_file):
+                self.ops_folder()
+                (self.old / "bridge.pid").unlink(missing_ok=True)
+                code = "import time; print('up', flush=True); time.sleep(60)"
+                procs = [self.start(code, "bridge.js", str(self.old), "--ops")]
+                if pid_file == "named-and-a-second":
+                    procs.append(self.start(code, "bridge.js", str(self.old), "--ops"))
+                    put(self.old / "bridge.pid", str(procs[1].pid))
+                elif pid_file:
+                    put(self.old / "bridge.pid", pid_file)
+                for p in procs:
+                    p.stdout.readline()
+                before = tree(self.state)
+                for extra in (("--dry-run",), ()):
+                    r = self.archive(*extra)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertIn(f"refused: bridge.pid does not name the bridge.js that runs on the old folder (PID {procs[0].pid})", r.stdout)
+                self.assertEqual(tree(self.state), before)
+                for p in procs:
+                    self.assertIsNone(p.poll())
+                    p.kill()
+                    p.wait()
+
     def test_dry_run_changes_nothing(self):
         self.ops_folder()
         p = self.start("import time; time.sleep(60)", "bridge.js", str(self.old), "--ops")
@@ -319,7 +405,7 @@ class Archive(Base):
         r = self.archive("--dry-run")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(f"would stop the old bridge (PID {p.pid})", r.stdout)
-        self.assertIn("would delete: .env, gauth-pending.json, np-token", r.stdout)
+        self.assertIn("would delete: gauth-pending.json, np-token, .env", r.stdout)
         self.assertEqual(tree(self.state), before)
         self.assertTrue(alive(p.pid))
         self.assert_nothing_secret_printed()
@@ -373,17 +459,13 @@ class Archive(Base):
                        "bridge.js", str(self.old), "--ops")
         p.stdout.readline()
         put(self.old / "bridge.pid", str(p.pid))
-        spec = importlib.util.spec_from_file_location("ops_archive", SCRIPT)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        mod = self.load_script()
         self.assertEqual(mod.STOP_WAIT_S, 10)
         mod.STOP_WAIT_S = 1
         before = tree(self.old)
-        out = io.StringIO()
-        with mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(out):
-            rc = mod.main(["archive", "--main", str(self.main)])
-        self.assertEqual(rc, 1, out.getvalue())
-        self.assertIn("still runs", out.getvalue())
+        rc, out = self.run_in_process(mod, "archive", "--main", str(self.main))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("still runs", out)
         self.assertEqual(tree(self.old), before)
         self.assertEqual(self.archived(), [])
 

@@ -26,6 +26,7 @@ import paneclass  # noqa: E402  -- tmux_cmd: the one rule for which tmux server 
 
 EVIDENCE_KEYS = ("project", "task", "spec", "branch", "target", "repo", "tests", "verdict", "findings", "ts", "sha", "text")
 STOP_WAIT_S = 10
+GAUTH_WINDOW_S = 600   # as discord_ops: the code is accepted this long after the URL was sent
 
 
 def state_dir():
@@ -61,6 +62,18 @@ def alive(pid):
     return bool(state) and not state.startswith("Z")
 
 
+def runs_bridge(cmd, folder):
+    cmd = re.sub("/+", "/", cmd)
+    return "bridge.js" in cmd and re.search(re.escape(str(folder)) + r"/?(\s|$)", cmd) is not None
+
+
+def bridge_processes(folder):
+    """The pids of every live process whose command line holds bridge.js and this folder."""
+    r = subprocess.run(["ps", "-axww", "-o", "pid=,stat=,command="], capture_output=True, text=True, check=True)
+    rows = (line.split(None, 2) for line in r.stdout.splitlines())
+    return sorted(int(row[0]) for row in rows if len(row) == 3 and not row[1].startswith("Z") and runs_bridge(row[2], folder))
+
+
 def bridge_pid(folder):
     """The pid in <folder>/bridge.pid when that process is alive and its command line holds bridge.js and this folder."""
     try:
@@ -69,11 +82,14 @@ def bridge_pid(folder):
         return None
     if pid <= 1 or not alive(pid):
         return None
-    cmd = re.sub("/+", "/", ps(pid, "command"))
-    return pid if "bridge.js" in cmd and re.search(re.escape(str(folder)) + r"/?(\s|$)", cmd) else None
+    return pid if runs_bridge(ps(pid, "command"), folder) else None
 
 
 # ---- check ----
+def waiting_sign_in(rec, now):
+    """An older record is dead: only the old sweep removed it."""
+    ts = rec.get("url_ts") if isinstance(rec, dict) else None
+    return isinstance(ts, (int, float)) and now - ts <= GAUTH_WINDOW_S
 def session_projects():
     """The projects with a tmux session, or None when tmux cannot be asked. A session name has '_' for a project's '.'."""
     r = subprocess.run(paneclass.tmux_cmd() + ["list-sessions", "-F", "#{session_name}:#{session_group}:#{@tc_bg}"],
@@ -116,7 +132,8 @@ def check():
         rc = 1
         print("open Google sign-ins: unknown (gauth-pending.json is unreadable)")
     else:
-        waiting = sorted({p for v in pending for p, r in v.items() if isinstance(r, dict)})
+        now = time.time()
+        waiting = sorted({p for v in pending for p, r in v.items() if waiting_sign_in(r, now)})
         rc = 1 if waiting else rc
         print(f"open Google sign-ins: {len(waiting)}" + (f" ({', '.join(waiting)})" if waiting else ""))
     setups = sorted(f.stem for f in (state_dir() / "newproject").glob("*.json") if not (load_dict(f) or {}).get("done"))
@@ -157,41 +174,43 @@ def copy(dry):
     digest = lambda data: hashlib.sha256(data).hexdigest()
     manifest_path = shared_dir() / ".ops-copy.json"
     manifest = load_dict(manifest_path) or {}
-    for kind in ("ideas", "evidence"):
-        n = dict.fromkeys(("new", "updated", "unchanged", "kept", "unreadable"), 0)
-        for src in sorted((old_dir() / kind).rglob("*")):
-            if src.is_symlink() or not src.is_file() or src.suffix in (".lock", ".tmp"):
-                continue
-            rel = src.relative_to(old_dir()).as_posix()
-            target = shared_dir() / rel
-            data = source_bytes(kind, src)
-            if data is None:
-                n["unreadable"] += 1
-                continue
-            now = digest(target.read_bytes()) if target.is_file() else None
-            if now == digest(data):
-                what = "unchanged"
-            elif now is None and rel not in manifest:
-                what = "new"
-            elif now is not None and now == manifest.get(rel):
-                what = "updated"
-            else:
-                n["kept"] += 1
-                continue
-            n[what] += 1
-            if not dry:
-                if what != "unchanged":
-                    write_private(target, data)
-                manifest[rel] = digest(data)
-        print(f"{kind}: " + ", ".join(f"{v} {k}" for k, v in n.items()))
-    if not dry:
-        write_private(manifest_path, json.dumps(manifest, sort_keys=True).encode())
+    try:
+        for kind in ("ideas", "evidence"):
+            n = dict.fromkeys(("new", "updated", "unchanged", "kept", "unreadable"), 0)
+            for src in sorted((old_dir() / kind).rglob("*")):
+                if src.is_symlink() or not src.is_file() or src.suffix in (".lock", ".tmp"):
+                    continue
+                rel = src.relative_to(old_dir()).as_posix()
+                target = shared_dir() / rel
+                data = source_bytes(kind, src)
+                if data is None:
+                    n["unreadable"] += 1
+                    continue
+                now = digest(target.read_bytes()) if target.is_file() else None
+                if now == digest(data):
+                    what = "unchanged"
+                elif now is None and rel not in manifest:
+                    what = "new"
+                elif now is not None and now == manifest.get(rel):
+                    what = "updated"
+                else:
+                    n["kept"] += 1
+                    continue
+                n[what] += 1
+                if not dry:
+                    if what != "unchanged":
+                        write_private(target, data)
+                    manifest[rel] = digest(data)
+            print(f"{kind}: " + ", ".join(f"{v} {k}" for k, v in n.items()))
+    finally:   # also after a part-way failure: a written target without its hash would be kept for good
+        if not dry:
+            write_private(manifest_path, json.dumps(manifest, sort_keys=True).encode())
 
 
 # ---- archive ----
 def secrets(folder):
     """What must not be archived: the token file and its copies, the pasted tokens, the open sign-ins, and any other file
-    that holds the token."""
+    that holds the token. .env comes last: a run after a failed delete still reads the token from it."""
     out = {p for p in folder.iterdir() if p.name.startswith((".env", "gauth-pending")) or p.name == "np-token"}
     try:
         tokens = [m.strip().strip("\"'").encode() for m in re.findall(r"^DISCORD_BOT_TOKEN=(.+)$", (folder / ".env").read_text(), re.M)]
@@ -200,7 +219,7 @@ def secrets(folder):
     for p in folder.rglob("*"):
         if p.is_file() and not p.is_symlink() and p.parent.name != "np-token" and any(t and t in p.read_bytes() for t in tokens):
             out.add(p)
-    return sorted(out)
+    return sorted(out, key=lambda p: (p.name == ".env", p))
 
 
 def stop_old_bridge(dry):
@@ -247,6 +266,11 @@ def archive(main_dir, dry):
     if not old.is_dir():
         print("nothing to do")
         return 0
+    named = bridge_pid(old)
+    unnamed = [p for p in bridge_processes(old) if p != named]
+    if unnamed:   # never killed: only the pid file says which process is ours
+        print(f"refused: bridge.pid does not name the bridge.js that runs on the old folder (PID {', '.join(map(str, unnamed))})")
+        return 1
     copy(dry)
     if not stop_old_bridge(dry):
         return 1
