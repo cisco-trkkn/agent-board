@@ -144,5 +144,10 @@ class CleanEnvTest(unittest.TestCase):
             self.assertEqual(os.environ.get("CLAUDECODE"), "1")
 
 
+class SharedDirTest(unittest.TestCase):
+    def test_shared_dir_follows_tc_state(self):
+        with mock.patch.dict(os.environ, {"TC_STATE": "/x/y"}):
+            self.assertEqual(tc_env.shared_dir(), Path("/x/y/discord/_shared"))
+
 if __name__ == "__main__":
     unittest.main()
