@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The fake model ($REAL_FAKE), then `contradictions` and `pairs` of its report: $FAKE_CONTRADICTIONS (JSON list) and
-$FAKE_PAIRS ({pair id or "*": answer}). Logs the pair files and the archive it was given to $FAKE_DREAM_LOG."""
+$FAKE_PAIRS ({pair id or "*": answer}) or $FAKE_PAIRS_RAW (the value as it is). Logs the pair files and the archive it was given to $FAKE_DREAM_LOG."""
 import glob
 import json
 import os
@@ -24,7 +24,7 @@ if os.path.exists(rp):
     d["contradictions"] = json.loads(os.environ.get("FAKE_CONTRADICTIONS", "[]"))
     answers = json.loads(os.environ.get("FAKE_PAIRS", "{}"))
     found = [dict(answers.get(p, answers.get("*")), pair=p) for p in seen if p in answers or "*" in answers]
-    d["pairs"] = found
+    d["pairs"] = json.loads(os.environ.get("FAKE_PAIRS_RAW", "null")) or found   # as given, also malformed
     json.dump(d, open(rp, "w"))
 sys.stdout.write(r.stdout)
 sys.exit(r.returncode)

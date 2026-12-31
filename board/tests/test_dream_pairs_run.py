@@ -43,7 +43,7 @@ class Base(DreamBase):
         self.commit_repo("fix: the board listens on 7701")
         os.environ["REAL_FAKE"] = str(FAKE)
         os.environ["TC_DREAM_CLAUDE"] = str(FAKE.with_name("claude_pairs"))
-        self.addCleanup(lambda: [os.environ.pop(k, None) for k in ("REAL_FAKE", "FAKE_PAIRS", "FAKE_CONTRADICTIONS")])
+        self.addCleanup(lambda: [os.environ.pop(k, None) for k in ("REAL_FAKE", "FAKE_PAIRS", "FAKE_PAIRS_RAW", "FAKE_CONTRADICTIONS")])
         self.asked_argv, self.answered_rows = [], []
         p = mock.patch.object(questions, "default_run", self.fake_run)
         p.start()
@@ -244,6 +244,27 @@ class IsolationTest(TwoPairs):
                 self.assertNotIn(L2 + "\n", self.core.read_text())
                 self.assertEqual([s["pair"] for s in self.run_json()["settled"]], [self.second])
                 self.assertEqual(self.run_json()["pairs_error"], f"{self.first}: RuntimeError: boom")
+
+
+class MalformedPairsTest(Base):
+    """T10-3: a sloppy answer about a pair never throws away the rest of the night."""
+    def test_a_bad_pairs_item_still_commits_the_rest(self):   # mutation: report_problem refuses it -> night failed
+        for switch in ("0", "1"):
+            for shape in ("no evidence", "not objects", "not a list"):
+                with self.subTest(switch=switch, shape=shape):
+                    os.environ["TC_DREAM_SETTLE"] = switch
+                    self.core.write_text(doc("shared agent context",
+                                             {"Gotchas": [L, W, "- filler one (files: none) · 2026-11-01"]}))
+                    self.archive.unlink(missing_ok=True)
+                    self.pairs_file.unlink(missing_ok=True)
+                    pid = self.pair_known()   # with the switch on the model is asked about it
+                    bad = {"no evidence": [{"pair": pid, "verdict": "unproven"}], "not objects": [None, "x"],
+                           "not a list": {"pair": pid}}[shape]
+                    os.environ["FAKE_PAIRS_RAW"] = json.dumps(bad)
+                    self.night("--force", mode="good")
+                    self.assertEqual(self.pair_files_seen(), [pid] if switch == "1" else [])
+                    self.assertEqual((self.run_json()["outcome"], self.state()), ("ok", "open"))
+                    self.assertTrue(self.archive.is_file())
 
 
 class GatherOrderTest(Base):
