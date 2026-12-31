@@ -26,6 +26,7 @@ FILES, FILE_BYTES, FILE_LIMIT = 6, 3000, 400000
 COMMITS, COMMIT_CHARS, RECORDS = 15, 400, 5
 PACK_BYTES, RUN_BYTES = 8000, 40000
 BLAME_SECONDS, GATHER_SECONDS = 10, 120   # per file, and for all pairs of a run
+HISTORY_SECONDS = 10   # the search of the whole history for the one quoted line
 WORD_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./:-]{3,}|\d{2,}")
 _DATE_TAIL = re.compile(r" · \d{4}-\d{2}-\d{2}( · src:\S+)?$")
 _TRAILER = re.compile(r"(?:[A-Za-z][A-Za-z-]*: |🤖 )")
@@ -97,7 +98,7 @@ def _is_day(text):
 
 
 def record_day(rec, root, home=None):
-    """The oldest of the day the record was stored and the day its source names (a report: in its file name); None when the source (a commit
+    """The oldest of the day the record was stored and the day its source names (a report: in its path); None when the source (a commit
     or a session message) cannot be read any more."""
     try:
         kind, parts = context_sources.parse_ref(rec["ref"])
@@ -107,7 +108,7 @@ def record_day(rec, root, home=None):
     if kind == "user":
         days.append(parts["date"])
     elif kind == "report":   # an old report sourced today must not count as new
-        days += [d for d in re.findall(r"\d{4}-\d{2}-\d{2}", posixpath.basename(parts["path"])) if _is_day(d)]
+        days += [d for d in re.findall(r"\d{4}-\d{2}-\d{2}", parts["path"]) if _is_day(d)]
     elif kind == "commit":
         out = _git(root, "log", "-1", "--format=%at %ct", parts["sha"] + "^{commit}", "--")
         if not out:
@@ -208,7 +209,7 @@ def _file_piece(root, ref, name, words, scores, deadline):
 
 def _gone_piece(root, ref, name):
     out = _text(_git(root, "log", "-1", "--no-renames", "--diff-filter=D", "--format=%H%x09%at%x09%ct%x09%s",
-                     ref, "--", name)).strip()
+                     ref, "--", name)).rstrip("\n")   # the tab before an empty subject stays
     if not out:
         return None
     sha, author, committer, subject = out.split("\t", 3)
@@ -217,6 +218,27 @@ def _gone_piece(root, ref, name):
     day = _older_day(author, committer)
     return {"kind": "gone", "ref": name, "sha": sha, "day": day,
             "text": f'{name} was removed by commit {sha[:12]} "{_clean(subject)}" on {day}'}
+
+
+def history_refusal(root, pack, loser, evidence):
+    """Why the `settled` verdict on `evidence` (from dream_judge.judge) must not be applied to `loser` ("a" or "b"), or
+    None when it may. Blame of an excerpt's lines can date old text new, so each file line that holds the quote is
+    searched in the whole history of the pack's branch: its oldest commit must be newer than the losing entry. No
+    hit or a search that fails or times out refuses. Other kinds of evidence are not searched."""
+    if evidence.get("kind") != "file":
+        return None
+    since = dream_check.date_of(pack[loser])
+    texts = {l["text"].strip() for p in pack["pieces"] if p["kind"] == "file" and p["ref"] == evidence["ref"]
+             for l in p["lines"] if evidence["quote"] in " ".join(l["text"].split())}
+    for text in sorted(texts):
+        out = _git(root, "log", "--no-show-signature", "--no-textconv", "--format=%at %ct", f"-S{text}",
+                   _branch(pack["branch"]), "--", timeout=HISTORY_SECONDS)
+        days = [_older_day(*row.split()) for row in _text(out).splitlines() if row]
+        if not days:
+            return "the history of the quoted line cannot be read"
+        if min(days) <= since:
+            return f"the quoted line stood in the history on {min(days)}, not newer than {since}"
+    return None if texts else "the quoted line is not in the evidence"
 
 
 def _message(body):

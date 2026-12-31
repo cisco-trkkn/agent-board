@@ -223,6 +223,15 @@ class GoneAndCommitTest(Base):
             "id": "e3", "kind": "gone", "ref": "docs/ports.md", "sha": sha, "day": "2026-12-21",
             "text": f'docs/ports.md was removed by commit {sha[:12]} "drop the ports page" on 2026-12-21'})
 
+    def test_a_removing_commit_without_a_subject(self):
+        self.commit("docs/ports.md", "port = 7701\n", "2026-11-10T10:00:00")
+        self.git("rm", "-q", "docs/ports.md")
+        env = dict(os.environ, GIT_AUTHOR_DATE="2026-12-20T10:00:00", GIT_COMMITTER_DATE="2026-12-20T10:00:00")
+        self.git("commit", "-q", "--allow-empty-message", "-m", "", env=env)
+        p = self.piece("gone")
+        self.assertEqual(p["day"], "2026-12-20")
+        self.assertIn('"" on 2026-12-20', p["text"])
+
     def test_a_path_that_was_never_there_gives_nothing(self):
         self.commit("x", "1\n", "2026-11-10T10:00:00")
         self.assertEqual(self.gather()["pieces"], [])
@@ -255,6 +264,63 @@ class GoneAndCommitTest(Base):
         self.assertLessEqual(len(got), 15)
         self.assertEqual(got[0]["day"], "2026-12-17")
         self.assertEqual(len(got[0]["text"]), 400)
+
+
+class HistoryTest(Base):
+    """T6-5: the one quoted line must be new in the whole history of main, not only to blame."""
+    LINE = "    port = 7701  # the board"
+
+    def refusal(self, quote="port = 7701", ref="docs/ports.md", loser="a"):
+        return DE.history_refusal(str(self.repo), self.gather(), loser,
+                                  {"kind": "file", "ref": ref, "day": "2026-12-20", "quote": quote})
+
+    def test_a_line_new_after_the_losers_day_may_settle(self):
+        self.commit("docs/ports.md", self.LINE + "\n", "2026-12-20T12:00:00")
+        self.assertIsNone(self.refusal())
+
+    def test_only_the_whole_line_is_searched_not_the_quote(self):    # mutation: -S the quote
+        self.commit("docs/other.md", "port = 7701\n", "2026-10-01T12:00:00")
+        self.commit("docs/ports.md", self.LINE + "\n", "2026-12-20T12:00:00")
+        self.assertIsNone(self.refusal())
+
+    def test_a_copy_of_an_old_line_from_an_untouched_file_is_refused(self):   # mutation: limit -S to the file
+        self.commit("docs/other.md", self.LINE.strip() + "\n", "2026-10-01T12:00:00")
+        self.commit("docs/ports.md", self.LINE + "\n", "2026-12-20T12:00:00")
+        self.assertIn("2026-10-01", self.refusal())
+
+    def test_text_deleted_and_added_again_is_refused(self):
+        self.commit("docs/ports.md", self.LINE + "\n", "2026-10-01T12:00:00")
+        self.commit("docs/ports.md", "gone\n", "2026-10-02T12:00:00")
+        self.commit("docs/ports.md", self.LINE + "\n", "2026-12-20T12:00:00")
+        self.assertIsNotNone(self.refusal())
+
+    def test_the_losers_own_day_is_not_after_it(self):    # mutation: >= for >
+        self.commit("docs/ports.md", self.LINE + "\n", "2026-11-02T12:00:00")
+        self.assertIsNotNone(self.refusal(loser="a"))
+
+    def test_the_older_of_author_and_committer_day_counts(self):
+        self.commit("docs/ports.md", self.LINE + "\n", "2026-10-01T12:00:00", "2026-12-20T12:00:00")
+        self.assertIsNotNone(self.refusal())
+
+    def test_a_line_the_history_does_not_hold_is_refused(self):   # a redacted line finds nothing
+        self.commit("docs/ports.md", "token = ghp_" + "a1B2" * 9 + " port = 7701\n", "2026-12-20T12:00:00")
+        self.assertIsNotNone(self.refusal())
+
+    def test_a_quote_the_file_piece_does_not_hold_is_refused(self):
+        self.commit("docs/ports.md", self.LINE + "\n", "2026-12-20T12:00:00")
+        self.assertIsNotNone(self.refusal(quote="port = 9999"))
+        self.assertIsNotNone(self.refusal(ref="docs/nothing.md"))
+
+    def test_a_search_that_times_out_is_refused(self):
+        self.commit("docs/ports.md", self.LINE + "\n", "2026-12-20T12:00:00")
+        pack = self.gather()
+        with mock.patch.object(DE.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 10)):
+            self.assertIsNotNone(DE.history_refusal(str(self.repo), pack, "a",
+                                                    {"kind": "file", "ref": "docs/ports.md", "quote": "port = 7701"}))
+
+    def test_other_evidence_is_not_searched(self):
+        with mock.patch.object(DE.subprocess, "run", side_effect=AssertionError("git ran")):
+            self.assertIsNone(DE.history_refusal(str(self.repo), {}, "a", {"kind": "commit", "ref": "abc"}))
 
 
 class RedactTest(Base):
@@ -314,8 +380,14 @@ class RecordTest(Base):
     def test_a_report_dates_from_the_date_in_its_name(self):
         for name, day in (("2026-10-03-audit.md", "2026-10-03"), ("audit-2027-01-01.md", "2026-12-20"),
                           ("v-2026-13-45.md", "2026-12-20"), ("2026-11-02_to_2026-10-09.md", "2026-10-09")):
-            rec = record("abc234", "x", added="2026-12-20T12:00:00Z", ref=f"report:/x/2025-01-01/{name}:3")
+            rec = record("abc234", "x", added="2026-12-20T12:00:00Z", ref=f"report:/x/{name}:3")
             self.assertEqual(DE.record_day(rec, str(self.repo), self.home), day, name)
+
+    def test_a_report_dates_from_a_date_anywhere_in_its_path(self):
+        for path, day in (("/x/ledgers/2026-10-05-run/progress.md", "2026-10-05"),
+                          ("/x/2026-09-01-run/audit-2026-10-03.md", "2026-09-01")):
+            rec = record("abc234", "x", added="2026-12-20T12:00:00Z", ref=f"report:{path}:3")
+            self.assertEqual(DE.record_day(rec, str(self.repo), self.home), day, path)
 
     def test_record_day(self):
         sha = self.commit("x", "1\n", "2026-11-03T12:00:00", "2026-12-01T12:00:00")
