@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -318,6 +320,22 @@ class HistoryTest(Base):
             self.assertIsNotNone(DE.history_refusal(str(self.repo), pack, "a",
                                                     {"kind": "file", "ref": "docs/ports.md", "quote": "port = 7701"}))
 
+    def test_the_time_limit_counts_for_all_lines_together(self):   # mutation: HISTORY_SECONDS per search
+        self.commit("docs/ports.md", "".join(f"port = 7701 line {i}\n" for i in range(4)), "2026-12-20T12:00:00")
+        pack, real, clock, limits = self.gather(), subprocess.run, [1000.0], []
+
+        def run(cmd, **kw):
+            limits.append(kw["timeout"])
+            clock[0] += 4
+            return real(cmd, **kw)
+
+        with mock.patch.object(DE.subprocess, "run", run), \
+                mock.patch.object(DE.time, "monotonic", lambda: clock[0]):
+            why = DE.history_refusal(str(self.repo), pack, "a",
+                                     {"kind": "file", "ref": "docs/ports.md", "quote": "port = 7701"})
+        self.assertEqual(why, "the history of the quoted line cannot be read")
+        self.assertEqual(limits, [10, 6, 2])
+
     def test_other_evidence_is_not_searched(self):
         with mock.patch.object(DE.subprocess, "run", side_effect=AssertionError("git ran")):
             self.assertIsNone(DE.history_refusal(str(self.repo), {}, "a", {"kind": "commit", "ref": "abc"}))
@@ -463,6 +481,18 @@ class GatherAllTest(Base):
 
     def test_no_pair_starts_after_120_seconds(self):
         self.assertEqual(self.run_all(121), ([], [10]))
+
+
+class GatherAllIsolationTest(Base):
+    def test_a_pair_that_raises_leaves_the_others(self):   # mutation: no try -> gather_all raises
+        self.commit("docs/ports.md", "port = 7701\n", "2026-12-20T12:00:00")
+        bad, good = {"id": "bad222"}, {"id": "good22"}
+        todo = [(bad, "- no date at all (files: docs/ports.md)", B, False), (good, A, B, False)]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            out = DE.gather_all(str(self.repo), todo, [A, B], [], home=self.home)
+        self.assertEqual([p["pair"] for p in out], ["good22"])
+        self.assertIn("bad222", err.getvalue())
 
 
 class SignatureTest(Base):
