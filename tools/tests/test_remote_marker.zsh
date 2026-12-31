@@ -5,9 +5,9 @@ H="${TC_REMOTE_MARKER:-$TT_REPO/claude/plugin/scripts/remote-marker.sh}"
 tt_setup shell
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/rmk.XXXXXX")"
 trap 'rm -rf "$tmp"; tt_teardown' EXIT INT TERM
-mkdir -p "$TC_STATE/discord/proj" "$TC_STATE/discord/_ops"
+mkdir -p "$TC_STATE/discord/proj" "$TC_STATE/discord/beta"
 print -r -- '{"dmPolicy":"allowlist","allowFrom":["111"],"groups":{},"pending":{}}' > "$TC_STATE/discord/proj/access.json"
-print -r -- '{"dmPolicy":"allowlist","allowFrom":["222"]}' > "$TC_STATE/discord/_ops/access.json"
+print -r -- '{"dmPolicy":"allowlist","allowFrom":["222"]}' > "$TC_STATE/discord/beta/access.json"
 M="$TC_STATE/remote/sess-1"
 DISC='<channel source="plugin:discord:discord" chat_id="1" message_id="2" user="u" user_id="UID" ts="2026-01-01T00:00:00.000Z">'$'\nhi\n</channel>'
 
