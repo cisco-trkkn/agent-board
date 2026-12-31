@@ -470,6 +470,9 @@ def _json_safe_write(path, obj):
     path.write_text(json.dumps(obj, indent=1, sort_keys=True, default=str))
 
 
+HISTORY_RUN_SECONDS = 60   # the history checks of one run, together: they come after the model, on top of its time
+
+
 def settle_on():
     """Whether this run settles contradiction pairs: TC_DREAM_SETTLE 1 or 0, else whether dream.settle exists."""
     v = os.environ.get("TC_DREAM_SETTLE")
@@ -585,6 +588,7 @@ class Pairs:
             return None, new_core, new_arch
         core, arch = new_core, new_arch
         updates, pending, settled = {}, {}, []
+        history_s = 0.0
         try:
             answered, given = self._answered(), dream_judge.answers(report, self.packs)
             old_core_bases = {dream_check.base(l) for l in _entry_lines(old_core)}
@@ -611,6 +615,15 @@ class Pairs:
                     there = {dream_check.base(l): l for l in _entry_lines(core, arch) if not dream_check.superseded_by(l)}
                     if gone not in there or stays not in there:
                         continue   # merged away tonight: the pair stays open and due
+                    if result["evidence"]["kind"] == "file":
+                        if history_s >= HISTORY_RUN_SECONDS:
+                            continue   # not checked: the pair stays open and due
+                        t0 = time.monotonic()
+                        why = dream_evidence.history_refusal(self.root, pack, loser, result["evidence"])
+                        history_s += time.monotonic() - t0
+                        if why:
+                            updates[pid] = {"missed": 0, "judged": pack["sig"], "why": why}
+                            continue
                     try:
                         core, arch = dream_settle.settle_texts(core, arch, there[gone], there[stays], context._today(self.now))
                     except ValueError as e:

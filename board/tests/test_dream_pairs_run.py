@@ -20,6 +20,7 @@ import dream_check  # noqa: E402
 import dream_evidence  # noqa: E402
 import dream_judge  # noqa: E402
 import dream_pairs  # noqa: E402
+import dream_settle  # noqa: E402
 import questions  # noqa: E402
 from test_dream import FAKE, DreamBase  # noqa: E402
 
@@ -151,6 +152,67 @@ class SwitchTest(Base):
         h = self.snapshot()
         self.assertEqual(self.run_dream(), (0, "dream: off\n"))
         self.assertEqual((self.snapshot(), self.asked_argv, self.calls()), (h, [], []))
+
+
+L2 = "- the host is alpha1 (files: docs/hosts.md) · 2026-11-02"
+W2 = "- the host is alpha2 (files: docs/hosts.md) · 2026-11-20 · src:ghi567"
+
+
+class TwoPairs(Base):
+    """Two pairs, each with a newer entry its file proves."""
+    def setUp(self):
+        super().setUp()
+        (self.repo / "docs/hosts.md").write_text("# hosts\n\nhost = alpha2\n")
+        self.commit_repo("fix: the host is alpha2")
+        self.core.write_text(doc("shared agent context", {"Gotchas": [L, W, L2, W2]}))
+        self.first = self.pair_known(L, W, first_seen="2026-11-21T00:00:00Z")
+        self.second = self.pair_known(L2, W2, first_seen="2026-11-22T00:00:00Z")
+        self.on()
+        os.environ["FAKE_PAIRS"] = json.dumps({self.first: WRONG, self.second: dict(WRONG, quote="host = alpha2")})
+
+    def assert_left_due(self, pid):
+        p = self.pair(pid)
+        self.assertEqual((p["state"], p["judged"], p["why"], p["asked"], p["missed"]), ("open", None, None, None, 0))
+
+
+class HistoryCheckTest(TwoPairs):
+    """T6-5: blame can date an old line new, so the history of a quoted file line is searched before it settles."""
+    def dated(self, day, content, subject):
+        (self.repo / "docs/ports.md").write_text(content)
+        env = dict(os.environ, GIT_AUTHOR_DATE=f"{day}T10:00:00", GIT_COMMITTER_DATE=f"{day}T10:00:00")
+        for c in (["add", "-A"], ["commit", "-qm", subject]):
+            subprocess.run(["git", "-C", str(self.repo)] + c, check=True, capture_output=True, env=env)
+
+    def test_a_line_that_blame_dates_too_new_is_asked_not_settled(self):   # mutation: no history check -> settled
+        self.dated("2026-09-01", "# ports\n", "drop the port")
+        self.dated("2026-10-01", "# ports\n\nport = 7701\n", "say the port")
+        self.dated("2026-12-01", "# ports\n", "drop it again")
+        self.dated("2026-12-20", "# ports\n\nport = 7701\n", "say the port again")
+        self.night("--force")
+        p = self.pair(self.first)
+        self.assertEqual(p["state"], "open")
+        self.assertIn("stood in the history on 2026-09-01", p["why"])
+        self.assertIsNotNone(p["judged"])
+        self.assertIsNotNone(p["asked"])
+        self.assertIn(L + "\n", self.core.read_text())
+        self.assertEqual(self.pair(self.second)["state"], "settled")   # the rest of the night is not lost
+
+    def test_the_checks_of_a_run_share_one_time_limit(self):   # T10-5; mutation: a limit per call -> both settled
+        real, checked = dream_evidence.history_refusal, []
+
+        def slow(*args):
+            checked.append(args[1]["pair"])
+            time.sleep(0.05)
+            return real(*args)
+        with mock.patch.object(dream_evidence, "history_refusal", slow), mock.patch.object(dream, "HISTORY_RUN_SECONDS", 0.01):
+            self.night("--force")
+        self.assertEqual(checked, [self.first])
+        self.assertEqual(self.pair(self.first)["state"], "settled")
+        self.assert_left_due(self.second)
+        self.assertIn(L2 + "\n", self.core.read_text())
+        self.assertIsNone(self.run_json()["pairs_error"])
+        self.night("--force")
+        self.assertEqual(self.pair(self.second)["state"], "settled")
 
 
 class GatherOrderTest(Base):
