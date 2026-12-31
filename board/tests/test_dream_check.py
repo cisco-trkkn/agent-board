@@ -302,6 +302,15 @@ class SupersededCopyTest(unittest.TestCase):
         line = self.L.replace("2026-11-02", "2026-12-30").replace("abc234", "ghi234")
         self.assertIsNone(self.chk(old_core=[line], new_core=[line], held=[self.HELD]))
 
+    def test_two_live_duplicates_of_a_superseded_text_may_merge(self):   # mutation: refuse any new line of that text
+        text = "- the board listens on 7700"
+        t2 = text + " (files: b.py) · 2026-10-05"
+        t3 = text + " (files: a.py) · 2026-10-05"
+        m = text + " (files: a.py, b.py) · 2026-10-05"
+        report = rep(changed=dict(REPORT["changed"], merged=[{"into": m[:60], "from": [t2[:60], t3[:60]]}]))
+        self.assertIsNone(dc.check(doc(map=[self.W, t2, t3]), doc(), doc(map=[self.W, m]), doc(), report,
+                                   held=[self.HELD]))
+
     def test_a_copy_beside_the_marked_line_of_the_old_archive_is_refused(self):   # the `verify` command's case
         self.assertEqual(self.chk(new_core=[self.L], old_arch=[self.HELD], new_arch=[self.HELD]), self.refused(self.L))
 

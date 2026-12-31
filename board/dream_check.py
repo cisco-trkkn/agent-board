@@ -256,9 +256,9 @@ def check(old_core, old_archive, new_core, new_archive, report, root=None, held=
         if key not in new_marks:
             return f"superseded mark lost: {l[:60]}"
     superseded = {fact(l) for l in [*old, *held] if superseded_by(l)}   # a copy with a new date or src: is still one
-    stood = {base(l) for l in old if not superseded_by(l)}   # what was there before the night is not new
+    superseded -= {fact(l) for l in old if not superseded_by(l)}   # a text still live before the night adds nothing false
     for l in new:
-        if not superseded_by(l) and base(l) not in stood and fact(l) in superseded:
+        if not superseded_by(l) and fact(l) in superseded:
             return f"superseded entry added again: {l[:60]}"
     old_ids = set().union(*map(ids_of, old))
     new_ids = set().union(*map(ids_of, new))
