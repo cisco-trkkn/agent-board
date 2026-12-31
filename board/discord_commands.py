@@ -77,9 +77,8 @@ def _pending_load():
 
 
 def _pending_save(pend):
+    tc_env.ensure_shared_dir()
     p = _pending_path()
-    p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    p.parent.chmod(0o700)
     tmp = p.with_name(p.name + ".tmp")
     with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
         json.dump(pend, f, ensure_ascii=False)

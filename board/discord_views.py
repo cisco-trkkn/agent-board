@@ -152,9 +152,7 @@ def _build(records, tasks_by_project, now, lead_info, holder_panes, handoffs):
 
 def write(records, tasks_by_project, now, lead_info=None, holder_panes=None, handoffs=None):
     """Write _shared/views.json; False, writing nothing, when another writer holds the lock."""
-    d = tc_env.shared_dir()
-    d.mkdir(mode=0o700, parents=True, exist_ok=True)
-    d.chmod(0o700)
+    d = tc_env.ensure_shared_dir()
     with open(d / "views.lock", "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
