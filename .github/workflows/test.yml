@@ -39,7 +39,7 @@ jobs:
 
   suites:
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 25   # a safety limit, not the target: the thread e2e alone takes about 7 min, and a run with failing waits must still end and report
     env:
       PYTHONFAULTHANDLER: "1"
       TC_TEST_BUDGET: "100000"   # a slow runner must not turn a pass into exit 4
