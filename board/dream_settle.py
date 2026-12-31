@@ -210,8 +210,9 @@ def _answer(project, pid, choice, now, seen):
         return done if same else ("withdrawn", "the pair was closed meanwhile")
     found = {k: dream_pairs.find(lines, pair[k]) for k in ("a", "b")}
     was = pair.get("pending")
-    if was and found[was["loser"]] and dream_check.base(found[was["loser"]]) != dream_check.base(was["line"]):
-        was = None   # the note is about a text that is gone
+    if was and not any(dream_check.superseded_by(l) and dream_check.base(l) == dream_check.base(was["line"])
+                       for l in lines):
+        was = None   # nothing of it was written, or its text is gone: the note binds no answer
     if was and was["loser"] != loser:   # half settled: only the first answer finishes it
         return "withdrawn", "the pair was closed meanwhile"
     want = seen or {k: dream_check.text_id(pair[k]["text"]) for k in ("a", "b")}

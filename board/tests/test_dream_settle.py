@@ -385,19 +385,29 @@ class HalfSettledTest(Base):
             real(path, body)
         return boom
 
+    def fresh(self):
+        self.core.write_text(text("shared agent context", [W, L, OTHER]))
+        self.arch.unlink(missing_ok=True)
+        dream_pairs.save("p", self.data)
+
     def test_a_second_answer_is_refused_and_the_first_finishes(self):   # mutation: no pending check -> "both" closes it
-        for fail_at in (1, 2):
-            with self.subTest(fail_at=fail_at):
-                self.core.write_text(text("shared agent context", [W, L, OTHER]))
-                self.arch.unlink(missing_ok=True)
-                dream_pairs.save("p", self.data)
-                self.stop(fail_at)
-                before = self.files()
-                for other in ("b", "both"):
-                    self.assertEqual(self.apply(other), ("withdrawn", "the pair was closed meanwhile"))
-                self.assertEqual((self.files(), self.pair()["state"]), (before, "open"))
-                self.assertEqual(self.apply("a")[0], "applied")
-                self.assertEqual([l for _, l in context.entries(self.core.read_text())], [W, OTHER])
+        self.stop(2)   # the archive carries the mark, the core still has the line
+        before = self.files()
+        for other in ("b", "both"):
+            self.assertEqual(self.apply(other), ("withdrawn", "the pair was closed meanwhile"))
+        self.assertEqual((self.files(), self.pair()["state"]), (before, "open"))
+        self.assertEqual(self.apply("a")[0], "applied")
+        self.assertEqual([l for _, l in context.entries(self.core.read_text())], [W, OTHER])
+
+    def test_a_note_with_nothing_written_binds_no_answer(self):   # mutation: the note alone refuses -> "b" is lost
+        for choice, core, loser in (("a", [W, OTHER], "b"), ("b", [L, OTHER], "a"), ("both", [W, L, OTHER], None)):
+            with self.subTest(choice=choice):
+                self.fresh()
+                self.stop(1)
+                self.assertEqual(self.apply(choice)[0], "applied")
+                self.assertEqual([l for _, l in context.entries(self.core.read_text())], core)
+                p = self.pair()
+                self.assertEqual((p["state"], p["closed"]["loser"], "pending" in p), ("answered", loser, False))
 
     def test_a_note_about_a_reworded_entry_binds_no_answer(self):   # mutation: any pending note refuses -> "b" refused
         self.stop(1)
