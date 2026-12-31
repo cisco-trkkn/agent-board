@@ -15,6 +15,7 @@ const fake = require("../lib/engine/backend/fake");
 const inbox = require("../lib/engine/inbox");
 const paths = require("../lib/engine/paths");
 const rebuild = require("../lib/engine/rebuild");
+const lead = require("../lib/engine/lead");
 const steps = require("../lib/engine/steps");
 
 const PROJECT = "holdturnt";
@@ -76,10 +77,11 @@ function mk(t, o = {}) {
   fs.writeFileSync(path.join(wt, `${PLAN_B}.tasks.json`), JSON.stringify({ tasks: [task("T1")] }));
   fs.writeFileSync(path.join(wt, SPEC_B), "# Other\n\n## Decisions\n\n- D1: keep it small.\n");
   const ctl = path.join(env.root, "tmux-ctl");
-  fs.writeFileSync(ctl, `#!/bin/sh\necho "$@" >> "${env.root}/ctl.log"\necho fresh\nexit 0\n`, { mode: 0o755 });
+  // `tell` is refused while <root>/refuse exists (a test with o.realTell runs the core's own tell through this script)
+  fs.writeFileSync(ctl, `#!/bin/sh\necho "$@" >> "${env.root}/ctl.log"\nif [ "$1" = tell ] && [ -e "${env.root}/refuse" ]; then echo "tmux-ctl: '$2' is waiting on the user" >&2; exit 1; fi\necho fresh\nexit 0\n`, { mode: 0o755 });
   const clock = { t: Math.floor(Date.now() / 1000) };
   const script = { implement1: BUSY };
-  const h = { env, wt, clock, tells: [], backends: [] };
+  const h = { env, wt, clock, tells: [], backends: [], notes: [] };
   // One engine process on this test's database.
   h.engine = () => {
     const backend = wrap(fake.createBackend({ script, now: () => clock.t }), clock, { ...o, transcripts: path.join(env.root, "transcripts") });
@@ -89,7 +91,7 @@ function mk(t, o = {}) {
       now: () => clock.t,
       integrate: async () => ({ outcome: "merged" }), revert: async () => {},
       finalize: async () => {},
-      tell: (handle, text) => h.tells.push({ window: handle.window, text }), notify: () => {},
+      ...(o.realTell ? {} : { tell: (handle, text) => { h.tells.push({ window: handle.window, text }); } }), notify: (text) => h.notes.push(text),
       transcriptRoot: path.join(env.root, "transcripts"), sleep: async () => { clock.t += 5; },
     });
     Object.assign(h, { eng, db: eng.db, backend });
@@ -454,3 +456,91 @@ test("with no grace the lines say the queue waits for the worker's 10 min only",
   await PAST(h);
   assert.equal(h.of("hold_grace_expired")[0].detail.text, "no answer in 10 min: worker released, the queue moves on");
 });
+
+// ---- a refused tell (tmux-ctl tell exits 1: a dialog, typed text, copy mode) --------------------------------------
+
+const refuse = (h, on) => (on ? fs.writeFileSync(path.join(h.env.root, "refuse"), "") : fs.rmSync(path.join(h.env.root, "refuse")));
+const tellCalls = (h) => fs.readFileSync(path.join(h.env.root, "ctl.log"), "utf8").split("\n").filter((l) => l.startsWith("tell ")).length;
+const ready = async (h, jobId) => { // the worker stops with no report
+  const j = h.job(jobId);
+  for (const state of ["busy", "ready"]) {
+    h.backend.push({ handle: { job: j.id, window: j.window, pane: j.pane }, type: "status", state, updatedAt: h.clock.t,
+      tool: null, lastToolAt: null, turnStartedAt: h.clock.t });
+    await h.step();
+  }
+};
+
+test("a refused approval is not logged as a resume, survives a restart and is delivered once", async (t) => {
+  const { h, id } = await held(t, { realTell: true });
+  await stopWorker(h, HELD, id);
+  refuse(h, true);
+  h.signal("approve");
+  await h.step(2);
+  assert.equal(h.of("hold_resumed_in_place").length, 0);
+  assert.match(h.of("tell_undelivered")[0].detail.why, /is waiting on the user/);
+  h.eng.stop();
+  h.engine();
+  await h.eng.resume();
+  const j = h.job(HELD); // the adopted worker's status again: it is still at its prompt
+  h.backend.push({ handle: { job: j.id, window: j.window, pane: j.pane }, type: "status", state: "ready", updatedAt: h.clock.t,
+    tool: null, lastToolAt: null, turnStartedAt: h.clock.t });
+  await h.step(5);
+  assert.ok(tellCalls(h) >= 2, "tried again");
+  refuse(h, false);
+  await h.step(5);
+  assert.equal(h.of("hold_resumed_in_place").length, 1);
+  const n = tellCalls(h);
+  await h.step(20);
+  assert.equal(tellCalls(h), n);
+  assert.equal(h.detail(HELD).untold, undefined);
+  assert.equal(h.job(HELD).state, "running");
+  h.check();
+});
+// mutations: the exit code ignored → hold_resumed_in_place at once; no retry → it stays 0; `untold` kept → told again
+
+test("a tell that keeps being refused is reported to the lead once, and still tried", async (t) => {
+  const { h, id } = await held(t, { realTell: true });
+  await stopWorker(h, HELD, id); // idle at its prompt, so no heartbeat clock runs
+  refuse(h, true);
+  h.signal("approve");
+  await h.step(60);
+  assert.equal(h.of("tell_failed").length, 1);
+  assert.match(lead.line(h.q("SELECT * FROM events WHERE kind='tell_failed'")[0]).text, /^\[Engine\] could not reach .*is waiting on the user/);
+  assert.ok(lead.KINDS.includes("tell_failed"));
+  assert.equal(h.notes.filter((x) => x.startsWith("[Engine] could not reach ")).length, 1);
+  assert.equal(h.of("hold_resumed_in_place").length, 0);
+  refuse(h, false);
+  h.clock.t += 600;
+  await h.step(2);
+  assert.equal(h.of("hold_resumed_in_place").length, 1);
+});
+// mutations: no report → no tell_failed; report on every try → more than one; give up → never delivered
+
+test("an undelivered report nudge does not count against the worker", async (t) => {
+  const h = mk(t, { realTell: true });
+  h.add();
+  await h.until(() => h.running(HELD));
+  refuse(h, true);
+  await ready(h, HELD);
+  h.clock.t += 600; // past the report grace
+  await h.step(2);
+  assert.equal(h.job(HELD).state, "running");
+  refuse(h, false);
+  h.clock.t += 20;
+  await h.step(2);
+  assert.ok(h.clock.t - h.detail(HELD).told_at <= 20, "the report grace counts from the delivery");
+  assert.equal(h.job(HELD).state, "running");
+});
+// mutations: no `untold` guard in evaluate → no_report before delivery; told_at not restamped → no_report right after it
+
+test("a nudge that can never be delivered ends the attempt after it was reported", async (t) => {
+  const h = mk(t, { realTell: true });
+  h.add();
+  await h.until(() => h.running(HELD));
+  refuse(h, true);
+  await ready(h, HELD);
+  await h.step(60);
+  assert.equal(h.of("tell_failed").length, 1);
+  assert.equal(h.of("job_failed")[0].detail.reason, "no_report");
+});
+// mutation: the guard holds after the report too → the job never ends

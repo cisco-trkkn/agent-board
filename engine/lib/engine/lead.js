@@ -23,6 +23,7 @@ const TEXT = {
   engine_error: (e, d) => `[Engine] stopped: ${d.error}`,
   engine_stopped: (e, d) => `[Engine] stopped: ${d.text}`,
   queue_finished: (e, d) => `[Engine] queue finished: ${typeof d.report === "string" && d.report ? d.report : "(no report)"}`, // R15
+  tell_failed: (e, d) => d.text, // core.js: a line for a job's agent that tmux-ctl tell keeps refusing
   lead_tasks: (e, d) => d.text, // the lead-only tasks of a spec that ended well
   desk: (e, d) => d.lead_line, // the desk's lines to the on-demand lead ([Desk] answer: …)
 };

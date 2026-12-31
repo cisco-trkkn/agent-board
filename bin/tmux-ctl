@@ -800,11 +800,9 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     exists "$name"
     is_agent "$name" || die "'$name' is not a worker agent window"
     is_idle "$name" && die "worker '$name' has exited (window is back at a shell prompt) — read it, or start a new one"
-    [[ "$(t display -p -t "$(target "$name")" '#{window_bell_flag}')" == 1 ]] &&
-      die "'$name' is waiting on the user (permission prompt or question) — tell the user, don't answer it"
-    t capture-pane -p -J -t "$(target "$name")" -S -25 |
-      grep -qiE -- "$TC_PROMPT_RE" &&
-      die "'$name' is showing a prompt for the user — tell the user, don't answer it"
+    # the board's reading of the pane (dialog, typed text, copy mode); a failed check refuses too
+    why="$(python3 -I "${0:A:h:h}/board/paneclass.py" tellable "$(target "$name")")" ||
+      die "'$name' ${why:-could not be checked — nothing typed}"
     t send-keys -t "$(target "$name")" -l -- "$*"
     sleep 0.2
     t send-keys -t "$(target "$name")" Enter ;;

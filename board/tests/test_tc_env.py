@@ -37,7 +37,7 @@ class TcEnvTest(unittest.TestCase):
         self.assertTrue(paneclass.WAITING_RE.flags & re.I)
 
     def test_prompt_regex_is_valid_ere(self):
-        # tmux-ctl tell greps with it: grep -E must match the same sample lines
+        # the zsh tools grep with it: grep -E must match the same sample lines
         for line in ("Do you want to proceed?", "❯ 1. Yes", "Allow this", "(y/n)"):
             r = subprocess.run(["grep", "-qiE", tc_env.PROMPT_PATTERN], input=line, text=True)
             self.assertEqual(r.returncode, 0, line)

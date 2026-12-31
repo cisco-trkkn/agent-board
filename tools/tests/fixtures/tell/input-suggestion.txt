@@ -1,0 +1,24 @@
+  - the success case on a path containing a space;
+  - [38;5;153mtest-greet.sh [39magainst a [38;5;153mgreet.sh [39mthat prints [38;5;153mhello. [39mbut exits non-zero, is
+    missing, or prints an extra line;
+  - that [38;5;153mHELLO.md[39m, [38;5;153mREADME.md [39mand [38;5;153mdocs/superpowers/engine.json [39mare unchanged
+    since the plan's base;
+  - [38;5;153mshellcheck -s sh [39mon both scripts.
+
+  I did not retry the held call or run its parts another way. I changed no file
+  in the worktree except the report; the temporary directories from the Verify
+  runs are in my scratchpad.
+
+  The report is at [38;5;153m/private/tmp/s3blive/s3blive/.claude/worktrees/greet-script/.
+  superpowers/engine/reports/greet-script_final_review_1.md[39m. It ends with a
+  [38;5;153mjson:status [39mblock of [38;5;153m"status": "blocked" [39mand the concern [38;5;153mawaiting approval[39m
+  [38;5;153m73ad205b-c9b8-44c8-ae95-5b0854887985[39m, as the hook instructed, in place of the
+  brief's [38;5;153mverdict [39mblock.
+
+[38;5;248m✻ Brewed for 1m 14s · done 4:40 PM[39m
+
+[38;5;244m──────────────────────────────────────────────────── greet-script·final_review ─
+[39m❯ [2mapproved, run the held checks and finish the review[0m
+[38;5;244m────────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;248mFable 5.2 · ctx 16% · 5h 20%[39m
+[38;5;244m  [38;5;220m⏵⏵ auto mode on [38;5;248m(shift+tab to cycle)[39m
