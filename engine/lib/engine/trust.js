@@ -8,10 +8,15 @@ const cp = require("node:child_process");
 // for an answer nobody gives. test/trust_dialog_fixtures.test.js holds it against real captures.
 const DIALOG_LINE = "Is this a project you created or one you trust?";
 
-// The same from the dialog of Claude Code 2.1.358: its title, then the sentence under the folder. Both are needed, as a
-// title this short is easy to quote.
-const TITLE_LINE = "Trust this folder?";
+// The dialog of Claude Code 2.1.358: a title, the sentence under the folder, the accepting option. All three are needed, as
+// a title this short is easy to quote. A worktree or subfolder of a repository gets the "repository" wording; the third
+// pair (a repository that is the home folder) is read from the binary, not from a capture.
 const WARNING_LINE = "Files here can run code without asking";
+const TITLED = [
+  ["Trust this folder?", "Yes, I trust this folder"],
+  ["Trust this repository?", "Yes, I trust this repository"],
+  ["Trust this repository and your home folder?", "Yes, I trust this repository and my home folder"],
+];
 
 // The dialog's accepting option, drawn below the question. A pane can quote the question (a brief, a document on the
 // screen); the dialog is the question with this row after it.
@@ -21,7 +26,7 @@ const OPTION_LINE = "Yes, I trust this folder";
 // (newlines included) counts as one space.
 function shows(text) {
   const flat = String(text || "").replace(/\s+/g, " ");
-  return [[DIALOG_LINE, OPTION_LINE], [TITLE_LINE, WARNING_LINE, OPTION_LINE]].some((parts) => {
+  return [[DIALOG_LINE, OPTION_LINE], ...TITLED.map(([title, yes]) => [title, WARNING_LINE, yes])].some((parts) => {
     let at = 0;
     return parts.every((part) => {
       const i = flat.indexOf(part, at);

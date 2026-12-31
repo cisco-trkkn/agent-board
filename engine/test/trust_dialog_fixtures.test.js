@@ -39,3 +39,22 @@ test("shows: the new title without the rest of the dialog is not the dialog", ()
   assert.equal(shows("The post asks `Trust this folder?` and offers `Yes, I trust this folder`.\n"), false);
   assert.equal(shows("Trust this folder?\nFiles here can run code without asking.\n"), false);
 });
+
+// The same dialog in a worktree or subfolder of a repository: a real capture (trust-repo.txt).
+const REPO = fs.readFileSync(path.join(__dirname, "..", "..", "tools", "tests", "fixtures", "dialogs", "trust-repo.txt"), "utf8");
+// the home-folder wording is read from the 2.1.358 binary, not captured
+const HOME = REPO.replace("Trust this repository?", "Trust this repository and your home folder?")
+  .replace(/Yes, I trust this repository$/m, "Yes, I trust this repository and my home folder");
+
+test("shows: the repository wording, captured, and the home-folder wording, also wrapped narrow", () => {
+  assert.notEqual(HOME, REPO);
+  for (const text of [REPO, HOME]) {
+    assert.equal(shows(text), true);
+    assert.equal(shows(text.replace(/(.{24}) /g, "$1\n")), true);
+  }
+});
+
+test("shows: a repository title without the rest of the dialog is not the dialog", () => {
+  assert.equal(shows("Trust this repository?\nFiles here can run code without asking.\n"), false);
+  assert.equal(shows("The post asks `Trust this repository?` and offers `Yes, I trust this repository`.\n"), false);
+});
