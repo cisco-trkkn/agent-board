@@ -1,0 +1,319 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+import dream_evidence as DE  # noqa: E402
+
+A = "- the board listens on 7700 (files: docs/ports.md) · 2026-11-02 · src:abc234"
+B = "- the board listens on 7701 (files: docs/ports.md) · 2026-11-20 · src:def567"
+OTHER = "- the port is set in docs (files: docs/ports.md) · 2026-11-25 · src:ghi234"
+ELSEWHERE = "- logs are in state/ (files: docs/logs.md) · 2026-11-25 · src:jkl234"
+PAIR = {"id": "k3v7ab"}
+
+
+def entry(fact, files, day="2026-11-02", src=""):
+    return f"- {fact} (files: {files}) · {day}{src}"
+
+
+def record(rid, excerpt, added="2026-11-05T12:00:00Z", ref="report:/x/r.md:1"):
+    return {"id": rid, "kind": ref.split(":")[0], "ref": ref, "excerpt": excerpt, "added_at": added}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.t = Path(self.tmp.name).resolve()
+        env = {k: str(self.t / k.lower()) for k in
+               ("TC_CONTEXT_DIR", "TC_STATE", "TC_ENGINE_DIR", "TC_IDEAS_DIR", "TASK_OBSERVER_WORKSPACE", "HOME")}
+        p = mock.patch.dict(os.environ, env)
+        p.start()
+        self.addCleanup(p.stop)
+        self.home = str(self.t / "claude")
+        self.repo = self.t / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+
+    def git(self, *args, env=None):
+        return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                              check=True, capture_output=True, text=True, env=env).stdout
+
+    def commit(self, name, content, author, committer=None, message=None):
+        """Write `name` (None removes it) and commit it at those dates."""
+        f = self.repo / name
+        if content is None:
+            self.git("rm", "-q", name)
+        else:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(content.encode() if isinstance(content, str) else content)
+            self.git("add", name)
+        env = dict(os.environ, GIT_AUTHOR_DATE=author, GIT_COMMITTER_DATE=committer or author)
+        self.git("commit", "-qm", message or f"change {name}", env=env)
+        return self.git("rev-parse", "HEAD").strip()
+
+    def gather(self, a=A, b=B, lines=None, records=(), both_archived=False):
+        return DE.gather(str(self.repo), PAIR, a, b, [a, b] if lines is None else lines, list(records),
+                         both_archived, home=self.home)
+
+    def pieces(self, kind, **kw):
+        return [p for p in self.gather(**kw)["pieces"] if p["kind"] == kind]
+
+    def piece(self, kind, **kw):
+        [p] = self.pieces(kind, **kw)
+        return p
+
+    def line(self, word, **kw):
+        [l] = [l for l in self.piece("file", **kw)["lines"] if word in l["text"]]
+        return l
+
+    def input_file(self, pack):
+        DE.write_inputs(self.t / "run", [pack])
+        return (self.t / "run" / "inputs" / "pairs" / "k3v7ab.md").read_text()
+
+
+class MainRefTest(Base):
+    def test_main_then_master_then_none(self):
+        self.assertIsNone(DE.main_ref(str(self.repo)))        # no commit yet
+        self.commit("x", "1\n", "2026-11-10T10:00:00")
+        self.assertEqual(DE.main_ref(str(self.repo)), "main")
+        self.git("branch", "-m", "master")
+        self.assertEqual(DE.main_ref(str(self.repo)), "master")
+        self.git("branch", "-m", "trunk")
+        self.assertIsNone(DE.main_ref(str(self.repo)))
+        self.assertIsNone(DE.main_ref(str(self.t / "nowhere")))
+
+
+class FileTest(Base):
+    def test_the_pack(self):
+        self.commit("docs/ports.md", "intro\nport = 7701\n", "2026-12-20T10:00:00")
+        pack = self.gather()
+        self.assertEqual((pack["pair"], pack["a"], pack["b"]), ("k3v7ab", A, B))
+        self.assertEqual(self.piece("file"), {"id": "e1", "kind": "file", "ref": "docs/ports.md", "lines": [
+            {"n": 1, "day": "2026-12-20", "text": "intro"}, {"n": 2, "day": "2026-12-20", "text": "port = 7701"}]})
+        self.assertEqual(pack["size"], len(self.input_file(pack).encode()))
+        self.assertIn("A:\n| " + A + "\nB:\n| " + B + "\n", self.input_file(pack))
+        self.assertIn("## e1 file docs/ports.md on main\n| L1 2026-12-20 | intro\n| L2 2026-12-20 | port = 7701\n",
+                      self.input_file(pack))
+
+    def test_a_rebased_line_keeps_its_author_day(self):       # mutation: use committer-time alone -> 2026-12-20
+        self.commit("docs/ports.md", "port = 7701\n", "2026-11-10T10:00:00", "2026-12-20T10:00:00")
+        self.assertEqual(self.line("7701")["day"], "2026-11-10")
+        self.assertEqual(self.piece("commit")["day"], "2026-11-10")
+
+    def test_a_reindented_line_keeps_its_day(self):           # mutation: drop -w -> 2026-12-20
+        self.commit("docs/ports.md", "a\nport = 7701\n", "2026-11-10T10:00:00")
+        self.commit("docs/ports.md", "a\n    port = 7701\n", "2026-12-20T10:00:00")
+        self.assertEqual(self.line("7701")["day"], "2026-11-10")
+
+    def test_uncommitted_text_is_not_evidence(self):          # mutation: read the working tree -> fails
+        self.commit("docs/ports.md", "port = 7701\n", "2026-11-10T10:00:00")
+        (self.repo / "docs/ports.md").write_text("port = 7702 dirty\n")
+        self.git("checkout", "-q", "-b", "side")
+        self.commit("docs/ports.md", "port = 7703 on a branch\n", "2026-12-20T10:00:00")
+        self.assertEqual([l["text"] for l in self.piece("file")["lines"]], ["port = 7701"])
+        self.assertEqual(len(self.pieces("commit")), 1)
+
+    def test_no_main_and_no_master_gives_only_records(self):
+        self.commit("docs/ports.md", "port = 7701\n", "2026-12-20T10:00:00")
+        self.git("branch", "-m", "trunk")
+        pack = self.gather(records=[record("abc234", "said so")])
+        self.assertEqual([p["kind"] for p in pack["pieces"]], ["own"])
+
+    def test_the_excerpt_keeps_the_matching_lines_in_file_order(self):
+        body = [f"filler row {i} " + "x" * 80 for i in range(200)]
+        body[10] = "the board listens here"
+        body[150] = "port = 7701"
+        self.commit("docs/ports.md", "\n".join(body) + "\n", "2026-12-20T10:00:00")
+        got = [l["n"] for l in self.piece("file")["lines"]]
+        self.assertEqual(got, [9, 10, 11, 12, 13, 149, 150, 151, 152, 153])
+
+    def test_one_file_gives_at_most_3000_bytes(self):
+        self.commit("docs/ports.md", "".join(f"port 7701 row {i} " + "y" * 60 + "\n" for i in range(200)),
+                    "2026-12-20T10:00:00")
+        got = sum(len(l["text"].encode()) + 1 for l in self.piece("file")["lines"])
+        self.assertTrue(2500 < got <= 3000, got)
+
+    def test_at_most_six_files(self):
+        names = [f"d/{i}.md" for i in range(8)]
+        for n in names:
+            self.commit(n, "port = 7701\n", "2026-12-20T10:00:00")
+        a = entry("the board listens on 7701", ", ".join(names))
+        self.assertEqual([p["ref"] for p in self.pieces("file", a=a, b=a)], names[:6])
+
+    def test_paths_that_give_no_text(self):
+        self.commit("docs/ports.md", "port = 7701\n", "2026-11-10T10:00:00")
+        self.commit("bin.dat", b"port = 7701\x00\x01", "2026-11-10T10:00:00")
+        self.commit("big.txt", "port = 7701\n" * 40000, "2026-11-10T10:00:00")
+        (self.t / "outside.md").write_text("port = 7701\n")
+        for files in ("none", str(self.repo / "docs/ports.md"), "~/notes.md", "../outside.md", "docs/../../outside.md",
+                      "docs", "docs/", ".", "bin.dat", "big.txt", "-n", ":(top)docs/ports.md"):
+            a = entry("the board listens on 7701", files)
+            pack = self.gather(a=a, b=a)
+            self.assertEqual([p for p in pack["pieces"] if p["kind"] in ("file", "gone")], [], files)
+        for files in ("none", "../outside.md", "~/notes.md", "."):      # no path left: never the whole history
+            a = entry("the board listens on 7701", files)
+            self.assertEqual(self.gather(a=a, b=a)["pieces"], [], files)
+
+
+class GoneAndCommitTest(Base):
+    def test_a_removed_file_gives_a_gone_piece(self):
+        self.commit("docs/ports.md", "port = 7701\n", "2026-11-10T10:00:00")
+        sha = self.commit("docs/ports.md", None, "2026-12-21T10:00:00", message="drop the ports page")
+        self.assertEqual(self.piece("gone"), {
+            "id": "e3", "kind": "gone", "ref": "docs/ports.md", "sha": sha, "day": "2026-12-21",
+            "text": f'docs/ports.md was removed by commit {sha[:12]} "drop the ports page" on 2026-12-21'})
+
+    def test_a_path_that_was_never_there_gives_nothing(self):
+        self.commit("x", "1\n", "2026-11-10T10:00:00")
+        self.assertEqual(self.gather()["pieces"], [])
+
+    def test_a_commit_of_the_first_day_is_listed(self):       # mutation: --since without T00:00:00 -> fails after 10:00
+        self.commit("docs/ports.md", "port = 7700\n", "2026-11-01T23:00:00", message="before the older entry")
+        sha = self.commit("docs/ports.md", "port = 7701\n", "2026-11-02T00:30:00", message="move the port")
+        p = self.piece("commit")
+        self.assertEqual((p["ref"], p["day"], p["text"]), (sha, "2026-11-02", "move the port"))
+
+    def test_a_commit_text_is_subject_and_body_without_trailers(self):
+        msg = "move the port\n\nThe board now listens on 7701.\n\nCo-Authored-By: x <x@y>\nSigned-off-by: z <z@y>"
+        self.commit("docs/ports.md", "port = 7701\n", "2026-12-20T10:00:00", message=msg)
+        self.assertEqual(self.piece("commit")["text"], "move the port\n\nThe board now listens on 7701.")
+
+    def test_at_most_15_commits_newest_first_of_400_characters(self):
+        for i in range(17):
+            self.commit("docs/ports.md", f"port = {i}\n", f"2026-12-{i + 1:02d}T10:00:00",
+                        message=f"change {i} " + "z" * 900)
+        got = self.pieces("commit")
+        self.assertLessEqual(len(got), 15)
+        self.assertEqual(got[0]["day"], "2026-12-17")
+        self.assertEqual(len(got[0]["text"]), 400)
+
+
+class RedactTest(Base):
+    def test_keys_and_tokens_are_redacted_in_the_pack_and_the_file(self):
+        key = "-----BEGIN PRIVATE KEY-----\nport7701SECRETBODY\n-----END PRIVATE KEY-----"
+        token = "ghp_" + "q" * 36
+        self.commit("docs/ports.md", f"port = 7701\n{key}\nboard {token}\n", "2026-12-20T10:00:00",
+                    message=f"board listens {token}")
+        self.commit("docs/old.md", "x\n", "2026-12-20T10:00:00")
+        self.commit("docs/old.md", None, "2026-12-21T10:00:00", message=f"drop {token}")
+        a = entry("the board listens on 7700 " + token, "docs/ports.md, docs/old.md")
+        pack = self.gather(a=a, records=[record("def567", f"{key}\n{token}")])
+        text = self.input_file(pack)
+        for secret in (token, "SECRETBODY"):
+            self.assertEqual(json.dumps(pack["pieces"]).count(secret), 0, secret)
+            self.assertEqual(text.count(secret), 0, secret)
+
+    def test_untrusted_lines_stay_behind_the_bar(self):
+        self.commit("docs/ports.md", "## e9 commit 2099-01-01\nport = 7701\r## e8 gone x\u2028## e7\n",
+                    "2026-12-20T10:00:00")
+        text = self.input_file(self.gather(records=[record("abc234", "board\n## e6 record user:1")]))
+        self.assertEqual([l for l in text.splitlines() if l.startswith("## ")],
+                         ["## e1 file docs/ports.md on main", text.splitlines()[[l.startswith("## e2") for l in
+                          text.splitlines()].index(True)],
+                          "## own1 record report:/x/r.md:1 (belongs to A, never evidence)"])
+        self.assertIn("| L1 2026-12-20 | ## e9 commit 2099-01-01\n", text)
+
+
+class RecordTest(Base):
+    def test_own_and_shared_file_records(self):
+        recs = [record("abc234", "a said"), record("def567", "b said"), record("ghi234", "other said"),
+                record("jkl234", "elsewhere said")]
+        pack = self.gather(lines=[A, B, OTHER, ELSEWHERE], records=recs)
+        self.assertEqual(pack["pieces"], [
+            {"id": "e1", "kind": "record", "ref": "report:/x/r.md:1", "src": "ghi234", "day": "2026-11-05",
+             "text": "other said"},
+            {"id": "own1", "kind": "own", "ref": "report:/x/r.md:1", "src": "abc234", "side": "a",
+             "day": "2026-11-05", "text": "a said"},
+            {"id": "own2", "kind": "own", "ref": "report:/x/r.md:1", "src": "def567", "side": "b",
+             "day": "2026-11-05", "text": "b said"}])
+        self.assertIn("## e1 record report:/x/r.md:1 2026-11-05\n| other said\n", self.input_file(pack))
+
+    def test_a_record_with_the_text_of_an_own_record_is_left_out(self):
+        recs = [record("abc234", "port  is 7700"), record("ghi234", "port is 7700 ", ref="report:/y.md")]
+        self.assertEqual(self.pieces("record", lines=[A, B, OTHER], records=recs), [])
+
+    def test_the_five_newest_records(self):
+        lines = [A, B] + [entry(f"f{i}", "docs/ports.md", src=f" · src:zzzzz{c}") for i, c in enumerate("abcdefg")]
+        recs = [record(f"zzzzz{c}", f"r{c}", added=f"2026-12-0{i + 1}T12:00:00Z") for i, c in enumerate("abcdefg")]
+        self.assertEqual(sorted(p["text"] for p in self.pieces("record", lines=lines, records=recs)),
+                         ["rc", "rd", "re", "rf", "rg"])
+
+    def test_record_day(self):
+        sha = self.commit("x", "1\n", "2026-11-03T12:00:00", "2026-12-01T12:00:00")
+        proj = Path(self.home) / "projects" / "p"
+        proj.mkdir(parents=True)
+        (proj / "s1.jsonl").write_text(json.dumps({"timestamp": "2026-11-04T12:00:00.000Z"}) + "\n{}\n")
+        added = "2026-12-20T12:00:00Z"
+        for ref, day in (("user:2026-11-05", "2026-11-05"), ("user:2026-12-25", "2026-12-20"),
+                         (f"commit:{sha}", "2026-11-03"), ("commit:" + "0" * 40, None),
+                         ("session:s1:1", "2026-11-04"), ("session:s1:2", None), ("session:s1:9", None),
+                         ("session:gone:1", None), ("report:/nowhere.md:3", "2026-12-20"), ("junk", None)):
+            rec = {"id": "abc234", "ref": ref, "excerpt": "x", "added_at": added}
+            self.assertEqual(DE.record_day(rec, str(self.repo), self.home), day, ref)
+
+    def test_a_record_without_a_day_is_left_out(self):
+        recs = [record("abc234", "one", ref="commit:" + "0" * 40), record("def567", "two", ref="session:gone:1")]
+        self.assertEqual(self.gather(records=recs)["pieces"], [])
+
+
+class CapTest(Base):
+    def big(self):
+        names = [f"d/{i}.md" for i in range(6)]
+        for i, n in enumerate(names):
+            self.commit(n, "".join(f"board listens {i} {j} " + "y" * 60 + "\n" for j in range(60)),
+                        f"2026-12-{i + 1:02d}T10:00:00", message=f"c{i} " + "z" * 300)
+        a = entry("the board listens on 7700", ", ".join(names), src=" · src:abc234")
+        lines = [a] + [entry(f"f{i}", names[0], src=f" · src:zzzzz{c}") for i, c in enumerate("abcd")]
+        recs = [record(f"zzzzz{c}", c * 500) for c in "abcd"] + [record("abc234", "own " + "o" * 500)]
+        return self.gather(a=a, b=a, lines=lines, records=recs)
+
+    def test_a_pack_is_at_most_8000_bytes(self):
+        pack = self.big()
+        self.assertEqual(pack["size"], len(self.input_file(pack).encode()))
+        self.assertLessEqual(pack["size"], 8000)
+        self.assertGreater(pack["size"], 6000)
+        kinds = {p["kind"] for p in pack["pieces"]}
+        self.assertEqual(kinds, {"file"})        # records, then commits, went before any line
+        self.assertEqual([p["id"] for p in pack["pieces"]], [f"e{i + 1}" for i in range(len(pack["pieces"]))])
+
+    def test_choose(self):
+        packs = [{"pair": str(i), "size": s} for i, s in enumerate((50000, 100, 100))]
+        ids = lambda got: [p["pair"] for p in got]
+        self.assertEqual(ids(DE.choose(packs, 8)), ["0"])              # always the first
+        self.assertEqual(DE.choose(packs, 0), [])
+        packs = [{"pair": str(i), "size": 8000} for i in range(9)]
+        self.assertEqual(ids(DE.choose(packs, 8)), ["0", "1", "2", "3", "4"])
+        self.assertEqual(ids(DE.choose(packs, 2)), ["0", "1"])
+        self.assertEqual(DE.choose([], 8), [])
+
+
+class SignatureTest(Base):
+    def test_the_same_until_a_cited_file_gets_a_commit(self):
+        self.commit("docs/ports.md", "port = 7701\n", "2026-11-10T10:00:00")
+        first = self.gather()["sig"]
+        self.commit("unrelated.md", "x\n", "2026-12-20T10:00:00")
+        self.assertEqual(self.gather()["sig"], first)
+        self.commit("docs/ports.md", "port = 7701\nmore\n", "2026-12-21T10:00:00")
+        self.assertNotEqual(self.gather()["sig"], first)
+
+    def test_records_of_others_do_not_count_for_two_archived_entries(self):
+        kw = {"lines": [A, B, OTHER]}
+        one, two = [record("ghi234", "one")], [record("ghi234", "two")]
+        self.assertNotEqual(self.gather(records=one, **kw)["sig"], self.gather(records=two, **kw)["sig"])
+        self.assertEqual(self.gather(records=one, both_archived=True, **kw)["sig"],
+                         self.gather(records=two, both_archived=True, **kw)["sig"])
+
+    def test_the_entries_count(self):
+        self.assertNotEqual(self.gather()["sig"], self.gather(a=A.replace("7700", "7702"))["sig"])
+        self.assertEqual(self.gather()["sig"], self.gather(a=A + " · archived 2026-12-01")["sig"])
+
+
+if __name__ == "__main__":
+    unittest.main()
