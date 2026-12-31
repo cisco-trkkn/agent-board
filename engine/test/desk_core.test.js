@@ -207,6 +207,22 @@ test("skip needs a Confirm tap; the tap ends the spec, and a second tap is refus
   } finally { h.done(); }
 });
 
+// mutation: drop final_review from the reaction's states -> "no spec is running" and this fails
+test("a skip reaction works on a spec in its final review", async () => {
+  const h = mk();
+  try {
+    h.spec(A, { runner: "engine", state: "final_review" });
+    h.say("skip", { reaction: true });
+    await h.eng.tick();
+    const c = h.last();
+    assert.equal(c.type, "confirm", c.text);
+    assert.match(c.text, /^⏸ Confirm: skip alpha: /);
+    h.tap(c.buttons[0].custom_id);
+    await h.eng.tick();
+    assert.deepEqual({ ...h.db.prepare("SELECT state, outcome FROM specs WHERE id=?").get(A) }, { state: "done", outcome: "failed — skipped by the user" });
+  } finally { h.done(); }
+});
+
 // mutation: drop the stateKey comparison in onTap -> this test fails (the stale skip runs)
 test("a confirm whose state changed since it was posted replies state changed", async () => {
   const h = mk();
