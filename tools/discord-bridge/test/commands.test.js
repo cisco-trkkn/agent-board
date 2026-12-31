@@ -137,6 +137,17 @@ test('approvals: desk off and unreadable', async () => {
   assert.strictEqual(await answer(entry({ desk: false, read: false, items: [] })), DESK_OFF);
 });
 
+test('approvals: a closed session says so first and never only that nothing is open', async () => {
+  const views = (e) => ({ ...VIEWS, approvals: { 'agent-board': { closed: true, ...e } } });
+  const ask = (e) => answer(views(e), 'agent-board');
+  const CLOSED = 'The agent-board session is closed.';
+  const list = '\nℹ️ open decisions: 1\n• alpha · user gate: check';
+  assert.strictEqual(await ask({ desk: true, read: true, items: [ITEM] }), CLOSED + list);
+  assert.strictEqual(await ask({ desk: true, read: true, items: [] }), CLOSED);
+  assert.strictEqual(await ask({ desk: false, read: true, items: [ITEM] }), `${CLOSED}\n${DESK_OFF}${list}`);
+  assert.strictEqual(await ask({ desk: true, read: false, items: [] }), `${CLOSED}\n${UNREAD}`);
+});
+
 test('approvals: no entry for the own project is not an empty list', async () => {
   assert.strictEqual(await answer({ ...VIEWS, approvals: {} }), 'Board data not available yet.');
 });

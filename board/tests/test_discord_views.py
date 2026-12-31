@@ -148,6 +148,20 @@ class Write(Base):
             self.assertEqual(list(v[key]), ["alpha"], key)
         self.assertEqual(len(seen), 1)
 
+    def test_a_closed_project_has_a_status_and_approvals(self):
+        # mutations: drop `closed` in _build, or the channel filter for closed projects -> fails
+        self.project("alpha")
+        self.project("agent-board")
+        self.project("beta", channel="")
+        views.write([rec("alpha")], {}, NOW, closed=("agent-board", "beta"))
+        v = self.file()
+        self.assertEqual(v["status"]["agent-board"], "**agent-board** · session closed")
+        self.assertEqual(v["approvals"]["agent-board"], {"desk": True, "read": True, "items": [], "closed": True})
+        self.assertEqual((sorted(v["status"]), sorted(v["approvals"])), (["agent-board", "alpha"],) * 2)
+        self.assertNotIn("closed", v["approvals"]["alpha"])
+        for key in ("queue", "tasks", "leads"):
+            self.assertNotIn("agent-board", v[key], key)
+
     def test_a_held_lock_writes_nothing(self):
         # mutation: drop LOCK_NB or the lock -> this blocks, or the second writer replaces the file
         self.project("alpha")
@@ -269,8 +283,9 @@ class OpenItems(Base):
         self.assertEqual(self.linked(), ["", "", ""])
 
     def test_an_item_in_a_thread_links_into_the_thread(self):
+        """A dialog of an idea-thread pane is a keyed `post`: its message id is in `posts` alone, never in `dialogs`."""
         k = dd.gkey("alpha", "User gate: a")
-        self.bridge_state(desk_msgs={"501": "c4"}, desk_chans={"501": "41"}, posts={"d1": "601", k: "701"},
+        self.bridge_state(desk_msgs={"501": "c4"}, desk_chans={"501": "41"}, dialogs={k: "701"}, posts={"d1": "601"},
                           post_channels={"d1": "42"})
         self.assertEqual(self.linked(), ["https://discord.com/channels/999/41/501", "https://discord.com/channels/999/42/601",
                                          "https://discord.com/channels/999/123/701"])
@@ -292,6 +307,19 @@ class OpenItems(Base):
         tasks = [gate("1", "User gate: gone", "completed"), gate("2", "User gate: said done"), gate("3", "User gate: waits"),
                  {**gate("4", "User gate: blocked"), "blockedBy": ["3"]}, {"id": "5", "subject": "plain", "status": "pending"}]
         self.assertEqual(self.titles(views.open_items("alpha", tasks)), ["alpha · user gate: User gate: waits"])
+
+    def test_a_closed_project_lists_its_open_question_rows(self):
+        self.project("agent-board")
+        self.database("agent-board", ("merge", "Merge spec-b?", 1, None, None), ("merge", "answered", 2, 3, None))
+        views.write([], {}, NOW, closed=("agent-board",))
+        got = self.file()["approvals"]["agent-board"]
+        self.assertEqual((got["closed"], self.titles(got)), (True, ["merge: Merge spec-b?"]))
+
+    def test_a_closed_project_whose_items_fail_is_still_closed(self):
+        self.project("agent-board")
+        with mock.patch.object(views, "open_items", side_effect=RuntimeError("odd")), mock.patch("sys.stderr"):
+            views.write([], {}, NOW, closed=("agent-board",))
+        self.assertEqual(self.file()["approvals"]["agent-board"], {"desk": True, "read": False, "items": [], "closed": True})
 
     def test_no_database_is_read_and_empty(self):
         self.assertEqual(views.open_items("alpha", None), {"desk": True, "read": True, "items": []})
