@@ -321,6 +321,22 @@ class PostRunTest(unittest.TestCase):
             self.assertEqual((len(shown) >= 1, bool(left)), (True, count == 3))
             self.assertIn("\n" + "s" * DD.SUMMARY_MIN, t)
 
+    def test_a_post_with_no_room_left_and_no_transcript_entry_is_still_written(self):   # mutation: split an empty list
+        p = "p" * 90
+        d = tc_env.discord_dir(p)
+        d.mkdir(parents=True)
+        (d / "bridge.json").write_text(json.dumps({"channel": "C1"}))
+        filed = [{"kind": "idea", "text": f"proposal {i:02d} " + "x" * 200} for i in range(30)]
+        note = f"5 left over the limit of 100 a run: tmux-ctl context dream-file {p} {RUN}"
+        ref = "docs/superpowers/plans/" + "a-long-plan-name/" * 6 + "progress.md"   # the lines overrun their share
+        r = self.quiet(project=p, settled=[self.pair(i, long=True, ref=ref) for i in range(8)], proposals=filed,
+                       filed=filed, filed_note=note)
+        r["summary"] = "s" * 3000
+        self.assertTrue(DD.post_run(r))
+        [op] = [json.loads(f.read_text()) for f in (d / "outbox").glob("*.json")]
+        self.assertLessEqual(len(op["text"]), DD.TEXT_MAX)
+        self.assertIn(note, op["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

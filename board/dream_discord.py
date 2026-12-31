@@ -147,7 +147,7 @@ def _more_learned(count):
 def _cut_learned(learned, room):
     """The transcript list in `room` characters: whole entries, then how many are left out. When not even one fits,
     that count stands alone, without the header."""
-    if len(learned) <= room:
+    if not learned or len(learned) <= room:
         return learned
     header, *entries = learned.splitlines(keepends=True)
     for shown in range(len(entries) - 1, 0, -1):
