@@ -471,6 +471,7 @@ def _json_safe_write(path, obj):
 
 
 HISTORY_RUN_SECONDS = 60   # the history checks of one run, together: they come after the model, on top of its time
+PAIRS_ERROR_CHARS = 1000     # of the run record's pairs_error
 
 
 def settle_on():
@@ -507,7 +508,7 @@ class Pairs:
 
     def note(self, why):
         """Every error of the night's pair steps goes to the run record."""
-        self.res["pairs_error"] = "; ".join(filter(None, [self.res["pairs_error"], why]))
+        self.res["pairs_error"] = "; ".join(filter(None, [self.res["pairs_error"], why]))[:PAIRS_ERROR_CHARS]
         print(f"dream: {self.project}: pairs: {why}", file=sys.stderr)
 
     def _live(self):

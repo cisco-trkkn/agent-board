@@ -284,6 +284,14 @@ class GatherFailureTest(TwoPairs):
         self.assertEqual(self.run_json()["pairs_error"],
                          f"{self.first}: RuntimeError: boom; {self.second}: ValueError: bad")
 
+    def test_the_joined_errors_are_cut_at_1000_characters(self):   # mutation: no cut -> 1,200 and more
+        with mock.patch.object(dream_judge, "judge", side_effect=ValueError("x" * 600)):
+            self.night("--force")
+        why = self.run_json()["pairs_error"]
+        self.assertEqual(len(why), 1000)
+        self.assertTrue(why.startswith(f"{self.first}: ValueError: x"), why[:40])
+        self.assertIn(f"; {self.second}: ", why)
+
 
 class MalformedPairsTest(Base):
     """T10-3: a sloppy answer about a pair never throws away the rest of the night."""
