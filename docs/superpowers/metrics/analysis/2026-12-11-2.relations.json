@@ -1,0 +1,8 @@
+[
+  {
+    "a": "docs/superpowers/specs/2026-12-11-leaner-first-turn-design.md",
+    "b": "docs/superpowers/specs/2026-12-11-nightly-jobs-right-root-design.md",
+    "kind": "order",
+    "why": "leaner-first-turn goal 4 measures a lead's and a teammate's first request before and after; right-root goal 4 restores wrongly archived entries into agent-board's shared context, which is injected at session start, so a repair landing between the two measurements would shift the first-request size and blur the saving: finish the right-root repair before the 'before' measurement."
+  }
+]
