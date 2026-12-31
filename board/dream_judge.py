@@ -21,8 +21,12 @@ MIN_HELD = 8   # a shorter record line inside an evidence line does not make tha
 _USER = re.compile(r"\busers?\b", re.I)
 # a double quote of any language, a backtick, or a span in single quotes (an apostrophe inside a word opens none)
 _QUOTE_MARK = re.compile(r"""["“”„«»‘`]|(?<!\w)'[^']+'(?!\w)""")
-_ATTRIBUTION = re.compile(r"\busers?(\s+\(|,\s*20\d\d|['’]s\s+(words?|rules?)\b"
-                          r"|\s+(said|says|wants|wanted|asked|decided|prefers)\b)", re.I)
+# what a user did with a choice, or has of one; "picks", "browser" or "can" say nothing the user decided
+_ATTRIBUTION = re.compile(r"\busers?(\s+\(|,\s*20\d\d|\s*:"
+                          r"|['’]s\s+(words?|rules?|choice|decision|ruling|request|answer)\b|\s+(decision|ruling|choice)\b"
+                          r"|\s+(said|says|wants?|wanted|asked|decided|prefers|picked|chose|chosen|approved|rejected|confirmed"
+                          r"|requires|required|requested|instructed|ruled|told)\b)"
+                          r"|\b(per|by)\s+the\s+users?\b", re.I)
 _BULLET = re.compile(r"^\s*[-*+•]\s+")
 
 
