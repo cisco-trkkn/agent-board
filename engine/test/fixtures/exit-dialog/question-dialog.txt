@@ -1,0 +1,45 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Haiku 5.5 with medium effort · Claude Max
+ ▝▝   ▝▝   ~/exitdlg-scratch/work
+
+  ✉ You've got mail · a letter from the Claude Code team · /letter to open
+
+❯ Use the AskUserQuestion tool to ask me: tea or coffee?                                                                                              
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Drink
+
+  Tea or coffee?
+  ❯ 1. Coffee                                             
+       A coffee of your choice.
+    2. Tea                                                                                                                                            
+       A tea of your choice.                            
+    3. Type something else                                                                                                                            
+
+  ↑/↓ to navigate · enter to select · esc to cancel 
