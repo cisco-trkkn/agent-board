@@ -3,6 +3,7 @@ temp dir. Each guard test names the mutation that must fail it."""
 import contextlib
 import fcntl
 import io
+import json
 import os
 import subprocess
 import sys
@@ -23,6 +24,10 @@ import dream_settle as S  # noqa: E402
 import questions  # noqa: E402
 
 NOW = 1_800_000_000
+REAL_RUN = questions.default_run
+# the desk's write of a tapped answer; no `engine question` verb does it
+TAP = """const dbm = require(process.argv[1] + "/engine/db"); const s = require(process.argv[1] + "/questions/store");
+const d = dbm.open("p"); s.save(d, "answered", s.answered(s.get(d, s.parseQid(process.argv[2])), process.argv[3], "<@1>")); d.close();"""
 W = "- the board listens on 7701 (files: docs/ports.md) · 2026-11-20 · src:def567"
 L = "- the board listens on 7700 (files: docs/ports.md) · 2026-11-02 · src:abc234"
 OTHER = "- tests run with make check · 2026-10-01"
@@ -362,6 +367,112 @@ class ReopenTest(Base):
                 self.assertEqual(S.reopen("p", self.pid, NOW), f"reopened {self.pid}")
                 self.assertEqual([l for _, l in context.entries(self.core.read_text())], [W, OTHER, L])
                 self.assertEqual(context.entries(self.arch.read_text()), [])
+
+
+class HalfSettledTest(Base):
+    def stop(self, fail_at):
+        """Answer "a" with the `fail_at`-th file write failing: the pending note is saved, the close is not."""
+        with mock.patch.object(dream_actions, "_atomic", self.failing(fail_at)), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.apply("a")[0], "later")
+
+    def failing(self, fail_at):
+        real, n = dream_actions._atomic, []
+
+        def boom(path, body):
+            n.append(path)
+            if len(n) == fail_at:
+                raise OSError("disk")
+            real(path, body)
+        return boom
+
+    def test_a_second_answer_is_refused_and_the_first_finishes(self):   # mutation: no pending check -> "both" closes it
+        for fail_at in (1, 2):
+            with self.subTest(fail_at=fail_at):
+                self.core.write_text(text("shared agent context", [W, L, OTHER]))
+                self.arch.unlink(missing_ok=True)
+                dream_pairs.save("p", self.data)
+                self.stop(fail_at)
+                before = self.files()
+                for other in ("b", "both"):
+                    self.assertEqual(self.apply(other), ("withdrawn", "the pair was closed meanwhile"))
+                self.assertEqual((self.files(), self.pair()["state"]), (before, "open"))
+                self.assertEqual(self.apply("a")[0], "applied")
+                self.assertEqual([l for _, l in context.entries(self.core.read_text())], [W, OTHER])
+
+    def test_a_note_about_a_reworded_entry_binds_no_answer(self):   # mutation: any pending note refuses -> "b" refused
+        self.stop(1)
+        self.core.write_text(self.core.read_text().replace("on 7700 ", "on port 7700 "))
+        self.assertEqual(self.apply("a")[0], "withdrawn")   # the question showed the old text
+        new = L.replace("on 7700 ", "on port 7700 ")   # the next question shows this text
+        ref = {k: dream_check.text_id(dream_check.base(l)) for k, l in (("a", W), ("b", new))}
+        self.assertEqual(S.apply_answer("p", self.row("b", ref), None, None, NOW)[0], "applied")
+
+    def test_a_reopen_forgets_the_note(self):   # mutation: reopen keeps `pending` -> "b" refused
+        data = dream_pairs.load("p", self.lines(), NOW)
+        pair = data["pairs"][self.pid]
+        pair["pending"] = {"loser": "b", "from": "core", "line": L}   # as a close that sync found leaves it
+        dream_pairs.close(pair, "no_conflict", "run", NOW, run="r1")
+        dream_pairs.save("p", data)
+        for undo in (lambda: S.reopen("p", self.pid, NOW), lambda: S.on_reverted("p", "r1", NOW)):
+            dream_pairs.save("p", data)
+            undo()
+            self.assertEqual(self.pair()["state"], "open")
+            self.assertNotIn("pending", self.pair())
+
+
+class RealTableTest(Base):
+    """reopen and on_reverted against the real question table: a row answered and not applied must not survive them."""
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(questions, "default_run", REAL_RUN)
+        p.start()
+        self.addCleanup(p.stop)
+        for k in ("TMUX", "TMUX_PANE", "TMUX_DASH_TMUX_ARGS", "TC_PROJECT"):   # mock.patch.dict in Base restores them
+            os.environ.pop(k, None)
+
+    def rows(self, verb):
+        out = questions._q(questions.default_run, "p", verb)
+        return [json.loads(l) for l in out.splitlines() if l.startswith("{")]
+
+    def tapped_but_not_marked(self):
+        """The pair is asked, the user taps "a", and `applied` never reaches the table."""
+        data = dream_pairs.load("p", self.lines(), NOW)
+        data["pairs"][self.pid]["judged"] = "sig"
+        self.assertEqual(S.ask_due("p", data, NOW), [self.pid])
+        dream_pairs.save("p", data)
+        [row] = self.rows("list")
+        subprocess.run(["node", "--no-warnings", "-e", TAP, str(HERE.parent / "engine" / "lib"), row["id"], "a"],
+                       check=True, capture_output=True, text=True, timeout=30)
+        return row["id"]
+
+    def assert_asked_anew(self, old):
+        self.assertEqual(self.rows("answered"), [], "the old answer is still delivered")
+        [row] = self.rows("list")
+        self.assertNotEqual(row["id"], old)
+        self.assertEqual((row["key"], self.pair()["state"]), (f"memory:{self.pid}", "open"))
+
+    def test_a_reopen_withdraws_the_answered_question(self):   # mutation: no withdraw -> the old row comes back
+        old = self.tapped_but_not_marked()
+        [row] = self.rows("answered")
+        self.assertEqual(S.apply_answer("p", row, None, None, NOW)[0], "applied")
+        self.assertEqual(S.reopen("p", self.pid, NOW), f"reopened {self.pid}")
+        self.assert_asked_anew(old)
+
+    def test_a_revert_withdraws_the_answered_question(self):   # mutation: no withdraw in on_reverted
+        old = self.tapped_but_not_marked()
+        data = dream_pairs.load("p", self.lines(), NOW)
+        dream_pairs.close(data["pairs"][self.pid], "no_conflict", "run", NOW, run="r1")
+        dream_pairs.save("p", data)
+        S.on_reverted("p", "r1", NOW)
+        self.assert_asked_anew(old)
+
+    def test_a_reopen_without_a_live_question_just_asks(self):
+        data = dream_pairs.load("p", self.lines(), NOW)
+        dream_pairs.close(data["pairs"][self.pid], "no_conflict", "run", NOW, run="r1")
+        dream_pairs.save("p", data)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(S.reopen("p", self.pid, NOW), f"reopened {self.pid}")
+        self.assertEqual((err.getvalue(), len(self.rows("list"))), ("", 1))
 
 
 class RevertedTest(Base):

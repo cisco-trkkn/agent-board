@@ -209,6 +209,11 @@ def _answer(project, pid, choice, now, seen):
         same = pair["state"] == "answered" and pair["closed"]["loser"] == loser
         return done if same else ("withdrawn", "the pair was closed meanwhile")
     found = {k: dream_pairs.find(lines, pair[k]) for k in ("a", "b")}
+    was = pair.get("pending")
+    if was and found[was["loser"]] and dream_check.base(found[was["loser"]]) != dream_check.base(was["line"]):
+        was = None   # the note is about a text that is gone
+    if was and was["loser"] != loser:   # half settled: only the first answer finishes it
+        return "withdrawn", "the pair was closed meanwhile"
     want = seen or {k: dream_check.text_id(pair[k]["text"]) for k in ("a", "b")}
     if not all(found.values()) or any(dream_check.text_id(dream_check.base(found[k])) != want.get(k) for k in found):
         pair.update(judged=None, asked=None, missed=0)   # judged again, on the text it has now
@@ -222,8 +227,7 @@ def _answer(project, pid, choice, now, seen):
         return done
     line = found[loser]
     winner = found["a" if loser == "b" else "b"]
-    was = pair.get("pending")
-    if not (was and was["loser"] == loser and dream_check.superseded_by(line)):
+    if not (was and dream_check.superseded_by(line)):
         # noted before the files change: after a stop the marked line no longer says where the loser was
         in_core = dream_check.base(line) in {dream_check.base(l) for l in _lines(texts[:1])}
         was = pair["pending"] = {"loser": loser, "from": "core" if in_core else "archive", "line": dream_check.plain(line)}
@@ -248,6 +252,20 @@ def apply_answer(project, row, run, add_line, now):
     except (OSError, ValueError) as e:
         print(f"dream: {project}: answer for {pid} not applied yet: {e}", file=sys.stderr)
         return "later", str(e)
+
+
+def _open_again(pair, now):
+    dream_pairs.reopen(pair, now)
+    pair.pop("pending", None)   # a close that sync found leaves it, and it would refuse the next answer
+
+
+def _ask_again(project, data, pids, now):
+    """Ask about reopened pairs. Each old question goes first: an answered one that was never marked applied would
+    come back for the new question, and its answer would close the pair again."""
+    for pid in pids:
+        withdraw_question(project, pid, "reopened")
+    if ask_due(project, data, now):
+        dream_pairs.save(project, data)
 
 
 def reopen(project, pid, now):
@@ -278,12 +296,11 @@ def reopen(project, pid, now):
                 _write(project, texts, new, core_first=True)
             elif not all(dream_pairs.find(_lines(texts), pair[k]) for k in ("a", "b")):
                 return "the entry is gone"
-            dream_pairs.reopen(pair, now)
+            _open_again(pair, now)
             dream_pairs.save(project, data)
         finally:
             lock.__exit__(None, None, None)
-        if ask_due(project, data, now):
-            dream_pairs.save(project, data)
+        _ask_again(project, data, [pid], now)
     return f"reopened {pid}"
 
 
@@ -296,6 +313,7 @@ def on_reverted(project, run, now=None):
     lines = _lines(_read(project))
     data = dream_pairs.load(project, lines, now)
     marked = {dream_check.base(l) for l in lines if dream_check.superseded_by(l)}
+    again = []
     for pair in data["pairs"].values():
         closed = pair["closed"]
         if not closed:
@@ -303,7 +321,7 @@ def on_reverted(project, run, now=None):
         unmarked = pair["state"] == "settled" and closed["run"] is None and closed["line"] \
             and dream_check.base(closed["line"]) not in marked
         if (closed["by"] == "run" and closed["run"] == run) or unmarked:
-            dream_pairs.reopen(pair, now)
+            _open_again(pair, now)
+            again.append(pair["id"])
     dream_pairs.save(project, data)
-    if ask_due(project, data, now):
-        dream_pairs.save(project, data)
+    _ask_again(project, data, again, now)
