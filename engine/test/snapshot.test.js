@@ -72,6 +72,22 @@ test("teammate adopted with owner", () => {
   assert.equal(pt.getPane(d, "%3").started_at, 50, "a second adopt keeps the first start");
 });
 
+test("adopt takes a teammate's owner from the row, else from the lead's list", () => {
+  const d = mem();
+  const s = JSON.parse(snap(10, [
+    pane({ pane: "%1", teammates: ["old", "mine"] }),
+    pane({ pane: "%2", window: "idea-a", role: "thinker", name: "idea-a", thread: "idea:a", teammates: [] }),
+    pane({ pane: "%3", window: "✦ mine", role: "teammate", name: "mine", owner: "%2" }),
+    pane({ pane: "%4", window: "✦ old", role: "teammate", name: "old", owner: null }),
+    pane({ pane: "%5", window: "✦ none", role: "teammate", name: "none" }),
+  ]));
+  snapshot.adopt(d, s, 50);
+  assert.equal(pt.getPane(d, "%3").owner, "%2", "the starter named by the row");
+  assert.equal(pt.getPane(d, "%4").owner, "%1", "owner null: the lead whose list names it, as before");
+  assert.equal(pt.getPane(d, "%5").owner, null);
+  assert.equal(pt.getPane(d, "%2").role, "thinker");
+});
+
 test("a pane absent from two snapshots is gone in the view, open in the table", () => {
   const d = mem();
   const both = snap(10, [pane({ pane: "%1" }), pane({ pane: "%2", role: "worker", name: "w" })]);

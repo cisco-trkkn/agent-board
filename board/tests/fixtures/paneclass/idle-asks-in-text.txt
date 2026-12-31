@@ -1,0 +1,24 @@
+    reached.
+
+  I recommend approving more budget, since the remaining work is one small
+  script plus any reviews. If you deny it, greet.sh stays on its branch,
+  unmerged and without its test.
+
+  The engine is holding the queue for this spec and moves on in about 30
+  minutes. No other spec is waiting. You can still answer after that.
+
+  You can tap Approve or Deny on the Discord card, or answer here and I'll pass
+  it to the engine. Typing the answer in Discord won't work for this one.
+
+  Do you want to approve more attempts so the engine can finish the greet.sh
+  spec?
+
+✻ Churned for 18s · done 4:36 PM
+busy 2 · ready 1                                                            [-]
+
+────────────────────────────────────────────────────────────────────────────────
+❯ approve more attempts for the greet.sh spec
+────────────────────────────────────────────────────────────────────────────────
+  ⚠ agent-board: 5h 19% · 7d 12% · ctx 25% · $1.33
+  Opus 5.6 · ctx 25% · 5h 19%
+  ⏵⏵ auto mode on (shift+tab to cycle)

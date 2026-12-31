@@ -4,6 +4,7 @@
 // ("cursor", "seq"), whose data is the last seq read. Its first run starts at the newest event, so history is not
 // posted. The timer ("pr:<url>", "round-<n>") says that round was posted, whatever is read again.
 // A conflicting PR (mode `rebase`) names no check: its line ends at the url.
+// Thinkers: not covered (it posts CI red and reads no panes).
 const N = 7;
 
 function check(snap, mem, now, caps, ctx) {

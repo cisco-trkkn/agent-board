@@ -38,15 +38,22 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT, updated_at
 CREATE TABLE IF NOT EXISTS questions(id INTEGER PRIMARY KEY, source TEXT, subject TEXT, spec TEXT, wait TEXT, key TEXT, question TEXT,
   options TEXT, evidence TEXT, ref TEXT, card TEXT, asked_at REAL, answered_at REAL, answer TEXT, answered_by TEXT, applied_at REAL,
   applied TEXT, withdrawn_at REAL, withdrawn_reason TEXT, pinged_at REAL, closed_at REAL);
+CREATE TABLE IF NOT EXISTS threads(key TEXT PRIMARY KEY, title TEXT, idea TEXT, thread_id TEXT, state TEXT, state_since REAL, pane TEXT,
+  session_id TEXT, spec TEXT, note TEXT, wants_slot REAL, last_activity REAL, summary TEXT, park_reason TEXT, park_asked REAL,
+  park_tries INT DEFAULT 0, reopen INT DEFAULT 0, created_at REAL);
+CREATE TABLE IF NOT EXISTS thread_messages(id TEXT PRIMARY KEY, key TEXT, author TEXT, text TEXT, files TEXT, ts REAL, state TEXT,
+  file TEXT, tries INT DEFAULT 0, sent_at REAL);
 `;
 // `locks` (locks.js) is runtime state: no event carries its rows, so `engine rebuild` does not replay it.
 
 // Columns added to tables that older databases already have (part 2: spec 8a, 8b; `alerted_at`: queue-fixes D14;
-// `holds.rule` and `holds.path`: a file pass is found by them, engine-keeps-going Task 3).
+// `holds.rule` and `holds.path`: a file pass is found by them, engine-keeps-going Task 3; `thread`: the idea thread a
+// spec or a question belongs to, S3 b threads).
 const ADDED = [["specs", "gate", "TEXT"], ["specs", "budget_attempts", "INT"], ["specs", "budget_tokens", "INT"],
   ["specs", "spent_attempts", "INT DEFAULT 0"], ["specs", "spent_tokens", "INT DEFAULT 0"], ["jobs", "tokens", "INT"],
   ["waits", "kind", "TEXT"], ["waits", "recommendation", "TEXT"], ["waits", "alerted_at", "REAL"],
-  ["holds", "rule", "TEXT"], ["holds", "path", "TEXT"], ["panes", "closed_pid", "INT"], ["panes", "closed_sid", "TEXT"]];
+  ["holds", "rule", "TEXT"], ["holds", "path", "TEXT"], ["panes", "closed_pid", "INT"], ["panes", "closed_sid", "TEXT"],
+  ["specs", "thread", "TEXT"], ["questions", "thread", "TEXT"]];
 
 function migrate(db) {
   for (const [table, col, type] of ADDED) {

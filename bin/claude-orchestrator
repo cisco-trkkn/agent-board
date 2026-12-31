@@ -93,7 +93,7 @@ CH_ARGS=(); (( ${#CH} )) && CH_ARGS=(--channels "${CH[@]}")
 (( DC_ADDED )) && { "${AB_TMUX_CTL:-$AB_REPO/bin/tmux-ctl}" awake on --pid $$ --lead || true } >/dev/null 2>&1
 # The discord plugin runs in every session, token or not: point it at the launcher that connects a stub when there is
 # no token, so a token-less session never records the failure either (tools/lib/discord-launch.zsh). Never blocks the launch.
-{ source "$AB_REPO/tools/lib/discord-launch.zsh" && dc_ensure_launcher } || true
+{ source "$AB_REPO/tools/lib/discord-launch.zsh" && dc_ensure_launcher; dc_ensure_gate_patch } || true
 AB_ARGS=("${(@Q)${(z)$(ab_claude_args)}}")
 PROMPT_FILE="$HOME/.config/agent-board/orchestrator.md"   # a user override wins over the repo's rules
 [[ -r "$PROMPT_FILE" ]] || PROMPT_FILE="$AB_REPO/claude/orchestrator.md"

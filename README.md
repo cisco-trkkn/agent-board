@@ -5,6 +5,7 @@ The tmux `dev` orchestration toolkit and the Agent Board web UI, for running tea
 - **`agent-board dev <repo>`** opens a tmux session for a project: a `claude` window running the lead (an orchestrator that splits work across an agent team by default) and nothing else (`prefix S` opens a throwaway shell popup). The agents' `tests`/`shell` windows live in a hidden `<project>-bg` session.
 - **`tmux-ctl`** lets agents run tests in those windows safely (locking, busy-window lanes, output capture, run records), start worker Claudes in their own git worktrees, and talk to them.
 - **The Agent Board** (`agent-board dash`) is a localhost web UI with every project, agent status ("Needs you"), live terminals, API-equivalent cost and usage alerts per project, test runs, plans and specs (with inline edit and comments to the lead), ideas, and worktrees. Its home page is the overview: a digest card per project and a notifications list, with macOS/browser notifications for needs-you, finished plans, failed runs, high context and high usage.
+- **Idea threads** (needs the Discord bridge): `think <idea>` in the project's channel opens an idea thread with its own Claude session, which settles a design with you there, writes the spec and queues it ([docs/INSTALL.md](docs/INSTALL.md#idea-threads)).
 - **Claude rules and a session plugin** make the lead orchestrate and workers act alone, mirror agent commands to the board, register artifacts, and block `pkill` patterns that would kill Claude itself.
 
 ## Documentation
@@ -66,6 +67,7 @@ The post-report tick is keyed by the report's date, so a second queue that finis
 | `engine/` | Node: the PCEE plan registry (`tmux-ctl registry`) |
 | `board/scout.py`, `board/scout_sources.py`, `board/scout_fetch.py`, `board/scout_pack.py`, `board/scout_eval.py`, `board/scout_draft.py`, `board/scout_post.py`, `board/scout_decisions.py`, `board/scout_schedule.py` | the trend scout: the CLI, its source list, fetching, context packs, evaluation, spec drafts, the digest post, approval decisions, and its LaunchAgents |
 | `claude/orchestrator.md`, `claude/worker.md`, `claude/session-settings.json` | lead and worker rules, and settings for agent teams |
+| `claude/thinker.md`, `claude/thinker-settings.json`, `bin/claude-thinker` | the session of one idea thread: its rules, its trims and its launcher |
 | `claude/plugin/` | the session plugin: hooks, `tmux-orchestrator` and `handoff` skills, `effort-*` agents |
 | `claude/CLAUDE.md`, `claude/settings.json`, `claude/agents/`, `claude/skills/`, `claude/hooks/` | the author's own global `~/.claude` config (mirror; `bin/claude-config-link` / `claude-config-sync`). Not used by agent-board sessions or `install.sh`; the session settings and hooks come from `claude/session-settings.json` and `claude/plugin/` |
 | `config/tmux.conf` | agent-board's tmux server configuration |

@@ -5,15 +5,18 @@
 // is when its stage was reached: stage 0 seen, 1 nudged, 2 asked.
 // A paused engine (manual, timed or usage threshold) leaves the lead alone: it has nothing to go on with.
 // Only cond `idle` is touched: rule 1's `swap-dialog` question is the context swap's (swap.js).
+// Thinkers: not covered (an idle thinker waits for its user; the thread loop parks it). A thinker's helper is a teammate.
 const pause = require("../pause");
 
 const N = 1;
 const COND = "idle";
 const ROLES = new Set(["lead", "worker", "teammate"]);
 
-// What the pane has left to do, or null. `turn`: the lead-run spec whose turn is open.
-function work(row, turn) {
+// What the pane has left to do, or null. `turn`: the lead-run spec whose turn is open. `plan`: the spec that waits for
+// the lead's plan (`planning`, with none handed over yet).
+function work(row, turn, plan) {
   if (row.role === "lead" && turn) return `unclaimed your turn for ${turn}`;
+  if (row.role === "lead" && plan) return `unwritten plan for ${plan}`;
   return row.open_tasks > 0 ? `${row.open_tasks} open tasks` : null;
 }
 
@@ -21,6 +24,7 @@ const stretchOf = (timer) => { try { return JSON.parse(timer.data).since; } catc
 
 function check(snap, mem, now, caps, ctx) {
   const turn = ctx.db.prepare("SELECT id FROM specs WHERE runner='lead' AND state='running' ORDER BY position, id LIMIT 1").get();
+  const plan = ctx.db.prepare("SELECT id FROM specs WHERE state='planning' AND plan IS NULL ORDER BY position, id LIMIT 1").get();
   // the questions not cleared yet: one can outlive its timer (a usage-limit hold drops the timers)
   const asked = new Map(ctx.db.prepare("SELECT subject, created_at FROM watch_waits WHERE rule=? AND cond=? AND cleared_at IS NULL ORDER BY created_at")
     .all(N, COND).map((w) => [w.subject, w.created_at]));
@@ -30,7 +34,7 @@ function check(snap, mem, now, caps, ctx) {
   for (const row of snap.panes) {
     if (!ROLES.has(row.role) || row.state !== "prompt" || (row.teammates || []).length) continue;
     if (paused && row.role === "lead") continue;
-    const what = work(row, turn && turn.id);
+    const what = work(row, turn && turn.id, plan && plan.id);
     if (!what) continue;
     idle.add(row.pane);
     let timer = mem.get(row.pane, COND);

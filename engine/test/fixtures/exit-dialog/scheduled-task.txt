@@ -1,0 +1,45 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Haiku 5.5 with medium effort · Claude Max
+ ▝▝   ▝▝   ~/exitdlg-scratch/work
+
+  ✉ You've got mail · a letter from the Claude Code team · /letter to open
+
+❯ Use CronCreate to schedule, recurring, cron "17 3 * * *", the prompt "say scratch-cron-fired". Then reply just OK.
+
+⏺ CronCreate(17 3 * * *: say scratch-cron-fired)
+  ⎿  Scheduled 92f1d2d4 (Every day at 3:17 AM, next run Thursday, Dec 31 at 3:47 AM)
+  ⎿  Allowed by auto mode
+
+⏺ OK
+
+✻ Baked for 11s · done 4:13 PM
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Background work is running
+  The following will stop when you exit:
+
+  scheduled task · every day at 3:17 AM · say scratch-cron-fired
+
+  ❯ 1. Exit and stop tasks
+    2. Move to background and exit
+    3. Stay
+
+  enter to confirm · esc to cancel

@@ -5,6 +5,8 @@
 // `engine question tick`.
 // Rows are written as `question` events (no spec); cards as `desk` events, which the feed turns into card lines.
 const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
 const store = require("../questions/store");
 const text = require("../questions/text");
 const outbox = require("../questions/outbox");
@@ -81,7 +83,7 @@ function fullCards(dctx) {
     dctx.atomic(() => {
       const q = db.prepare(`${NEEDS_CARD} AND id=?`).get(rowId);
       if (!q) return;
-      const c = index.post(dctx, "question_card", (id) => text.card(id, q), { spec: q.spec, options: q.options }, { question: store.qid(q) });
+      const c = index.post(dctx, "question_card", (id) => index.inThread(db, text.card(id, q), null, q.thread), { spec: q.spec, options: q.options }, { question: store.qid(q) });
       emit("question", { step: "q_card", rows: [["questions", { ...q, card: c.id }]] });
     });
   }
@@ -96,11 +98,16 @@ function closedCards(dctx) {
       if (!q) return;
       const c = db.prepare("SELECT * FROM desk_cards WHERE id=?").get(q.card);
       const t = now();
-      if (c) emit("desk", { step: "question_closed", question: store.qid(q), card: text.closed(q.card, q), rows: [["desk_cards", { ...c, used_at: c.used_at === null ? t : c.used_at }]] });
-      if (q.withdrawn_at !== null && q.answered_at !== null) index.reply(dctx, "question_withdrawn", `${store.qid(q)} ${q.subject}: ${text.closedLine(q)}`, { question: store.qid(q) });
+      if (c) emit("desk", { step: "question_closed", question: store.qid(q), card: index.inThread(db, text.closed(q.card, q), q.spec, q.thread), rows: [["desk_cards", { ...c, used_at: c.used_at === null ? t : c.used_at }]] });
+      if (q.withdrawn_at !== null && q.answered_at !== null) index.reply({ ...dctx, about: { spec: q.spec, thread: q.thread } }, "question_withdrawn", `${store.qid(q)} ${q.subject}: ${text.closedLine(q)}`, { question: store.qid(q) });
       emit("question", { step: "q_closed", rows: [["questions", { ...q, closed_at: t }]] });
     });
   }
+}
+
+// The keys of the bridge's idea-threads.json ({thread id: key}): the idea threads that exist in Discord.
+function knownThreads(project) {
+  try { return new Set(Object.values(JSON.parse(fs.readFileSync(path.join(outbox.dirOf(project), "..", "idea-threads.json"), "utf8")))); } catch (_) { return new Set(); }
 }
 
 function ping(dctx) {
@@ -110,7 +117,16 @@ function ping(dctx) {
   const t = now();
   const newest = Math.max(...due.map((q) => q.asked_at));
   if (t - newest < BURST_S && t - due[0].asked_at < BURST_MAX_S) return;
-  outbox.write(dctx.project, text.ping(due)); // before the mark: a crash between the two pings twice, never not at all
+  // one post per thread and one for the home rows; a thread the bridge does not list is home
+  const known = knownThreads(dctx.project);
+  const groups = new Map();
+  for (const q of due) {
+    const key = q.thread || (q.spec ? (db.prepare("SELECT thread FROM specs WHERE id=?").get(q.spec) || {}).thread : null);
+    const at = key && known.has(key) ? key : null;
+    groups.set(at, [...(groups.get(at) || []), q]);
+  }
+  // before the mark: a crash between the two pings twice, never not at all
+  for (const [key, rows] of groups) outbox.write(dctx.project, text.ping(rows, key));
   dctx.atomic(() => emit("question", { step: "q_pinged", rows: due.map((q) => ["questions", { ...store.get(db, q.id), pinged_at: t }]) }));
 }
 

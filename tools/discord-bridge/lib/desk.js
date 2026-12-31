@@ -56,14 +56,15 @@ function render(card) {
 
 // The pinned "Needs you" text (S4 b): each ` {{c<n>}}` the engine wrote becomes a jump link to that card's newest message
 // (st.desk_msgs maps message id -> card id), or nothing while the card has none. unresolved: a token had no message yet.
-function needsYouText(text, msgs, guild, channel) {
+// chans (st.desk_chans): message id -> the idea thread of a card posted outside the home channel.
+function needsYouText(text, msgs, guild, channel, chans = {}) {
   const byCard = {};
   for (const [mid, cid] of Object.entries(msgs || {})) byCard[cid] = mid; // insertion order: the newest message wins
   let unresolved = false;
   const content = String(text ?? '').replace(/ ?\{\{(c[0-9]{1,9})\}\}/g, (_, cid) => {
     const mid = byCard[cid];
     if (!mid || !guild || !channel) { unresolved = true; return ''; }
-    return ` <https://discord.com/channels/${guild}/${channel}/${mid}>`;
+    return ` <https://discord.com/channels/${guild}/${chans[mid] || channel}/${mid}>`;
   });
   return { content: content.slice(0, 2000), unresolved };
 }
@@ -86,8 +87,13 @@ function real({ dir, tmuxCtl, spawn = cp.spawn, spawnSync = cp.spawnSync }) {
   return {
     feedFile: feedFile(dir),
     async add(row) {
-      const r = await run(['engine', 'inbox-add', '--project', project, '--source', row.source, '--source-id', row.source_id], JSON.stringify(row.payload));
-      if (r.rc !== 0) throw new Error(`inbox-add exit ${r.rc}: ${String(r.err).trim().split('\n')[0]}`);
+      const kind = row.kind ? ['--kind', row.kind] : [];
+      const r = await run(['engine', 'inbox-add', '--project', project, '--source', row.source, '--source-id', row.source_id, ...kind], JSON.stringify(row.payload));
+      if (r.rc !== 0) {
+        const first = String(r.err).trim().split('\n')[0];
+        // exit 2 is also project resolution failing ("engine: no project: ..."): only inbox-add's own usage line is a refusal of the row
+        throw Object.assign(new Error(`inbox-add exit ${r.rc}: ${first}`), { rc: r.rc, refused: r.rc === 2 && first.startsWith('engine: inbox-add:') });
+      }
       return { running: !/engine not running/.test(r.out) };
     },
     // the engine window opens in the project's checkout: the first pane of the project session is in it (as engine start checks)

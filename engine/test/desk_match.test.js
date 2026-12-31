@@ -2,8 +2,8 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { match, resolveSpec, specPath } = require("../lib/desk/match");
-const { never, NEVER_REPLY } = require("../lib/desk/schema");
+const { match, threadWord, resolveSpec, specPath } = require("../lib/desk/match");
+const { ACTIONS, never, NEVER_REPLY } = require("../lib/desk/schema");
 
 const A = "docs/superpowers/specs/2026-11-25-engine-desk-design.md";
 const B = "docs/superpowers/specs/2026-11-20-pcee-engine-design.md#part-2";
@@ -78,4 +78,30 @@ test("the never-list catches access, pairing, permission, settings, pushes to ma
     "force-push the branch", "approve the hold for stop-class", "run /discord:access now"]) assert.ok(never(t), t);
   for (const t of ["status", "push the report to the thread", "why engine-desk", "repair the queue"]) assert.ok(!never(t), t);
   assert.equal(NEVER_REPLY, "not from Discord; use the terminal");
+});
+
+// mutation: drop the think branch, the colon forms or either cut -> this test fails
+test("`think` or `idea` alone is null (free text); case does not matter; think text is cut at 4000, idea text stays at 1000", () => {
+  for (const t of ["think", "Think  ", "idea", "IDEA", "idea:", "idea:   ", "think: x", "thinking about it", "ideas"]) assert.equal(match(t, ctx), null, t);
+  assert.deepEqual(match("THINK faster board startup", ctx), { action: "think", args: { text: "faster board startup" } });
+  assert.deepEqual(match("think two\nlines", ctx), { action: "think", args: { text: "two\nlines" } });
+  for (const t of ["idea a tab", "Idea: a tab", "IDEA:a tab"]) assert.deepEqual(match(t, ctx), { action: "idea", args: { text: "a tab" } }, t);
+  assert.equal(match(`think ${"x".repeat(5000)}`, ctx).args.text.length, 4000);
+  for (const t of ["idea ", "idea: ", "idea:"]) assert.equal(match(`${t}${"x".repeat(5000)}`, ctx).args.text.length, 1000, t);
+  assert.deepEqual([ACTIONS.think, ACTIONS.idea], [{ kind: "direct" }, { kind: "direct" }]);
+});
+
+// mutation: match a command word by its first word only -> this test fails
+test("`threadWord` matches `park`, `reopen`, `status` only as the whole trimmed message: `park it`, `status of the build?`, `queue` and `pause` are null", () => {
+  for (const [t, action] of [["park", "park"], ["  Reopen \n", "reopen"], ["STATUS", "status"]]) assert.deepEqual(threadWord(t), { action }, t);
+  for (const t of ["park it", "status of the build?", "queue", "pause", "resume", "think x", "idea", "idea:", "", "   ", undefined, null]) {
+    assert.equal(threadWord(t), null, String(t));
+  }
+  for (const t of ["idea a tab", "Idea: a tab", "IDEA:a tab"]) assert.deepEqual(threadWord(t), { action: "idea", args: { text: "a tab" } }, t);
+  for (const t of ["idea ", "idea: ", "idea:"]) assert.equal(threadWord(`${t}${"x".repeat(5000)}`).args.text.length, 1000, t);
+});
+
+test("`match` in the home channel still gives null for `park` and `reopen`", () => {
+  assert.equal(match("park", ctx), null);
+  assert.equal(match("reopen", ctx), null);
 });

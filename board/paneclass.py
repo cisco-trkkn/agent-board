@@ -3,6 +3,8 @@
 
 Shared by tmux-dash (server.py) and the session helpers (sessions.py), so both read panes the same way.
 CLI: paneclass.py status <pane-id>   -> prints "<kind> <status>"
+     paneclass.py tellable <pane-id> -> exit 0 when a line may be typed into the pane (tmux-ctl tell); else exit 1
+                                        with the reason on stdout
 """
 import json
 import os
@@ -12,7 +14,9 @@ import shlex
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I does not add the script dir
 import tc_env  # noqa: E402
@@ -138,6 +142,24 @@ def input_has_text(rows):
     return False
 
 
+def input_box_open(rows):
+    """True when the pane shows Claude's input box: the lowest `❯` row sits between two rules and is no numbered menu row.
+    A dialog replaces the box, so prompt words on such a pane are prose or a tool's text."""
+    for n in range(len(rows) - 1, 0, -1):
+        cur = rows[n].lstrip()
+        if not cur.startswith("❯"):
+            continue
+        if MENU_RE.match(cur[1:].lstrip()) or not RULE_RE.match(rows[n - 1]):
+            return False
+        for below in rows[n + 1:]:
+            if RULE_RE.match(below):
+                return True
+            if below.strip() and not below[0].isspace():   # not a wrapped row of the typed text
+                return False
+        return False
+    return False
+
+
 def spinner_live(rows):
     """True when the lowest spinner line is in the live area above the input box's rule (see _live_spinner_row)."""
     return _live_spinner_row(rows) is not None
@@ -157,6 +179,34 @@ def spinner_sample(rows):
 # `  ⎿  You've hit your weekly limit · resets Nov 28 at 1pm`: at the start of its row, bare or after `⎿`, so a row that
 # quotes the sentence (assistant text, an indented continuation row, a file a tool shows) is not a limit
 LIMIT_RE = re.compile(r"^(?:\s*⎿\s+)?You['’]ve hit your (?:\S+ )*?limit\s*·\s*resets\s+(.+?)\s*$")
+RESET_RE = re.compile(r"^(?:([A-Z][a-z]{2}) (\d{1,2})(?:,| at) )?(\d{1,2})(?::(\d\d))?([ap]m)(?: \(([^)]+)\))?$")
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def reset_time(text, seen):
+    """The reset of a limit line (`usage_limit`'s text) as epoch seconds, None when it cannot be read. `seen` is when the
+    line was first on screen. A time without a date that is up to 12 h before that sighting has passed (the line stays on
+    the screen after its reset); any other is the next one."""
+    m = RESET_RE.match(text)
+    if not m:
+        return None
+    month, day, hour, minute, half, zone = m.groups()
+    if not 1 <= int(hour) <= 12:
+        return None
+    try:
+        tz = ZoneInfo(zone) if zone else None   # no zone: the machine's own
+        base = datetime.fromtimestamp(seen, tz)
+        at = base.replace(hour=int(hour) % 12 + (12 if half == "pm" else 0), minute=int(minute or 0), second=0, microsecond=0)
+        if month:
+            years = [at.replace(year=base.year + n, month=MONTHS.index(month) + 1, day=int(day)).timestamp() for n in (-1, 0, 1)]
+            return min(years, key=lambda t: abs(t - seen))
+    except (ValueError, KeyError, OSError):
+        return None
+    for n in (-1, 0, 1):
+        t = (at + timedelta(days=n)).timestamp()
+        if -12 * 3600 <= t - seen < 12 * 3600:
+            return t
+    return None
 
 
 def usage_limit(rows):
@@ -277,6 +327,37 @@ def dialog_kind(rows):
     return "permission" if PERMISSION_RE.search("\n".join(tail_rows)) else "question"
 
 
+def box_has_text(raw_rows):
+    """True when the open input box (input_box_open) holds anything not drawn dim, on its `❯` row or a row below it down
+    to the closing rule. Stricter than input_has_text, which reads the `❯` row and takes `Try "` for the placeholder by
+    its words: a line typed over a draft would submit it. Claude's own suggestion and placeholder are dim."""
+    rows = [_plain_and_dim(r) for r in raw_rows]
+    top = next((n for n in range(len(rows) - 1, -1, -1) if rows[n][0].lstrip().startswith("❯")), len(rows))
+    for n in range(top, len(rows)):
+        plain, dim = rows[n]
+        if n > top and RULE_RE.match(plain):
+            break
+        start = plain.index("❯") + 1 if n == top else 0
+        if any(not ch.isspace() and not d for ch, d in zip(plain[start:], dim[start:])):
+            return True
+    return False
+
+
+def tell_refusal(raw_rows, bell, mod=None):
+    """Why no line may be typed into this Claude pane, or None. raw_rows: `capture-pane -e` rows. An open input box means
+    no dialog is up (a dialog replaces it), so the bell a finished turn leaves says nothing; without one the bell and the
+    prompt words decide."""
+    rows = [_plain_and_dim(r)[0].rstrip() for r in raw_rows]
+    while rows and not rows[-1]:
+        rows.pop()
+    box = input_box_open(rows)
+    if mod == "waiting" or (not box and (bell or _waiting(_above_tasklist(rows)[-25:]))):
+        return "is waiting on the user (permission prompt or question) — tell the user, don't answer it"
+    if box and box_has_text(raw_rows[:len(rows)]):
+        return "has text in its input box — not typing over it"
+    return None
+
+
 def classify(cmd, rows, bell, mod=None):
     """kind: claude | shell | program ; status: waiting | working | ready | idle | running.
     mod: the pane's fresh agent-status state (mod_states()), preferred over pane text for a claude pane."""
@@ -290,14 +371,15 @@ def classify(cmd, rows, bell, mod=None):
         # the box is ~14 rows tall with the input box under it; it answers nothing here, the lead's own pane carries the dialog
         if WAITING_ON_LEAD_RE.search("\n".join(_above_tasklist(rows)[-20:])):
             return "claude", WAITING_ON_LEAD
+        prompted = not input_box_open(rows) and _waiting(tail_rows)
         if mod:
             # a dialog the mod cannot see (subagent, sandbox network prompt) only shows in the pane: raise to waiting
-            if mod != "waiting" and _waiting(tail_rows):
+            if mod != "waiting" and prompted:
                 return "claude", "waiting"
             return "claude", mod
         if WORKING_RE.search(tail) or spinner_live(rows[-30:]):  # no spinner while a prompt is open
             return "claude", "working"
-        if _waiting(tail_rows):
+        if prompted:
             return "claude", "waiting"
         # Claude also rings the bell when it finishes; a real prompt is caught by WAITING_RE above.
         return "claude", "ready"
@@ -357,9 +439,23 @@ def pane_status(tmux, pane, lines=40):
     return classify(cmd, rows, bell == "1", mod_states().get(pane))
 
 
+def pane_tell_refusal(tmux, pane):
+    info = tmux("display", "-p", "-t", pane, f"#{{pane_id}}{SEP}#{{window_bell_flag}}{SEP}#{{pane_in_mode}}", check=True).strip()
+    pane_id, bell, in_mode = info.split(SEP)
+    if in_mode == "1":
+        return "is in copy mode — keys would not reach the agent"
+    raw = tmux("capture-pane", "-p", "-e", "-J", "-t", pane, "-S", "-40", check=True).splitlines()
+    return tell_refusal(raw, bell == "1", mod_states().get(pane_id))
+
+
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "status":
+    if len(sys.argv) == 3 and sys.argv[1] == "tellable":
+        why = pane_tell_refusal(tmux_runner(), sys.argv[2])
+        if why:
+            print(why)
+            sys.exit(1)
+    elif len(sys.argv) == 3 and sys.argv[1] == "status":
         print(*pane_status(tmux_runner(), sys.argv[2]))
     else:
-        print("usage: paneclass.py status <pane-id>", file=sys.stderr)
+        print("usage: paneclass.py status|tellable <pane-id>", file=sys.stderr)
         sys.exit(2)

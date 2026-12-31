@@ -9,6 +9,7 @@ Lead only. These rules were part of the lead's system prompt (`claude/orchestrat
 access rules stay there. Plan comments, queue mode and every other rule stay as they are.
 
 A lead started with a project bot token has the Discord channel on. The user is *remote* while their last message came through Discord. With the engine desk on, a home-channel message that is exactly a desk command word, or an option word answering a desk card, is the desk's: do not answer it.
+A lead never answers a message from an idea thread, nor a home-channel `think <idea>` or `idea: <text>`: the desk and the thread's thinker do.
 
 While remote:
 

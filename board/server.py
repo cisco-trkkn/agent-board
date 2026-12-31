@@ -423,10 +423,10 @@ def build_state():
         "#{session_name}", "#{session_attached}", "#{window_index}", "#{window_name}",
         "#{window_bell_flag}", "#{@tc_agent}", "#{pane_index}", "#{pane_id}", "#{pane_title}",
         "#{pane_current_command}", "#{pane_current_path}", "#{pane_active}", "#{window_active}",
-        "#{@tc_teammate}", "#{@tc_bg}", "#{session_path}", "#{pane_pid}",
+        "#{@tc_teammate}", "#{@tc_bg}", "#{session_path}", "#{pane_pid}", "#{@tc_thread}",
     ])
     listing, _, captured = tmux("list-panes", "-a", "-F", fmt, *_capture_cmd(_last["panes"])).partition(MARK)
-    every = [f for f in (l.split(SEP) for l in listing.splitlines()) if len(f) == 17]
+    every = [f for f in (l.split(SEP) for l in listing.splitlines()) if len(f) in (17, 18)]   # the 18th, the window's idea thread, is absent from a 17-field line
     windows = {}
     for f in every:
         windows.setdefault(f[0], {})[f[3]] = int(f[2])
@@ -452,6 +452,7 @@ def build_state():
         w = s["windows"].setdefault(widx, {
             "index": int(widx), "name": wname, "bell": bell == "1",
             "worker": agent == "1", "teammate": mate == "1", "active": wact == "1", "panes": [],
+            **({"thread": f[17]} if len(f) == 18 and f[17] else {}),
         })
         kind, status = classify(cmd, rows, bell == "1", mods.get(pid))
         w["panes"].append({

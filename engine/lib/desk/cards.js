@@ -1,6 +1,6 @@
 "use strict";
 // Desk cards (desk spec §2 Path out): the objects the engine appends to the feed file as `card` lines and the bridge posts.
-// Types: reply (text), confirm (action summary, Confirm and Cancel), question (a parked wait, one button per option, the
+// Types: reply (text), confirm (action summary, Confirm and Cancel), slot (which idea thread to park), question (a parked wait, one button per option, the
 // recommendation and its confidence), lead (on-demand lead started, waiting, done). Pure.
 const shape = require("../discord/shape");
 const STYLE = { primary: 1, secondary: 2, success: 3, danger: 4 };
@@ -19,6 +19,15 @@ function confirm(id, summary, hashTag) {
     { label: "Confirm", style: STYLE.success, custom_id: `ab:desk:${id}:confirm:${hashTag}` },
     { label: "Cancel", style: STYLE.secondary, custom_id: `ab:desk:${id}:cancel:${hashTag}` },
   ] };
+}
+
+// "Which thread should park?" when a slot is needed: one button per active thread, in the order of `titles`.
+// threadKey: the thread the card belongs in; without one it is the home channel's.
+function slot(id, waiting, titles, threadKey) {
+  const r = shape.format({ kind: "needs_you", subject: "Threads", outcome: `${titles.length} are active, "${waiting}" is waiting`,
+    ask: "Which one should park?", bullets: titles.map((t) => `"${t}"`) });
+  const buttons = titles.map((t, i) => ({ label: t.slice(0, 80), style: STYLE.secondary, custom_id: `ab:desk:${id}:opt:${i}` }));
+  return { id, type: "slot", ...shaped(r), buttons, ...(threadKey ? { thread_key: threadKey } : {}) };
 }
 
 // wait: a waits row. An approval hold (step core:hold:…) gets Approve and Deny, bound to the wait and the call by holdTag
@@ -77,4 +86,4 @@ function lead(id, phase, ask, more) {
   return { id, type: "lead", ...shaped(r), buttons: [] };
 }
 
-module.exports = { reply, confirm, question, edited, closed, lead, STYLE };
+module.exports = { reply, confirm, slot, question, edited, closed, lead, STYLE };

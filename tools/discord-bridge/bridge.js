@@ -5,12 +5,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const threadStore = require('../../engine/lib/threads/store'); // dirOf: where a thread's files/ is
 const outbox = require('./lib/outbox');
 const stateLib = require('./lib/state');
 const commands = require('./lib/commands');
 const watch = require('./lib/watch');
 const liveness = require('./lib/liveness');
 const deskLib = require('./lib/desk');
+const idea = require('./lib/idea');
 const shape = require('../../engine/lib/discord/shape');
 const sentLog = require('../../engine/lib/discord/sent_log');
 const deskMatch = require('../../engine/lib/desk/match'); // the engine's own command words: the bridge keeps no list
@@ -21,6 +23,19 @@ const BACKOFF_CAP = 60000;
 const TICK_MS = 2000;
 const BODY_MAX = 80;
 const UNKNOWN_MESSAGE = 10008;
+const UNKNOWN_CHANNEL = 10003;
+const ARCHIVED = 50083;
+const ROW_LOG_MS = 10 * 60 * 1000; // a row that waits is logged again this often
+const DELETED_KEEP = 200;
+const IDEA_START = 'ab:ideastart'; // the Start button under "The engine is stopped" in an idea thread: no nonce, no expiry
+const ATT_MAX = 10; // files of one thread message (the engine's own limit)
+const ATT_BYTES = 25 * 1024 * 1024;
+const TOO_BIG = 'larger than 25 MB';
+const THREAD_TEXT_MAX = 4000; // inbox-add counts UTF-16 units, as String.length does
+const CUT_NOTE = '\n[message cut: it was longer than 4000 characters]';
+const CATCH_PAGE = 50;
+const OFFLINE_NOTE = 'Messages from the time I was offline may be missing.';
+const ENGINE_STOPPED = 'The engine is stopped: your message is waiting.';
 const DAY_MS = 24 * 3600 * 1000;
 const PIN_NOTICE_TYPE = 6; // discord.js MessageType.ChannelPinnedMessage
 const PIN_NOTICE_WAIT_MS = 1000;
@@ -51,6 +66,53 @@ const SCOUT_PROMPTS = 'scout-prompts.json';
 // Desk commands that only read: typing one is not "writing", or the board's repost would empty the list it shows.
 const READ_ONLY = new Set(['status', 'queue', 'why', 'events']);
 
+// An attachment's name is display text only: the file on disk gets this one (letters, digits, . _ -, no leading dot).
+const safeName = (name) => String(name ?? '').split(/[\\/]/).pop().replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '').slice(-80) || 'file';
+const shownName = (name) => String(name ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 100) || 'file';
+// A text that fits the engine's 4000, cut on a whole character, with the cut said at its end.
+function fitText(text) {
+  if (text.length <= THREAD_TEXT_MAX) return text;
+  let cut = text.slice(0, THREAD_TEXT_MAX - CUT_NOTE.length);
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+  return cut + CUT_NOTE;
+}
+// One download, 30 s for the connection and the body together, the body counted as it arrives and cut at maxBytes whatever the
+// headers say. Only https on Discord's own hosts, also after a redirect (followed by hand, 5 hops at most).
+const ATT_HOSTS = ['cdn.discordapp.com', 'media.discordapp.net'];
+const ATT_TIMEOUT_MS = 30000;
+async function fetchBytes(url, { timeoutMs = ATT_TIMEOUT_MS, maxBytes = ATT_BYTES, hosts = ATT_HOSTS, protocols = ['https:'] } = {}) {
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    let target = url;
+    for (let hop = 0; ; hop++) {
+      const u = new URL(target);
+      if (!protocols.includes(u.protocol) || !hosts.includes(u.hostname)) throw new Error('host not allowed');
+      const r = await fetch(u, { redirect: 'manual', signal });
+      if (r.status >= 300 && r.status < 400 && r.headers.get('location')) {
+        await r.body?.cancel().catch(() => {});
+        if (hop >= 5) throw new Error('too many redirects');
+        target = new URL(r.headers.get('location'), u).href;
+        continue;
+      }
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      if (Number(r.headers.get('content-length')) > maxBytes) { await r.body?.cancel().catch(() => {}); throw new Error(TOO_BIG); }
+      const chunks = []; let n = 0;
+      const reader = r.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        n += value.length;
+        if (n > maxBytes) { await reader.cancel().catch(() => {}); throw new Error(TOO_BIG); }
+        chunks.push(value);
+      }
+      return Buffer.concat(chunks);
+    }
+  } catch (e) {
+    if (signal.aborted || ['TimeoutError', 'AbortError'].includes(e?.name)) throw new Error('timed out');
+    throw e;
+  }
+}
+
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
 
 // Something someone wrote: only Default (0) and Reply (19). Pin notices, thread-created notices and the like are not.
@@ -76,7 +138,7 @@ function isRetryable(e) {
 }
 
 // desk: null (TC_DESK=0, ops mode, tests that do not inject one) or {add(row), start(), feedFile} (lib/desk.js real()).
-function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), heartbeat = watch.heartbeatFile(), desk = null }) {
+function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), heartbeat = watch.heartbeatFile(), desk = null, download = fetchBytes }) {
   const token = readToken(dir);
   let st = stateLib.read(dir);
   let pendingCard = null; // {text} held back by the 30 s throttle
@@ -92,6 +154,16 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   st.home_last_id ||= null; // the newest home-channel message id seen (any author): a reconnect catches up after it
   st.missed_sent ||= []; // ids already written as a `missed` event (the newest 200)
   st.desk_msgs ||= {}; // Discord message id -> desk card id (the newest 200): a reply to a card names it to the engine
+  st.desk_chans ||= {}; // message id of a card posted outside home -> its idea thread's id (the ids of desk_msgs only)
+  st.idea_todo ||= {}; // idea key -> the new thread's messages not yet sent
+  st.idea_rows ||= []; // thread_opened / thread_deleted rows inbox-add has not taken yet
+  st.deleted_threads ||= {}; // idea key -> the id of its thread deleted in Discord (the newest 200): the key never gets another thread
+  st.idea_msgs ||= []; // thread messages of the user not yet stored as a row: {key, id, uid, text, ts, card, atts, row?}
+  st.idea_last ||= {}; // idea key -> the newest message id seen in its thread (live or caught up)
+  st.idea_gap ||= {}; // idea key -> the id after which a catch-up fetches (the last id seen before the reconnect)
+  st.idea_done ||= []; // ids of thread messages stored or refused (the newest 200): a second copy is dropped
+  st.idea_down ||= {}; // idea key -> true while its "engine is stopped" line stands
+  st.post_channels ||= {}; // post key -> thread id, for a post sent into an idea thread (its edits go there)
 
   // Every log line: token replaced by ***, bodies cut to 80 chars.
   const say = (msg) => {
@@ -198,6 +270,311 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     st.threads[op.key] = t.id; save();
   }
 
+  // ---- Idea threads (spec S3 b threads §3, §4). st.threads[key] is the record; idea-threads.json is rewritten from it.
+  const isIdea = (key) => String(key ?? '').startsWith('idea:'); // any such key: an idea post never goes to the home channel
+  function saveIdeas() { save(); if (!ops) idea.write(dir, st.threads); }
+
+  // Engine rows wait in st.idea_rows until inbox-add takes them: a threadDelete event has no outbox file to retry.
+  // Delivery semantics: at least once, in order; the engine drops a repeat by its source id.
+  let flushing = Promise.resolve();
+  const rowWait = new Map(); // source_id -> {since, said}: a row that failed and waits
+  // A row that fails for another reason than inbox-add refusing it stays queued and holds back only later rows of its own
+  // thread key (opened comes before deleted); rows of other keys go on. It is logged the first time and every ROW_LOG_MS.
+  function flushRows() {
+    flushing = flushing.then(async () => {
+      if (!desk || closed || !st.idea_rows.length) return;
+      const held = new Set(); const done = new Set();
+      for (const r of [...st.idea_rows]) {
+        if (closed) break;
+        const key = r.payload?.thread_key;
+        if (held.has(key)) continue;
+        try { await desk.add(r); } catch (e) {
+          if (!e?.refused) {
+            held.add(key);
+            const w = rowWait.get(r.source_id) || { since: now(), said: -Infinity };
+            rowWait.set(r.source_id, w);
+            if (now() - w.said >= ROW_LOG_MS) { w.said = now(); say(`${r.kind} for ${key} waits (${Math.round((now() - w.since) / 60000)} min): ${snip(e?.message)}`); }
+            continue;
+          }
+          say(`${r.kind} for ${key} refused: ${snip(e?.message)}`);
+        }
+        rowWait.delete(r.source_id);
+        done.add(r);
+      }
+      if (done.size) { st.idea_rows = st.idea_rows.filter((r) => !done.has(r)); save(); }
+    }).catch((e) => say(`idea rows: ${snip(e?.message)}`));
+    return flushing;
+  }
+  function queueRow(what, key, id) {
+    st.idea_rows.push({ source: 'bridge', kind: `thread_${what}`, source_id: `${what}:${id}`, payload: { thread_key: key, thread_id: id } });
+  }
+
+  // The thread is gone in Discord: forget it and tell the engine, once.
+  async function ideaGone(key) {
+    const id = st.threads[key];
+    if (!id) return;
+    delete st.threads[key];
+    delete st.idea_todo[key];
+    st.deleted_threads[key] = id; trim(st.deleted_threads, DELETED_KEEP);
+    queueRow('deleted', key, id);
+    saveIdeas();
+    say(`idea thread ${key} deleted`);
+    await flushRows();
+  }
+
+  // ---- Messages of idea threads (spec S3 b threads §2, "Failure cases"). Every message of an allowlisted user is queued in
+  // st.idea_msgs first (state file), then saved as a row by flushMsgs: at least once, in order within a thread, a stuck one
+  // holding back only its own thread. Its row is `thread_message` with the Discord id as source id, so a live and a
+  // caught-up copy are one row; the 📥 comes after the row is stored.
+  const liveMsgs = new Map(); // id -> the message object, for the reaction
+  const msgWait = new Map();
+  const project = path.basename(dir);
+  const ideaKeys = () => Object.keys(st.threads).filter((k) => idea.KEY_RE.test(k));
+
+  // A line in the thread (a refusal, the engine notice, a warning). False when it could not be sent.
+  async function tell(key, content, components) {
+    const tid = st.threads[key];
+    if (!tid) return false;
+    try {
+      const ch = await client.channels.fetch(tid);
+      await unarchiving(ch, () => sendOwn(ch, { content, allowedMentions: { parse: [] }, ...(components ? { components } : {}) }, 'bridge'));
+      return true;
+    } catch (e) { say(`${key}: line not sent: ${snip(e?.message)}`); return false; }
+  }
+
+  // The attachments saved to the thread's files/ and the row built from the message; kept on the queue item, so a retry or a
+  // restart does not fetch a file twice. A file that cannot be saved is named in the text and the message goes on.
+  async function prepareRow(m) {
+    if (m.row) return m.row;
+    const filesDir = path.join(threadStore.dirOf(project, m.key), 'files');
+    const files = []; const notes = [];
+    for (const [n, a] of m.atts.entries()) {
+      const shown = shownName(a.name);
+      let part = null;
+      try {
+        if (n >= ATT_MAX) throw new Error(`more than ${ATT_MAX} attachments`);
+        if (a.size > ATT_BYTES) throw new Error(TOO_BIG);
+        fs.mkdirSync(filesDir, { recursive: true });
+        const bytes = await download(a.url);
+        if (bytes.length > ATT_BYTES) throw new Error(TOO_BIG);
+        const dest = path.join(filesDir, `${m.id}-${n + 1}-${safeName(a.name)}`);
+        part = `${dest}.part`;
+        fs.writeFileSync(part, bytes);
+        fs.renameSync(part, dest);
+        files.push({ name: shown, path: fs.realpathSync.native(dest), size: bytes.length });
+      } catch (e) {
+        if (part) fs.rmSync(part, { force: true });
+        notes.push(`[attachment not saved: ${shown}: ${snip(e?.message)}]`);
+      }
+    }
+    const text = fitText([m.text, ...notes].filter(Boolean).join('\n'));
+    m.row = { source: 'user', kind: 'thread_message', source_id: m.id, payload: { thread_key: m.key, message_id: m.id, author_id: m.uid, text, ts: m.ts, files, ...(m.card ? { reply_card: m.card } : {}) } };
+    save();
+    return m.row;
+  }
+
+  function finishMsg(m) {
+    st.idea_msgs = st.idea_msgs.filter((x) => x !== m);
+    st.idea_done.push(m.id); st.idea_done.splice(0, Math.max(0, st.idea_done.length - DELETED_KEEP));
+    msgWait.delete(m.id);
+    save();
+  }
+
+  async function reactStored(m) {
+    try {
+      let msg = liveMsgs.get(m.id);
+      if (!msg) msg = await (await client.channels.fetch(st.threads[m.key])).messages.fetch(m.id);
+      await msg.react('📥');
+    } catch (e) { say(`react failed: ${snip(e?.message)}`); }
+    liveMsgs.delete(m.id);
+  }
+
+  // inbox-add said whether an engine runs: a stopped one gets one line per stop and thread, and the next row that finds one
+  // clears it.
+  async function noteEngine(key, running) {
+    if (running) { if (Object.keys(st.idea_down).length) { st.idea_down = {}; save(); } return; }
+    if (st.idea_down[key]) return;
+    st.idea_down[key] = true; save();
+    const button = [{ type: 1, components: [{ type: 2, style: 3, label: 'Start', custom_id: IDEA_START }] }];
+    if (!(await tell(key, ENGINE_STOPPED, button))) { delete st.idea_down[key]; save(); }
+  }
+
+  async function storeMsg(m) {
+    const row = await prepareRow(m);
+    let r;
+    try { r = await desk.add(row); } catch (e) {
+      if (!e?.refused) throw e;
+      const why = String(e.message).replace(/^.*?engine: inbox-add: /s, '').replace(/\s+/g, ' ').slice(0, 200);
+      say(`thread message ${m.id} for ${m.key} refused: ${snip(e.message)}`);
+      finishMsg(m); liveMsgs.delete(m.id);
+      await tell(m.key, `That message was not taken: ${why}`);
+      return;
+    }
+    await reactStored(m); // done only after the reaction was tried: a crash in between repeats the row (the engine drops it), not the message
+    finishMsg(m);
+    await noteEngine(m.key, r?.running !== false);
+  }
+
+  // One drain per thread, so a download or a stuck row holds back its own thread only. A drain takes the thread's items in queue
+  // order, once each per run; a failure ends the run (the next tick tries again). flushMsgs({tick}) does not wait for a thread
+  // that still has a file to download: the tick must not stand still for one slow attachment.
+  const draining = new Map(); // key -> the running drain
+  function drainThread(key) {
+    if (draining.has(key)) return draining.get(key);
+    const seen = new Set();
+    const p = (async () => {
+      for (;;) {
+        if (closed) return;
+        const m = st.idea_msgs.find((x) => x.key === key && !seen.has(x));
+        if (!m) return;
+        seen.add(m);
+        try { await storeMsg(m); } catch (e) {
+          const w = msgWait.get(m.id) || { since: now(), said: -Infinity };
+          msgWait.set(m.id, w);
+          if (now() - w.said >= ROW_LOG_MS) { w.said = now(); say(`thread message ${m.id} for ${m.key} waits (${Math.round((now() - w.since) / 60000)} min): ${snip(e?.message)}`); }
+          return;
+        }
+      }
+    })().catch((e) => say(`thread messages: ${snip(e?.message)}`)).finally(() => draining.delete(key));
+    draining.set(key, p);
+    return p;
+  }
+
+  async function flushMsgs({ tick = false, only = null } = {}) {
+    if (!desk || closed || !st.idea_msgs.length) return;
+    const keys = only ? [only] : [...new Set(st.idea_msgs.map((m) => m.key))];
+    const waits = [];
+    for (const key of keys) {
+      const p = drainThread(key);
+      if (!tick || !st.idea_msgs.some((m) => m.key === key && !m.row && m.atts.length)) waits.push(p);
+    }
+    await Promise.all(waits);
+  }
+
+  // A message seen in an idea thread, live or caught up. Only an allowlisted user's plain text or attachments is queued; any
+  // message moves idea_last. The queue is in snowflake order per thread, so a caught-up message older than a live one is
+  // stored first when both still wait. Everything is set before the first await.
+  function ideaIntake(key, msg) {
+    const id = String(msg.id);
+    if (!st.idea_last[key] || newer(id, st.idea_last[key])) st.idea_last[key] = id;
+    const mine = !msg.author?.bot && allowFrom().has(String(msg.author?.id)) && isPlain(msg);
+    const atts = mine ? [...(msg.attachments?.values?.() ?? [])].map((a) => ({ name: String(a.name ?? 'file'), url: String(a.url), size: Number(a.size) || 0 })) : [];
+    const text = mine ? String(msg.content ?? '').trim() : '';
+    if (!mine || (!text && !atts.length) || st.idea_done.includes(id) || st.idea_msgs.some((x) => x.id === id)) { save(); return Promise.resolve(); }
+    const ref = msg.reference?.messageId;
+    const ms = Number(msg.createdTimestamp);
+    const item = { key, id, uid: String(msg.author.id), text, ts: (Number.isFinite(ms) ? ms : now()) / 1000, card: ref && st.desk_msgs[ref] ? st.desk_msgs[ref] : null, atts };
+    const at = st.idea_msgs.findIndex((x) => x.key === key && newer(x.id, id));
+    if (at < 0) st.idea_msgs.push(item); else st.idea_msgs.splice(at, 0, item);
+    liveMsgs.set(id, msg);
+    save();
+    return flushMsgs({ only: key });
+  }
+
+  // After a reconnect: each thread's messages since the last id seen before it (idea_gap), 50 at most, oldest first. A full
+  // page or a failed fetch says so in that thread; a failed one keeps the gap for the next ready.
+  // Called first thing at a ready, before any await: a live message that arrives meanwhile moves idea_last, not the gap.
+  function markIdeaGaps() {
+    if (ops || !desk) return;
+    for (const key of ideaKeys()) st.idea_gap[key] ||= st.idea_last[key] || '0';
+    save();
+  }
+  const gapWarned = new Set();
+  let ideaCatching = null;
+  function catchUpIdeas() {
+    if (ops || !desk) return Promise.resolve();
+    if (ideaCatching) return ideaCatching;
+    ideaCatching = (async () => {
+      try {
+        for (const key of ideaKeys()) {
+          const after = st.idea_gap[key];
+          if (!after || !st.threads[key]) continue;
+          try {
+            const ch = await client.channels.fetch(st.threads[key]);
+            const got = [...(await ch.messages.fetch({ after, limit: CATCH_PAGE })).values()].sort((a, b) => (newer(a.id, b.id) ? 1 : -1));
+            for (const m of got) await ideaIntake(key, m);
+            delete st.idea_gap[key]; save();
+            gapWarned.delete(key);
+            if (got.length >= CATCH_PAGE) await tell(key, OFFLINE_NOTE);
+            say(`catch-up ${key}: ${got.length} fetched${got.length >= CATCH_PAGE ? ', cap hit' : ''}`);
+          } catch (e) {
+            if (e?.code === UNKNOWN_CHANNEL) { delete st.idea_gap[key]; await ideaGone(key); continue; }
+            say(`catch-up ${key} failed: ${snip(e?.message)}`);
+            if (!gapWarned.has(key)) { gapWarned.add(key); await tell(key, OFFLINE_NOTE); }
+          }
+        }
+      } finally { ideaCatching = null; }
+    })();
+    return ideaCatching;
+  }
+
+  // The Start button of the engine-stopped line: an allowlisted user in an idea thread; an engine that already runs is
+  // success (desk.start treats `already running` as done). No expiry: the button stands as long as the message does.
+  async function onIdeaStart(i) {
+    const key = desk && !ops ? idea.keyOf(st, i.channelId ?? i.channel?.id) : null;
+    if (!key) { await answer(i, 'This button belongs to an idea thread.'); return; }
+    try { await i.update({ content: 'Starting the engine.', allowedMentions: { parse: [] }, components: [] }); } catch (e) { say(`ack failed: ${snip(e?.message)}`); }
+    try { await desk.start(); st.idea_down = {}; save(); say(`desk: engine start asked from ${key}`); } catch (e) {
+      say(`desk: engine start failed: ${snip(e?.message)}`);
+      await tell(key, `The engine did not start: ${String(e?.message).replace(/\s+/g, ' ').slice(0, 200)}`);
+    }
+  }
+
+  // A send or edit into an archived thread unarchives it and runs once more.
+  async function unarchiving(ch, fn) {
+    try { return await fn(); } catch (e) {
+      if (e?.code !== ARCHIVED) throw e;
+      await ch.setArchived(false);
+      return fn();
+    }
+  }
+
+  // The new thread is recorded in both files before anything is posted in it; st.idea_todo holds the messages not yet
+  // sent, so a retry sends those and creates nothing. A crash before the first write leaves one unused thread.
+  async function opIdeaThread(op) {
+    const key = String(op.key);
+    if (!idea.KEY_RE.test(key) || !op.title || !op.home_text) throw new Error('idea_thread: bad key, title or home_text');
+    if (!desk) throw new Error('idea_thread op needs the desk');
+    if (!st.threads[key] && st.deleted_threads[key]) { // deleted in Discord: it stays deleted; the engine may have missed it
+      queueRow('deleted', key, st.deleted_threads[key]);
+      save();
+      say(`idea thread ${key} was deleted: not opened again`);
+      return flushRows();
+    }
+    if (!st.threads[key]) {
+      const t = await (await home()).threads.create({ name: String(op.title).slice(0, 100), type: 11, autoArchiveDuration: 1440 });
+      st.threads[key] = t.id;
+      st.idea_todo[key] = ['intro', 'home'];
+    }
+    saveIdeas(); // also on a repeat: an earlier write may have failed
+    const todo = st.idea_todo[key] || [];
+    const line = (content) => ({ content, allowedMentions: { parse: [] } });
+    const tid = st.threads[key];
+    const gone = () => st.threads[key] !== tid; // threadDelete came meanwhile: ideaGone has told the engine
+    if (todo[0] === 'intro') {
+      try {
+        const t = await client.channels.fetch(tid);
+        if (gone()) return;
+        await unarchiving(t, () => sendOwn(t, line('Session starting')));
+      } catch (e) {
+        if (e?.code !== UNKNOWN_CHANNEL) throw e;
+        return ideaGone(key);
+      }
+      todo.shift(); save();
+    }
+    if (todo[0] === 'home') {
+      if (gone()) return;
+      await sendOwn(await home(), line(shape.spill(String(op.home_text), 2000).body));
+      todo.shift(); save();
+    }
+    delete st.idea_todo[key];
+    if (!st.threads[key]) return; // deleted while it was being opened: ideaGone has told the engine
+    queueRow('opened', key, st.threads[key]);
+    save();
+    await flushRows();
+    say(`idea thread ${key}`);
+  }
+
   async function opArchive(op) {
     const id = st.threads[op.key];
     if (!id) return;
@@ -238,13 +615,26 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   async function opPost(op) {
     const c = cfg();
     let text = String(op.text ?? '');
+    const ideaKey = isIdea(op.thread_key) ? op.thread_key : null;
+    // a post with rows or a mention asks the user something (a permission prompt, a critical line): with no thread it goes home, never nowhere
+    const asks = (Array.isArray(op.rows) && op.rows.length > 0) || op.mention_user === true;
+    const gone = async () => { await ideaGone(ideaKey); return asks ? opPost(op) : undefined; };
+    if (ideaKey && !st.threads[ideaKey] && !asks) {
+      say(`post ${ideaKey} dropped, no thread: ${snip(op.text)}`);
+      if (op.delete_files === true) dropTmp(Array.isArray(op.files) ? op.files.map(String) : []);
+      return;
+    }
     if (op.link_thread_key && st.threads[op.link_thread_key]) {
       if (!st.guild_id) await home();
       text += `\nhttps://discord.com/channels/${st.guild_id}/${st.threads[op.link_thread_key]}`;
     }
     let target;
-    if (op.thread_key && st.threads[op.thread_key]) target = await client.channels.fetch(st.threads[op.thread_key]);
-    else {
+    if (op.thread_key && st.threads[op.thread_key]) {
+      try { target = await client.channels.fetch(st.threads[op.thread_key]); } catch (e) {
+        if (!ideaKey || e?.code !== UNKNOWN_CHANNEL) throw e;
+        return gone();
+      }
+    } else {
       target = await home();
       if (op.thread_key) text += ` (thread ${op.thread_key} missing)`;
     }
@@ -275,19 +665,30 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
       payload.components = [...(payload.components || []), { type: 1, components: [{ type: 3, custom_id: sl.custom_id, placeholder: String(sl.placeholder ?? '').slice(0, 150), options: sl.options.map((o) => ({ label: o.label, value: o.value })) }] }];
     }
     let sent;
-    try { sent = await sendOwn(target, payload); } finally { sp.done(); }
-    if (op.key) { st.posts[op.key] = sent.id; trim(st.posts, PROMPTS_KEEP); save(); }
-    if (op.delete_files === true) {
-      let tmpRoot = null;
-      try { tmpRoot = fs.realpathSync(path.join(dir, 'tmp')) + path.sep; } catch { /* no tmp/ */ }
-      for (const p of paths) {
-        let r;
-        try { r = fs.realpathSync(p); } catch { continue; } // already gone
-        if (tmpRoot && r.startsWith(tmpRoot)) { try { fs.unlinkSync(r); } catch { /* already gone */ } }
-        else say(`delete_files: kept ${r} (outside tmp/)`);
-      }
+    try { sent = await unarchiving(target, () => sendOwn(target, payload)); } catch (e) {
+      if (!ideaKey || e?.code !== UNKNOWN_CHANNEL) throw e;
+      return gone();
+    } finally { sp.done(); }
+    if (op.key) {
+      st.posts[op.key] = sent.id; trim(st.posts, PROMPTS_KEEP);
+      if (ideaKey && st.threads[ideaKey]) st.post_channels[op.key] = st.threads[ideaKey]; else delete st.post_channels[op.key];
+      trim(st.post_channels, PROMPTS_KEEP);
+      save();
     }
+    if (op.delete_files === true) dropTmp(paths);
     say(`post ${op.thread_key || 'home'} ${snip(op.text)}`);
+  }
+
+  // delete_files: only what lies under <dir>/tmp/ is removed.
+  function dropTmp(paths) {
+    let tmpRoot = null;
+    try { tmpRoot = fs.realpathSync(path.join(dir, 'tmp')) + path.sep; } catch { /* no tmp/ */ }
+    for (const p of paths) {
+      let r;
+      try { r = fs.realpathSync(p); } catch { continue; } // already gone
+      if (tmpRoot && r.startsWith(tmpRoot)) { try { fs.unlinkSync(r); } catch { /* already gone */ } }
+      else say(`delete_files: kept ${r} (outside tmp/)`);
+    }
   }
 
   const toRows = (rows) => rows.map((r) => ({ type: 1, components: r.map((b) => ({ type: 2, style: Number(b.style) || 2, label: String(b.label).slice(0, 80), custom_id: String(b.custom_id) })) }));
@@ -405,22 +806,26 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     for (const [mid, k] of Object.entries(st.reply_armed)) if (k === key) { delete st.reply_armed[mid]; cleared = true; }   // an edited or answered dialog takes no reply
     if (cleared) save();
     const sp = Object.hasOwn(st.source_prompts, key) ? st.source_prompts[key] : null; // a /source reply lives in the channel the command ran in
+    const postHome = () => (Object.hasOwn(st.post_channels, key) ? client.channels.fetch(st.post_channels[key]) : home());
     const where = sp ? [{ [key]: sp.id }, () => client.channels.fetch(sp.channel)]
-      : [[st.prompts, home], [st.posts, home], [st.approvals, () => chan('approvals')], [st.dialogs, () => (ops ? chan('approvals') : home())]].find(([m]) => m[key]);
+      : [[st.prompts, home], [st.posts, postHome], [st.approvals, () => chan('approvals')], [st.dialogs, () => (ops ? chan('approvals') : home())]].find(([m]) => m[key]);
     if (!where) { say(`edit ${snip(key)}: no message`); return; }
-    const ch = await where[1]();
+    let ch = null;
     try {
+      ch = await where[1]();
       const msg = await ch.messages.fetch(where[0][key]);
       const sp = spillOut(String(op.text ?? ''));
-      try { await msg.edit({ content: sp.content, components: Array.isArray(op.rows) ? toRows(op.rows) : [], ...(sp.files.length ? { files: sp.files } : {}) }); } finally { sp.done(); }
+      try { await unarchiving(ch, () => msg.edit({ content: sp.content, components: Array.isArray(op.rows) ? toRows(op.rows) : [], ...(sp.files.length ? { files: sp.files } : {}) })); } finally { sp.done(); }
       if (typeof op.reply === 'string' && op.reply) {
         const rp = spillOut(op.reply);
         const back = { content: rp.content, allowedMentions: { parse: [] }, ...(rp.files.length ? { files: rp.files } : {}) };
-        try { noteOwn(await msg.reply(back)); logged('board', back); }
+        try { noteOwn(await unarchiving(ch, () => msg.reply(back))); logged('board', back); }
         catch (e) { say(`edit reply failed: ${snip(e?.message)}`); }
         finally { rp.done(); }
       }
     } catch (e) {
+      const gone = e?.code === UNKNOWN_CHANNEL && idea.keyOf(st, st.post_channels[key]);
+      if (gone) return ideaGone(gone);
       if (e?.code !== UNKNOWN_MESSAGE) throw e;
       say(`edit ${snip(key)}: no message`);
     }
@@ -455,7 +860,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   function fileText(text) {
     const two = (n) => String(n).padStart(2, '0');
     return text
-      .replace(/ ?\{\{c[0-9]{1,9}\}\}/g, (token) => deskLib.needsYouText(token, st.desk_msgs, st.guild_id, cfg().channel).content)
+      .replace(/ ?\{\{c[0-9]{1,9}\}\}/g, (token) => deskLib.needsYouText(token, st.desk_msgs, st.guild_id, cfg().channel, st.desk_chans).content)
       .replace(/<t:([0-9]+):R>/g, (_, secs) => {
         const d = new Date(secs * 1000);
         const day = now() - d.getTime() >= DAY_MS ? `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ` : '';
@@ -517,7 +922,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   // be resolved is kept in st.needs_you and drawn again after the desk cards of a tick are posted.
   async function drawNeedsYou(op) {
     const ch = await home();
-    const { content, unresolved } = deskLib.needsYouText(op.text, st.desk_msgs, st.guild_id, cfg().channel);
+    const { content, unresolved } = deskLib.needsYouText(op.text, st.desk_msgs, st.guild_id, cfg().channel, st.desk_chans);
     const payload = { content, allowedMentions: { parse: [] }, components: toRows(Array.isArray(op.rows) ? op.rows : []) };
     const before = st.needs_you_msg;
     const reposted = op.repost ? await repostBoard(ch, payload, op) : false;
@@ -726,7 +1131,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   // Project mode has no status card: a `card` op is consumed and nothing is sent.
   const dropCard = () => {};
 
-  const handlers = { needs_you: drawNeedsYou, liveness_reply: opLivenessReply, liveness: opLiveness, create_channel: opCreateChannel, channel_overwrite: opChannelOverwrite, ireply: opIreply, presence: opPresence, approval: opApproval, dialog: opDialog, prompt: opPrompt, edit: opEdit, post: opPost, card: ops ? opCard : dropCard, thread: opThread, archive: opArchive };
+  const handlers = { needs_you: drawNeedsYou, liveness_reply: opLivenessReply, liveness: opLiveness, create_channel: opCreateChannel, channel_overwrite: opChannelOverwrite, ireply: opIreply, presence: opPresence, approval: opApproval, dialog: opDialog, prompt: opPrompt, edit: opEdit, post: opPost, card: ops ? opCard : dropCard, thread: opThread, archive: opArchive, idea_thread: opIdeaThread };
 
   // Run fn until it succeeds; 5xx/network backs off 1s,2s,4s… capped at 60s. Throws on 4xx.
   async function withRetry(fn) {
@@ -792,6 +1197,8 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
       if (desk && !closed && (await deskCards()) > 0 && st.needs_you) { // a new card may resolve a pinned link
         try { await withRetry(() => drawNeedsYou(st.needs_you)); } catch (e) { say(`needs you redraw failed: ${snip(e?.message)}`); }
       }
+      await flushRows();
+      await flushMsgs({ tick: true });
       liveTick();
     } finally { busy = false; }
   }
@@ -828,14 +1235,32 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const out = cardOut(card, null);
     try {
       await withRetry(async () => {
-        const msg = await ch.messages.fetch(mid);
-        await msg.edit({ ...out.payload, components: out.payload.components || [] });
+        const at = st.desk_chans[mid] ? await client.channels.fetch(st.desk_chans[mid]) : ch;
+        const msg = await at.messages.fetch(mid);
+        await unarchiving(at, () => msg.edit({ ...out.payload, components: out.payload.components || [] }));
       });
       return true;
     } catch (e) {
       if (isRetryable(e)) throw e;
       return false;
     } finally { out.done(); }
+  }
+
+  // fn(channel, thread id or null) where the card belongs: its idea thread (card.thread_key), else home. A thread the
+  // bridge does not have, or one found deleted here, sends the card home: a question is never invisible.
+  async function atCard(home, card, fn) {
+    const key = card.thread_key;
+    const id = key ? st.threads[key] : null;
+    if (id) {
+      try {
+        const t = await client.channels.fetch(id);
+        return await unarchiving(t, () => fn(t, id));
+      } catch (e) {
+        if (e?.code !== UNKNOWN_CHANNEL) throw e;
+        await ideaGone(key);
+      }
+    }
+    return fn(home, null);
   }
 
   let noHomeSaid = false;
@@ -862,15 +1287,16 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
       if (closed) return posted;
       try {
         if (card.react && card.react_to) {
-          const msg = await ch.messages.fetch(String(card.react_to));
-          await msg.react(String(card.react));
+          await atCard(ch, card, async (at) => (await at.messages.fetch(String(card.react_to))).react(String(card.react)));
         } else if (card.edit === true && await editShown(ch, card)) {
           posted += 1; // the message that showed this card now shows the new text: nothing posted, no ping
         } else {
           const out = cardOut(card, cfg().user);
-          let msg;
-          try { msg = await withRetry(() => sendOwn(ch, out.payload, 'engine')); } finally { out.done(); }
+          let msg; let thread;
+          try { [msg, thread] = await withRetry(() => atCard(ch, card, async (at, id) => [await sendOwn(at, out.payload, 'engine'), id])); } finally { out.done(); }
           st.desk_msgs[String(msg.id)] = card.id; trim(st.desk_msgs, DIALOGS_KEEP);
+          if (thread) st.desk_chans[String(msg.id)] = thread;
+          for (const mid of Object.keys(st.desk_chans)) if (!st.desk_msgs[mid]) delete st.desk_chans[mid];
           posted += 1;
         }
         say(`desk card ${card.id} ${card.type}`);
@@ -960,6 +1386,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
 
   async function onReady() {
     const snapshot = snowflake(now()); // a Discord snowflake for now: later ids are live traffic's
+    markIdeaGaps();
     if (!st.gap_after && st.home_last_id) { st.gap_after = st.home_last_id; save(); } // the gap starts at the last id seen before this reconnect; live traffic moves home_last_id, not this
     let ch = null;
     try { ch = await home(); } catch (e) { say(`ready: home channel fetch failed: ${snip(e?.message)}`); }
@@ -969,6 +1396,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     try { applyPresence(); } catch (e) { say(`presence failed: ${snip(e?.message)}`); }
     say('connected');
     await catchUp(snapshot);
+    await catchUpIdeas();
   }
 
   function onDisconnect() { registered = false; st.connected = false; save(); say('disconnected'); }
@@ -1262,7 +1690,11 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (!msg || msg.author?.bot) return;
     noteSeen(msg); // here, before the routing: thread text goes to onSourceMessage, an armed reply returns below
     const ref = msg.reference?.messageId;
-    if (!ref || !Object.hasOwn(st.reply_armed, ref)) return desk && isHome(msg) ? onDeskMessage(msg) : onSourceMessage(msg);
+    if (!ref || !Object.hasOwn(st.reply_armed, ref)) {
+      const key = desk && !ops ? idea.keyOf(st, msg.channel?.id ?? msg.channelId) : null; // a message of an idea thread: the engine's, never a home command, `source:` or `missed`
+      if (key) return ideaIntake(key, msg);
+      return desk && isHome(msg) ? onDeskMessage(msg) : onSourceMessage(msg);
+    }
     const uid = String(msg.author?.id);
     if (!allowFrom().has(uid)) return;
     const text = String(msg.content ?? '').trim().slice(0, REPLY_TEXT_MAX);
@@ -1279,13 +1711,17 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (typeof id !== 'string' || !id.startsWith('ab:')) return;
     const qTap = desk && !ops && deskLib.QTAP_RE.test(id);
     const deskTap = desk && !ops && (deskLib.TAP_RE.test(id) || qTap);
+    const ideaStart = id === IDEA_START;
     const startTap = deskLib.START_RE.exec(id); // matched with no desk too: a leftover prompt is never an event
-    if (!allowFrom().has(String(i.user?.id)) || ((deskTap || startTap) && !isHome(i))) { // desk cards live in the home channel only
+    // desk cards live in the home channel and in idea threads; the bridge's own Start prompt at home only
+    const cardPlace = isHome(i) || (deskTap && idea.keyOf(st, i.channelId) !== null);
+    if (!allowFrom().has(String(i.user?.id)) || (deskTap && !cardPlace) || (startTap && !isHome(i))) {
       try { const no = { content: 'Not authorized.', flags: 64 }; await i.reply(no); logged('bridge', no); } catch (e) { say(`reply failed: ${snip(e?.message)}`); }
       say(`click ${snip(id)}: not authorized`);
       if (ops && id.startsWith('ab:ops:')) writeEvent({ type: 'rejected', what: id, user: String(i.user?.id), ts: now() });
       return;
     }
+    if (ideaStart) return onIdeaStart(i);
     if (startTap) return onDeskStart(i, startTap[1], startTap[2]);
     if (deskTap) { // a desk card's button: one engine inbox row (source button), keyed by the interaction id
       markSeen(i.createdTimestamp);
@@ -1376,10 +1812,17 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     client.on('shardReady', ready);
     client.on('shardResume', ready);
     client.on('shardDisconnect', onDisconnect);
+    client.on('threadDelete', (t) => {
+      const key = idea.keyOf(st, t?.id);
+      if (key) ideaGone(key).catch((e) => say(`thread delete: ${snip(e?.message)}`));
+    });
     client.on('error', (e) => say(`client error: ${snip(e?.message)}`));
   }
 
   function close() { closed = true; }
+
+  // At start: the list the lead's plugin reads is rebuilt from the state.
+  if (!ops) { try { idea.write(dir, st.threads); } catch (e) { say(`idea-threads.json not written: ${snip(e?.message)}`); } }
 
   // /new-project's pasted token (ops only): a one-shot mode-600 file under <dir>/np-token/, never an event or a log line.
   // Returns the file's base name; the board reads it, pipes it into tmux-ctl discord token and deletes it.
@@ -1436,5 +1879,5 @@ function main() {
   client.login(token).catch((e) => { log(`login failed: ${scrub(e?.message)}`); process.exit(1); });
 }
 
-module.exports = { createBridge, readToken, DLG_RE };
+module.exports = { createBridge, readToken, DLG_RE, fetchBytes };
 if (require.main === module) main();

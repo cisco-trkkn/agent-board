@@ -136,7 +136,9 @@ function createBackend(opts) {
     // a job's own env (a trial's Code Mode switch) reaches the worker through `tmux-ctl agent --env K=V`
     const jobEnv = Object.entries(job.env || {}).flatMap(([k, v]) => ["--env", `${k}=${v}`]);
     // --trust: the worker's repo root is trusted before claude starts (engine worker trust D3), resumes included
-    const args = ["agent", window, "--dir", job.worktree, "--trust", ...extra, ...jobEnv,
+    // --thread: the job of a spec from an idea thread; its window gets @tc_thread, so its prompts go to that thread
+    const thread = job.thread ? ["--thread", job.thread] : [];
+    const args = ["agent", window, "--dir", job.worktree, "--trust", ...extra, ...jobEnv, ...thread,
       "--model", job.model, "--effort", job.effort, "--brief", briefPath];
     const env = ctlEnv();
     env.ENGINE_JOB = String(job.id);

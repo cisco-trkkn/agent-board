@@ -340,10 +340,11 @@ _dc_audit() {
 
 # _dc_send send|snap [--thread <key>] [-m <text>] [--project <name>] <file>…|[<project>]
 # send: one post op carrying the files (absolute paths, each checked before anything is written).
+# Without --thread, TC_THREAD (a thinker's own thread) is the thread. Exit 3: an idea thread's text is out of shape.
 # snap: headless Chrome screenshots the board into <dir>/tmp/ and sends it with delete_files (the bridge removes it after the send).
 # The board URL carries the token: it only goes to Chrome's argv, never to an op, a message or a log line.
 _dc_send() {
-  local mode="$1" project="" thread="-" text="" f p n
+  local mode="$1" project="" thread="${TC_THREAD:--}" text="" f p n rc
   shift
   local -a files=() pos=()
   while (( $# )); do
@@ -397,7 +398,15 @@ _dc_send() {
       local -a base=("${(@)files:t}"); text="${(j:, :)base}"
     fi
   fi
-  python3 -I "${_DC_TOOLS:h}/board/discord_send.py" "$project" "$thread" "$delete" "$text" "${files[@]}" || { print -u2 "$mode: could not write the post"; return 1 }
+  python3 -I "${_DC_TOOLS:h}/board/discord_send.py" "$project" "$thread" "$delete" "$text" "${files[@]}"
+  rc=$?
+  if (( rc )); then
+    (( delete )) && rm -f "${files[@]}"   # a snapshot that will never be posted
+    (( rc == 3 )) && return 3             # idea thread: the text is out of shape, the note is on stderr
+    (( rc == 4 )) && return 4             # no such idea thread, already said
+    print -u2 "$mode: could not write the post"
+    return 1
+  fi
   n=${#files}
   print -r -- "$mode: 1 post, $n file$([[ $n == 1 ]] || print s)"
 }

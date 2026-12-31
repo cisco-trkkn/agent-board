@@ -9,7 +9,10 @@
 # Seam: TC_TEAMMATE_ARGS_FILE (a file holding the args line instead of `ps -o args= -p $CLAUDE_PID`).
 # Not async: the mark must exist before the turn can end. Fail-open: any error exits 0 with nothing printed.
 # --scoped (the plugin registration) is accepted and changes nothing.
+# Thinker (AGENT_BOARD_THINKER=1): does nothing, a thinker never hands off (its summary and `engine thread refresh` replace it),
+# also if the lead marker leaked into its environment.
 emulate -L zsh
+[[ "$AGENT_BOARD_THINKER" == 1 ]] && exit 0
 [[ "$AGENT_BOARD_LEAD" == 1 ]] || exit 0   # before the input is read: this runs on every Write and Edit of every session
 {
   input="$(cat)"

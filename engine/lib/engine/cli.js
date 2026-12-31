@@ -28,10 +28,10 @@ const desk = lazy("../desk");
 const deskLead = lazy("../desk/lead");
 const watchWaits = lazy("./watchdog/waits");
 
-const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "set-integration", "schedule", "wake", "merge-branch",
-  "repo", "inbox-add", "ask", "question", "say", "pane", "keepalive", "note", "pause", "unpause", "stop"];
+const SUBS = ["run", "status", "events", "resume", "signal", "rebuild", "enqueue", "start", "done", "drop", "plan-ready", "set-integration", "schedule", "wake", "merge-branch",
+  "repo", "inbox-add", "thread", "ask", "question", "say", "pane", "keepalive", "note", "pause", "unpause", "stop"];
 const USAGE = `engine: usage: engine <${SUBS.join("|")}> ...\n`;
-const ANSWERS = ["approve", "deny", "fail"];
+const ANSWERS = ["approve", "deny", "fail", "retry", "drop"]; // retry|drop: the plan question (core:plan); inbox.signal checks the wait's own options
 const OK_OUTCOME = /^(merged|mr|kept)/;
 // Bookkeeping events the foreground printer hides: three deadline re-arms per job every two minutes, timer and inbox
 // plumbing, session id updates and the step journal's intent/done pair. `engine events` prints everything.
@@ -40,8 +40,8 @@ const TICK_MS_FAKE = 100;
 
 const VALUE_FLAGS = new Set(["--integration", "--batch", "--project", "--backend", "--note", "--script", "--budget-attempts", "--budget-tokens",
   "--runner", "--gate", "--worktree", "--outcome", "--rule", "--skip-if-weekly-usage", "--key", "--proposal", "--session", "--branch",
-  "--until", "--for", "--at", "--window"]);
-const BOOL_FLAGS = new Set(["--push", "--waiting", "--check", "--apply", "--preflight", "--here", "--unfinished", "--dry-run", "--lead", "--keepalive"]);
+  "--until", "--for", "--at", "--window", "--thread"]);
+const BOOL_FLAGS = new Set(["--push", "--waiting", "--check", "--apply", "--preflight", "--here", "--unfinished", "--dry-run", "--lead", "--keepalive", "--json"]);
 
 // `extra`: value flags only this subcommand takes.
 function parseArgs(argv, extra) {
@@ -496,7 +496,7 @@ function cmdSignal(args, io) {
 // ---- the queue: enqueue, start, done, drop (spec section 6) ----------------------------------------------------
 
 const START_RUNNING = 4; // `engine start` when an engine already runs for the project (R5): not a failure for the caller
-const ENQUEUE_USAGE = "usage: engine enqueue <spec> --runner lead|engine --integration merge|mr|keep [--push (implied by mr)] --batch <id> [--gate <id>] [--worktree <path>] [--budget-attempts N] [--budget-tokens N] [--project P]";
+const ENQUEUE_USAGE = "usage: engine enqueue <spec> --runner lead|engine --integration merge|mr|keep [--push (implied by mr)] --batch <id> [--thread <key>] [--gate <id>] [--worktree <path>] [--budget-attempts N] [--budget-tokens N] [--project P]";
 
 // The real path of a file that need not exist yet: symlinks are resolved in the part that does, and a link to nothing
 // is followed to where it leads. `hops` ends a loop of links.
@@ -525,6 +525,19 @@ function specOf(dir, checkout, file) {
 // Writes one inbox row and nothing else. A spec of this repo that the engine cannot run is queued for the lead, never
 // refused: a queue is enqueued unattended, and a refused spec would drop out of it. A spec outside the repo is refused:
 // no lead of this project can run it, and it would hold the queue's turn.
+// Why a thread's spec is not accepted (planner's call 8: refused, never queued for the lead), or null: the thread is not
+// known, or the spec is not a committed, unchanged file of a git checkout.
+function threadSpecRefusal(project, key, worktree, rel) {
+  if (!dbExists(project)) return `no thread ${key}`;
+  const d = db.open(project);
+  try { if (!require("../threads/store").get(d, key)) return `no thread ${key}`; } finally { d.close(); }
+  if (!worktree) return "a thread's spec must be in a git checkout";
+  if (!fs.existsSync(path.resolve(worktree, rel))) return `no such spec file: ${rel}`;
+  if (git(worktree, ["ls-files", "--", rel]) !== rel) return `${rel} is not committed: commit it first`;
+  if (git(worktree, ["status", "--porcelain", "--", rel])) return `${rel} has uncommitted changes: commit it first`;
+  return null;
+}
+
 function cmdEnqueue(args, io) {
   const p = parseArgs(args);
   const f = p.flags || {};
@@ -545,6 +558,9 @@ function cmdEnqueue(args, io) {
   const stored = found.rel + (spec.includes("#") ? spec.slice(spec.indexOf("#")) : "");
   const refusal = worktree && integrationRefusal(loadConfig(mainRoot(worktree)), f.integration); // no checkout: no engine.json to read
   if (refusal) { io.err(`engine: enqueue: ${refusal}\n`); return 2; }
+  const thread = f.thread || process.env.TC_THREAD || null;
+  const threadRefusal = thread && threadSpecRefusal(project, thread, worktree, found.rel);
+  if (threadRefusal) { io.err(`engine: enqueue: ${threadRefusal}\n`); return 2; }
   let runner = f.runner;
   let why = null;
   let plan = null;
@@ -553,6 +569,8 @@ function cmdEnqueue(args, io) {
     else if (!worktree) why = "not inside a git checkout";
     else if (!fs.existsSync(path.resolve(worktree, found.rel))) why = `no such spec file: ${found.rel}`;
     else ({ why = null, plan = null } = planCheck(worktree, stored));
+    // a thread's spec without a usable plan waits for one (the lead writes it); only a gate sends it to the lead
+    if (why && thread && !f.gate) why = null;
     if (why) runner = "lead";
   }
   const d = db.open(project);
@@ -562,11 +580,11 @@ function cmdEnqueue(args, io) {
     const have = d.prepare("SELECT state FROM specs WHERE id=?").get(stored);
     if (have) { io.err(`engine: enqueue: ${stored} is already in the database (${have.state})\n`); return 1; }
     // the branch is the spec's own only when its checkout is: --worktree given, or an engine request (enqueued from its worktree)
-    queue.enqueue(d, stored, { runner, integration: f.integration, push: pushConsent(f), batch: f.batch, gate: f.gate || null, worktree: worktree || null,
+    queue.enqueue(d, stored, { runner, integration: f.integration, push: pushConsent(f), batch: f.batch, gate: f.gate || null, worktree: worktree || null, ...(thread ? { thread } : {}),
       branch: (worktree && (f.worktree || f.runner === "engine") && git(worktree, ["branch", "--show-current"])) || null, plan, ...budget, ...(why ? { reason: why } : {}) }, Date.now() / 1000);
   } finally { d.close(); }
   if (why) io.err(`engine: enqueue: ${why}: queued for the lead\n`);
-  io.out(`queued ${stored} (${runner})`);
+  io.out(`queued ${stored} (${runner}${thread && runner === "engine" && !plan ? ", needs a plan" : ""})`);
   return 0;
 }
 
@@ -697,6 +715,48 @@ function cmdDrop(args, io) {
   } finally { d.close(); }
   io.out(`drop of ${spec} sent: the engine applies it at its next tick; engine status and the feed show the result`);
   if (!engineRunning(project)) io.out("no engine is running: tmux-ctl engine start applies the drop");
+  return 0;
+}
+
+const PLAN_READY_USAGE = "usage: engine plan-ready <spec> [--project P]";
+
+// The lead hands over the plan of a spec that is `planning` (`[Engine] plan wanted: <spec>`), from the checkout it wrote
+// it in: the check of an enqueue with a plan (planCheck), the plan and its tasks committed and unchanged, and `registry
+// validate`. One inbox row; the core checks the plan again when it drains it, records the checkout and starts the spec.
+function cmdPlanReady(args, io) {
+  const p = parseArgs(args);
+  if (p.error || p.pos.length !== 1) { io.err(`engine: plan-ready: ${p.error || PLAN_READY_USAGE}\n`); return 2; }
+  const project = resolveProject(p.flags, io);
+  if (!project) return 2;
+  const spec = p.pos[0];
+  const refuse = (why) => { io.err(`engine: plan-ready: ${why}\n`); return 1; };
+  if (!dbExists(project)) return refuse(`${spec} is not in the queue`);
+  const d = db.open(project);
+  try {
+    const state = queue.planRefusal(d, spec);
+    if (state) return refuse(state);
+    const worktree = git(io.cwd, ["rev-parse", "--show-toplevel"]);
+    if (!worktree) return refuse("not inside a git checkout: run it from the spec's worktree");
+    const bad = repoStore.check(d, worktree, "plan-ready"); // as `engine enqueue`: a checkout of another repo is not the spec's
+    if (bad) return refuse(`${spec} is not in ${project}'s repo ${repoStore.shown(bad.stored || "")}`);
+    const found = planCheck(worktree, spec);
+    if (found.why) return refuse(found.why);
+    for (const rel of [found.plan, `${found.plan}.tasks.json`]) {
+      if (git(worktree, ["ls-files", "--", rel]) !== rel) return refuse(`${rel} is not committed: commit it first`);
+      if (git(worktree, ["status", "--porcelain", "--", rel])) return refuse(`${rel} has uncommitted changes: commit it first`);
+    }
+    const lines = [];
+    let rc;
+    try { rc = require("../registry/validate").main([found.plan], { cwd: worktree, out: (l) => lines.push(l) }); } catch (e) {
+      return refuse(`registry validate: ${String((e && e.message) || e).split("\n")[0]}`);
+    }
+    if (rc) return refuse(`registry validate: ${lines[0] || `exit ${rc}`}`);
+    const n = d.prepare("SELECT COUNT(*) AS n FROM inbox WHERE spec=? AND source='user' AND kind='plan_ready'").get(spec).n;
+    inbox.insert(d, { source: "user", source_id: n ? `plan_ready:${spec}#${n + 1}` : `plan_ready:${spec}`, spec, kind: "plan_ready",
+      payload: { plan: found.plan, worktree, branch: git(worktree, ["branch", "--show-current"]) || null } }, Date.now() / 1000);
+    io.out(`plan of ${spec} sent: ${found.plan}; the engine checks it again and starts the spec at its next ticks`);
+  } finally { d.close(); }
+  if (!engineRunning(project)) io.out("no engine is running: tmux-ctl engine start takes the plan");
   return 0;
 }
 
@@ -965,35 +1025,135 @@ function cmdMergeBranch(args, io) {
 const SNOWFLAKE = /^[0-9]{5,25}$/;
 const readStdin = (io) => (typeof io.stdin === "function" ? io.stdin() : fs.readFileSync(0, "utf8"));
 
-// The bridge's path in: `engine inbox-add --source user|button --source-id <discord id>`, the row's payload as JSON on
-// stdin. A repeated delivery (the same source id) is one row. Prints `added` or `duplicate`, then `engine not running`
-// when no engine runs (the bridge then asks the user with a Start prompt).
+// The bridge's path in: `engine inbox-add --source user|button|bridge --source-id <id> [--kind K]`, the row's payload as
+// JSON on stdin. A repeated delivery (the same source id) is one row. Prints `added` or `duplicate`, then `engine not
+// running` when no engine runs (the bridge then asks the user with a Start prompt).
+// `--kind` marks an idea thread's row (S3 b threads §2); without it a user row is a home message and a button row a tap.
+// Each kind has one source. `thread_refresh` and `plan_ready` rows have commands of their own.
+const THREAD_KINDS = { thread_message: "user", thread_opened: "bridge", thread_deleted: "bridge" };
+const INBOX_FLAGS = new Set(["--source", "--source-id", "--kind"]);
+const INBOX_USAGE = "usage: engine inbox-add --source user|button|bridge --source-id <id> [--kind thread_message|thread_opened|thread_deleted] [--project P] < payload.json";
+const str = (v, max) => typeof v === "string" && v.length <= max;
+
+// Real paths on both sides, so that a link cannot point out of the folder. `.native` resolves `..` after a link as the
+// system does when it opens the file; the plain realpathSync drops `link/..` from the text first.
+function inThreadFiles(dir, f) {
+  if (!f || typeof f.name !== "string" || !Number.isInteger(f.size) || f.size < 0 || typeof f.path !== "string" || !path.isAbsolute(f.path)) return false;
+  try {
+    const real = fs.realpathSync.native(f.path);
+    return real.startsWith(fs.realpathSync.native(dir) + path.sep) && fs.statSync(real).isFile();
+  } catch (_) { return false; } // a file or folder that is not there
+}
+
+// What is wrong with a thread row, or null. Whether the key has a thread is the core's check: it drops the row.
+function threadRefusal(kind, sid, p, project) {
+  const { KEY_RE, dirOf } = require("../threads/store");
+  if (typeof p.thread_key !== "string" || !KEY_RE.test(p.thread_key)) return "thread_key is idea:<slug>";
+  if (kind !== "thread_message") {
+    return SNOWFLAKE.test(String(p.thread_id)) && sid === `${kind.slice("thread_".length)}:${p.thread_id}` ? null
+      : `a ${kind} payload is {thread_key, thread_id}, and its source id is ${kind.slice("thread_".length)}:<thread_id>`;
+  }
+  const shape = "a thread_message payload is {thread_key, message_id (the source id), author_id, text, ts, reply_card?, files: [{path, name, size}]}";
+  if (!SNOWFLAKE.test(sid) || p.message_id !== sid || !p.author_id || !str(p.author_id, 30) || !str(p.text, 4000) || !Number.isFinite(p.ts)
+    || !replyCard(p.reply_card) || !Array.isArray(p.files)) return shape;
+  if (p.files.length > 10) return "more than 10 files";
+  if (!p.text && !p.files.length) return "a message has a text or a file";
+  const dir = path.join(dirOf(project, p.thread_key), "files");
+  return p.files.every((f) => inThreadFiles(dir, f)) ? null : `every file is {path, name, size} and lies in ${dir}`;
+}
+
+const replyCard = (v) => v === undefined || v === null || /^c[0-9]{1,9}$/.test(v);
+
 function cmdInboxAdd(args, io) {
-  const at = (f) => { const i = args.indexOf(f); return i >= 0 && i + 1 < args.length ? args[i + 1] : null; };
-  const source = at("--source");
-  const sid = at("--source-id");
-  const usage = (why) => { io.err(`engine: inbox-add: ${why || "usage: engine inbox-add --source user|button --source-id <id> [--project P] < payload.json"}\n`); return 2; };
-  const rest = args.filter((a, i) => !["--source", "--source-id"].includes(a) && !["--source", "--source-id"].includes(args[i - 1]));
-  const q = parseArgs(rest);
-  if (q.error || q.pos.length || !["user", "button"].includes(source) || !SNOWFLAKE.test(String(sid))) return usage(q.error);
+  const usage = (why) => { io.err(`engine: inbox-add: ${why || INBOX_USAGE}\n`); return 2; };
+  const q = parseArgs(args, INBOX_FLAGS);
+  if (q.error || q.pos.length) return usage(q.error);
+  const { source, kind } = q.flags;
+  const sid = String(q.flags["source-id"]);
+  const known = kind === undefined ? ["user", "button"].includes(source) && SNOWFLAKE.test(sid)
+    : Object.hasOwn(THREAD_KINDS, kind) && THREAD_KINDS[kind] === source;
+  if (!known) return usage();
   const project = resolveProject(q.flags, io);
   if (!project) return 2;
   let payload;
   try { payload = JSON.parse(readStdin(io)); } catch (_) { return usage("the payload on stdin is not JSON"); }
-  const str = (v, max) => typeof v === "string" && v.length <= max;
-  const ok = payload && typeof payload === "object" && str(String(payload.message_id ?? ""), 30) && str(String(payload.author_id ?? ""), 30)
-    && (source === "user" ? str(payload.text, 4000) && (payload.reply_card === undefined || payload.reply_card === null || /^c[0-9]{1,9}$/.test(payload.reply_card))
-      : str(payload.custom_id, 100) && payload.custom_id.startsWith("ab:desk:"));
-  if (!ok) return usage(`a ${source} payload is {${source === "user" ? "text, message_id, author_id, reply_card?" : "custom_id (ab:desk:…), message_id, author_id"}}`);
+  if (!payload || typeof payload !== "object") return usage("the payload is not an object");
+  if (kind !== undefined) {
+    const why = threadRefusal(kind, sid, payload, project);
+    if (why) return usage(why);
+  } else {
+    const ok = str(String(payload.message_id ?? ""), 30) && str(String(payload.author_id ?? ""), 30)
+      && (source === "user" ? str(payload.text, 4000) && replyCard(payload.reply_card)
+        : str(payload.custom_id, 100) && payload.custom_id.startsWith("ab:desk:"));
+    if (!ok) return usage(`a ${source} payload is {${source === "user" ? "text, message_id, author_id, reply_card?" : "custom_id (ab:desk:…), message_id, author_id"}}`);
+  }
   const d = db.open(project);
   let dup;
   try {
-    dup = !!d.prepare("SELECT 1 FROM inbox WHERE source=? AND source_id=?").get(source, String(sid));
-    inbox.insert(d, { source, source_id: String(sid), kind: source === "user" ? "message" : "tap", payload }, Date.now() / 1000);
+    dup = !!d.prepare("SELECT 1 FROM inbox WHERE source=? AND source_id=?").get(source, sid);
+    inbox.insert(d, { source, source_id: sid, kind: kind || (source === "user" ? "message" : "tap"), payload }, Date.now() / 1000);
   } finally { d.close(); }
   io.out(dup ? "duplicate" : "added");
   if (!engineRunning(project)) io.out("engine not running");
   return 0;
+}
+
+// ---- idea threads (S3 b threads): `engine thread list [--json]` and `engine thread refresh [--thread <key>]` -----------------
+
+const THREAD_USAGE = "usage: engine thread list [--json] | engine thread refresh [--thread <key>] [--project P] (--thread defaults to TC_THREAD)";
+
+// The threads as the table has them, read-only: no database, or one from before the threads, has none, and nothing is created or migrated.
+function readThreads(project) {
+  if (!dbExists(project)) return [];
+  const d = new (require("node:sqlite").DatabaseSync)(paths.dbPath(project), { readOnly: true });
+  try {
+    return d.prepare("SELECT t.key, t.state, t.state_since AS since, t.pane, t.spec, " +
+      "(SELECT COUNT(*) FROM thread_messages m WHERE m.key = t.key AND m.state != 'delivered') AS waiting " +
+      "FROM threads t ORDER BY t.created_at, t.rowid").all().map((r) => ({ ...r }));
+  } catch (e) {
+    if (/no such table/.test(String(e.message))) return [];
+    throw e;
+  } finally { d.close(); }
+}
+
+function threadList(q, project, io) {
+  const rows = readThreads(project);
+  if (q.flags.json) io.out(JSON.stringify(rows));
+  else if (!rows.length) io.out("no threads");
+  else for (const r of rows) io.out([r.key, r.state, new Date(r.since * 1000).toISOString(), r.pane || "-", r.spec || "-", r.waiting].join("\t"));
+  return 0;
+}
+
+// One `thread_refresh` row for an active thread; the desk turns it into a park that reopens at once. Two rows before the
+// engine reads them are one refresh (desk/threads onRefresh), so a second ask is not refused while the thread is active.
+function threadRefresh(q, project, io) {
+  const key = q.flags.thread || process.env.TC_THREAD;
+  if (!key) { io.err(`engine: thread: ${THREAD_USAGE}\n`); return 2; }
+  const none = () => { io.err(`engine: thread: no thread ${key}\n`); return 1; };
+  if (!dbExists(project)) return none();
+  const d = db.open(project);
+  let state;
+  try {
+    state = db.tx(d, () => {
+      const t = require("../threads/store").get(d, key);
+      if (!t) return null;
+      if (t.state === "active") inbox.insert(d, { source: "user", source_id: require("node:crypto").randomUUID(), kind: "thread_refresh", payload: { thread_key: key } }, Date.now() / 1000);
+      return t.state;
+    });
+  } finally { d.close(); }
+  if (state === null) return none();
+  if (state !== "active") { io.err(`engine: thread: ${key} is ${state}: only an active thread can refresh\n`); return 1; }
+  if (!engineRunning(project)) io.out("no engine is running: the refresh waits for the engine's next start");
+  return 0;
+}
+
+function cmdThread(args, io) {
+  const [verb, ...rest] = args;
+  const q = parseArgs(rest);
+  if (q.error || q.pos.length || !["list", "refresh"].includes(verb)) { io.err(`engine: thread: ${q.error ? `${q.error}; ` : ""}${THREAD_USAGE}\n`); return 2; }
+  const project = resolveProject(q.flags, io);
+  if (!project) return 2;
+  return verb === "list" ? threadList(q, project, io) : threadRefresh(q, project, io);
 }
 
 // The on-demand lead's calls: `ask --lead "<q>" --option a --option b [--recommend a --why "<r>"]`,
@@ -1226,11 +1386,13 @@ async function main(argv, io0) {
       case "start": return await cmdStart(rest, io);
       case "done": return cmdDone(rest, io);
       case "drop": return cmdDrop(rest, io);
+      case "plan-ready": return cmdPlanReady(rest, io);
       case "set-integration": return cmdSetIntegration(rest, io);
       case "schedule": return await cmdSchedule(rest, io);
       case "wake": return await cmdWake(rest, io);
       case "merge-branch": return cmdMergeBranch(rest, io);
       case "inbox-add": return cmdInboxAdd(rest, io);
+      case "thread": return cmdThread(rest, io);
       case "ask": return cmdAsk(rest, io);
       case "question": return await require("../questions/cli").main(rest, io, { resolveProject, now: () => Date.now() / 1000,
         tick: (project, out) => require("../questions/tick").cli(project, out, engineRunning) });

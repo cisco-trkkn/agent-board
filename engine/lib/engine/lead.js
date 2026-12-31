@@ -10,6 +10,8 @@ const iso = (s) => new Date(s * 1000).toISOString();
 // event kind -> the line's text, exactly as Global Constraints gives it
 const TEXT = {
   lead_turn: (e) => `[Engine] your turn: ${e.spec}`,
+  plan_asked: (e) => `[Engine] plan wanted: ${e.spec}`, // a thread's spec at its turn: the lead writes the plan only
+  plan_refused: (e, d) => `[Engine] plan refused: ${e.spec}: ${d.reason}`, // the core's own check of a plan `plan-ready` sent
   awaiting_you: (e, d) => `[Engine] awaiting you: ${e.spec}: ${d.question}`,
   stale_wait: (e, d) => d.text, // core.js writes the whole line: the feed's is the same one (queue-fixes D14)
   answer_held: (e, d) => d.text, // likewise: `[Engine] answered: <spec>: <answer>; resumes after <spec>`
@@ -21,6 +23,7 @@ const TEXT = {
   engine_error: (e, d) => `[Engine] stopped: ${d.error}`,
   engine_stopped: (e, d) => `[Engine] stopped: ${d.text}`,
   queue_finished: (e, d) => `[Engine] queue finished: ${typeof d.report === "string" && d.report ? d.report : "(no report)"}`, // R15
+  tell_failed: (e, d) => d.text, // core.js: a line for a job's agent that tmux-ctl tell keeps refusing
   lead_tasks: (e, d) => d.text, // the lead-only tasks of a spec that ended well
   desk: (e, d) => d.lead_line, // the desk's lines to the on-demand lead ([Desk] answer: …)
 };

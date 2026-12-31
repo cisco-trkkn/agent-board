@@ -53,6 +53,20 @@ function pauseWords(parts) {
   return null;
 }
 
+// `idea <text>`, `idea: <text>` or `idea:<text>`, else null. `idea` alone is free text.
+function ideaWords(t) {
+  const m = /^idea(?::|\s)\s*([\s\S]*)$/i.exec(t);
+  return m && m[1] ? { action: "idea", args: { text: m[1].slice(0, 1000) } } : null;
+}
+
+// A message in an idea thread that the engine takes itself: `park`, `reopen` or `status` as the whole message, or an
+// idea to file. null for anything else: it is the thinker's.
+function threadWord(text) {
+  const t = String(text === undefined || text === null ? "" : text).trim();
+  const word = t.toLowerCase();
+  return ["park", "reopen", "status"].includes(word) ? { action: word } : ideaWords(t);
+}
+
 // text: the message; ctx: {specs: [known spec ids], replyCard: the desk_cards row the message replies to, or null}.
 // -> {action, args} | {error: "<reply text>"} | null (not a command: the resident lead's).
 function match(text, ctx = {}) {
@@ -61,6 +75,8 @@ function match(text, ctx = {}) {
   const card = ctx.replyCard;
   const hit = card && card.used_at === null ? optionWord(card, t) : undefined;
   if (hit) return { action: "answer", args: { spec: card.spec, option: hit } };
+  const idea = ideaWords(t); // before the split: `idea:<text>` is one word
+  if (idea) return idea;
   const m = /^(\S+)(?:\s+([\s\S]*))?$/.exec(t);
   const word = m[1].toLowerCase();
   const rest = (m[2] || "").trim();
@@ -85,9 +101,9 @@ function match(text, ctx = {}) {
       const p = specPath(parts[0]);
       return p ? { action: "enqueue", args: { spec: p } } : { error: `not a spec path: ${parts[0]}` };
     }
-    case "idea": return rest ? { action: "idea", args: { text: rest.slice(0, 1000) } } : null;
+    case "think": return rest ? { action: "think", args: { text: rest.slice(0, 4000) } } : null;
     default: return null;
   }
 }
 
-module.exports = { match, optionWord, resolveSpec, specPath, SPEC_PATH };
+module.exports = { match, threadWord, optionWord, resolveSpec, specPath, SPEC_PATH };

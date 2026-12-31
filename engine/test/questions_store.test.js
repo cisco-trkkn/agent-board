@@ -15,7 +15,7 @@ const seed = (d, row) => dbm.tx(d, () => { dbm.put(d, "questions", row); dbm.eve
 test("a fresh database has the questions table with its columns", () => withDb((d) => {
   assert.deepEqual(d.prepare("PRAGMA table_info(questions)").all().map((c) => c.name), ["id", "source", "subject", "spec", "wait", "key",
     "question", "options", "evidence", "ref", "card", "asked_at", "answered_at", "answer", "answered_by", "applied_at", "applied",
-    "withdrawn_at", "withdrawn_reason", "pinged_at", "closed_at"]);
+    "withdrawn_at", "withdrawn_reason", "pinged_at", "closed_at", "thread"]);
 }));
 
 test("create writes a row and its question_opened event; ids count up from 1", () => withDb((d) => {
@@ -25,7 +25,7 @@ test("create writes a row and its question_opened event; ids count up from 1", (
   assert.deepEqual({ ...a.row }, { id: 1, source: "permission", subject: "demo · w1", spec: null, wait: null, key: "p12-abc",
     question: "Do you want to proceed?", options: "allow|deny", evidence: "rm -rf build", ref: '{"pane":"%12"}', card: null, asked_at: 100,
     answered_at: null, answer: null, answered_by: null, applied_at: null, applied: null, withdrawn_at: null, withdrawn_reason: null,
-    pinged_at: null, closed_at: null });
+    pinged_at: null, closed_at: null, thread: null });
   const ev = d.prepare("SELECT kind, spec, detail FROM events ORDER BY seq").all();
   assert.deepEqual(ev.map((x) => [x.kind, x.spec, JSON.parse(x.detail).question]), [["question_opened", null, "q1"], ["question_opened", null, "q2"]]);
 }));

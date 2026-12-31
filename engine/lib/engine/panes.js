@@ -1,8 +1,9 @@
 "use strict";
 // Pane lifecycle: start (one launch path, `tmux-ctl _launch`), a verified close (ask, check the process is gone, retry
-// once, kill by PID), restart (that close, then that start), the context swap's entry (swap.js runs it) and the health read.
+// once, kill by PID; a pane that shows a permission or question dialog, when the close begins or before the retry, is
+// not asked, only killed by PID; Claude Code's own "Background work is running" exit dialog is confirmed), restart (that close, then that start), the context swap's entry (swap.js runs it) and the health read.
 // Every outside effect goes through a ctx seam so tests run on an injected clock:
-//   ctx = { db, project, caps, run, clock:{now, sleep(s)}, tmux(argv) -> {status} or nothing, hasPane(pane), pidCommand(pid), kill(pid, sig),
+//   ctx = { db, project, caps, run, clock:{now, sleep(s)}, tmux(argv) -> {status, stdout} or nothing, hasPane(pane), pidCommand(pid), kill(pid, sig),
 //           launch(argv, env) -> {status, stdout, stderr} }
 const cp = require("node:child_process");
 const path = require("node:path");
@@ -10,10 +11,18 @@ const { cleanEnv } = require("./env");
 const edb = lazyDb();
 const pt = require("./panetable");
 const snapshot = require("./snapshot");
+const { KEY_RE } = require("../threads/store");
 
 function lazyDb() { return new Proxy({}, { get: (_, k) => require("./db")[k] }); }
 
 const POLL_S = 1;
+const DIALOG = new Set(["permission", "question"]);   // states in which Enter answers a dialog: no key is typed there
+
+// Claude Code asks this on `/exit` while a shell, monitor, agent, teammate or scheduled task runs, with no setting to turn
+// it off (2.1.358). Matched only as the last thing on the screen (a session that printed it has its input box below) and
+// only with "Exit and stop tasks" selected, so Enter means that. Enter is the plain exit: the session stops its tasks,
+// notes each in its transcript and runs its SessionEnd hooks. Text that no longer matches is left to the retry and kill.
+const EXIT_DIALOG = /^[ \t]*Background work is running[ \t]*$[\s\S]*?^[ \t]*❯ 1\. Exit and stop tasks[ \t]*\n(?:[ \t]*\d\. (?:Move to background and exit|Stay)[ \t]*\n)*\s*enter to confirm · esc to cancel(?![\s\S]*\S)/m;
 
 const realClock = { now: () => Date.now() / 1000, sleep: (s) => new Promise((r) => setTimeout(r, s * 1000)) };
 
@@ -22,7 +31,7 @@ const realClock = { now: () => Date.now() / 1000, sleep: (s) => new Promise((r) 
 const tmuxBase = () => (process.env.TMUX_DASH_TMUX_ARGS || "").split(/\s+/).filter(Boolean);
 const defaults = {
   clock: realClock,
-  tmux: (argv) => { const r = cp.spawnSync("tmux", [...tmuxBase(), ...argv], { env: cleanEnv(), encoding: "utf8", timeout: 10000 }); return { status: r.error ? -1 : r.status }; },
+  tmux: (argv) => { const r = cp.spawnSync("tmux", [...tmuxBase(), ...argv], { env: cleanEnv(), encoding: "utf8", timeout: 10000 }); return { status: r.error ? -1 : r.status, stdout: r.stdout || "" }; },
   hasPane: (pane) => {
     const r = cp.spawnSync("tmux", [...tmuxBase(), "display-message", "-p", "-t", pane, "#{pane_id}"], { env: cleanEnv(), encoding: "utf8", timeout: 10000 });
     return r.status === 0 && r.stdout.trim() === pane;
@@ -65,32 +74,47 @@ async function close(ctx, pane, now) {
   const cmd0 = pid ? pidCommand(pid) : null;
   // Gone: the root PID no longer runs the command it ran when the close began (a reused PID is not the agent); with no PID, no tmux pane.
   const gone = () => (pid ? pidCommand(pid) !== cmd0 : !hasPane(pane));
-  const waitGone = async (secs) => {
+  // `asked`: this wait follows a `/exit`, so the exit dialog on the screen is confirmed, once.
+  const waitGone = async (secs, asked) => {
     const end = clock.now() + secs;
+    let confirm = asked;
     while (clock.now() < end) {
       if (gone()) return true;
+      if (confirm && exitDialog()) { tmux(["send-keys", "-t", pane, "Enter"]); confirm = false; }
       await clock.sleep(Math.min(POLL_S, end - clock.now()));
     }
     return gone();
   };
+  const exitDialog = () => {
+    const r = tmux(["capture-pane", "-p", "-t", pane, "-S", "-200"]);
+    return !!r && EXIT_DIALOG.test(r.stdout || "");
+  };
   const ask = () => { tmux(["send-keys", "-t", pane, "-l", "/exit"]); tmux(["send-keys", "-t", pane, "Enter"]); };
+  // By PID, and only while it still runs the command it ran when the close began. Without a PID there is nothing to kill.
+  const killByPid = async () => {
+    if (!pid) return "failed";
+    kill(pid, "SIGTERM");
+    if (await waitGone(graceS)) return "killed";
+    kill(pid, "SIGKILL");
+    return (await waitGone(graceS)) ? "killed" : "failed";
+  };
 
   let outcome;
   if (gone()) outcome = "exited";
+  // A pane that shows a dialog gets no key: `/exit` would be typed into the dialog and its Enter would answer it.
+  else if (row && DIALOG.has(row.state)) outcome = await killByPid();
   else {
     ask();
-    if (await waitGone(closeS)) outcome = "exited";
+    if (await waitGone(closeS, true)) outcome = "exited";
     else {
-      ask();
-      if (await waitGone(closeS)) outcome = "retried";
-      else if (!pid) outcome = "failed";
+      // The wait was long enough for a dialog to open: the pane is read again, past the caller's tick cache (a caller
+      // that keeps track of the snapshots it has worked on reads the cache after the close, as park.js does).
+      if (ctx.tick !== undefined) ctx.tick = `${ctx.tick}+x`;
+      const again = snapRow(ctx, pane, clock.now());
+      if (again && DIALOG.has(again.state)) outcome = await killByPid();
       else {
-        kill(pid, "SIGTERM");
-        if (await waitGone(graceS)) outcome = "killed";
-        else {
-          kill(pid, "SIGKILL");
-          outcome = (await waitGone(graceS)) ? "killed" : "failed";
-        }
+        ask();
+        outcome = (await waitGone(closeS, true)) ? "retried" : await killByPid();
       }
     }
   }
@@ -103,7 +127,7 @@ async function close(ctx, pane, now) {
   return { outcome, verified: outcome !== "failed" };
 }
 
-const ROLES = ["lead", "worker", "job"];
+const ROLES = ["lead", "worker", "job", "thinker"];
 const LEAD_WINDOW = "claude";
 const usage = (msg) => Object.assign(new Error(msg), { usage: true });
 const lastLine = (text) => String(text || "").split("\n").map((l) => l.trim()).filter(Boolean).pop() || "";
@@ -116,8 +140,10 @@ function launchCall(opts) {
   if (!ROLES.includes(role)) throw usage(`the role must be one of ${ROLES.join("|")}`);
   const window = opts.window || (role === "lead" ? LEAD_WINDOW : "");
   if (!window) throw usage(`a ${role} needs a window name`);
+  if (role === "thinker" && !KEY_RE.test(opts.thread || "")) throw usage(`a thinker needs a thread key idea:<slug>, not ${opts.thread || "nothing"}`);
   const argv = ["tmux-ctl", "_launch", "--role", role, "--window", window];
   const add = (flag, v) => { if (v) argv.push(flag, String(v)); };
+  if (role === "thinker") add("--thread", opts.thread);
   add("--dir", opts.dir);
   add("--resume", opts.resume);
   if (opts.name && opts.name !== window) argv.push("--name", opts.name);
@@ -132,7 +158,7 @@ function launchCall(opts) {
   return { argv, env, window };
 }
 
-// Start a lead, worker or job pane and record it. opts = { role, window, session, dir, brief, name, resume, model, effort,
+// Start a lead, worker, job or thinker pane and record it. opts = { role, window, session, thread (a thinker's key), dir, brief, name, resume, model, effort,
 // env (K=V list or object, for the agent's process), trust, launchEnv (for _launch itself), dryRun }.
 // -> { pane, window, worktree, printed: { out, err } } (printed: what _launch wrote to each stream). dryRun runs _launch's own checks and starts nothing.
 // Throws _launch's last line when it refuses; then no row and no event are written.
@@ -154,7 +180,6 @@ function start(ctx, opts, now) {
 }
 
 const SWAP_REASON = /^(context \d+K|rule [56])$/;
-const DIALOG = new Set(["permission", "question"]);
 
 // A teammate cannot be started by the engine: its lead is asked to replace it, with one typed line. Never into a dialog.
 function askLead(ctx, snap, row, tab, reason) {
@@ -163,10 +188,13 @@ function askLead(ctx, snap, row, tab, reason) {
   const session = (row && row.session) || tab.session;
   const all = snap ? snap.panes : [];
   const named = all.find((p) => p.role === "lead" && p.session === session && p.state !== "gone" && (p.teammates || []).includes(name));
-  const lead = named ? named.pane : (tab && tab.owner) || null;
+  // who started it comes first: a thinker's helper can share its name with one of the lead's
+  const owner = (row && row.owner) || (tab && tab.owner) || null;
+  const started = all.find((p) => p.pane === owner && (p.role === "lead" || p.role === "thinker") && p.state !== "gone");
+  const lead = started ? owner : named ? named.pane : (tab && tab.owner) || null;
   const leadRow = all.find((p) => p.pane === lead);
   if (!lead || (leadRow && leadRow.state === "gone")) throw new Error(`no lead found for teammate ${name}`);
-  if (leadRow && DIALOG.has(leadRow.state)) return { asked: null, lead, held: `the lead has a ${leadRow.state} dialog open` };
+  if (leadRow && DIALOG.has(leadRow.state)) return { asked: null, lead, held: `the ${leadRow.role === "thinker" ? "thinker" : "lead"} has a ${leadRow.state} dialog open` };
   typeLine(ctx, lead, `[Engine] swap teammate ${name} (${reason})`);
   return { asked: name, lead };
 }

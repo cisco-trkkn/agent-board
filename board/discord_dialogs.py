@@ -163,7 +163,17 @@ def _option_n(show, word):
     return next((o.get("n") for o in _buttonable(show) if str(o.get("label", "")).strip().lower() == word), None)
 
 
-def _ask(run, d, key, project, window, show):
+def _thread(d, key):
+    """`key` when the bridge of outbox dir `d` lists it in idea-threads.json ({thread id: key}), else None."""
+    if not key:
+        return None
+    try:
+        return key if key in json.loads((d / "idea-threads.json").read_text(encoding="utf-8")).values() else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _ask(run, d, key, project, window, show, thread=None):
     """The question id of the row opened for this dialog; None when it is posted as a `dialog` op instead (not a permission
     prompt with Yes and No, desk off, no channel, or the open failed)."""
     if not (run and show.get("kind") == "permission" and d == tc_env.discord_dir(project) and tc_env.desk_on(project)
@@ -178,24 +188,28 @@ def _ask(run, d, key, project, window, show):
     try:
         return questions.open_q(run, project, "permission", f"{project} · {window}", key,
                                 _one_line(show.get("question") or f"{window} asks for permission", QUESTION_MAX), ["allow", "deny"],
-                                evidence=f"```\n{body}\n```")
+                                evidence=f"```\n{body}\n```", **({"thread": thread} if thread else {}))
     except Exception as e:  # noqa: BLE001 -- the dialog op still asks the user
         _warn(f"question open failed ({project} {window} {key})", e)
         return None
 
 
-def _post(dialogs, key, pane, project, window, show, now, head=None, run=None):
-    """Post a dialog message (or open its question row) and record it; False when there is nowhere to post it, else None."""
+def _post(dialogs, key, pane, project, window, show, now, head=None, run=None, thread=None):
+    """Post a dialog message (or open its question row) and record it; False when there is nowhere to post it, else None.
+    `thread`: the @tc_thread of the pane's window; with an idea thread the bridge knows, the message goes there, as a keyed
+    `post` (its `edit` follows it)."""
     if key in dialogs:
         return
     d = target_dir(project)
     if d is None:
         return False
     head = head or header(project, window, show)
-    qid = _ask(run, d, key, project, window, show)
+    thread = _thread(d, thread)
+    qid = _ask(run, d, key, project, window, show, thread)
     if qid is None:
         text, rows = message(key, head, show)
-        discord_feed.outbox_write(d, {"op": "dialog", "key": key, "text": text, "rows": rows, "mention_user": True})
+        op = {"op": "post", "thread_key": thread, "tier": "decision"} if thread else {"op": "dialog"}
+        discord_feed.outbox_write(d, {**op, "key": key, "text": text, "rows": rows, "mention_user": True})
     dialogs[key] = {"pane": pane, "window": window, "project": project, "dir": str(d), "kind": show["kind"], "show": show,
                     "header": head, "ts": now, **({"qid": qid} if qid else {})}
 
@@ -237,7 +251,7 @@ def _remote_fresh(now):
 
 
 def _idle_track(last, sessions, now):
-    """Update last[pane id] (the status at the previous scan) for every claude pane that is not in a teammate or worker window and
+    """Update last[pane id] (the status at the previous scan) for every claude pane that is not in a teammate, worker or thread window and
     has no Discord channel of its own; the (pane, project, window) triples that turned `ready` from `working` or `waiting` while a
     remote marker is fresh. A pane with no entry yet (the first scan) never counts."""
     fresh, seen, out = _remote_fresh(now), set(), []
@@ -248,7 +262,7 @@ def _idle_track(last, sessions, now):
                 if not pid:
                     continue
                 seen.add(pid)
-                if p.get("kind") != "claude" or w.get("worker") or w.get("teammate") or p.get("discord"):
+                if p.get("kind") != "claude" or w.get("worker") or w.get("teammate") or w.get("thread") or p.get("discord"):
                     last.pop(pid, None)
                     continue
                 status, prev = p.get("status"), last.get(pid)
@@ -271,6 +285,7 @@ def _scan(dialogs, sessions, now, run, last=None):
         return cache[pid]
 
     found = []
+    threads = {p["id"]: w.get("thread") for s in sessions or [] for w in s.get("windows") or [] for p in w.get("panes") or [] if p.get("id")}
     for pid, project, window, pane in _panes(sessions):
         panes[pid] = pane
         if not _waiting(pane):
@@ -297,7 +312,7 @@ def _scan(dialogs, sessions, now, run, last=None):
             _warn(f"idle post failed ({project} {window} {pid})", e)
     for key, pid, project, window, got in found:
         try:
-            _post(dialogs, key, pid, project, window, got, now, run=run)
+            _post(dialogs, key, pid, project, window, got, now, run=run, thread=threads.get(pid))
         except Exception as e:  # noqa: BLE001 -- one pane's failed post never stops the others; it is retried next tick
             _warn(f"post failed ({project} {window} {pid})", e)
 

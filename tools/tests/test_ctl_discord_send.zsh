@@ -8,7 +8,7 @@ mkdir -p "$S/bin" "$S/home/.local/state/tmux-dash" "$S/work/sub"
 export HOME="$S/home" CLAUDE_CONFIG_DIR="$S/cfg"
 cleanup() { chmod -R u+rw "$S" 2>/dev/null; rm -rf "$S" }
 trap 'cleanup; tt_teardown' EXIT INT TERM
-unset TC_CHROME FEEDKEY TMUX_DASH_PORT
+unset TC_CHROME FEEDKEY TMUX_DASH_PORT TC_THREAD DISCORD_SHAPE_CHECK AB_SENT_LOG CLAUDE_CODE_SESSION_ID
 D="$TC_STATE/discord/tt"; BOX="$D/outbox"
 SECRET=SECRETTOKEN123
 print -rn -- "$SECRET" > "$HOME/.local/state/tmux-dash/token"
@@ -100,6 +100,89 @@ before="$(ls $D/tmp)"; t0=$SECONDS
 TC_CHROME=$S/bin/slowchrome TC_SNAP_TIMEOUT=1 run $C discord snap tt
 check "snap: chrome timeout"            test $rc -eq 1 -a "$out" = "snap: Chrome timed out" -a "$(ops)" = 0 -a $(( SECONDS - t0 )) -lt 15
 check "snap: timeout leaves no png"     test "$(ls $D/tmp)" = "$before"
+
+# --- idea threads (S3 b): a thinker posts into its own thread
+SENT="$TC_STATE/discord/sent.jsonl"
+TDIR="$TC_STATE/threads/tt/alpha"
+K=idea:alpha
+mkdir -p "$D"
+print -r -- '{"111111111111111111":"idea:alpha","222222222222222222":"idea:beta"}' > "$D/idea-threads.json"
+clr; rm -f "$SENT"
+
+run env TC_THREAD=$K $C discord send -m "from env" --project tt
+check "thread: TC_THREAD used"          test $rc -eq 0 -a "$(op1 | jq -r .thread_key)" = $K
+clr
+run env TC_THREAD=$K $C discord send --thread k1 -m "explicit" --project tt
+check "thread: --thread wins"           test $rc -eq 0 -a "$(op1 | jq -r .thread_key)" = k1
+clr
+run env TC_THREAD= $C discord send -m "plain" --project tt
+check "thread: empty TC_THREAD = none"  test $rc -eq 0 -a "$(op1 | jq -c 'has("thread_key")')" = false
+clr
+
+run $C discord send --thread idea:nothere -m hi --project tt
+check "idea: unknown key"               test $rc -eq 4 -a "$out" = "send: no idea thread idea:nothere" -a "$(ops)" = 0
+run env TC_THREAD=$K $C discord send -m hi --project other
+check "idea: no idea-threads.json"      test $rc -eq 4 -a "$out" = "send: no idea thread $K" -a "$(ops)" = 0
+check "idea: unknown key makes no folder" test ! -e "$TC_STATE/threads/tt/nothere" -a ! -e "$TC_STATE/threads/other"
+
+# log.md
+rm -rf "$TC_STATE/threads"
+run $C discord send --thread $K a.txt sub/b.log -m "two files" --project tt
+check "log: sent"                       test $rc -eq 0 -a "$out" = "send: 1 post, 2 files" -a "$(ops)" = 1
+check "log: folder made, heading"       test -n "$(head -1 $TDIR/log.md | grep -E '^## [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z thinker$')"
+check "log: text and file names"        test "$(sed 1d $TDIR/log.md)" = $'two files\nfiles: a.txt, b.log'
+clr
+run $C discord send --thread $K -m "second one" --project tt
+check "log: appended"                   test "$(grep -c '^## .* thinker$' $TDIR/log.md)" = 2 -a -n "$(grep -x 'second one' $TDIR/log.md)"
+check "log: no files line without files" test "$(grep -c '^files: ' $TDIR/log.md)" = 1
+clr
+before="$(<$TDIR/log.md)"
+run $C discord send --thread k1 -m "not an idea" --project tt
+check "log: other keys write none"      test "$(<$TDIR/log.md)" = "$before"
+clr
+
+# shape check
+BAD=$'no icon here\nline two\nline three'
+PAY="$(jq -cn --arg t "$BAD" '{tool_name:"mcp__plugin_discord_discord__reply",session_id:"s1",tool_input:{text:$t}}')"
+NOTE="$(print -r -- "$PAY" | TC_STATE="$S/hook-state" bash "$TT_REPO/claude/plugin/scripts/remote-ask-guard.sh" 2>&1 >/dev/null)"; hrc=$?
+check "shape: the real hook refuses it"  test $hrc -eq 2 -a -n "$NOTE"
+rm -f "$SENT"; before="$(<$TDIR/log.md)"
+run $C discord send --thread $K -m "$BAD" --project tt
+check "shape: exit 3, no op"            test $rc -eq 3 -a "$(ops)" = 0
+check "shape: the hook's note"          test "$out" = "$NOTE"
+$C discord send --thread $K -m "$BAD" --project tt >"$S/so" 2>"$S/se"; rc=$?
+check "shape: second refusal, note on stderr only" test $rc -eq 3 -a ! -s "$S/so" -a "$(<$S/se)" = "$NOTE" -a "$(ops)" = 0
+check "shape: refused writes no sent row, no log" test ! -e "$SENT" -a "$(<$TDIR/log.md)" = "$before"
+run $C discord send --thread $K -m "$BAD" --project tt
+check "shape: third send passes"        test $rc -eq 0 -a "$(ops)" = 1 -a "$(op1 | jq -r .text)" = "$BAD"
+check "shape: forced row"               test "$(jq -c '[.path,.writer,.passed,.refusals,.forced]' $SENT)" = "[\"reply\",\"$K\",false,2,true]"
+clr
+run $C discord send --thread $K -m "$BAD" --project tt
+check "shape: count cleared after a send" test $rc -eq 3 -a "$(ops)" = 0
+rm -f "$SENT"
+run env CLAUDE_CODE_SESSION_ID=sess-9 $C discord send --thread $K -m "short and fine" --project tt
+check "shape: passed row"               test $rc -eq 0 -a "$(jq -c '[.path,.writer,.passed,.refusals,.forced]' $SENT)" = '["reply","sess-9",true,0,false]'
+clr; rm -f "$SENT"
+run env DISCORD_SHAPE_CHECK=0 $C discord send --thread $K -m "$BAD off" --project tt
+check "shape: DISCORD_SHAPE_CHECK=0"    test $rc -eq 0 -a "$(ops)" = 1 -a ! -e "$SENT"
+clr
+run $C discord send --thread k1 -m "$BAD" --project tt
+check "shape: other keys unchecked"     test $rc -eq 0 -a "$(ops)" = 1 -a ! -e "$SENT"
+clr
+# a real error inside the check: the refusal count cannot be written
+ST="$TC_STATE/discord/sent-state.json"
+rm -f "$ST"; mkdir "$ST"
+run $C discord send --thread $K -m "$BAD broken" --project tt
+check "shape: check error lets it through" test $rc -eq 0 -a "$(ops)" = 1
+rm -rf "$ST" "$ST".*.tmp(N); clr
+
+# snap goes the same way; a refused snap leaves no png
+run env TC_THREAD=$K $C discord snap tt
+check "idea: snap into the thread"      test $rc -eq 0 -a "$(op1 | jq -r .thread_key)" = $K
+clr
+before="$(ls $D/tmp)"
+run env TC_THREAD=idea:nothere $C discord snap tt
+check "idea: refused snap leaves no png" test $rc -eq 4 -a "$out" = "send: no idea thread idea:nothere" -a "$(ls $D/tmp)" = "$before"
 
 # --- usage + header
 run $C discord bogus --project tt

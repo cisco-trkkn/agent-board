@@ -107,11 +107,13 @@ function needsYou(items) {
 }
 
 // One mention for a burst of new open rows (an outbox post: no desk card pings).
-function ping(rows) {
+// threadKey: the idea thread the burst's rows belong to; its cards are right there, the pinned board is not.
+function ping(rows, threadKey) {
   const t = rows.length === 1
-    ? `new question: ${cut(oneLine(rows[0].subject), 40)}: ${cut(oneLine(rows[0].question), SHORT)} (see Needs you, pinned)`
-    : `${rows.length} new questions (see Needs you, pinned)`;
-  return { op: "post", text: t, tier: "decision", mention_user: true };
+    ? `new question: ${cut(oneLine(rows[0].subject), 40)}: ${cut(oneLine(rows[0].question), SHORT)}`
+    : `${rows.length} new questions`;
+  return threadKey ? { op: "post", thread_key: threadKey, text: t, tier: "decision", mention_user: true }
+    : { op: "post", text: `${t} (see Needs you, pinned)`, tier: "decision", mention_user: true };
 }
 
 module.exports = { card, closed, closedLine, needsLines, needsYou, ping, textLength, cut, TEXT_MAX, BUDGET, LINK_LEN };

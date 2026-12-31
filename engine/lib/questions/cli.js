@@ -6,10 +6,11 @@ const fs = require("node:fs");
 const dbm = require("../engine/db");
 const paths = require("../engine/paths");
 const store = require("./store");
+const { KEY_RE } = require("../threads/store");
 
 const USAGE = 'usage: engine question open "<question>" --source permission|merge|scout|prompt --subject <s> --key <k> --option <a> --option <b> '
-  + "[--spec <s>] [--evidence <t>] [--ref <json>] | withdraw <qN>|--key <k> --reason <r> | answered | applied <qN> --result <r> | list | tick [--project P]";
-const VALUE = ["--source", "--subject", "--key", "--option", "--spec", "--evidence", "--ref", "--reason", "--result", "--project"];
+  + "[--spec <s>] [--evidence <t>] [--ref <json>] [--thread idea:<slug>] | withdraw <qN>|--key <k> --reason <r> | answered | applied <qN> --result <r> | list | tick [--project P]";
+const VALUE = ["--source", "--subject", "--key", "--option", "--spec", "--evidence", "--ref", "--thread", "--reason", "--result", "--project"];
 
 // -> {verb, pos, flags: {option: [..], <flag>: <value>}} or {error}
 function parse(args) {
@@ -44,10 +45,11 @@ function open(p, project, io, usage, now) {
     try { ref = JSON.parse(f.ref); } catch (_) { ref = undefined; }
     if (!ref || typeof ref !== "object" || Array.isArray(ref)) return usage("--ref must be a JSON object");
   }
+  if (f.thread !== undefined && !KEY_RE.test(f.thread)) return usage("--thread is idea:<slug>");
   const d = dbm.open(project);
   try {
     const r = store.create(d, { source: f.source, subject: f.subject, key: f.key, question: p.pos[0], options: f.option, spec: f.spec,
-      evidence: f.evidence, ref }, now);
+      evidence: f.evidence, ref, thread: f.thread }, now);
     io.out(r.existing ? `${store.qid(r.row)} existing` : store.qid(r.row));
     return 0;
   } finally { d.close(); }

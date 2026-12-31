@@ -1,8 +1,9 @@
 "use strict";
 // The desk (desk spec §2): drains the user's messages and button taps, one inbox row per transaction with its event.
 // Commands are matched in code (match.js); anything else is the resident lead's, and only its `message` event is kept.
-// A read action is answered at once and a change gets a Confirm card first. Every message, action, confirm and answer is
-// one `desk` event. The core calls handle() inside its drain and afterDrain() after it.
+// A read action is answered at once, a change gets a Confirm card first, and a direct one (`think`, `idea`) runs at
+// once. The rows of an idea thread go to threads/. Every home message, action, confirm and answer is one `desk` event.
+// The core calls handle() inside its drain and afterDrain() after it.
 const inbox = require("../engine/inbox");
 const queue = require("../engine/queue");
 const cards = require("./cards");
@@ -10,6 +11,8 @@ const pass = require("./pass");
 const { match, optionWord } = require("./match");
 const { ACTIONS, never, NEVER_REPLY } = require("./schema");
 const actions = require("./actions");
+const threads = require("../threads");
+const watchCaps = require("../engine/watch_caps");
 const store = require("../questions/store");
 const qtext = require("../questions/text");
 
@@ -41,11 +44,23 @@ const CONFIRM_FIRST = ["git_push", "pr_merge", "git_reset_hard", "git_branch_for
 const specIds = (db) => db.prepare("SELECT id FROM specs ORDER BY position, created_at").all().map((r) => r.id);
 const cardRow = (db, id) => (id ? db.prepare("SELECT * FROM desk_cards WHERE id=?").get(String(id)) || null : null);
 
+// The card with the idea thread it belongs in: `own` (a question's own key), else its spec's. A card that names one keeps
+// it; with neither it is the home channel's (S3 b threads §7).
+function inThread(db, card, spec, own) {
+  if (card.thread_key) return card;
+  const key = own || (spec ? (db.prepare("SELECT thread FROM specs WHERE id=?").get(spec) || {}).thread : null);
+  return key ? { ...card, thread_key: key } : card;
+}
+
 // One card: its desk_cards row and its `desk` event (the feed line the bridge posts). `row` fills the row's own columns.
+// dctx.about: {spec, thread} of what the card being handled is about, for a reply that names neither.
 function post(dctx, step, build, row = {}, extra = {}) {
   const { db, now, emit } = dctx;
   const id = `c${db.prepare("SELECT COUNT(*) AS n FROM desk_cards").get().n + 1}`;
-  const card = build(id);
+  const built = build(id);
+  const about = dctx.about || {};
+  const spec = row.spec || (extra.args || {}).spec || extra.spec || about.spec;
+  const card = inThread(db, built, spec, about.thread);
   const r = { id, type: card.type, src_row: null, action: null, args: null, hash: null, options: null, spec: null, wait: null,
     state_key: null, text: card.text, created_at: now(), expires_at: null, used_at: null, ...row };
   emit("desk", { step, rows: [["desk_cards", r]], card, ...extra });
@@ -73,16 +88,25 @@ function status(dctx, a, srcRow) {
   return undefined;
 }
 
-// A read answers now; a change gets a Confirm card bound to {action, args} (pass.js).
-function respond(dctx, a, srcRow) {
+const sourceOf = (db, srcRow) => (srcRow ? parse((db.prepare("SELECT payload FROM inbox WHERE id=?").get(srcRow) || {}).payload) : null);
+
+// A read answers now; a direct action runs now; a change gets a Confirm card bound to {action, args} (pass.js).
+// card: more fields for that Confirm card (`thread_key`).
+function respond(dctx, a, srcRow, card = {}) {
   const def = ACTIONS[a.action];
+  if (a.action === "think") return threads.think(dctx, a.args.text);
+  if (def.kind === "direct") {
+    const res = actions.run(dctx, a.action, a.args, sourceOf(dctx.db, srcRow));
+    return reply(dctx, "action", res.text, { row: srcRow, action: a.action, args: a.args },
+      res.react && res.react_to ? { react: res.react, react_to: res.react_to } : {});
+  }
   if (a.action === "status") return status(dctx, a, srcRow);
   if (def.kind === "read") {
     const text = actions.readText(dctx.db, a.action, a.args, dctx.now());
     return reply(dctx, "action", text, { row: srcRow, action: a.action, args: a.args });
   }
   const hash = pass.hashOf(a.action, a.args);
-  return post(dctx, "confirm", (id) => cards.confirm(id, actions.summary(a.action, a.args, dctx.db), pass.tag(hash)),
+  return post(dctx, "confirm", (id) => ({ ...cards.confirm(id, actions.summary(a.action, a.args, dctx.db), pass.tag(hash)), ...card }),
     { src_row: srcRow, action: a.action, args: JSON.stringify(a.args), hash, state_key: actions.stateKey(dctx.db, a.action, a.args),
       expires_at: dctx.now() + pass.PASS_S }, { row: srcRow, action: a.action, args: a.args });
 }
@@ -93,13 +117,15 @@ function onMessage(dctx, row, p) {
   emit("desk", { step: "message", row: row.id, text: text.slice(0, 200) });
   if (!text) return { drop: "empty message" };
   const replyCard = cardRow(db, p.reply_card);
+  if (replyCard) dctx = { ...dctx, about: { spec: replyCard.spec } };
   const option = optionWord(replyCard, text);
   const skip = !!p.reaction && text === "skip"; // a ⏭️ reaction (the bridge marks its row `reaction`)
   const typed = match(text, { specs: specIds(db), replyCard }); // null: no command word and no unused card's option
   // only a command word, a card's option word or a reaction is the desk's; any other text, never-list or not, is the
   // resident lead's and gets nothing from here
   if (!typed && !option && !skip) return undefined;
-  if (never(text)) { reply(dctx, "action", NEVER_REPLY, { row: row.id, action: "never" }); return undefined; }
+  // a direct action only stores its text, so the never-list has nothing to keep from it
+  if (never(text) && !(typed && !option && ACTIONS[typed.action] && ACTIONS[typed.action].kind === "direct")) { reply(dctx, "action", NEVER_REPLY, { row: row.id, action: "never" }); return undefined; }
   // an option word replying to a question card answers that card's own wait, never one asked since (desk spec §5, §6)
   if (option) {
     const w = inbox.openWaitFor(db, replyCard.spec);
@@ -108,7 +134,7 @@ function onMessage(dctx, row, p) {
   // a ⏭️ reaction skips the spec that is running; 🛑 and ▶️ are plain commands
   let running = null;
   if (skip) {
-    running = db.prepare("SELECT id FROM specs WHERE state IN ('running','integrating') ORDER BY position, created_at LIMIT 1").get();
+    running = db.prepare("SELECT id FROM specs WHERE state IN ('running','integrating','planning') ORDER BY position, created_at LIMIT 1").get();
     if (!running) { reply(dctx, "action", "no spec is running", { row: row.id }); return undefined; }
   }
   const m = running ? { action: "skip", args: { spec: running.id } } : typed;
@@ -124,6 +150,7 @@ function onQuestionTap(dctx, row, p, m) {
   const say = (text) => { reply(dctx, "answer", text, { row: row.id }); return undefined; };
   const q = store.get(db, m[1]);
   if (!q || q.wait !== null || q.source === "hold" || q.source === "park") return say("state changed; ask again");
+  dctx = { ...dctx, about: { spec: q.spec, thread: q.thread } };
   const closedLine = qtext.closedLine(q);
   if (closedLine) return say(closedLine);
   const option = String(q.options || "").split("|")[Number(m[2])];
@@ -141,20 +168,27 @@ function onTap(dctx, row, p) {
   const m = TAP.exec(String(p.custom_id || ""));
   if (!m) return { drop: "not a desk button" };
   const card = cardRow(db, m[1]);
+  // a tap on the pinned board too: what the card is about says where the reply goes
+  if (card) dctx = { ...dctx, about: { spec: card.spec || (parse(card.args) || {}).spec } };
   const t = now();
   const use = (c) => ["desk_cards", { ...c, used_at: t }];
+  if (card && card.type === "slot") {
+    if (m[4] === undefined) return { drop: "not a desk button" };
+    threads.onSlotTap(dctx, card, Number(m[4]), row.id);
+    return undefined;
+  }
   if (m[7] !== undefined) { // Change answer: a fresh hold card for the same wait while its answer is held
     const w = card && card.type === "question" ? inbox.answerableWait(db, card.spec) : null;
     const tag = w && w.id === card.wait && w.answered_at !== null ? actions.holdTag(db, w) : null;
     if (!tag || tag !== m[7]) { reply(dctx, "answer", stale(db, card), { row: row.id }); return undefined; }
     for (const c of db.prepare("SELECT * FROM desk_cards WHERE type='question' AND wait=? AND used_at IS NULL").all(w.id)) {
-      emit("desk", { step: "change_closed", spec: c.spec, wait: w.id, card: { id: c.id, type: "question", edit: true, text: c.text, buttons: [] }, rows: [use(c)] });
+      emit("desk", { step: "change_closed", spec: c.spec, wait: w.id, card: inThread(db, { id: c.id, type: "question", edit: true, text: c.text, buttons: [] }, c.spec), rows: [use(c)] });
     }
     // a Confirm card asked before this press must not replace the answer given after it
     for (const c of db.prepare("SELECT * FROM desk_cards WHERE type='confirm' AND action='answer' AND used_at IS NULL").all()) {
       const a = parse(c.args) || {};
       if (a.spec !== w.spec || a.hold !== tag) continue;
-      emit("desk", { step: "change_closed", spec: w.spec, wait: w.id, card: { id: c.id, type: "confirm", edit: true, text: c.text, buttons: [] }, rows: [use(c)] });
+      emit("desk", { step: "change_closed", spec: w.spec, wait: w.id, card: inThread(db, { id: c.id, type: "confirm", edit: true, text: c.text, buttons: [] }, w.spec), rows: [use(c)] });
     }
     post(dctx, "question", (id) => cards.question(id, w, tag), { spec: w.spec, wait: w.id, options: "approve|deny", hash: actions.holdHash(db, w) },
       { spec: w.spec, wait: w.id, change: true });
@@ -214,8 +248,7 @@ function onTap(dctx, row, p) {
     return undefined;
   }
   emit("desk", { step: "confirm", row: row.id, rows: [use(card)], action: card.action, args });
-  const src = card.src_row ? parse((db.prepare("SELECT payload FROM inbox WHERE id=?").get(card.src_row) || {}).payload) : null;
-  const res = actions.run(dctx, card.action, args, src);
+  const res = actions.run(dctx, card.action, args, sourceOf(db, card.src_row));
   reply(dctx, "action", res.text, { row: row.id, action: card.action, args }, res.react && res.react_to ? { react: res.react, react_to: res.react_to } : {});
   return undefined;
 }
@@ -224,6 +257,7 @@ function handle(dctx, row) {
   const p = parse(row.payload) || {};
   if (row.source === "user" && row.kind === "message") return onMessage(dctx, row, p);
   if (row.source === "button" && row.kind === "tap") return onTap(dctx, row, p);
+  if (row.source === "bridge" || String(row.kind).startsWith("thread_")) return threads.onRow(dctx, row);
   if (row.source === "lead") return require("./lead").onRow(dctx, row, p);
   return { drop: `not a desk row: ${row.source}/${row.kind}` };
 }
@@ -291,7 +325,7 @@ function answeredCards(dctx) {
     // the wait row as this event wrote it: a later answer has its own event, and its own time
     const w = d.rows.find((r) => r.table === "waits").row;
     const t = now();
-    const card = cards.edited(c.id, c.text.split("\n")[0], d.answer, w.answered_at, holder, actions.holdTag(db, open), when);
+    const card = inThread(db, cards.edited(c.id, c.text.split("\n")[0], d.answer, w.answered_at, holder, actions.holdTag(db, open), when), c.spec);
     dctx.atomic(() => emit("desk", { step: "answered", spec: c.spec, wait: d.wait, card, rows: [
       ["desk_cards", { ...c, used_at: c.used_at === null ? t : c.used_at }],
       ["desk_state", { key: "answered_seq", value: String(e.seq), updated_at: t }]] }));
@@ -319,7 +353,7 @@ function resumedCards(dctx) {
     if (!cs.length) { dctx.atomic(() => emit("desk_cursor", { rows: [cursorRow] })); continue; }
     const answer = applied ? d.answer : JSON.parse(held.detail).answer;
     dctx.atomic(() => cs.forEach((c, i) => emit("desk", { step: applied ? "resumed" : "ended", spec: c.spec, wait: waitId,
-      card: cards.closed(c.id, c.text.split("\n")[0], answer, applied ? "resumed" : "the spec ended"),
+      card: inThread(db, cards.closed(c.id, c.text.split("\n")[0], answer, applied ? "resumed" : "the spec ended"), c.spec),
       rows: [["desk_cards", { ...c, used_at: c.used_at === null ? t : c.used_at }], ...(i === cs.length - 1 ? [cursorRow] : [])] })));
   }
 }
@@ -332,7 +366,7 @@ async function skips(dctx, hooks) {
     const s = db.prepare("SELECT * FROM specs WHERE id=?").get(id);
     if (s && s.state !== "done") {
       // the merge can land between the tap and here: the same refusal as at the tap
-      if (actions.mergedAlready(db, s)) dctx.atomic(() => reply(dctx, "action", actions.tooLate(id), { action: "skip" }));
+      if (actions.mergedAlready(db, s)) dctx.atomic(() => reply(dctx, "action", actions.tooLate(id), { action: "skip", spec: id }));
       // false: the revert of its red merge waits for the main lock (queue-fixes D10): the mark stays for the next tick
       else if ((await hooks.skip(s, m.value)) === false) continue;
     }
@@ -342,6 +376,7 @@ async function skips(dctx, hooks) {
 
 async function afterDrain(dctx, hooks) {
   await skips(dctx, hooks);
+  threads.grantSlots(dctx); // a thread parked since the last tick frees its slot
   answeredCards(dctx);
   resumedCards(dctx);
   questionCards(dctx); // last: a wait opened above gets its card in the same tick
@@ -361,14 +396,15 @@ const busy = (db, t) => !!(db.prepare("SELECT 1 FROM desk_state WHERE key LIKE '
   || db.prepare("SELECT 1 FROM waits w WHERE w.answered_at IS NULL AND NOT EXISTS (SELECT 1 FROM desk_cards c WHERE c.type='question' AND c.wait=w.id) LIMIT 1").get()
   || db.prepare("SELECT 1 FROM events WHERE kind='desk' AND ts >= ? LIMIT 1").get(t - LINGER_S()));
 // New desk inbox rows (start --preflight counts them as work).
-const pendingRows = (db) => db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE state='new' AND (source IN ('button','lead') OR (source='user' AND kind='message'))").get().n;
+const pendingRows = (db) => db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE state='new' AND (source IN ('button','lead','bridge') OR (source='user' AND kind IN ('message','thread_message')))").get().n;
 
 // The core's handles: {db, now, emit, atomic, get, all, project, repo, tmuxCtl, env, effects, session, tmuxArgs}.
+// caps: the watchdog limits (`t_max` for the idea threads).
 // engineRunning: the board's heartbeat and "engine stopped" header read it (questions/tick.js passes false).
 function context(o) {
-  const dctx = { engineRunning: true, ...o };
+  const dctx = { engineRunning: true, caps: watchCaps.DEFAULTS, ...o };
   if (dctx.db) { beginAnswered(dctx); beginResumed(dctx); }
   return dctx;
 }
 
-module.exports = { LINGER_S, handle, afterDrain, paused, busy, pendingRows, context, respond, post, reply, TAP, QTAP };
+module.exports = { LINGER_S, handle, afterDrain, paused, busy, pendingRows, context, respond, post, reply, inThread, TAP, QTAP };

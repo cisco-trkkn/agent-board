@@ -19,6 +19,7 @@
 #   tmux-ctl agent <name> [--force] [--dir WT [--resume ID]] [--model M] [--effort E] <task> | --brief FILE
 #                                          start a worker Claude in its own worktree + window.
 #                                          --model haiku|sonnet|opus|fable (default sonnet), --effort low|medium|high|xhigh (default medium)
+#                                          --thread idea:<slug>: the engine's job of a thread's spec; its window gets @tc_thread
 #                                          The brief needs goal, scope, done-criterion: <8 words is
 #                                          refused unless --brief FILE (contents sent verbatim) or --force;
 #                                          user-config work (~/.claude, hooks, dotfiles...) draws a warning
@@ -331,17 +332,19 @@ env_opt() {
 }
 # launch_pane: the one launch path of a Claude pane: `agent` and `_launch` (the engine's `pane start`) both end here, and
 # it never calls the engine.
-# In:  role (lead|worker|job), name (the window), aname (claude's -n; a lead may have none), task (the first message; may
+# In:  role (lead|worker|job|thinker), thread (a thinker's key), name (the window), aname (claude's -n; a lead may have none), task (the first message; may
 #      be empty for a lead or a resume), wdir, resume, model, effort, uenv, trust.
 # Out: root (the directory it starts in), LP_PANE (its pane id).
 # A worker or job gets a new window and its line typed into that window's shell, so the window is back at a prompt when
 # the agent exits. A lead gets the window's pane respawned (a new window when there is none) with the line as the pane's
 # own command, ending in a login shell: nothing is typed, the window outlives the lead, and the pane's root process stops
 # being the launcher the moment the lead exits (what the engine's verified close looks for).
+# A thinker gets a new window whose pane command is the session itself: when it ends, the window is gone (how a crash is
+# seen). The pane starts as a placeholder, gets its window options, and only then is respawned with the session.
 launch_pane() {
   local rules="" wr wflag rflag cmd eenv="" line launchf have=0 sp sh
   source "${TC_SELF:h}/_ab_claude.zsh"
-  if [[ "$role" != lead ]]; then
+  if [[ "$role" == (worker|job) ]]; then
     wr="$HOME/.config/agent-board/worker.md"; [[ -r "$wr" ]] || wr="$AB_REPO/claude/worker.md"   # a user override wins
     [[ -r "$wr" ]] && rules=" --append-system-prompt-file ${(q)wr}"
   fi
@@ -349,7 +352,7 @@ launch_pane() {
     [[ -d "$wdir" ]] || die "--dir '$wdir' is not a directory"
     [[ "$role" == lead || "$(git -C "$wdir" rev-parse --is-inside-work-tree 2>/dev/null)" == true ]] || die "--dir '$wdir' is not inside a git worktree"
     root="${wdir:A}"
-  elif [[ "$role" == lead ]]; then
+  elif [[ "$role" == (lead|thinker) ]]; then
     # the session root: the project's main checkout, never a worktree or wherever the old lead had cd'd to
     # (board/sessions.py session_root's rule: session path, then root_for)
     sp="$(t display -p -t "=$SESSION:" '#{session_path}' 2>/dev/null)"
@@ -368,6 +371,11 @@ launch_pane() {
     cmd="${(q)AB_REPO}/bin/claude-orchestrator ${rflag}${model:+--model $model }${effort:+--effort $effort }${aname:+-n ${(q)aname} }${task:+${(q)task}}"
     [[ -n "$TC_LEAD_CMD" ]] && cmd="$TC_LEAD_CMD"   # test seam: replaces the orchestrator command
     line="${TC_CLEAN_ENV_SH}cd -- ${(q)root} && AGENT_BOARD_LEAD=1${uenv} $cmd"
+  elif [[ "$role" == thinker ]]; then
+    cmd="${(q)AB_REPO}/bin/claude-thinker${task:+ ${(q)task}}"
+    [[ -n "$TC_THINKER_CMD" ]] && cmd="$TC_THINKER_CMD"   # test seam: replaces the thinker command
+    # the tmux server's environment can hold a lead's marker and bot: none of it is for a thinker
+    line="${TC_CLEAN_ENV_SH}unset DISCORD_STATE_DIR DISCORD_BOT_TOKEN; cd -- ${(q)root} && AGENT_BOARD_THINKER=1 TC_THREAD=${(q)thread} exec $cmd"
   else
     # --dir: the worker runs in an existing worktree (no -w); --resume continues that session, the brief is its first message
     wflag="-w ${(q)name} "; [[ -n "$wdir" ]] && wflag=""
@@ -387,12 +395,21 @@ launch_pane() {
   ( umask 077; mkdir -p "${launchf:h}" && print -r -- "$line" > "$launchf" && chmod 700 "${launchf:h}" && chmod 600 "$launchf" ) || die "cannot write launch file $launchf"
   # done before the window starts claude; a failed trust is printed and the launch goes on (the engine sees the dialog)
   if (( trust )); then "$TC_SELF" trust "$root" || print -u2 -r -- "tmux-ctl: agent: trust failed for $root: launch goes on"; fi
-  if [[ "$role" == lead ]]; then
+  if [[ "$role" == (lead|thinker) ]]; then
     # what tmux itself runs for a new window: default-shell, else $SHELL. -l -i: the rc files a typed line would have had,
     # and job control, so tmux names the lead and not this shell
     sh="$(t show-options -gv default-shell 2>/dev/null)"; [[ "$sh" == /* ]] || sh="${SHELL:-/bin/sh}"
-    line=". ${(qq)launchf}; exec ${(qq)sh} -l"
+    line=". ${(qq)launchf}"
+    [[ "$role" == lead ]] && line+="; exec ${(qq)sh} -l"
     line="${(qq)sh} -l -i -c ${(qq)line}"
+    if [[ "$role" == thinker ]]; then
+      LP_PANE="$(t new-window -d -P -F '#{pane_id}' -t "=$SESSION:" -n "$name" -c "$root" 'exec sleep 60')" || die "cannot open window '$name'"
+      if ! { t set-option -w -t "$LP_PANE" @tc_thread "$thread" && t set-option -w -t "$LP_PANE" automatic-rename off &&
+             t set-option -w -t "$LP_PANE" remain-on-exit off && t respawn-pane -k -t "$LP_PANE" -c "$root" "$line" }; then
+        t kill-window -t "$LP_PANE"; die "cannot start the thinker in window '$name'"
+      fi
+      return 0
+    fi
     if (( have )); then
       LP_PANE="$(main_pane "$name")"; [[ -n "$LP_PANE" ]] || die "window '$name' has no main pane to respawn"
       t respawn-pane -k -t "$LP_PANE" -c "$root" "$line" || die "cannot respawn pane $LP_PANE of window '$name'"
@@ -638,7 +655,7 @@ case "$cmd" in
 
   agent)
     name="$1"; shift
-    force=0; briefile=""; wdir=""; resume=""; model="$TC_DEFAULT_MODEL"; effort="$TC_DEFAULT_EFFORT"; uenv=""; trust=0; envs=()
+    force=0; briefile=""; wdir=""; resume=""; model="$TC_DEFAULT_MODEL"; effort="$TC_DEFAULT_EFFORT"; uenv=""; trust=0; envs=(); thread=""
     while [[ "$1" == --* ]]; do
       case "$1" in
         --force) force=1; shift ;;
@@ -654,6 +671,9 @@ case "$cmd" in
         --effort) (( ${TC_EFFORTS[(Ie)$2]} )) || die "--effort needs one of: ${TC_EFFORTS}"
                   effort="$2"; shift 2 ;;
         --env)    env_opt "$2"; envs+=(--env "$2"); shift 2 ;;   # one variable for the worker's process (the engine's per-job env)
+        --thread) # the idea thread of the worker's spec (the engine's jobs): its window gets @tc_thread
+                  ( LC_ALL=C; [[ "$2" =~ '^idea:[a-z0-9][a-z0-9-]{0,29}$' ]] ) || die "--thread needs idea:<slug>"
+                  thread="$2"; shift 2 ;;
         *) die "unknown agent option '$1' (tmux-ctl help)" ;;
       esac
     done
@@ -715,16 +735,19 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
       (( ${#elines} > 1 )) && print -rl -- "${(@)elines[1,-2]}"
       root="${wdir:A}"
     fi
+    if [[ -n "$thread" ]]; then
+      t set-option -w -t "=${SESSION}:=${name}" @tc_thread "$thread" || print -u2 -r -- "tmux-ctl: agent: @tc_thread not set on '$name'"
+    fi
     print -r -- "started worker '$name' in window $SESSION:$name (worktree ${${wdir:+$root}:-.claude/worktrees/$name})" ;;
 
   _launch)   # internal: the engine's `pane start` (engine/lib/engine/panes.js). Prints `launched <pane><TAB><worktree>`.
     tc_clean_env   # whoever started the caller: no Claude session's variable goes further (a lead's marker is written into its own line)
-    lu="usage: tmux-ctl _launch --role lead|worker|job --window <w> [--dir D] [--brief FILE] [--name N] [--resume ID] [--model M] [--effort E] [--env K=V]... [--trust]"
-    role=""; name=""; aname=""; briefile=""; wdir=""; resume=""; model=""; effort=""; uenv=""; trust=0; task=""
+    lu="usage: tmux-ctl _launch --role lead|worker|job|thinker --window <w> [--thread KEY] [--dir D] [--brief FILE] [--name N] [--resume ID] [--model M] [--effort E] [--env K=V]... [--trust]"
+    role=""; name=""; aname=""; briefile=""; wdir=""; resume=""; model=""; effort=""; uenv=""; trust=0; task=""; thread=""
     while (( $# )); do
       case "$1" in
         --trust) trust=1; shift ;;
-        --role|--window|--name|--brief|--dir|--resume|--model|--effort|--env)
+        --role|--window|--name|--brief|--dir|--resume|--model|--effort|--env|--thread)
           [[ -n "$2" ]] || die "_launch: $1 needs a value. $lu"
           case "$1" in
             --role) role="$2" ;;
@@ -736,16 +759,24 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
             --model) (( ${TC_MODELS[(Ie)$2]} )) || die "--model needs one of: ${TC_MODELS}"; model="$2" ;;
             --effort) (( ${TC_EFFORTS[(Ie)$2]} )) || die "--effort needs one of: ${TC_EFFORTS}"; effort="$2" ;;
             --env) env_opt "$2" ;;
+            --thread) thread="$2" ;;
           esac
           shift 2 ;;
         *) die "_launch: unknown option '$1'. $lu" ;;
       esac
     done
-    [[ "$role" == (lead|worker|job) ]] || die "_launch: --role must be lead, worker or job. $lu"
+    [[ "$role" == (lead|worker|job|thinker) ]] || die "_launch: --role must be lead, worker, job or thinker. $lu"
+    [[ -z "$thread" || "$role" == thinker ]] || die "_launch: --thread is only for a thinker. $lu"
     [[ -n "$SESSION" ]] && t has-session -t "=$SESSION" 2>/dev/null || die "_launch: no tmux session '$SESSION' (the engine names it in TC_SESSION)"
     if [[ "$role" == lead ]]; then
       name="${name:-claude}"
       [[ "$name" == (claude|claude-next) ]] || die "_launch: a lead runs in the window claude or claude-next, not '$name'"
+    elif [[ "$role" == thinker ]]; then
+      # KEY_RE of engine/lib/threads/store.js; C locale, so [a-z] holds ASCII letters only
+      ( LC_ALL=C; [[ "$thread" =~ '^idea:[a-z0-9][a-z0-9-]{0,29}$' ]] ) || die "_launch: a thinker needs --thread idea:<slug> (a-z, 0-9 and -, at most 30), not '$thread'"
+      [[ "$name" == "idea-${thread#idea:}" ]] || die "_launch: thread $thread runs in the window idea-${thread#idea:}, not '$name'"
+      [[ -z "$wdir$resume$uenv$model$effort$aname" ]] || die "_launch: a thinker takes no --dir, --resume, --env, --model, --effort or --name: it starts new, in the project's main checkout"
+      [[ -n "$briefile" ]] || die "_launch: a thinker needs --brief FILE"
     else
       nre='^[A-Za-z0-9][A-Za-z0-9._-]*$'; [[ -n "$wdir" ]] && nre='^[A-Za-z0-9][A-Za-z0-9._·-]*$'   # the same names as agent
       [[ "$name" =~ $nre ]] || die "_launch: --window starts with a letter or digit and holds only letters, digits, . _ -"
@@ -760,7 +791,7 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     fi
     launch_pane
     # a worker started without --dir gets its worktree from claude -w
-    wt="$root"; [[ "$role" != lead && -z "$wdir" ]] && wt="$root/.claude/worktrees/$name"
+    wt="$root"; [[ "$role" == (worker|job) && -z "$wdir" ]] && wt="$root/.claude/worktrees/$name"
     print -r -- "launched $LP_PANE"$'\t'"$wt" ;;
 
   tell)
@@ -769,11 +800,9 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     exists "$name"
     is_agent "$name" || die "'$name' is not a worker agent window"
     is_idle "$name" && die "worker '$name' has exited (window is back at a shell prompt) — read it, or start a new one"
-    [[ "$(t display -p -t "$(target "$name")" '#{window_bell_flag}')" == 1 ]] &&
-      die "'$name' is waiting on the user (permission prompt or question) — tell the user, don't answer it"
-    t capture-pane -p -J -t "$(target "$name")" -S -25 |
-      grep -qiE -- "$TC_PROMPT_RE" &&
-      die "'$name' is showing a prompt for the user — tell the user, don't answer it"
+    # the board's reading of the pane (dialog, typed text, copy mode); a failed check refuses too
+    why="$(python3 -I "${0:A:h:h}/board/paneclass.py" tellable "$(target "$name")")" ||
+      die "'$name' ${why:-could not be checked — nothing typed}"
     t send-keys -t "$(target "$name")" -l -- "$*"
     sleep 0.2
     t send-keys -t "$(target "$name")" Enter ;;
@@ -1001,7 +1030,8 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     exec python3 -I "${0:A:h:h}/board/metrics.py" "$@" ;;
 
   ""|-h|--help|help)
-    sed -n '2,89p' "$0" | sed 's/^# \{0,1\}//' ;;
+    # title and its "#" line, then the usage list up to the next bare "#" (not a line number)
+    sed -n '2,3p; 4,/^#$/p' "$0" | sed 's/^# \{0,1\}//' ;;
 
   *) die "unknown command '$cmd' (tmux-ctl help)" ;;
 esac

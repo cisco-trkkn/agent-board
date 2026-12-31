@@ -127,11 +127,20 @@ class RunsTest(unittest.TestCase):
         e.records({"id": "r1", **rec, "pane": "%31"}, {"id": "r2", "win": "tests", "agent": "lead", "pane": "%1", "ts": NOW - 600, "duration": 0})
         runs = e.runs(ps_text())
         self.assertEqual(bg(runs, "tests·fake")[0]["tell"], {"to": "agent", "name": "fake", "pane": "%31"})
-        self.assertEqual(bg(runs, "tests")[0]["tell"], {"to": "lead", "pane": None, "name": None})
+        self.assertEqual(bg(runs, "tests")[0]["tell"], {"to": "lead", "pane": "%1", "name": None})   # the record's caller
         self.assertEqual([r["tell"] for r in runs if r["bg_window"] is None], [{"to": "agent", "name": "fake", "pane": "%9"}])
         # a lane record without a pane: the agent's first Claude pane
         e.records({"id": "r1", **rec})
         self.assertEqual(bg(e.runs(ps_text()), "tests·fake")[0]["tell"], {"to": "agent", "name": "fake", "pane": "%9"})
+
+    def test_shared_window_keeps_the_caller_only_of_its_own_run(self):
+        e = Env(self)
+        # a teammate's run in the shared window: told as the lead's, with the teammate's pane kept
+        e.records({"id": "r1", "win": "tests", "agent": "fake", "pane": "%9", "ts": NOW - 600, "duration": 0})
+        self.assertEqual(bg(e.runs(ps_text()), "tests")[0]["tell"], {"to": "lead", "pane": "%9", "name": None})
+        # a command typed after a timed-out run is nobody's
+        e.records({"id": "r1", "win": "tests", "agent": "lead", "pane": "%1", "exit": 124, "ts": NOW - 3000, "duration": 60})
+        self.assertEqual(bg(e.runs(ps_text()), "tests")[0]["tell"], {"to": "lead", "pane": None, "name": None})
 
     def test_cap_from_chain(self):
         # mutation: match over cmd only -> the python child gets the default 900, not all.zsh's 1620

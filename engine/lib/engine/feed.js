@@ -41,7 +41,33 @@ const flatten = (s) => redact(String(s === undefined || s === null ? "" : s).rep
 // A desk event carrying a card becomes a `card` line (src desk, tier routine: the board's feed relay posts nothing for it;
 // the bridge reads card lines itself). With the desk on, an engine awaiting_you line is routine too: its question card
 // replaces it, and so is a watchdog ask's (`watch_ask`).
-function line(project, event) {
+// A spec with a thread (S3 b threads): the key goes into refs.thread_key and these progress lines exist, kept as written.
+const THREAD_LINES = {
+  plan_asked: () => "The lead is writing the plan",
+  spec_started: (about) => (about.tasks === undefined ? "Started" : `Started, ${about.tasks} tasks`),
+  lead_turn: () => "The lead is running this spec",
+};
+function threadLine(event, detail, about) {
+  if (!about.thread) return null;
+  if (THREAD_LINES[event.kind]) return THREAD_LINES[event.kind](about);
+  if (about.leadRun && (event.kind === "spec_done" || event.kind === "fail_spec")) return `Finished: ${detail.outcome}`;
+  return null;
+}
+
+// What a line needs to know of its event's spec, for one that has a thread ({} for every other). `said`: the thread heard
+// this end already (threads.planStopped, the stop of a spec that waited for its plan and never started). A thread deleted
+// in Discord heard nothing.
+function about(db, event) {
+  const spec = event.spec ? db.prepare("SELECT thread, runner, plan FROM specs WHERE id=?").get(event.spec) : null;
+  if (!spec || !spec.thread) return {};
+  const has = (kind) => !!db.prepare("SELECT 1 FROM events WHERE spec=? AND kind=? LIMIT 1").get(event.spec, kind);
+  const said = (event.kind === "spec_dropped" || event.kind === "fail_spec") && spec.runner === "engine" && !has("spec_started")
+    && (!spec.plan || has("plan_asked"))
+    && db.prepare("SELECT note FROM threads WHERE key=?").get(spec.thread)?.note !== require("../threads").DELETED;
+  return { thread: spec.thread, leadRun: spec.runner === "lead", said };
+}
+
+function line(project, event, opts = {}) {
   let detail = event.detail;
   if (typeof detail === "string") { try { detail = JSON.parse(detail); } catch (_) { detail = {}; } }
   detail = detail && typeof detail === "object" ? detail : {};
@@ -53,8 +79,10 @@ function line(project, event) {
   const asked = event.kind === "awaiting_you" || event.kind === "watch_ask";
   // Every line keeps its whole text: the board's relay shapes each post and moves overflow to a detail file.
   // A stale_wait (queue-fixes D14) and the pause lines are kept as written.
+  const written = threadLine(event, detail, opts);
   let flat;
-  if (AS_WRITTEN.has(event.kind)) flat = flatten(s);
+  if (written !== null) flat = flatten(written);
+  else if (AS_WRITTEN.has(event.kind)) flat = flatten(s);
   else if (event.kind === "watchdog") {
     // a post is the line itself, as the rule wrote it (rule 7's text); any other firing names its rule, action and subject
     const who = detail.pane || detail.item || "";
@@ -62,9 +90,13 @@ function line(project, event) {
   } else flat = flatten(`${event.kind}${s ? ": " + s : ""}`);
   const refs = event.job ? { run: event.job } : {};
   if (event.kind === "watchdog" && detail.rule !== undefined) refs.rule = detail.rule;
+  if (opts.thread) refs.thread_key = opts.thread;
+  let level = asked && paths.deskOn(project) ? "routine" : tier(event, detail);
+  if (opts.said) level = "routine";
+  else if (written !== null && level === "routine") level = "progress";
   return {
     ts: event.ts, src: "engine", project, spec: specName(event.spec), kind: event.kind,
-    tier: asked && paths.deskOn(project) ? "routine" : tier(event, detail), text: flat, refs,
+    tier: level, text: flat, refs,
   };
 }
 
@@ -81,10 +113,10 @@ function append(project, row) {
   } catch (_) { /* best effort, never fails the job */ }
 }
 
-function publish(project, event) {
+function publish(project, event, opts) {
   let row;
-  try { row = line(project, event); } catch (_) { return; }
+  try { row = line(project, event, opts); } catch (_) { return; }
   append(project, row);
 }
 
-module.exports = { publish, line, beat, append };
+module.exports = { publish, line, about, beat, append };

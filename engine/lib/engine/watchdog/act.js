@@ -14,7 +14,8 @@
 //   post       the line for the project's thread: the event's own feed line is the post, as written (feed.js)
 //   tell_lead  one line typed into the lead of the subject's session (`target`: that lead's pane, when the rule knows it);
 //              with no lead in the snapshot the event's feed line is all there is
-//   awake      `tmux-ctl awake on --queue --lid`; the event's text is rule 10's line with the outcome
+//   awake      `tmux-ctl awake on --queue --lid`, or with `off` `tmux-ctl awake off` (a Discord lead's own hold stays);
+//              the event's text is rule 10's line with the outcome
 //   mcp        `/mcp reconnect plugin:discord:discord` (or `text`) typed into the pane `target`, then Enter
 //   feed       nothing but the event
 //   status     (an answer) the `engine status` lines of the item's spec, as a post
@@ -203,9 +204,10 @@ async function execute(ctx, snap, action, now) {
         return { ok: true, lead };
       }
       case "awake": {
-        const r = (ctx.ctl || defaultCtl)(["awake", "on", "--queue", "--lid"]) || { status: -1 };
-        return r.status === 0 ? { ok: true, text: `awake hold re-taken: ${firstLine(r.stdout)}` }
-          : { ok: false, text: `awake hold re-take failed: ${firstLine(r.stderr) || firstLine(r.stdout) || `exit ${r.status}`}` };
+        const r = (ctx.ctl || defaultCtl)(action.off ? ["awake", "off"] : ["awake", "on", "--queue", "--lid"]) || { status: -1 };
+        const did = action.off ? "release" : "re-take";
+        return r.status === 0 ? { ok: true, text: `awake hold ${action.off ? "released" : "re-taken"}: ${firstLine(r.stdout)}` }
+          : { ok: false, text: `awake hold ${did} failed: ${firstLine(r.stderr) || firstLine(r.stdout) || `exit ${r.status}`}` };
       }
       case "feed":
         return { ok: true };

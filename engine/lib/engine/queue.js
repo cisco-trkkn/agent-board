@@ -58,9 +58,23 @@ function dropRefusal(db, spec) {
   if (!s) return `${spec} is not in the queue`;
   if (s.state === "done") return `${spec} is done`;
   const lead = s.runner === "lead";
-  const allowed = s.state === "queued" || s.state === "awaiting_you" || (lead && s.state === "running");
+  const allowed = s.state === "queued" || s.state === "planning" || s.state === "awaiting_you" || (lead && s.state === "running"); // planning runs no job
   const job = !lead && db.prepare("SELECT 1 FROM jobs WHERE spec=? AND state='running' LIMIT 1").get(spec);
   return allowed && !job ? null : `${spec} is ${s.state}: stop its job first`;
+}
+
+// A plan `engine plan-ready` sent that the engine has not drained yet: no second one is taken, and no deadline sets the spec aside.
+const planPending = (db, spec) => !!db.prepare("SELECT 1 FROM inbox WHERE spec=? AND source='user' AND kind='plan_ready' AND state='new' LIMIT 1").get(spec);
+
+// Why `engine plan-ready` may not hand over a plan for the spec, or null when it may: only a spec that is `planning`
+// and has no plan yet waits for one. A spec set aside (its question open) takes none until the question is answered.
+function planRefusal(db, spec) {
+  const s = db.prepare("SELECT state, plan FROM specs WHERE id=?").get(spec);
+  if (!s) return `${spec} is not in the queue`;
+  if (s.state === "awaiting_you") return `${spec} is awaiting_you: answer its question first`;
+  if (s.state !== "planning") return `${spec} is ${s.state}: no plan is wanted for it`;
+  if (s.plan || planPending(db, spec)) return `${spec} already has its plan`;
+  return null;
 }
 
 // A drop the engine has not drained yet: until it has, no answer of the spec is applied and the spec does not start.
@@ -170,10 +184,10 @@ const holder = (db, but) => {
   return s && !(first && yields(db, s, first.wait.answered_at)) ? s : null;
 };
 
-// Why `engine stop` may not end the engine now, or null when it may: a spec at work, integrating or queued. The command
+// Why `engine stop` may not end the engine now, or null when it may: a spec at work, integrating, planning or queued. The command
 // and the core's drain ask the same question; parked and finished specs never refuse it.
 function stopRefusal(db) {
-  const s = db.prepare("SELECT id, state FROM specs WHERE state IN ('running', 'integrating', 'queued') ORDER BY position, created_at LIMIT 1").get();
+  const s = db.prepare("SELECT id, state FROM specs WHERE state IN ('running', 'integrating', 'planning', 'queued') ORDER BY position, created_at LIMIT 1").get();
   return s ? `${s.id} is ${s.state}: stop ends an idle engine; skip or drop it first` : null;
 }
 
@@ -222,4 +236,4 @@ async function run(eng, { project, alwaysOn = false, onFinished = () => {} }) {
   }
 }
 
-module.exports = { reportHooks, enqueue, done, drop, dropRefusal, dropPending, setIntegration, setIntegrationRefusal, integrateOnly, active, atTurn, HOLD_KEY, graceOf, graceText, ENDED_AT_PROMPT, held, yields, runningJob, holder, stopRefusal, openSpecs, unfinished, pendingEnqueue, step, run };
+module.exports = { reportHooks, enqueue, done, drop, dropRefusal, planRefusal, planPending, dropPending, setIntegration, setIntegrationRefusal, integrateOnly, active, atTurn, HOLD_KEY, graceOf, graceText, ENDED_AT_PROMPT, held, yields, runningJob, holder, stopRefusal, openSpecs, unfinished, pendingEnqueue, step, run };

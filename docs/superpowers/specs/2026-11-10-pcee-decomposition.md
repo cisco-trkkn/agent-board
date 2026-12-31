@@ -41,7 +41,7 @@ passes.
 | --- | --- | --- | --- | --- | --- |
 | 1 | `docs/superpowers/specs/2026-11-10-queue-metrics-design.md` | — | passed | merged: `board/metrics.py`, `tmux-ctl metrics`, `docs/superpowers/metrics/runs.jsonl` | 2026-11-19 |
 | 2 | `docs/superpowers/specs/2026-11-10-pcee-registry-design.md` | K1 | running (merged `7da6e35`; gate K1 not passed: too early) | merged 2026-11-21, `docs/superpowers/ledgers/2026-11-21-pcee-registry/`, analysis `docs/superpowers/metrics/analysis/2026-11-21-1.md` | 2026-11-21 |
-| 3 | `docs/superpowers/specs/2026-11-10-pcee-engine-design.md` | K2 | running (part 3 merged `cf0383d`, PR #10; gate K2: too early) | queue report `docs/superpowers/reports/2026-11-24-queue.md`; `tmux-ctl metrics gate K2` → too early | 2026-11-30 |
+| 3 | `docs/superpowers/specs/2026-11-10-pcee-engine-design.md` | K2 | running (part 3 merged `cf0383d`, PR #10; K2 effectiveness measure merged `c688b49`, PR #52; gate K2: too early) | queue report `docs/superpowers/reports/2026-12-11-queue-2.md`; `tmux-ctl metrics gate K2` → too early | 2026-12-22 |
 | 4 | — | K3 | not started | — | 2026-11-10 |
 | 5 | — | K4 | not started | — | 2026-11-10 |
 | 6 | — | — | not started | — | 2026-11-10 |

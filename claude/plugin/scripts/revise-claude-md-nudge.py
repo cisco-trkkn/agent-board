@@ -5,6 +5,8 @@ Fires at most once per session, when the transcript holds at least
 CLAUDE_MD_REVISE_MIN_TOOL_USES tool calls (default 40). The revise command
 shows proposed CLAUDE.md diffs and asks before editing, so nothing is written
 without approval. Set CLAUDE_MD_REVISE_HOOK=0 to disable (e.g. headless runs).
+
+Thinker (AGENT_BOARD_THINKER=1): does nothing, also if the lead marker leaked into its environment.
 """
 
 import json
@@ -19,7 +21,7 @@ MARKER_DIR = Path.home() / ".claude" / "state" / "revise-claude-md"
 
 def is_lead() -> bool:
     # lead only: AGENT_BOARD_LEAD=1 and the Claude args hold no --agent-name (teammates carry one)
-    if os.environ.get("AGENT_BOARD_LEAD") != "1":
+    if os.environ.get("AGENT_BOARD_LEAD") != "1" or os.environ.get("AGENT_BOARD_THINKER") == "1":
         return False
     args_file = os.environ.get("TC_TEAMMATE_ARGS_FILE")
     if args_file:

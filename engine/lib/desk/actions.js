@@ -144,16 +144,20 @@ function run(dctx, action, args, src) {
     const s = db.prepare("SELECT * FROM specs WHERE id=?").get(args.spec);
     if (!s || s.state === "done") return { text: `${slug(args.spec)} is already done` };
     if (mergedAlready(db, s)) return { text: tooLate(s.id) };
-    if (s.state === "queued" || s.runner === "lead") { // nothing of the engine's runs for it: it ends here
+    const threads = require("../threads"); // at the call: threads/index.js requires this file
+    const unplanned = threads.unplanned(s); // it waits for its plan, or was set aside for it: it never started
+    if (s.state === "queued" || s.runner === "lead" || unplanned) { // nothing of the engine's runs for it: it ends here
       const rows = [["specs", { ...s, state: "done", outcome: SKIPPED, updated_at: t }]];
       const w = inbox.openWaitFor(db, s.id);
       if (w) rows.push(["waits", { ...w, answered_at: t, answer: "closed", note: "skipped by the user" }]);
       emit("fail_spec", { spec: s.id, rows, outcome: SKIPPED, by: "desk", text: SKIPPED });
       // a lead at work on it only learns of the skip from a lead line: nothing else of the engine's would stop it
-      if (s.runner === "lead" && s.state === "running" && stopLineDue(db, s.id)) {
+      // (a lead that was asked for the spec's plan too)
+      if (((s.runner === "lead" && s.state === "running") || s.state === "planning") && stopLineDue(db, s.id)) {
         emit("desk", { step: "action", action, spec: s.id,
           lead_line: stopLine(`[Desk] skip: ${s.id} was skipped from Discord; it ended ${SKIPPED}.`) });
       }
+      if (unplanned) threads.planStopped(dctx, s, SKIPPED);
     } else { // the tick ends it through the core's own path (finalize, its job's window closed), after this transaction
       emit("desk", { step: "action", action, spec: s.id, rows: [["desk_state", { key: `skip:${s.id}`, value: SKIPPED, updated_at: t }]] });
     }

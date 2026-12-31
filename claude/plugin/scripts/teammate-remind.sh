@@ -9,13 +9,14 @@
 # hook input names the sender, hence the transcript (docs/superpowers/notes/2026-11-19-teammate-probes.md, Probe B).
 #   Stop:         {"decision":"block","reason":"<lines>"} once (never when stop_hook_active).
 #   PostToolUse:  hookSpecificOutput.additionalContext, at most once a minute per lead session (<dir>/.last-remind).
+# Thinker (AGENT_BOARD_THINKER=1): reminded as a lead is, for the helpers it started.
 # Lead = AGENT_BOARD_LEAD=1 and no --agent-name in the Claude process args; teammate and worker are silent.
 # Cheap exits first, in shell, before ps and python: not a lead; no <state>/teammates/<sid>/ dir; no status file that is
 # not strictly older than its .reminded; PostToolUse within a minute of .last-remind. Only then is the transcript read;
 # PostToolUse writes .last-remind on every check that gets that far, not only on emit.
 # Seam: TC_TEAMMATE_ARGS_FILE (args line instead of `ps -o args= -p $CLAUDE_PID`), TC_NOW (clock).
 # Fail-open: any error exits 0 with nothing printed. --scoped is accepted and changes nothing.
-[ "$AGENT_BOARD_LEAD" = 1 ] || exit 0   # before the input is read: bash 3.2 reads a pipe a byte at a time, and this runs on every tool call
+[ "$AGENT_BOARD_LEAD" = 1 ] || [ "$AGENT_BOARD_THINKER" = 1 ] || exit 0   # before the input is read: bash 3.2 reads a pipe a byte at a time, and this runs on every tool call
 input=$(cat)
 GRACE=30
 [[ $input =~ \"session_id\"[[:space:]]*:[[:space:]]*\"([A-Za-z0-9_-]+)\" ]] || exit 0

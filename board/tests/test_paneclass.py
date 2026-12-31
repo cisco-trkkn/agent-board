@@ -7,6 +7,8 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
@@ -262,6 +264,67 @@ class SpinnerLayoutsTest(unittest.TestCase):
     def test_open_prompt_below_spinner_is_waiting(self):
         rows = ["· Spelunking… (6m 56s · ↓ 25.0k tokens)", "  tip row", "Do you want to proceed?", "❯ 1. Yes", "  2. No"]
         self.assertEqual(self.cls(rows), ("claude", "waiting"))
+
+
+class InputBoxTest(unittest.TestCase):
+    """A dialog replaces the input box, so prompt words on a pane that shows one are prose or a tool's text."""
+    FX = HERE / "tests" / "fixtures" / "paneclass"
+
+    def rows(self, path):
+        return server._rows(path.read_text(encoding="utf-8"))
+
+    def test_finished_turn_that_quotes_a_prompt_is_not_waiting(self):
+        # real captures: a lead whose answer ends `Do you want to …?`, a finished turn with an empty prompt
+        for name in ("idle-asks-in-text.txt", "idle-quotes-a-prompt.txt"):
+            rows = self.rows(self.FX / name)
+            for mod, want in ((None, "ready"), ("ready", "ready"), ("working", "working")):
+                with self.subTest(fixture=name, mod=mod):
+                    self.assertEqual(paneclass.classify("claude", rows, False, mod), ("claude", want))
+
+    def test_every_dialog_fixture_stays_waiting_under_a_ready_or_busy_record(self):
+        fx = HERE.parent / "tools" / "tests" / "fixtures"
+        dialogs = [p for p in sorted((fx / "dialogs").glob("*.txt")) if p.name != "team-waiting.txt"] + sorted(
+            p for p in (fx / "approve").glob("*.txt") if p.name not in ("no-prompt.txt", "after-yes.txt", "after-no-arrows.txt"))
+        self.assertGreaterEqual(len(dialogs), 16)
+        for p in dialogs:
+            for mod in ("ready", "working"):
+                with self.subTest(fixture=p.name, mod=mod):
+                    self.assertEqual(paneclass.classify("claude", self.rows(p), False, mod), ("claude", "waiting"))
+
+    def test_quoted_input_box_above_an_open_dialog_stays_waiting(self):
+        # a command preview may draw a rule and a `❯` row; the dialog's own cursor row is lower
+        rows = ["─" * 40, "❯ quoted", "─" * 40, " Do you want to proceed?", " ❯ 1. Yes", "   2. No", " Esc to cancel"]
+        self.assertEqual(paneclass.classify("claude", rows, False, "ready"), ("claude", "waiting"))
+
+    # One composed pane per condition that stops input_box_open from hiding a dialog: rows cut from or added to a real
+    # dialog capture (tools/tests/fixtures/dialogs), so that only that condition keeps the pane from reading as a box.
+    # None of these layouts was captured.
+    def capture(self, name):
+        return self.rows(HERE.parent / "tools" / "tests" / "fixtures" / "dialogs" / name)
+
+    def assert_still_waiting(self, rows):
+        self.assertFalse(paneclass.input_box_open(rows))
+        self.assertEqual(paneclass.classify("claude", rows, False, "ready"), ("claude", "waiting"))
+
+    def test_composed_numbered_cursor_row_between_two_rules_is_no_input_box(self):
+        cap = self.capture("question-single.txt")
+        # the question and tab rows cut out: the `❯ 1.` cursor row sits right under the top rule
+        self.assert_still_waiting([cap[7]] + cap[12:])
+
+    def test_composed_cursor_row_without_a_rule_above_is_no_input_box(self):
+        # the trust dialog with a named session's rule (as in question-named-session.txt) added under its footer
+        self.assert_still_waiting(self.capture("trust.txt") + ["─" * 40 + " fruit-choice-question ─"])
+
+    def test_composed_column_0_row_under_the_cursor_row_is_no_input_box(self):
+        cap = self.capture("question-single.txt")
+        # the echoed prompt moved under a rule, the dialog's cursor option cut out: `Which fruit?` at column 0 lies
+        # between that row and the next rule
+        self.assert_still_waiting([cap[7], cap[6]] + cap[8:12] + cap[14:])
+
+    def test_composed_cursor_row_with_no_rule_below_is_no_input_box(self):
+        cap = self.capture("resume.txt")
+        # the search box cut out: the picker's cursor row sits right under its top rule, and no rule follows
+        self.assert_still_waiting([cap[1]] + cap[8:])
 
 
 class DialogFixturesTest(unittest.TestCase):
@@ -729,6 +792,38 @@ class UsageLimitTest(unittest.TestCase):
 
     def test_no_limit_line(self):
         self.assertIsNone(paneclass.usage_limit(["⏺ done", "", RULE, "❯ ", RULE]))
+
+
+class ResetTimeTest(unittest.TestCase):
+    """The reset of a limit line as epoch seconds (Task 21 gate: a usage-limit hold ends at the reset). `seen` is when
+    the line was first on screen."""
+    NY = ZoneInfo("America/New_York")
+
+    def at(self, month, day, hour, minute=0):
+        return datetime(2026, month, day, hour, minute, tzinfo=self.NY).timestamp()
+
+    def reset(self, text, seen):
+        return paneclass.reset_time(text, seen)
+
+    def test_a_time_of_day_up_to_12_hours_back_has_passed_else_it_is_the_next_one(self):
+        self.assertEqual(self.reset("1pm (America/New_York)", self.at(11, 27, 11)), self.at(11, 27, 13))
+        self.assertEqual(self.reset("1:30am (America/New_York)", self.at(11, 27, 23)), self.at(11, 28, 1, 30))
+        self.assertEqual(self.reset("12am (America/New_York)", self.at(11, 27, 23)), self.at(11, 28, 0))
+        # a line first seen after its reset stays in the past, not tomorrow, whatever the kind of limit
+        self.assertEqual(self.reset("1pm (America/New_York)", self.at(11, 27, 16)), self.at(11, 27, 13))
+        self.assertEqual(self.reset("1pm (America/New_York)", self.at(11, 28, 0, 59)), self.at(11, 27, 13))
+        self.assertEqual(self.reset("1pm (America/New_York)", self.at(11, 28, 1)), self.at(11, 27, 13))
+        self.assertEqual(self.reset("1pm (America/New_York)", self.at(11, 28, 1, 1)), self.at(11, 28, 13))
+
+    def test_a_dated_time(self):
+        self.assertEqual(self.reset("Nov 28 at 1pm (America/New_York)", self.at(11, 24, 9)), self.at(11, 28, 13))
+        self.assertEqual(self.reset("Jan 2 at 1pm (America/New_York)", self.at(12, 30, 9)),
+                         datetime(2027, 1, 2, 13, tzinfo=self.NY).timestamp())
+
+    def test_what_it_cannot_read(self):
+        for text in ("soon", "1pm (Mars/Olympus)", "Foo 3 at 1pm", "25:00", "13pm"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.reset(text, self.at(11, 27, 11)))
 
 
 if __name__ == "__main__":
