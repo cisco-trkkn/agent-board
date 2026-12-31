@@ -114,8 +114,8 @@ def _resolves_to(pair, lines, bases):
 
 
 def record(data, lines, contradictions, now, sections=None):
-    """Store the reported contradictions that are new -> their ids. A known pair is left as it is, except a
-    `gone` one, which opens again. A report naming a missing, superseded or single entry is ignored."""
+    """Store the reported contradictions that are new -> their ids. A known pair is left as it is; one that is only
+    known as `gone` opens again, an ask-only one first. A report naming a missing, superseded or single entry is ignored."""
     added = []
     for c in contradictions:
         if not (isinstance(c, dict) and isinstance(c.get("a"), str) and isinstance(c.get("b"), str)):
@@ -131,7 +131,7 @@ def record(data, lines, contradictions, now, sections=None):
         known = [p for i, p in data["pairs"].items() if i == pid or _resolves_to(p, lines, bases)]
         if known:
             if all(p["state"] == "gone" for p in known):
-                known[0].update(state="open", closed=None, judged=None, asked=None, missed=0)
+                min(known, key=lambda p: not p["ask_only"]).update(state="open", closed=None, judged=None, asked=None, missed=0)
             continue
         note = redact.redact_text(redact.mask_pem_lines(str(c.get("note") or "")))
         data["pairs"][pid] = {"id": pid, "note": note, "first_seen": P.iso_utc(now), "a": sides[0], "b": sides[1],
@@ -151,11 +151,19 @@ def _loser(lines, a, b):
     return None
 
 
+def _drop(pair, now, res):
+    """Close a second pair on the same two lines; sync reports it closed, not changed."""
+    close(pair, "gone", "run", now)
+    res["closed"].append(pair["id"])
+    if pair["id"] in res["changed"]:
+        res["changed"].remove(pair["id"])
+
+
 def sync(data, lines, now, sections=None):
     """Bring the open pairs up to the files -> {"closed": [ids], "changed": [ids]}. A pair is `settled` when a side
     already carries the mark naming the other one (a run that stopped after writing the files). It is `gone` when a
-    side is missing, both are one line, a side is marked for another entry, or another open pair is on the same two
-    lines. A changed pair loses its judgment and its question."""
+    side is missing, both are one line, a side is marked for another entry, or another pair on the same two lines is
+    open, answered or `no_conflict`. A changed pair loses its judgment and its question."""
     res = {"closed": [], "changed": []}
     held = {p["id"]: bool(p["asked"] or p["ask_only"]) for p in open_pairs(data)}
     for pair in open_pairs(data):
@@ -186,16 +194,18 @@ def sync(data, lines, now, sections=None):
         for side in (pair["a"], pair["b"]):
             if side["text"] in bases:
                 side["others"] = _others(lines, side["ids"], side["text"])
+    done = [p for p in data["pairs"].values() if p["state"] in ("answered", "no_conflict")]
+    for pair in open_pairs(data):
+        on = {pair["a"]["text"], pair["b"]["text"]}
+        if any(_resolves_to(p, lines, on) for p in done):
+            _drop(pair, now, res)
     kept = {}
     for pair in sorted(open_pairs(data), key=lambda p: not held[p["id"]]):   # stable: then oldest first
         first = kept.setdefault(frozenset((pair["a"]["text"], pair["b"]["text"])), pair)
         if first is pair:
             continue
         first["ask_only"] = first["ask_only"] or pair["ask_only"]
-        close(pair, "gone", "run", now)
-        res["closed"].append(pair["id"])
-        if pair["id"] in res["changed"]:
-            res["changed"].remove(pair["id"])
+        _drop(pair, now, res)
     return res
 
 

@@ -127,6 +127,15 @@ class RecordTest(Base):
         self.assertEqual(DP.record(d, [A, B], rep(A, B), NOW), [])
         self.assertEqual([p["id"] for p in DP.open_pairs(d)], [pid])
 
+    def test_of_two_gone_twins_the_ask_only_one_opens_again(self):
+        d, pid = one()
+        twin = json.loads(json.dumps(d["pairs"][pid]))
+        twin.update(id="zzzzzz", state="gone", ask_only=True)
+        d["pairs"][pid]["state"] = "gone"
+        d["pairs"]["zzzzzz"] = twin
+        DP.record(d, [A, B], rep(A, B), NOW)
+        self.assertEqual([p["id"] for p in DP.open_pairs(d)], ["zzzzzz"])
+
     def test_the_note_is_redacted(self):
         d = DP.new()
         [pid] = DP.record(d, [A, B], [{"a": A, "b": B, "note": "token ghp_" + "a" * 36}], NOW)
@@ -215,6 +224,36 @@ class SyncTest(Base):
         d, old, new, res = self.merged(asked="old", ask_only="new")
         self.check_kept(d, res, old, new)
         self.assertTrue(d["pairs"][old]["ask_only"])
+
+    def answered_then_merged(self, state, **held):
+        """(A, B) closed as `state` and (C, B) open, then A and C merged into one line."""
+        c = "- the board port is 7702 · 2026-11-03 · src:ghi234"
+        d = DP.new()
+        [done] = DP.record(d, [A, B, c], rep(A, B), NOW)
+        [twin] = DP.record(d, [A, B, c], rep(c, B), NOW)
+        DP.close(d["pairs"][done], state, "user", NOW)
+        d["pairs"][twin].update(held)
+        return d, done, twin, DP.sync(d, [M, B], NOW)
+
+    def test_an_open_twin_of_an_answered_or_no_conflict_pair_closes_as_gone(self):
+        for state in ("answered", "no_conflict"):
+            for held in ({}, {"ask_only": True}, {"asked": "2026-12-01T00:00:00Z"}):
+                d, done, twin, res = self.answered_then_merged(state, **held)
+                self.assertEqual(res, {"closed": [twin], "changed": []}, (state, held))
+                self.assertEqual((d["pairs"][twin]["state"], d["pairs"][done]["state"]), ("gone", state))
+                self.assertEqual(DP.record(d, [M, B], rep(M, B), NOW), [])
+                self.assertEqual(DP.open_pairs(d), [])
+
+    def test_an_open_twin_of_a_settled_pair_stays_open(self):
+        d, done, twin, res = self.answered_then_merged("settled")
+        self.assertEqual(res, {"closed": [], "changed": [twin]})
+
+    def test_a_pair_reopened_by_hand_stays_open(self):
+        d, pid = one()
+        DP.close(d["pairs"][pid], "answered", "user", NOW)
+        DP.reopen(d["pairs"][pid], NOW)
+        self.assertEqual(DP.sync(d, [A, B], NOW), {"closed": [], "changed": []})
+        self.assertEqual([p["id"] for p in DP.open_pairs(d)], [pid])
 
     def test_a_mark_for_another_entry_closes_the_pair_as_gone(self):
         # Mutation: settled on any mark -> the (A, TWIN) contradiction can never be reported again.
