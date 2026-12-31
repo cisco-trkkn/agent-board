@@ -140,6 +140,18 @@ class ThreeWayTest(unittest.TestCase):
         self.assertTrue(arch.startswith("# p: archived agent context\n\n## Map\n"), arch)
         self.assertIn("## Gotchas\n" + LX + "\n", arch)
 
+    def test_a_merge_keeps_an_entry_that_only_starts_like_an_original(self):   # mutation: pop by prefix alone -> O2 gone
+        start = "- the nightly job writes its report under the run directory, "
+        o1, o2 = start + "as JSON · 2026-11-01", start + "and a diff · 2026-11-02"
+        s = "- the diff is plain text · 2026-11-03"
+        m = "- the report is JSON, the diff plain text · 2026-11-03"
+        marked = m + " · archived 2026-12-30 · superseded by def567"
+        merged = [{"into": m[:60], "from": [o1[:60], s[:60]]}]
+        core, arch = A.three_way(texts([W, o1, o2, s], []), texts([W, o2, m], []), texts([W, o2], [marked]), merged)
+        self.assertIn(o2 + "\n", core)
+        self.assertNotIn(o1, core + arch)
+        self.assertNotIn(s, core + arch)
+
     def test_a_merge_answered_after_the_run_stays_merged(self):   # mutation: drop the merge rule -> both originals return
         a = "- first original fact about the port · 2026-11-01"
         b = "- second original fact about the port · 2026-11-02"
@@ -227,6 +239,52 @@ class RevertTest(Base):
         self.assertNotIn(dream_check.base(loser) + "\n", core)
         others = [l for _, l in context.entries(before) if l != dream_check.base(loser)]
         self.assertEqual([l for l in others if l not in core], [])
+
+    def half_revert(self, run):
+        """A Revert that writes the archive and fails on the core."""
+        real = A._atomic
+        def boom(path, text):
+            if path == context.context_path("p"):
+                raise OSError("disk")
+            real(path, text)
+        with mock.patch.object(A, "_atomic", boom), self.assertRaises(OSError):
+            A.revert("p", run)
+
+    def test_a_retried_revert_loses_nothing(self):   # mutation: read the half-reverted archive as `live` -> entries gone
+        before = self.core.read_text()
+        run = self.night()
+        self.half_revert(run)
+        self.assertEqual(A.revert("p", run), "reverted")
+        self.assertEqual(self.core.read_text(), before)
+        self.assertFalse(context.archive_path("p").exists())
+
+    def test_what_is_written_between_the_two_attempts_is_kept(self):   # mutation: use only the pre-revert copies -> lost
+        before = [l for _, l in context.entries(self.core.read_text())]
+        run = self.night()
+        winner = context.entries(self.core.read_text())[0][1]
+        self.half_revert(run)
+        added = context.add("p", "Gotchas", "added between the two attempts")
+        live = self.core.read_text()
+        marked = f"{winner} · archived 2026-12-30 · superseded by def567"
+        self.core.write_text(live.replace(winner + "\n", ""))
+        ap = context.archive_path("p")
+        ap.write_text(f"# p: archived agent context\n\n## Map\n{marked}\n\n## How to run\n\n## Gotchas\n\n## Decisions\n\n")
+        self.assertEqual(A.revert("p", run), "reverted")
+        core, arch = self.core.read_text(), ap.read_text()
+        self.assertIn(added, core)
+        self.assertIn(marked, arch)
+        self.assertEqual([l for l in before if l != winner and l not in core], [])
+
+    def test_an_old_runs_revert_keeps_a_mark_on_an_entry_archived_earlier(self):   # mutation: stand-in keeps marks -> lost
+        old = "- an entry archived long ago · 2026-10-01 · archived 2026-11-01"
+        ap = context.archive_path("p")
+        ap.write_text(f"# p: archived agent context\n\n## Map\n{old}\n\n## How to run\n\n## Gotchas\n\n## Decisions\n\n")
+        run = self.night()
+        (P.run_dir("p", run) / "out" / "archive.after.md").unlink()
+        marked = old + " · superseded by def567"
+        ap.write_text(ap.read_text().replace(old + "\n", marked + "\n"))
+        self.assertEqual(A.revert("p", run), "reverted")
+        self.assertIn(marked, ap.read_text())
 
     def test_a_run_without_archive_after_reverts_as_before(self):   # mutation: require the file -> unknown
         before = self.core.read_text()

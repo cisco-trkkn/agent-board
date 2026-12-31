@@ -81,9 +81,22 @@ def _edited(text, title, gone, new):
     return context.append_missing("".join(lines), new)
 
 
-def _title(text, fallback):
-    first = text.split("\n", 1)[0]
-    return first if first.startswith("# ") else fallback
+def _title(live, file):
+    first = live.split("\n", 1)[0]
+    return first if first.startswith("# ") else f"# {'archived' if file else 'shared'} agent context"
+
+
+def _since(pre, before, live):
+    """The (core, archive) of a Revert that stopped between its two writes: what they were before the first attempt
+    (`pre`), plus the entries written since, which are in neither `pre` nor the run's `before`."""
+    known = {l for t in (*pre, *before) for _, l in context.entries(t)}
+    new = [[(s, l) for s, l in context.entries(t) if l not in known] for t in live]
+    replaced = {dream_check.base(l) for rows in new for _, l in rows}
+    out = []
+    for file, text in enumerate(pre):
+        gone = {n for n, (_, l) in enumerate(context.entries(text)) if dream_check.base(l) in replaced}
+        out.append(_edited(text, _title(live[file], file), gone, new[file]) if gone or new[file] else text)
+    return tuple(out)
 
 
 def three_way(before, after, live, merged):
@@ -103,9 +116,9 @@ def three_way(before, after, live, merged):
     for m in merged:   # a merged line touched since the run stands for its originals, so they stay gone
         into = {k for k, v in then.items() if v[2][:60] == m.get("into")}
         if into & changed:
-            for k in [k for k, v in old.items() if v[2][:60] in m.get("from", []) and k not in into]:
-                if k not in changed:
-                    result.pop(k, None)
+            for k in [k for k, v in old.items() if v[2][:60] in m.get("from", [])]:
+                if k not in then and k not in now:   # an original the run itself removed, not one that starts like it
+                    result.pop(k)
     todo = list(result.values())
     while todo:   # the winner a mark names must exist; it may carry a mark of its own
         ref = dream_check.superseded_by(todo.pop()[2])
@@ -122,8 +135,7 @@ def three_way(before, after, live, merged):
         mine = [k for k, v in old.items() if v[0] == file]   # in the order of the file's bullets
         gone = {n for n, k in enumerate(mine) if result.get(k) != old[k]}
         new = [(v[1], v[2]) for k, v in result.items() if v[0] == file and old.get(k) != v]
-        title = _title(live[file], "# archived agent context" if file else "# shared agent context")
-        out.append(_edited(text, title, gone, new) if gone or new else text)
+        out.append(_edited(text, _title(live[file], file), gone, new) if gone or new else text)
     return tuple(out)
 
 
@@ -154,20 +166,26 @@ def _revert(project, run):
         if newer != run:
             return f"stale: newer run {newer}"
         cp, ap = context.context_path(project), context.archive_path(project)
-        live_core = cp.read_text() if cp.is_file() else ""
-        live_arch = ap.read_text() if ap.is_file() else None
-        kept_arch = after.with_name("archive.after.md")   # a run from before it was kept: the live archive stands in
-        then = (after.read_text(), kept_arch.read_text() if kept_arch.is_file() else live_arch or "")
+        before = (bc.read_text(), ba.read_text())
+        live = (cp.read_text() if cp.is_file() else "", ap.read_text() if ap.is_file() else "")
+        pre = (P.backups_dir() / f"{project}.md.{run}.pre-revert", P.backups_dir() / f"{project}.archive.md.{run}.pre-revert")
+        if all(p.is_file() for p in pre):   # an earlier attempt stopped: the live files may be half reverted
+            live = _since(tuple(p.read_text() for p in pre), before, live)
+        else:
+            for path, text in zip(pre, live):
+                _atomic(path, text)
+        kept_arch = after.with_name("archive.after.md")
+        if kept_arch.is_file():
+            then_arch = kept_arch.read_text()
+        else:   # a run from before it was kept: the live archive stands in, without marks, which no such run wrote
+            then_arch = "".join(l for l in live[1].splitlines(keepends=True)
+                                if not (l.startswith("- ") and dream_check.superseded_by(l.rstrip("\n"))))
         try:
             report = json.loads(after.with_name("report.json").read_text())
             merged = [m for m in report["changed"]["merged"] if isinstance(m, dict)]
         except (OSError, ValueError, KeyError, TypeError):
             merged = []
-        new_core, new_arch = three_way((bc.read_text(), ba.read_text()), then, (live_core, live_arch or ""), merged)
-        for path, text in ((P.backups_dir() / f"{project}.md.{run}.pre-revert", live_core),
-                           (P.backups_dir() / f"{project}.archive.md.{run}.pre-revert", live_arch or "")):
-            if not path.exists():   # a crashed first attempt already saved the real pre-revert state
-                path.write_text(text)
+        new_core, new_arch = three_way(before, (after.read_text(), then_arch), live, merged)
         if new_arch:
             _atomic(ap, new_arch)
         else:
