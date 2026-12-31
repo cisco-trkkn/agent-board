@@ -98,7 +98,7 @@ class Leak(Base):
         self.rest.guilds, self.rest.visible = [GUILD], {"555"}
         self.clock.t += np.POLL_S
         np.tick(self.bot, self.clock.t)
-        self.through_consume({"type": "np_result", "action": "create_channel", "name": "np1", "req": self.last_op("create_channel")["req"], "ok": False, "error": "channel exists", "channel_id": "555", "ts": 2})
+        self.through_consume({"type": "np_result", "action": "create_channel", "name": "np1", "req": self.last_op("create_channel")["req"], "ok": False, "error": "channel exists", "channel_id": "555", "channel_type": 0, "ts": 2})
         click = {"type": "click", "custom_id": "ab:np:use:np1", "user": "EVIL", "message_id": "m1", "channel_id": "CC", "ts": 3}
         self.through_consume(click)
         self.assertEqual((self.audit()[-1]["result"], self.steps()["channel"]), ("rejected", "failed"))

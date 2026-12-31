@@ -132,7 +132,7 @@ function isRetryable(e) {
 }
 
 // desk: null (TC_DESK=0, tests that do not inject one) or {add(row), start(), feedFile} (lib/desk.js real()).
-function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), heartbeat = watch.heartbeatFile(), desk = null, download = fetchBytes }) {
+function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), heartbeat = watch.heartbeatFile(), desk = null, download = fetchBytes, Rest = null }) {
   const token = readToken(dir);
   const isHost = path.basename(dir) === commands.SOURCE_PROJECT; // this bridge runs /new-project
   let st = stateLib.read(dir);
@@ -890,6 +890,10 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
   // allowed. Without its own overwrite a bot does not see the channel it made, and a repeated op would make a second one.
   // A channel of that name is only reported: the board asks the user before it uses one.
   const VIEW_CHANNEL = String(1 << 10);
+  // For the create POST alone. discord.js resends a request itself on a 5xx, a timeout or a reset, a POST too and without the
+  // look-up: a lost answer would make a second channel. With no retry there, withRetry reruns the whole op, list first.
+  let once;
+  const onceRest = () => (once ??= new (Rest ?? require('discord.js').REST)({ version: '10', retries: 0 }).setToken(readToken(dir)));
   async function opCreateChannel(op) {
     if (!isHost) throw new Error('create_channel op needs the agent-board bridge');
     if (![op.guild, op.user, op.bot].every((v) => SNOWFLAKE.test(String(v))) || !/^[0-9]{1,20}$/.test(String(op.allow))
@@ -897,14 +901,21 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
     const want = String(op.name).toLowerCase(); // Discord stores text channel names in lower case
     try {
       const list = await client.rest.get(`/guilds/${op.guild}/channels`);
-      const have = (Array.isArray(list) ? list : []).find((c) => c?.type === 0 && String(c.name).toLowerCase() === want);
+      if (!Array.isArray(list)) {
+        npResult(op, { ok: false, error: 'could not list channels' });
+        say(`create_channel ${snip(want)} failed: could not list channels`);
+        return;
+      }
+      // any channel of that name counts, a category (type 4) excepted; one that can hold messages (text, announcement) first
+      const named = list.filter((c) => c && c.type !== 4 && String(c.name).toLowerCase() === want);
+      const have = named.find((c) => c.type === 0 || c.type === 5) || named[0];
       if (have) {
-        npResult(op, { ok: false, error: 'channel exists', channel_id: String(have.id) });
+        npResult(op, { ok: false, error: 'channel exists', channel_id: String(have.id), channel_type: have.type });
         say(`create_channel ${snip(want)} exists`);
         return;
       }
       const member = (id, allow) => ({ id: String(id), type: 1, allow, deny: '0' });
-      const ch = await client.rest.post(`/guilds/${op.guild}/channels`, { body: { name: want, type: 0, permission_overwrites: [
+      const ch = await onceRest().post(`/guilds/${op.guild}/channels`, { body: { name: want, type: 0, permission_overwrites: [
         { id: String(op.guild), type: 0, allow: '0', deny: VIEW_CHANNEL }, // the @everyone role's id is the guild's
         member(op.user, VIEW_CHANNEL), member(op.bot, String(op.allow)), member(client.user.id, VIEW_CHANNEL),
       ] } });

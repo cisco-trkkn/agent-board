@@ -370,10 +370,10 @@ class ExistingChannel(Base):
     def ops(self, kind):
         return [o for o in self.outbox() if o["op"] == kind]
 
-    def exists(self):
+    def exists(self, kind=0):
         """The bridge found #np1: the step failed and nothing was taken."""
         self.to_channel()
-        self.assertEqual(self.result(self.last_op("create_channel"), ok=False, error="channel exists", channel_id="555"), "failed")
+        self.assertEqual(self.result(self.last_op("create_channel"), ok=False, error="channel exists", channel_id="555", channel_type=kind), "failed")
 
     def buttons(self):
         return [(b["label"], b["custom_id"]) for r in self.last_card()["rows"] for b in r]
@@ -401,11 +401,11 @@ class ExistingChannel(Base):
         self.rest.visible = {"555"}
         self.assertEqual(np.on_click(self.bot, "U1", "ab:np:retry:np1:channel"), "retrying")
         self.assertEqual((len(self.ops("create_channel")), self.steps()["channel"]), (2, "running"))
-        self.result(self.last_op("create_channel"), ok=False, error="channel exists", channel_id="555")
+        self.result(self.last_op("create_channel"), ok=False, error="channel exists", channel_id="555", channel_type=0)
         self.assertEqual((self.steps()["channel"], self.state()["channel_id"]), ("failed", None))
 
     def test_a_channel_in_the_new_bots_list_sends_no_create(self):
-        self.rest.channels = [{"id": "555", "type": 0, "name": "NP1"}, {"id": "1", "type": 2, "name": "np1"}]
+        self.rest.channels = [{"id": "9", "type": 4, "name": "np1"}, {"id": "1", "type": 2, "name": "np1"}, {"id": "555", "type": 0, "name": "NP1"}]
         self.to_joined()
         self.rest.guilds = [GUILD]
         self.clock.t += np.POLL_S
@@ -413,6 +413,45 @@ class ExistingChannel(Base):
         self.assertEqual((self.steps()["channel"], self.error()), ("failed", "channel exists"))
         self.assertEqual(self.ops("create_channel"), [])
         self.assertIn(("Use #np1", "ab:np:use:np1"), self.buttons())
+        self.assertEqual(self.state()["found"], "555")   # the text channel, not the voice one before it
+
+    def test_the_card_that_offers_use_says_the_permissions_stay(self):
+        line = "Use #np1 keeps the channel's present permissions: a public one stays public."
+        self.exists()
+        self.assertIn(line, self.last_card()["text"].split("\n"))
+        self.use()
+        self.assertNotIn(line, self.last_card()["text"])
+
+    def test_a_category_of_that_name_does_not_count(self):
+        self.rest.channels = [{"id": "9", "type": 4, "name": "np1"}]
+        self.to_channel()
+        self.assertEqual(len(self.ops("create_channel")), 1)
+
+    def test_use_refuses_a_channel_that_cannot_hold_messages(self):
+        for kind in (2, 13, 15, 16):
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.exists(kind)
+                calls = len(self.rest.calls)
+                self.assertEqual(self.use(), "refused: not a text channel")
+                want = "#np1 is not a text channel, so it cannot hold the project's messages: rename or delete it in Discord, then press Retry"
+                self.assertEqual(self.error(), want)
+                self.assertIn(want, self.last_card()["text"])
+                self.assertEqual((len(self.rest.calls), self.ops("channel_overwrite"), self.state()["channel_id"]), (calls, [], None))
+                self.assertNotIn("use", self.state())
+                self.assertEqual([b[0] for b in self.buttons()], ["Retry channel"])
+                np.on_click(self.bot, "U1", "ab:np:retry:np1:channel")
+                self.assertEqual(len(self.ops("create_channel")), 2)
+
+    def test_an_announcement_channel_can_be_used(self):
+        self.rest.channels = [{"id": "555", "type": 5, "name": "np1"}]
+        self.rest.visible = {"555"}
+        self.to_joined()
+        self.rest.guilds = [GUILD]
+        self.clock.t += np.POLL_S
+        np.tick(self.bot, self.clock.t)
+        self.assertEqual(self.use(), "using")
+        self.assertDone()
 
     def test_an_unreadable_channel_list_fails_the_step_without_a_create(self):
         self.rest.listing = 403
@@ -477,7 +516,7 @@ class ExistingChannel(Base):
     def test_a_second_use_click_and_a_late_answer_change_nothing(self):
         self.to_channel()
         first = self.last_op("create_channel")
-        self.result(first, ok=False, error="channel exists", channel_id="555")
+        self.result(first, ok=False, error="channel exists", channel_id="555", channel_type=0)
         self.use()
         self.assertEqual(self.use(), "not failed")
         self.assertEqual(self.result(first, ok=True, channel_id="1"), "stale")

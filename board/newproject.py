@@ -45,6 +45,8 @@ TOKEN_FILE_RE = re.compile(r"^[0-9]+-[0-9a-f]{8}\.tok$")
 API = "https://discord.com/api/v10"
 PORTAL = "https://discord.com/developers/applications"
 TMUX_CTL = Path(__file__).resolve().parent.parent / "bin" / "tmux-ctl"
+TEXT_TYPES = (0, 5)   # text and announcement channels: they take the project's messages and threads
+CATEGORY_TYPE = 4
 EMOJI = {"pending": "▫️", "running": "⏳", "waiting": "⏳", "done": "✅", "failed": "❌"}
 
 _clock = time.time
@@ -221,6 +223,9 @@ def render(st):
     """(text, rows) of the setup card."""
     src = st["source"] + (f" {st['target']}" if st.get("target") else "")
     lines = [f"🆕 new project {st['name']} ({src})"] + [_line(st, s) for s in STEPS]
+    offer_use = _step(st, "channel")["state"] == "failed" and st.get("found")
+    if offer_use:
+        lines.append(f"Use #{st['name']} keeps the channel's present permissions: a public one stays public.")
     if st.get("done"):
         lines.append(f"Done: https://discord.com/channels/{st['guild']}/{st['channel_id']}")
     row = []
@@ -229,7 +234,7 @@ def render(st):
     for s in STEPS:
         if _step(st, s)["state"] == "failed":
             row.append({"label": f"Retry {LABELS[s].lower()}", "style": 2, "custom_id": f"ab:np:retry:{st['name']}:{s}"})
-            if s == "channel" and st.get("found"):
+            if s == "channel" and offer_use:
                 row.append({"label": f"Use #{st['name']}"[:80], "style": 1, "custom_id": f"ab:np:use:{st['name']}"})
     return "\n".join(lines)[:2000], ([row[:5]] if row else [])
 
@@ -548,6 +553,7 @@ def _channel_op(d, name):
         _set(st, "channel", "running", run=req)
         st["req"] = {"channel": req}
         st.pop("found", None)
+        st.pop("found_type", None)
         _save(st)
     _card(d, st)
     _spawn(lambda: _channel_run(d, name, req))
@@ -567,9 +573,10 @@ def _channel_run(d, name, req):
     if not use:
         if code != 200 or not isinstance(body, list):
             return _channel_end(d, name, req, "failed", f"could not list channels with the new bot (Discord answered {code})")
-        for c in body:
-            if isinstance(c, dict) and c.get("type") == 0 and str(c.get("name")).lower() == name.lower():
-                return _channel_end(d, name, req, "failed", "channel exists", found=str(c.get("id")))
+        named = [c for c in body if isinstance(c, dict) and c.get("type") != CATEGORY_TYPE and str(c.get("name")).lower() == name.lower()]
+        if named:
+            c = next((c for c in named if c.get("type") in TEXT_TYPES), named[0])
+            return _channel_end(d, name, req, "failed", "channel exists", found=str(c.get("id")), found_type=c.get("type"))
     st = load(name)
     if not _current(st, req):
         return "stale"
@@ -615,7 +622,7 @@ def on_result(d, ev):
         if ok and valid:
             return _channel_end(d, name, req, "done", channel_id=cid)
         if error == "channel exists" and valid:
-            return _channel_end(d, name, req, "failed", error, found=cid)
+            return _channel_end(d, name, req, "failed", error, found=cid, found_type=ev.get("channel_type"))
         return _channel_end(d, name, req, "failed", "the agent-board bot needs Manage Channels" if error == "missing permissions"
                             else f"could not create the channel: {error}")
     if action == "channel_overwrite" and use:
@@ -701,9 +708,19 @@ def _use(d, user, name):
             return "not failed"
         if not st.get("found"):
             return "ignored"
-        st["use"] = st.pop("found")
-        _set(st, "channel", "pending")
+        found, kind = st.pop("found"), st.pop("found_type", None)
+        usable = kind in TEXT_TYPES
+        if usable:
+            st["use"] = found
+            _set(st, "channel", "pending")
+        else:
+            _set(st, "channel", "failed", f"#{name} is not a text channel, so it cannot hold the project's messages: "
+                                          "rename or delete it in Discord, then press Retry")
         _save(st)
+    if not usable:
+        _card(d, st)
+        _audit(d, user, "channel", name, "use refused")
+        return "refused: not a text channel"
     _audit(d, user, "channel", name, "use")
     _advance(d, name)
     return "using"

@@ -13,7 +13,19 @@ const { FakeClient, fakeCommand, fakeModal, fakeInteraction } = require('./fake-
 
 const TOKEN = 'NEWBOT.tok3n.SECRETSECRETSECRETSECRETSECRET';
 
-function setup({ project = 'agent-board' } = {}) {
+// discord.js's REST resends a request itself (retries, 3 by default) on a 5xx, a timeout or a reset, a POST too.
+const resends = (e) => e.status >= 500 || e.name === 'AbortError' || e.code === 'ECONNRESET';
+const restOver = (client) => class {
+  constructor(options) { this.retries = options.retries ?? 3; }
+  setToken() { return this; }
+  async post(route, o) {
+    for (let n = 0; ; n++) {
+      try { return await client.rest.post(route, o); } catch (e) { if (!resends(e) || n >= this.retries) throw e; }
+    }
+  }
+};
+
+function setup({ project = 'agent-board', Rest } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dbnp-'));
   const dir = path.join(root, project);
   const tdir = path.join(root, '_shared', 'np-token');
@@ -23,7 +35,7 @@ function setup({ project = 'agent-board' } = {}) {
   fs.writeFileSync(path.join(dir, 'access.json'), JSON.stringify({ allowFrom: ['U1'] }));
   const client = new FakeClient({ guildId: 'G1' });
   const logs = []; let t = 0;
-  const bridge = createBridge({ dir, client, log: (l) => logs.push(l), now: () => 1700000000000 + (t += 1), sleep: async () => {} });
+  const bridge = createBridge({ dir, client, log: (l) => logs.push(l), now: () => 1700000000000 + (t += 1), sleep: async () => {}, Rest: Rest ? Rest(client) : restOver(client) });
   const events = () => { try { return fs.readdirSync(path.join(dir, 'events')).filter((n) => n.endsWith('.json')).sort().map((n) => JSON.parse(fs.readFileSync(path.join(dir, 'events', n), 'utf8'))); } catch { return []; } };
   const tokFiles = () => { try { return fs.readdirSync(tdir); } catch { return []; } };
   const op = (o) => fs.writeFileSync(path.join(dir, 'outbox', `${String(Date.now()).padStart(13, '0')}-${Math.random().toString(16).slice(2, 10)}.json`), JSON.stringify(o));
@@ -200,11 +212,79 @@ test('create_channel sends one POST that makes #<name> private, and answers with
 
 test('a channel of that name, in any case, is reported and not touched', async () => {
   const s = setup();
-  s.client.guildChannels.push({ id: 'voice', type: 2, name: 'np1' }, { id: '555', type: 0, name: 'NP1' });
+  s.client.guildChannels.push({ id: 'cat', type: 4, name: 'np1' }, { id: 'voice', type: 2, name: 'np1' }, { id: '555', type: 0, name: 'NP1' });
   s.op(CREATE);
   await s.bridge.tick();
   assert.deepStrictEqual(['restPost', 'restPut'].map((m) => s.client.callsOf(m).length), [0, 0]);
-  assert.deepStrictEqual(shape(s.events()), [{ type: 'np_result', action: 'create_channel', name: 'Np1', req: 'r1', ok: false, error: 'channel exists', channel_id: '555' }]);
+  assert.deepStrictEqual(shape(s.events()), [{ type: 'np_result', action: 'create_channel', name: 'Np1', req: 'r1', ok: false, error: 'channel exists', channel_id: '555', channel_type: 0 }]);
+});
+
+test('a channel of any type but a category counts as existing', async () => {
+  for (const type of [2, 5, 13, 15, 16]) {
+    const s = setup();
+    s.client.guildChannels.push({ id: '555', type, name: 'np1' });
+    s.op(CREATE);
+    await s.bridge.tick();
+    assert.strictEqual(s.client.callsOf('restPost').length, 0, `type ${type}`);
+    assert.deepStrictEqual(shape(s.events()).map((e) => [e.error, e.channel_type]), [['channel exists', type]]);
+  }
+  const s = setup();
+  s.client.guildChannels.push({ id: 'cat', type: 4, name: 'np1' });
+  s.op(CREATE);
+  await s.bridge.tick();
+  assert.strictEqual(s.client.callsOf('restPost').length, 1);
+});
+
+test('a channel list that is not a list creates nothing', async () => {
+  const s = setup();
+  s.client.rest.get = async () => ({ message: 'odd' });
+  s.op(CREATE);
+  await s.bridge.tick();
+  assert.strictEqual(s.client.callsOf('restPost').length, 0);
+  assert.deepStrictEqual(shape(s.events()).map((e) => [e.ok, e.error]), [[false, 'could not list channels']]);
+});
+
+// mutation: drop `retries: 0` -> the library sends the POST again without the list look-up
+const LOST = [['a 502', { status: 502 }], ['a timeout', { name: 'AbortError' }], ['a reset', { code: 'ECONNRESET' }]];
+for (const [label, fail] of LOST) {
+  test(`${label} on the create POST: one POST per attempt of the op, the list first`, async () => {
+    const s = setup();
+    s.client.failNext('restPost', fail);
+    s.op(CREATE);
+    await s.bridge.tick();
+    assert.deepStrictEqual(s.client.calls.filter((c) => c.method.startsWith('rest')).map((c) => c.method), ['restGet', 'restPost', 'restGet', 'restPost']);
+    assert.deepStrictEqual(shape(s.events()).map((e) => e.ok), [true]);
+  });
+}
+
+test('a create whose answer is lost ends in channel exists, never in a second channel', async () => {
+  const s = setup();
+  const made = hideChannels(s.client);
+  const post = s.client.rest.post;
+  s.client.rest.post = async (route, o) => { const c = await post(route, o); if (made.length === 1) throw Object.assign(new Error('lost'), { status: 502 }); return c; };
+  s.op(CREATE);
+  await s.bridge.tick();
+  assert.strictEqual(made.length, 1);
+  assert.deepStrictEqual(shape(s.events()).map((e) => [e.ok, e.error]), [[false, 'channel exists']]);
+});
+
+const discordjs = (() => { try { return require('discord.js'); } catch { return null; } })();
+test('the real discord.js REST sends the create POST once per attempt', { skip: !discordjs && 'needs node_modules' }, async () => {
+  const sent = [];
+  const answers = [502, 'AbortError', 'ECONNRESET'];
+  const makeRequest = async (url, init) => {
+    sent.push(init.method);
+    const how = answers.shift();
+    if (how === 'AbortError') throw Object.assign(new Error('aborted'), { name: how });
+    if (how === 'ECONNRESET') throw Object.assign(new Error('read ECONNRESET'), { code: how });
+    return new Response(JSON.stringify(how ? {} : { id: '555' }), { status: how || 200, headers: { 'content-type': 'application/json' } });
+  };
+  const s = setup({ Rest: () => class extends discordjs.REST { constructor(o) { super({ ...o, makeRequest }); } } });
+  s.op(CREATE);
+  await s.bridge.tick();
+  assert.deepStrictEqual(sent, ['POST', 'POST', 'POST', 'POST']); // 4 attempts of the op
+  assert.strictEqual(s.client.callsOf('restGet').length, 4);
+  assert.deepStrictEqual(shape(s.events()).map((e) => [e.ok, e.channel_id]), [[true, '555']]);
 });
 
 test('an op repeated after a lost answer finds its own hidden channel: never a second one', async () => {
