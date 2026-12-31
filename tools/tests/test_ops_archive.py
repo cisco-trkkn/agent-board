@@ -114,15 +114,15 @@ class Check(Base):
         put(self.old / "bridge.pid", str(p.pid))
         self.sessions.write_text("alpha::\nbeta::\nmy_dotted::\nalpha-bg::1\nview:alpha:\n")
         before = tree(self.state)
-        self.assertEqual(self.run_script("check", "--dry-run").returncode, 0)
+        self.assertEqual(self.run_script("check", "--dry-run").returncode, 1)
         self.assertEqual(tree(self.state), before)
         self.calls.unlink()
         r = self.run_script("check")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual(r.stdout.splitlines(), [
             "projects with a tmux session: 3",
             "  beta: no channel, bridge not running (no bot)",
-            "open Google sign-ins: 2",
+            "open Google sign-ins: 2 (alpha, beta)",
             "unfinished /new-project setups: 1 (np1)",
             f"old bridge PID: {p.pid}",
         ])
@@ -130,6 +130,35 @@ class Check(Base):
         self.assertEqual([c.split()[2] for c in self.calls.read_text().splitlines()], ["list-sessions"])
         self.assertTrue(alive(p.pid))
         self.assert_nothing_secret_printed()
+
+    def test_nothing_open_exits_0(self):
+        self.project("alpha")
+        put(self.state / "newproject" / "np2.json", {"name": "np2", "done": True})
+        put(self.old / "gauth-pending.json", {})
+        self.sessions.write_text("alpha::\n")
+        r = self.run_script("check")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_an_open_sign_in_exits_1(self):
+        for folder in (self.old, self.shared):
+            with self.subTest(folder=folder.name):
+                put(folder / "gauth-pending.json", {"alpha": {}})
+                r = self.run_script("check")
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("open Google sign-ins: 1 (alpha)\n", r.stdout)
+                (folder / "gauth-pending.json").unlink()
+
+    def test_an_unreadable_sign_in_file_exits_1(self):
+        put(self.old / "gauth-pending.json", "{not json")
+        r = self.run_script("check")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("open Google sign-ins: unknown", r.stdout)
+
+    def test_an_unfinished_setup_exits_1(self):
+        put(self.state / "newproject" / "np1.json", {"name": "np1", "done": False})
+        r = self.run_script("check")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("unfinished /new-project setups: 1 (np1)\n", r.stdout)
 
     def test_a_bot_without_a_running_bridge_exits_1(self):
         self.project("alpha", bridge=False)

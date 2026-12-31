@@ -2,7 +2,8 @@
 """One-off (S4 d3, removing the ops bot): copy what is still used out of the old folder <state>/discord/_ops, stop the old
 bridge and archive the rest. State root: $TC_STATE, else ~/.local/state/agent-board.
 
-  check                  report what stands in the way of going live; changes nothing; exit 1 when a project has a bot but no running bridge
+  check                  report what stands in the way of going live; changes nothing; exit 1 when a project has a bot but no running
+                         bridge, a Google sign-in is open or a /new-project setup is unfinished
   copy                   ideas/ and evidence/ to discord/_shared/; run again it never overwrites a target changed since the last copy
   archive --main <dir>   copy, stop the old bridge, move the folder to <state>/archive/ops-<date>/ without its secrets
 
@@ -112,11 +113,15 @@ def check():
             rc = 1
     pending = [load_dict(d / "gauth-pending.json") for d in (old_dir(), shared_dir())]
     if any(v is None for v in pending):
+        rc = 1
         print("open Google sign-ins: unknown (gauth-pending.json is unreadable)")
     else:
-        print(f"open Google sign-ins: {sum(isinstance(r, dict) for v in pending for r in v.values())}")
+        waiting = sorted({p for v in pending for p, r in v.items() if isinstance(r, dict)})
+        rc = 1 if waiting else rc
+        print(f"open Google sign-ins: {len(waiting)}" + (f" ({', '.join(waiting)})" if waiting else ""))
     setups = sorted(f.stem for f in (state_dir() / "newproject").glob("*.json") if not (load_dict(f) or {}).get("done"))
     print(f"unfinished /new-project setups: {len(setups)}" + (f" ({', '.join(setups)})" if setups else ""))
+    rc = 1 if setups else rc
     print(f"old bridge PID: {bridge_pid(old_dir()) or 'none'}")
     return rc
 
