@@ -140,6 +140,7 @@ function isRetryable(e) {
 // desk: null (TC_DESK=0, ops mode, tests that do not inject one) or {add(row), start(), feedFile} (lib/desk.js real()).
 function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), heartbeat = watch.heartbeatFile(), desk = null, download = fetchBytes }) {
   const token = readToken(dir);
+  const isHost = path.basename(dir) === commands.SOURCE_PROJECT; // this bridge runs /new-project
   let st = stateLib.read(dir);
   let pendingCard = null; // {text} held back by the 30 s throttle
   let lastCardAt = -Infinity;
@@ -992,14 +993,14 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     say(`ireply ${snip(iid)} fell back to post`);
   }
 
-  // /new-project (ops only): the two Discord-side steps. Each answers with an np_result event carrying the op's req, so the
+  // /new-project (the host bridge only): the two Discord-side steps. Each answers with an np_result event carrying the op's req, so the
   // board can drop a stale or repeated answer. 5xx/429/network failures are retried by withRetry; any other failure is an answer.
   const SNOWFLAKE = /^[0-9]{1,20}$/;
   const NP_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/;
   const npResult = (op, extra) => writeEvent({ type: 'np_result', action: op.op, name: String(op.name), req: String(op.req), ...extra, ts: now() });
   const npError = (e) => (e?.code === 50013 || statusOf(e) === 403 ? 'missing permissions' : `status ${statusOf(e) ?? '?'}: ${snip(e?.message)}`);
   async function opCreateChannel(op) {
-    if (!ops) throw new Error('create_channel op needs ops mode');
+    if (!isHost) throw new Error('create_channel op needs the agent-board bridge');
     if (!SNOWFLAKE.test(String(op.guild)) || !NP_NAME.test(String(op.name)) || typeof op.req !== 'string') throw new Error('create_channel: bad guild, name or req');
     const want = String(op.name).toLowerCase(); // Discord stores text channel names in lower case
     try {
@@ -1015,7 +1016,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     }
   }
   async function opChannelOverwrite(op) {
-    if (!ops) throw new Error('channel_overwrite op needs ops mode');
+    if (!isHost) throw new Error('channel_overwrite op needs the agent-board bridge');
     if (!SNOWFLAKE.test(String(op.channel)) || !SNOWFLAKE.test(String(op.user)) || !/^[0-9]{1,20}$/.test(String(op.allow))
       || !NP_NAME.test(String(op.name)) || typeof op.req !== 'string') throw new Error('channel_overwrite: bad channel, user, allow, name or req');
     try {
@@ -1824,24 +1825,25 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   // At start: the list the lead's plugin reads is rebuilt from the state.
   if (!ops) { try { idea.write(dir, st.threads); } catch (e) { say(`idea-threads.json not written: ${snip(e?.message)}`); } }
 
-  // /new-project's pasted token (ops only): a one-shot mode-600 file under <dir>/np-token/, never an event or a log line.
+  // /new-project's pasted token (the host bridge only): a one-shot mode-600 file under <state>/discord/_shared/np-token/, never
+  // an event or a log line.
   // Returns the file's base name; the board reads it, pipes it into tmux-ctl discord token and deletes it.
+  const tokenDir = path.join(path.dirname(dir), '_shared', 'np-token');
   function writeTokenFile(tok) {
-    if (!ops) throw new Error('token files need ops mode');
-    const tdir = path.join(dir, 'np-token');
-    fs.mkdirSync(tdir, { recursive: true, mode: 0o700 });
-    fs.chmodSync(tdir, 0o700);
+    if (!isHost) throw new Error('token files need the agent-board bridge');
+    fs.mkdirSync(tokenDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(tokenDir, 0o700);
     const name = `${now()}-${crypto.randomBytes(4).toString('hex')}.tok`;
-    fs.writeFileSync(path.join(tdir, name), tok, { mode: 0o600, flag: 'wx' });
+    fs.writeFileSync(path.join(tokenDir, name), tok, { mode: 0o600, flag: 'wx' });
     return name;
   }
-  const dropTokenFile = (name) => { try { fs.rmSync(path.join(dir, 'np-token', path.basename(String(name))), { force: true }); } catch { /* gone */ } };
+  const dropTokenFile = (name) => { try { fs.rmSync(path.join(tokenDir, path.basename(String(name))), { force: true }); } catch { /* gone */ } };
 
   // /source: remember the interaction's reply (kept on disk, unlike the interaction itself), so the board's later
   // `edit` op with key scout-src:<message id> changes that message in place.
   const notePrompt = (mid, channel) => { st.source_prompts[`scout-src:${mid}`] = { id: String(mid), channel: String(channel) }; trim(st.source_prompts, PROMPTS_KEEP); save(); };
 
-  const ctx = { dir, ops, notePrompt, homeChannel: () => (ops ? null : cfg().channel), commandCenter: () => (ops ? cfg().command_center ?? null : null), writeTokenFile, dropTokenFile, opsAllow, views, allowFrom, writeEvent, now, say, snip, answer, fence, keep, logged, NO_MENTIONS };
+  const ctx = { dir, ops, notePrompt, homeChannel: () => (ops ? null : cfg().channel), writeTokenFile, dropTokenFile, opsAllow, views, allowFrom, writeEvent, now, say, snip, answer, fence, keep, logged, NO_MENTIONS };
   return { ctx, tick, watchTick, onInteraction, onReaction, onMessage, onReady, onDisconnect, attach, close, TICK_MS };
 }
 

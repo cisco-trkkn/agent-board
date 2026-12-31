@@ -1,6 +1,7 @@
 'use strict';
 // Slash commands and idea/new-spec forms, shared by the ops bridge and the project bridges.
 // Exports: payload(ops, project), handle(i, ctx), inboxText(data), fence(text) (escapes ``` for code blocks), SOURCE_PROJECT.
+// /new-project, /source and /sources belong to the bridge of the SOURCE_PROJECT folder alone.
 // handle(i, ctx) gets the bridge's ctx: {dir, ops, views, allowFrom, writeEvent, now, say, snip, answer, keep, notePrompt}.
 const path = require('node:path');
 const { readState, stale } = require('./liveness');
@@ -21,6 +22,7 @@ const NP_BAD_NAME = "Bad name: letters, digits, '_' and '-', starting with a let
 // /source (a scout source from a URL): registered and served only by the scout's own project bot. The board detects the
 // kind and answers; the bridge only hands the URL and name over.
 const SOURCE_PROJECT = 'agent-board';
+const NP_ELSEWHERE = `Use /new-project in #${SOURCE_PROJECT}.`;
 const SOURCE_URL_MAX = 500;
 const SOURCE_NAME_MAX = 40; // scout_sources.NAME_RE
 const DESCRIPTIONS = {
@@ -39,8 +41,8 @@ const FORMS = {
 
 // project: the base name of a project bridge's dir (unused in ops mode).
 function payload(ops, project) {
-  // /new-project runs in the command center: project bots do not register it. /source and /sources are the agent-board project bot's alone.
-  const skip = (name) => (name === 'new-project' && !ops) || ((name === 'source' || name === 'sources') && (ops || project !== SOURCE_PROJECT));
+  // /new-project, /source and /sources are the agent-board project bot's alone.
+  const skip = (name) => ['new-project', 'source', 'sources'].includes(name) && (ops || project !== SOURCE_PROJECT);
   return Object.keys(DESCRIPTIONS).filter((name) => !skip(name)).map((name) => {
     const c = { name, description: DESCRIPTIONS[name], type: 1 };
     if (name === 'source') {
@@ -111,6 +113,16 @@ function crossDenied(ctx, project, user) {
   return !ctx.ops && !!project && project !== path.basename(ctx.dir) && !(ctx.opsAllow?.() ?? new Set()).has(user);
 }
 
+// True (and answered) when this /new-project interaction is on another bridge or outside the home channel.
+async function npRefused(i, ctx, event) {
+  if (path.basename(ctx.dir) !== SOURCE_PROJECT) { await ctx.answer(i, 'Not available here.'); return true; }
+  const home = ctx.homeChannel();
+  if (home && String(i.channelId ?? '') === String(home)) return false;
+  await ctx.answer(i, NP_ELSEWHERE);
+  ctx.writeEvent({ type: 'rejected', ...event, user: String(i.user?.id), ts: ctx.now() });
+  return true;
+}
+
 async function handleCommand(i, ctx) {
   const name = i.commandName;
   const what = `/${name}`;
@@ -124,12 +136,7 @@ async function handleCommand(i, ctx) {
   const project = name === 'ideas' ? (ctx.ops ? given : own) : (given || (inHome ? own : null)); // /ideas: the ops bot needs a project named; a project bot covers only its own
 
   if (name === 'new-project') {
-    if (!ctx.ops) { await ctx.answer(i, 'Use /new-project on the ops bot.'); return; }
-    if (String(i.channelId ?? '') !== String(ctx.commandCenter() ?? '')) {
-      await ctx.answer(i, 'Use /new-project in the command center.');
-      event({ type: 'rejected', what, project: null });
-      return;
-    }
+    if (await npRefused(i, ctx, { what, project: null })) return;
     const nm = i.options?.getString?.('name');
     if (nm) { // resume an unfinished setup: the board answers
       if (!NP_NAME_RE.test(nm)) { await ctx.answer(i, NP_BAD_NAME); return; }
@@ -258,11 +265,7 @@ async function handleModal(i, ctx, m) {
   const [, form, project] = m;
   const user = String(i.user?.id);
   if (form === 'new-project') {
-    if (!ctx.ops || String(i.channelId ?? '') !== String(ctx.commandCenter() ?? '')) {
-      await ctx.answer(i, 'Use /new-project in the command center.');
-      ctx.writeEvent({ type: 'rejected', what: 'ab:modal:new-project', user, ts: ctx.now() });
-      return;
-    }
+    if (await npRefused(i, ctx, { what: 'ab:modal:new-project' })) return;
     const v = (id) => String(i.fields.getTextInputValue(id) ?? '').trim();
     const name = v('name'), source = v('source').toLowerCase(), target = v('target');
     const why = !NP_NAME_RE.test(name) ? NP_BAD_NAME
@@ -276,8 +279,9 @@ async function handleModal(i, ctx, m) {
     return;
   }
   if (form === 'np-token') {
+    if (await npRefused(i, ctx, { what: String(i.customId) })) return;
     const tok = String(i.fields.getTextInputValue('token') ?? '').trim();
-    if (!ctx.ops || !NP_NAME_RE.test(project)) { await ctx.answer(i, 'Not available here.'); return; }
+    if (!NP_NAME_RE.test(project)) { await ctx.answer(i, 'Not available here.'); return; }
     if (!tok || /\s/.test(tok)) { await ctx.answer(i, 'That does not look like a bot token; Paste token again.'); return; }
     let file;
     try { file = ctx.writeTokenFile(tok); } catch { ctx.say(`modal np-token ${ctx.snip(project)}: could not write the token file`); await ctx.answer(i, 'Could not take the token; Paste token again.'); return; }
@@ -320,6 +324,7 @@ async function handleComponent(i, ctx, c) {
     return;
   }
   if (c[6]) { // ab:np:token:<name>: the one-field private token form
+    if (await npRefused(i, ctx, { what: i.customId })) return;
     await i.showModal({ custom_id: `ab:modal:np-token:${c[6]}`, title: `Bot token for ${c[6]}`.slice(0, 45), components: [{ type: 1, components: [{ type: 4, custom_id: 'token', label: 'Bot token (Reset Token in the portal)', style: 1, max_length: 100, required: true }] }] });
     return;
   }
