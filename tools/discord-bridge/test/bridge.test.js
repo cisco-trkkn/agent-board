@@ -10,17 +10,17 @@ const { FakeClient, fakeInteraction, fakeMessage, fakeReaction, fakeReply } = re
 const TOKEN = 'TESTTOKEN.abc123.SECRETSECRETSECRET';
 let seq = 0;
 
-function setup({ t0 = 1700000000000, ops = false } = {}) {
+function setup({ t0 = 1700000000000 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dbb-'));
   fs.mkdirSync(path.join(dir, 'outbox'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'bridge.json'), JSON.stringify({ channel: 'C1', user: 'U1', ...(ops ? { command_center: 'C1' } : {}) }));
+  fs.writeFileSync(path.join(dir, 'bridge.json'), JSON.stringify({ channel: 'C1', user: 'U1' }));
   fs.writeFileSync(path.join(dir, '.env'), `DISCORD_BOT_TOKEN=${TOKEN}\n`);
   const client = new FakeClient({ guildId: 'G1' });
   const clock = { t: t0 };
   const sleeps = [];
   const logs = [];
   const bridge = createBridge({
-    dir, client, ops, log: (l) => logs.push(l), now: () => clock.t,
+    dir, client, log: (l) => logs.push(l), now: () => clock.t,
     sleep: async (ms) => { sleeps.push(ms); clock.t += ms; },
   });
   const put = (op) => {
@@ -132,71 +132,6 @@ test('an unparsable file goes to failed/', async () => {
   await s.bridge.tick();
   assert.ok(s.failed().includes(n));
   assert.strictEqual(s.client.callsOf('send').length, 1);
-});
-
-test('card: first op creates, pins, records id; later ops edit', async () => {
-  const s = setup({ ops: true });
-  s.put({ op: 'card', text: 'v1' });
-  await s.bridge.tick();
-  assert.strictEqual(s.client.callsOf('send')[0].target, 'C1');
-  assert.strictEqual(s.client.callsOf('send')[0].payload.content, 'v1');
-  assert.strictEqual(s.client.callsOf('pin').length, 1);
-  const id = s.st().card_message_id; assert.ok(id);
-  s.clock.t += 31000;
-  s.put({ op: 'card', text: 'v2' });
-  await s.bridge.tick();
-  const edits = s.client.callsOf('edit');
-  assert.strictEqual(edits.length, 1); assert.strictEqual(edits[0].target, id);
-  assert.strictEqual(edits[0].payload.content, 'v2');
-});
-
-test('card: Unknown Message (10008) on edit creates and pins a new card', async () => {
-  const s = setup({ ops: true });
-  s.put({ op: 'card', text: 'v1' }); await s.bridge.tick();
-  const old = s.st().card_message_id;
-  s.clock.t += 31000;
-  s.put({ op: 'card', text: 'v2' });
-  s.client.failNext('edit', { status: 404, code: 10008 });
-  await s.bridge.tick();
-  assert.notStrictEqual(s.st().card_message_id, old);
-  assert.strictEqual(s.client.callsOf('pin').length, 2);
-  assert.strictEqual(s.client.callsOf('send').slice(-1)[0].payload.content, 'v2');
-  assert.deepStrictEqual(s.files(), []);
-});
-
-test('card: two ops within 30s send one edit with the later text', async () => {
-  // Mutation: remove the throttle -> two edits.
-  const s = setup({ ops: true });
-  s.put({ op: 'card', text: 'v1' }); await s.bridge.tick();
-  s.clock.t += 5000; s.put({ op: 'card', text: 'v2' }); await s.bridge.tick();
-  s.clock.t += 5000; s.put({ op: 'card', text: 'v3' }); await s.bridge.tick();
-  assert.strictEqual(s.client.callsOf('edit').length, 0);
-  s.clock.t += 31000; await s.bridge.tick();
-  const edits = s.client.callsOf('edit');
-  assert.strictEqual(edits.length, 1); assert.strictEqual(edits[0].payload.content, 'v3');
-});
-
-test('card: held card files stay in the outbox until the coalesced edit is accepted', async () => {
-  // Mutation: delete a throttled card file at once -> files() is empty after the held ticks.
-  const s = setup({ ops: true });
-  s.put({ op: 'card', text: 'v1' }); await s.bridge.tick();
-  s.clock.t += 5000; s.put({ op: 'card', text: 'v2' }); await s.bridge.tick();
-  s.clock.t += 5000; s.put({ op: 'card', text: 'v3' }); await s.bridge.tick();
-  assert.strictEqual(s.files().length, 2);
-  s.clock.t += 31000; s.client.failNext('edit', { status: 500 });
-  await s.bridge.tick(); // edit fails once, is retried, then accepted
-  assert.strictEqual(s.client.callsOf('edit').length, 2);
-  assert.deepStrictEqual(s.files(), []);
-});
-
-test('card: a held card whose edit gets a 4xx moves every held file to failed/', async () => {
-  const s = setup({ ops: true });
-  s.put({ op: 'card', text: 'v1' }); await s.bridge.tick();
-  s.clock.t += 5000; s.put({ op: 'card', text: 'v2' }); await s.bridge.tick();
-  s.clock.t += 31000; s.client.failNext('edit', { status: 403, message: 'Missing Permissions' });
-  await s.bridge.tick();
-  assert.deepStrictEqual(s.files(), []);
-  assert.strictEqual(s.failed().filter((n) => n.endsWith('.err')).length, 1);
 });
 
 test('threads: one per key; second op is a no-op; recorded in state', async () => {
@@ -762,16 +697,14 @@ test('prompt without a configured user: no mention prefix and no <@undefined>', 
 // ---- presence op: the bot's custom status ----
 const custom = (state) => ({ activities: [{ type: 4, name: 'custom', state }], status: 'online' });
 
-for (const ops of [false, true]) {
-  test(`presence op sets the custom status once, removes the file, logs it (ops: ${ops})`, async () => {
-    const s = setup({ ops });
-    s.put({ op: 'presence', text: 'wk 1%' });
-    await s.bridge.tick();
-    assert.deepStrictEqual(s.client.presences, [custom('wk 1%')]);
-    assert.deepStrictEqual(s.files(), []); assert.deepStrictEqual(s.failed(), []);
-    assert.ok(s.logs.includes('presence wk 1%'), s.logs.join('|'));
-  });
-}
+test('presence op sets the custom status once, removes the file, logs it', async () => {
+  const s = setup();
+  s.put({ op: 'presence', text: 'wk 1%' });
+  await s.bridge.tick();
+  assert.deepStrictEqual(s.client.presences, [custom('wk 1%')]);
+  assert.deepStrictEqual(s.files(), []); assert.deepStrictEqual(s.failed(), []);
+  assert.ok(s.logs.includes('presence wk 1%'), s.logs.join('|'));
+});
 
 test('onReady re-applies the last presence; before any presence op it does not', async () => {
   const s = setup();
@@ -863,14 +796,6 @@ test('dialog op: mention_user prepends <@user>, text over 2000 spills to full.md
   await s.bridge.tick();
   assert.strictEqual(Object.keys(s.st().dialogs).length, 200);
   assert.ok(!(KEY in s.st().dialogs));
-});
-
-test('dialog op in ops mode goes to #approvals, not the command center', async () => {
-  const s = setup({ ops: true });
-  fs.writeFileSync(path.join(s.dir, 'bridge.json'), JSON.stringify({ command_center: 'CC', approvals: 'AP', user: 'U1' }));
-  s.put(dlg());
-  await s.bridge.tick();
-  assert.strictEqual(s.client.callsOf('send')[0].target, 'AP');
 });
 
 test('edit finds a dialog key: with rows keeps those components, without removes them', async () => {
@@ -1036,20 +961,18 @@ test('messages that write nothing: unarmed, non-allowlisted (mutation: skip the 
   assert.strictEqual(s.st().reply_armed.m7, KEY);                           // still armed after all of those
 });
 
-test('dlg and gate clicks of an allowlisted user become click events in both modes; others get Not authorized.', async () => {
-  for (const ops of [false, true]) {
-    const s = setup({ ops }); allow(s, ['U1']);
-    for (const id of [ID('submit'), 'ab:gate:p3-0123456789abcdef:ok']) {
-      const i = fakeInteraction({ customId: id, user: 'U1', components: [] });
-      await s.bridge.onInteraction(i);
-      assert.strictEqual(i.deferred, 1, `${ops} ${id}`);
-    }
-    assert.strictEqual(events(s).length, 2);
-    const n = fakeInteraction({ customId: ID('2:confirm'), user: 'U2', ephemeral: true });
-    await s.bridge.onInteraction(n);
-    assert.strictEqual(n.replies[0].content, 'Not authorized.');
-    assert.strictEqual(events(s).filter((f) => readEv(s, f).user === 'U2').length, 0);
+test('dlg and gate clicks of an allowlisted user become click events; others get Not authorized.', async () => {
+  const s = setup(); allow(s, ['U1']);
+  for (const id of [ID('submit'), 'ab:gate:p3-0123456789abcdef:ok']) {
+    const i = fakeInteraction({ customId: id, user: 'U1', components: [] });
+    await s.bridge.onInteraction(i);
+    assert.strictEqual(i.deferred, 1, id);
   }
+  assert.strictEqual(events(s).length, 2);
+  const n = fakeInteraction({ customId: ID('2:confirm'), user: 'U2', ephemeral: true });
+  await s.bridge.onInteraction(n);
+  assert.strictEqual(n.replies[0].content, 'Not authorized.');
+  assert.strictEqual(events(s).filter((f) => readEv(s, f).user === 'U2').length, 0);
 });
 
 test('permanent option: unknown style fails closed, the stored row decides over the click', async () => {
@@ -1081,55 +1004,79 @@ test('a reply is disarmed only after its event is written', async () => {
   assert.deepStrictEqual(s.st().reply_armed, {});
 });
 
-test('card: pin 403 on create keeps the card, logs once, and the next card op pins it', async () => {
-  const s = setup({ ops: true });
-  s.client.failNext('pin', { status: 403, message: 'Missing Permissions' });
-  s.put({ op: 'card', text: 'v1' }); await s.bridge.tick();
-  assert.ok(s.st().card_message_id);
-  assert.strictEqual(s.st().card_pinned, false);
-  assert.deepStrictEqual(s.files(), []);
-  assert.strictEqual(s.failed().length, 0);
-  assert.strictEqual(s.logs.filter((l) => l.startsWith('pin failed: grant Pin Messages (')).length, 1, s.logs.join('|'));
-  s.clock.t += 31000; s.put({ op: 'card', text: 'v2' }); await s.bridge.tick();
-  assert.strictEqual(s.client.callsOf('pin').length, 2);
-  assert.strictEqual(s.st().card_pinned, true);
-  s.clock.t += 31000; s.put({ op: 'card', text: 'v3' }); await s.bridge.tick();
-  assert.strictEqual(s.client.callsOf('pin').length, 2); // pinned: no third call
+test('an approval or card op left in an outbox is dropped with one log line and the ops after it go on', async () => {
+  const s = setup();
+  s.put({ op: 'approval', key: 'ak', kind: 'perm', text: 'run it', mention_user: false });
+  s.put({ op: 'card', text: 'status' });
+  s.put(post('after'));
+  await s.bridge.tick();
+  assert.deepStrictEqual(s.client.callsOf('send').map((c) => c.payload.content), ['after']);
+  assert.deepStrictEqual([s.files(), s.failed()], [[], []]);
+  assert.deepStrictEqual(s.logs.filter((l) => l.startsWith('dropped old')), ['dropped old approval op', 'dropped old card op']);
 });
 
-test('card: a pinned card (card_pinned true) gets no pin call on edit', async () => {
-  // Mutation: drop the card_pinned === false check in doCard -> pin called on every edit.
-  const s = setup({ ops: true });
-  s.put({ op: 'card', text: 'v1' }); await s.bridge.tick();
-  assert.strictEqual(s.st().card_pinned, true);
-  s.clock.t += 31000; s.put({ op: 'card', text: 'v2' }); await s.bridge.tick();
-  assert.strictEqual(s.client.callsOf('edit').length, 1);
-  assert.strictEqual(s.client.callsOf('pin').length, 1);
+// A folder without .env: the run stops before it could reach Discord.
+test('node bridge.js exits 2 with "not a project folder" for a folder whose name starts with _, and creates nothing', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dbm-'));
+  for (const arg of [path.join(root, '_x'), `${path.join(root, '_x')}/`]) {
+    const r = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '..', 'bridge.js'), arg], { encoding: 'utf8', timeout: 20000 });
+    assert.deepStrictEqual([r.status, r.stderr.trim()], [2, 'not a project folder']);
+    assert.ok(!fs.existsSync(path.join(root, '_x')));
+  }
 });
 
-test('card: legacy state without card_pinned gets no pin call on edit', async () => {
-  // Mutation: drop the card_pinned === false check in doCard -> pin called when the key is absent.
-  const s = setup({ ops: true });
-  s.put({ op: 'card', text: 'v1' }); await s.bridge.tick();
-  const f = path.join(s.dir, 'bridge-state.json');
-  const old = JSON.parse(fs.readFileSync(f, 'utf8')); delete old.card_pinned;
-  fs.writeFileSync(f, JSON.stringify(old));
-  const b2 = createBridge({ dir: s.dir, client: s.client, ops: true, log: () => {}, now: () => s.clock.t, sleep: async () => {} });
-  s.clock.t += 31000; s.put({ op: 'card', text: 'v2' }); await b2.tick();
-  assert.strictEqual(s.client.callsOf('edit').length, 1);
-  assert.strictEqual(s.client.callsOf('pin').length, 1);
+// ---- post components (moved from the removed second mode: a project bridge sends posts through the same code)
+test('a board with no rows carries no buttons', async () => {
+  const s = setup();
+  s.put({ op: 'needs_you', text: 'status', rows: [] });
+  await s.bridge.tick();
+  assert.deepStrictEqual(s.client.callsOf('send')[0].payload.components, []);
 });
 
-test('card: two failed pin retries log one pin failed line', async () => {
-  const s = setup({ ops: true });
-  s.client.failNext('pin', { status: 403, message: 'Missing Permissions' }, 3);
-  s.put({ op: 'card', text: 'v1' }); await s.bridge.tick();
-  s.clock.t += 31000; s.put({ op: 'card', text: 'v2' }); await s.bridge.tick();
-  s.clock.t += 31000; s.put({ op: 'card', text: 'v3' }); await s.bridge.tick();
-  assert.strictEqual(s.client.callsOf('pin').length, 3);
-  assert.strictEqual(s.logs.filter((l) => l.startsWith('pin failed')).length, 1, s.logs.join('|'));
-  assert.deepStrictEqual(s.files(), []);
-  assert.strictEqual(s.failed().length, 0);
+test('post with buttons: the keyed post is editable and the edit clears them', async () => {
+  const s = setup();
+  const buttons = [
+    { label: 'Brainstorm next', style: 1, custom_id: 'ab:ideas:next:r1:0' },
+    { label: 'Park', style: 2, custom_id: 'ab:ideas:park:r1:0' },
+    { label: 'Drop', style: 4, custom_id: 'ab:ideas:drop:r1:0' },
+  ];
+  s.put(post('group', { key: 'ideas-r1-0', buttons }));
+  await s.bridge.tick();
+  const [c] = s.client.callsOf('send');
+  assert.strictEqual(c.payload.components.length, 1);
+  assert.strictEqual(c.payload.components[0].type, 1);
+  assert.deepStrictEqual(c.payload.components[0].components.map((b) => [b.type, b.style, b.label, b.custom_id]),
+    buttons.map((b) => [2, b.style, b.label, b.custom_id]));
+  assert.ok(s.st().posts['ideas-r1-0']);
+  s.put({ op: 'edit', key: 'ideas-r1-0', text: 'group\ndone' });
+  await s.bridge.tick();
+  assert.deepStrictEqual(s.client.callsOf('edit').map((e) => e.payload.components), [[]]);
+});
+
+test('post buttons: at most 5, label cut to 80', async () => {
+  const s = setup();
+  const buttons = Array.from({ length: 7 }, (_, n) => ({ label: 'L'.repeat(100), style: 2, custom_id: `ab:ideas:x:${n}` }));
+  s.put(post('g', { buttons }));
+  await s.bridge.tick();
+  const row = s.client.callsOf('send')[0].payload.components[0].components;
+  assert.strictEqual(row.length, 5);
+  assert.strictEqual(row[0].label.length, 80);
+});
+
+test('post with a malformed select fails the op', async () => {
+  // mutation: skip the select validation in opPost -> the malformed posts are sent and this fails
+  const s = setup();
+  const SELECT = { custom_id: 'ab:x:spec:alpha', placeholder: 'Pick a spec', options: [{ label: 'spec three', value: '3' }] };
+  const opt = (n) => Array.from({ length: n }, (_, k) => ({ label: `l${k}`, value: `${k}` }));
+  const bad = [
+    'nope', { ...SELECT, custom_id: undefined }, { ...SELECT, custom_id: 'c'.repeat(101) }, { ...SELECT, options: opt(26) },
+    { ...SELECT, options: [{ label: 'l'.repeat(101), value: 'v' }] }, { ...SELECT, options: [{ label: 'l', value: 'v'.repeat(101) }] },
+  ];
+  for (const select of bad) s.put(post('card', { select }));
+  await s.bridge.tick();
+  assert.strictEqual(s.client.callsOf('send').length, 0);
+  assert.strictEqual(s.files().length, 0);
+  assert.strictEqual(s.failed().filter((n) => n.endsWith('.json')).length, bad.length);
 });
 
 // ---- the pinned "Needs you" card (S4 b)
@@ -1238,12 +1185,11 @@ test('sent log: a desk card logs an engine row', async () => {
   assert.deepStrictEqual(sentRows().map(brief), [['engine', path.basename(s.dir), true, 'ℹ️ hi']]);
 });
 
-test('sent log: the ireply fallback post logs a bridge row; ops writer is _ops', async () => {
-  const s = setup({ ops: true }); freshLog();
-  fs.writeFileSync(path.join(s.dir, 'bridge.json'), JSON.stringify({ command_center: 'CC', approvals: 'AP', user: 'U1' }));
+test('sent log: the ireply fallback post logs a bridge row, its writer the project folder', async () => {
+  const s = setup(); freshLog();
   s.put({ op: 'ireply', iid: 'nope', content: 'ℹ️ done' });
   await s.bridge.tick();
-  assert.deepStrictEqual(sentRows().map(brief), [['bridge', '_ops', true, 'ℹ️ done']]); // the iid is unknown: the fallback post
+  assert.deepStrictEqual(sentRows().map(brief), [['bridge', path.basename(s.dir), true, 'ℹ️ done']]); // the iid is unknown: the fallback post
 });
 
 test('sent log: an interaction answer logs a bridge row', async () => {

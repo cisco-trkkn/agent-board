@@ -61,6 +61,14 @@ test('/new-project outside the home channel is refused with one line and audited
   assert.deepStrictEqual(shape(s.events()), [{ type: 'rejected', what: '/new-project', project: null, user: 'U1' }]);
 });
 
+test('/new-project in a thread of the home channel is refused like any other channel', async () => {
+  // mutation: take a thread of home as home (channel.parentId) -> the form opens and modals.length is 1
+  const s = setup();
+  const i = await s.run(fakeCommand({ name: 'new-project', channelId: 'T9', channel: { id: 'T9', parentId: 'C1' } }));
+  assert.deepStrictEqual([i.replies.map((r) => r.content), i.modals.length], [['Use /new-project in #agent-board.'], 0]);
+  assert.deepStrictEqual(shape(s.events()), [{ type: 'rejected', what: '/new-project', project: null, user: 'U1' }]);
+});
+
 test('/new-project <name> defers privately and hands the resume to the board', async () => {
   const s = setup();
   const i = await s.run(fakeCommand({ name: 'new-project', channelId: 'C1', options: { name: 'np1' }, id: 'I7' }));
@@ -154,7 +162,7 @@ test('every new interaction is refused for a non-allowlisted user: nothing opens
   assert.deepStrictEqual(shape(s.events()).map((x) => [x.type, x.what]), [
     ['rejected', '/new-project'], ['rejected', '/new-project'], ['rejected', 'ab:modal:new-project'],
     ['rejected', 'ab:np:token:np1'], ['rejected', 'ab:modal:np-token:np1'],
-  ]); // the Retry click is refused by onInteraction, which audits only ab:ops: ids (as today)
+  ]); // the Retry click is refused by onInteraction, which writes no rejected event for a button
 });
 
 test('Retry is a click event for the board', async () => {

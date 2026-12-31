@@ -1,8 +1,8 @@
 'use strict';
-// Slash commands and idea/new-spec forms, shared by the ops bridge and the project bridges.
-// Exports: payload(ops, project), handle(i, ctx), inboxText(data), fence(text) (escapes ``` for code blocks), SOURCE_PROJECT.
+// Slash commands and idea/new-spec forms of a project bridge.
+// Exports: payload(project), handle(i, ctx), SOURCE_PROJECT.
 // /new-project, /source and /sources belong to the bridge of the SOURCE_PROJECT folder alone.
-// handle(i, ctx) gets the bridge's ctx: {dir, ops, views, allowFrom, writeEvent, now, say, snip, answer, keep, notePrompt}.
+// handle(i, ctx) gets the bridge's ctx: {dir, views, allowFrom, writeEvent, now, say, snip, answer, keep, notePrompt}.
 const path = require('node:path');
 const { readState, stale } = require('./liveness');
 const shape = require('../../../engine/lib/discord/shape');
@@ -39,10 +39,10 @@ const FORMS = {
   'new-spec': { title: 'New spec request', inputs: [['what', 'What', 1, 100], ['why', 'Why', 2, 1000]], ack: (p) => `Sent to ${p}'s lead.` },
 };
 
-// project: the base name of a project bridge's dir (unused in ops mode).
-function payload(ops, project) {
+// project: the base name of the bridge's dir.
+function payload(project) {
   // /new-project, /source and /sources are the agent-board project bot's alone.
-  const skip = (name) => ['new-project', 'source', 'sources'].includes(name) && (ops || project !== SOURCE_PROJECT);
+  const skip = (name) => ['new-project', 'source', 'sources'].includes(name) && project !== SOURCE_PROJECT;
   return Object.keys(DESCRIPTIONS).filter((name) => !skip(name)).map((name) => {
     const c = { name, description: DESCRIPTIONS[name], type: 1 };
     if (name === 'source') {
@@ -51,7 +51,7 @@ function payload(ops, project) {
     } else if (name === 'new-project') {
       c.options = [{ name: 'name', description: 'Resume the unfinished setup of this project', type: 3, max_length: PROJECT_MAX, required: false }];
     } else if (name !== 'approvals' && name !== 'sources') {
-      c.options = [{ name: 'project', description: 'Project name', type: 3, max_length: PROJECT_MAX, required: ops && NEEDS_PROJECT.has(name) && name !== 'queue' }];
+      c.options = [{ name: 'project', description: 'Project name', type: 3, max_length: PROJECT_MAX, required: false }];
     }
     if (name === 'lead') {
       c.options.unshift({ name: 'action', description: 'What to do', type: 3, required: true, choices: LEAD_ACTIONS.map((v) => ({ name: v, value: v })) });
@@ -69,16 +69,13 @@ function listReply(subject, text, empty) {
   return { content: r.body, files: r.files };
 }
 
-// The list behind the Inbox button and /approvals: {content, files}.
-function inboxText(data) {
+// The /approvals list: {content, files}.
+function approvalsText(data) {
   const list = Array.isArray(data.approvals) ? data.approvals : [];
   if (!list.length) return { content: 'No open decisions.', files: [] };
   const r = shape.format({ kind: 'info', subject: 'open decisions', outcome: String(list.length), bullets: list.map((a) => `${a.project} · ${a.title}${a.link ? ` ${a.link}` : ''}`) });
   return { content: r.body, files: r.files };
 }
-
-// Escape ``` inside text that goes in a code block.
-const fence = (t) => String(t).replace(/`{3,}/g, (m) => `\`\u200b${m.slice(1).match(/`{1,2}/g).join('\u200b')}`);
 
 const TASKS_NONE = (p) => `no task list for ${p}`;
 const tasksReply = (data, p) => listReply(`${p} tasks`, data?.tasks?.[p], TASKS_NONE(p));
@@ -108,9 +105,9 @@ async function leadPreview(i, ctx, action, project, l) {
   await ctx.answer(i, text, [{ type: 1, components: [btn(3, 'Confirm', `ab:lead:${action}:${project}:${ms}`), btn(2, 'Cancel', `ab:lead:cancel:${project}:${ms}`)] }]);
 }
 
-// A project bot acting on a project that is not its own needs the user in the ops bot's allowlist too (missing file: nobody).
-function crossDenied(ctx, project, user) {
-  return !ctx.ops && !!project && project !== path.basename(ctx.dir) && !(ctx.opsAllow?.() ?? new Set()).has(user);
+// A project bot acts on its own project only.
+function crossDenied(ctx, project) {
+  return !!project && project !== path.basename(ctx.dir);
 }
 
 // True (and answered) when this /new-project interaction is on another bridge or outside the home channel.
@@ -130,10 +127,10 @@ async function handleCommand(i, ctx) {
   const event = (e) => ctx.writeEvent({ ...e, user, ts: ctx.now() });
   const own = path.basename(ctx.dir);
   const given = i.options?.getString?.('project') || null;
-  // a project bot defaults to its own project only in its home channel (or a thread of it); elsewhere it acts like the ops bot
-  const homeId = ctx.ops ? null : ctx.homeChannel?.();
-  const inHome = !ctx.ops && !!homeId && (i.channelId === homeId || i.channel?.parentId === homeId); // an unknown home channel means no default
-  const project = name === 'ideas' ? (ctx.ops ? given : own) : (given || (inHome ? own : null)); // /ideas: the ops bot needs a project named; a project bot covers only its own
+  // the own project is the default only in the home channel (or a thread of it); elsewhere it has to be named
+  const homeId = ctx.homeChannel?.();
+  const inHome = !!homeId && (i.channelId === homeId || i.channel?.parentId === homeId); // an unknown home channel means no default
+  const project = name === 'ideas' ? own : (given || (inHome ? own : null)); // /ideas covers only the own project
 
   if (name === 'new-project') {
     if (await npRefused(i, ctx, { what, project: null })) return;
@@ -154,7 +151,7 @@ async function handleCommand(i, ctx) {
     return;
   }
   if (name === 'source') {
-    if (ctx.ops || own !== SOURCE_PROJECT) { await ctx.answer(i, 'Not available here.'); return; }
+    if (own !== SOURCE_PROJECT) { await ctx.answer(i, 'Not available here.'); return; }
     const url = String(i.options?.getString?.('url') ?? '').trim();
     if (!url || /\s/.test(url)) { await ctx.answer(i, 'Give one URL.'); return; }
     await i.deferReply(); // public: this reply becomes the prompt that takes the ✅
@@ -170,7 +167,7 @@ async function handleCommand(i, ctx) {
     return;
   }
   if (name === 'sources') { // the board answers with the list (an ireply op); its Remove / Prev / Next edits arrive as edit ops keyed scout-src:<message id>
-    if (ctx.ops || own !== SOURCE_PROJECT) { await ctx.answer(i, 'Not available here.'); return; }
+    if (own !== SOURCE_PROJECT) { await ctx.answer(i, 'Not available here.'); return; }
     await i.deferReply(); // public, like /source: an edit op fetches the message by id in its channel
     ctx.keep(i);
     let mid;
@@ -183,21 +180,15 @@ async function handleCommand(i, ctx) {
     event({ type: 'sources', iid: String(i.id), channel_id: String(i.channelId), message_id: mid });
     return;
   }
-  if (name === 'queue' && ctx.ops && !project) { // one card per lead, posted by the board
-    const n = Object.keys(ctx.views()?.leads || {}).filter((p) => p in (ctx.views()?.queue || {})).length;
-    await ctx.answer(i, `posting ${n} queue cards`);
-    event({ type: 'slash', command: 'queue', project: null });
-    return;
-  }
   if (NEEDS_PROJECT.has(name) && !project) { await ctx.answer(i, 'Pick a project.'); return; }
-  if (name === 'ideas' && !ctx.ops && given && given !== own) { await ctx.answer(i, `/ideas here covers only ${own}; use the ops bot for ${given}`); return; }
-  if (crossDenied(ctx, project, user)) {
+  if (name === 'ideas' && given && given !== own) { await ctx.answer(i, `/ideas here covers only ${own}; use the ops bot for ${given}`); return; }
+  if (crossDenied(ctx, project)) {
     await ctx.answer(i, `Not allowed for ${project}.`);
     event({ type: 'rejected', what, project });
     return;
   }
   const data = ctx.views();
-  const unknown = project && (ctx.ops || given) && Array.isArray(data?.projects) && !data.projects.includes(project);
+  const unknown = project && given && Array.isArray(data?.projects) && !data.projects.includes(project);
   if (unknown && ACTIONS.has(name)) { await ctx.answer(i, `Unknown project: ${project}`); return; }
 
   if (name === 'idea' || name === 'new-spec') {
@@ -251,8 +242,8 @@ async function handleCommand(i, ctx) {
     return;
   }
   // Read-only: answered from views.json.
-  if (!data) { await ctx.answer(i, ctx.ops ? 'Board data not available yet.' : NOT_SET_UP); event({ type: 'read', what }); return; }
-  if (name === 'approvals') await reply(ctx, i, inboxText(data));
+  if (!data) { await ctx.answer(i, NOT_SET_UP); event({ type: 'read', what }); return; }
+  if (name === 'approvals') await reply(ctx, i, approvalsText(data));
   else if (unknown) await ctx.answer(i, `Unknown project: ${project}`);
   else if (name === 'status') {
     const r = shape.fit(project ? (data.status?.[project] ?? `No status for ${project}.`) : (data.status?._all ?? 'No status yet.'), 'info');
@@ -366,4 +357,4 @@ async function handle(i, ctx) {
   return true;
 }
 
-module.exports = { payload, handle, inboxText, fence, SOURCE_PROJECT };
+module.exports = { payload, handle, SOURCE_PROJECT };

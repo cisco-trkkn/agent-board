@@ -101,14 +101,6 @@ test('watchTick: a restarted bridge does not repeat the down post', async () => 
   assert.strictEqual(s.sent().length, 1);
 });
 
-test('watchTick: an ops bridge never checks', async () => {
-  const s = setup();
-  const ops = createBridge({ dir: s.dir, client: s.client, ops: true, log: () => {}, now: () => T0 + 60 * MIN, heartbeat: s.hbFile });
-  s.beat(T0, ['proj']);
-  assert.strictEqual(await ops.watchTick(), null);
-  assert.deepStrictEqual(s.sent(), []);
-});
-
 test('watchTick: a tick while the previous send is still pending does nothing', async () => {
   const s = setup();
   s.beat(T0, ['proj']);

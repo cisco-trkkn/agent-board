@@ -20,7 +20,7 @@ function setup(name = 'agent-board') {
   fs.writeFileSync(path.join(dir, 'access.json'), JSON.stringify({ allowFrom: ['U1'] }));
   const client = new FakeClient({ guildId: 'G1' });
   let t = 1700000000000;
-  const bridge = createBridge({ dir, client, ops: false, log: () => {}, now: () => (t += 1), sleep: async () => {} });
+  const bridge = createBridge({ dir, client, log: () => {}, now: () => (t += 1), sleep: async () => {} });
   const events = () => { try { return fs.readdirSync(path.join(dir, 'events')).filter((n) => n.endsWith('.json')).sort().map((n) => JSON.parse(fs.readFileSync(path.join(dir, 'events', n), 'utf8'))); } catch { return []; } };
   let seq = 0;
   const put = (op) => fs.writeFileSync(path.join(dir, 'outbox', `${String(1700000000000 + ++seq).padStart(13, '0')}-${String(seq).padStart(8, '0')}.json`), JSON.stringify(op));
@@ -37,11 +37,10 @@ function sourcesCommand(s, user = 'U1') {
 }
 
 test('/sources is registered by the agent-board project bot only, with no options', () => {
-  // mutation: drop `name === 'sources'` from skip -> the ops bot and another project's bot register it, this fails
-  assert.ok(commands.payload(false, 'agent-board').some((c) => c.name === 'sources'));
-  assert.ok(!commands.payload(false, 'myproj').some((c) => c.name === 'sources'));
-  assert.ok(!commands.payload(true, 'agent-board').some((c) => c.name === 'sources'));
-  const c = commands.payload(false, 'agent-board').find((x) => x.name === 'sources');
+  // mutation: drop `name === 'sources'` from skip -> another project's bot registers it, this fails
+  assert.ok(commands.payload('agent-board').some((c) => c.name === 'sources'));
+  assert.ok(!commands.payload('myproj').some((c) => c.name === 'sources'));
+  const c = commands.payload('agent-board').find((x) => x.name === 'sources');
   assert.deepStrictEqual([c.type, c.options], [1, undefined]);
 });
 
