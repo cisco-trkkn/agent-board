@@ -365,7 +365,8 @@ def file_items(project, run=None, filed=None):
             n += 1
         notes = [f"skipped {skipped} observer ({reason})"] if skipped else []
         if len(todo) > MAX_FILE:
-            notes.append(f"{len(todo) - MAX_FILE} left over the limit of {MAX_FILE} a run")
+            notes.append(f"{len(todo) - MAX_FILE} left over the limit of {MAX_FILE} a run: "
+                         f"tmux-ctl context dream-file {project} {run}")
         return out(f"filed {n}" + (f", skipped {skipped} observer ({reason})" if skipped else ""), "; ".join(notes))
     finally:
         lock.__exit__(None, None, None)

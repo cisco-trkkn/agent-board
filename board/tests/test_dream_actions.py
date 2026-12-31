@@ -483,7 +483,8 @@ class AutoFileTest(Base):
         os.environ["WRAP_PROPOSALS"] = json.dumps([{"kind": "idea", "text": f"idea number {i}", "evidence": ["e"]} for i in range(105)])
         self.night()
         r = self.run_json()
-        self.assertEqual((len(r["filed"]), r["filed_note"]), (100, "5 left over the limit of 100 a run"))
+        self.assertEqual((len(r["filed"]), r["filed_note"]),
+                         (100, f"5 left over the limit of 100 a run: tmux-ctl context dream-file p {r['run']}"))
 
     def test_the_same_text_twice_in_one_report_is_filed_once(self):
         os.environ["WRAP_PROPOSALS"] = json.dumps([PROPOSALS[0], PROPOSALS[0]])
