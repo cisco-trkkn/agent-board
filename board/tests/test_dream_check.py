@@ -125,6 +125,40 @@ class CheckTest(unittest.TestCase):
         self.assertIsNone(self.chk(doc(decisions=[d]), EMPTY, doc(),
                                    doc(decisions=[d + " · archived 2026-12-01"], title="")))
 
+    def merged(self, into, *originals):
+        return dict(REPORT, changed=dict(REPORT["changed"], merged=[{"into": into[:60], "from": [o[:60] for o in originals]}]))
+
+    def test_a_decision_may_not_leave_through_a_merge_or_a_rewording(self):   # mutation: check verbatim lines only
+        d, other = e("keep the port", "2026-11-01"), e("the port is 7700", "2026-11-02")
+        new = e("keep the port as it is", "2026-11-02")
+        for originals in ((d,), (d, other)):
+            old = doc(gotchas=list(originals[1:]), decisions=[d])
+            self.assertEqual(self.chk(old, EMPTY, doc(gotchas=[new]), EMPTY, self.merged(new, *originals)),
+                             "decision merged out of Decisions: " + new[:60])
+
+    def test_a_short_archived_decision_may_not_leave_through_a_rewording(self):   # mutation: match base lines
+        d, new = e("p", "2026-11-01"), e("q", "2026-11-01")
+        old_arch = doc(decisions=[d + " · archived 2026-12-01"], title="")
+        new_arch = doc(gotchas=[new + " · archived 2026-12-01"], title="")
+        report = self.merged(new + " · archived 2026-12-01", d + " · archived 2026-12-01")
+        self.assertTrue(self.chk(doc(), old_arch, doc(), new_arch, report).startswith("decision merged out"))
+        kept = doc(decisions=[new + " · archived 2026-12-01"], title="")
+        self.assertIsNone(self.chk(doc(), old_arch, doc(), kept, report))
+
+    def test_two_decisions_may_be_merged_inside_decisions(self):
+        d, f = e("keep the port", "2026-11-01"), e("keep the host", "2026-11-02")
+        new = e("keep the port and the host", "2026-11-02")
+        old = doc(decisions=[d, f])
+        self.assertIsNone(self.chk(old, EMPTY, doc(decisions=[new]), EMPTY, self.merged(new, d, f)))
+        archived = doc(decisions=[d + " · archived 2026-12-01", f + " · archived 2026-12-01"], title="")
+        self.assertIsNone(self.chk(old, EMPTY, doc(decisions=[new]), archived, self.merged(new, d, f)))
+
+    def test_a_decision_that_stays_may_be_named_in_a_merge_elsewhere(self):   # mutation: fail on any decision in `from`
+        d, a, b = e("keep the port", "2026-11-01"), e("the host is x", "2026-11-02"), e("the host is y", "2026-11-02")
+        new = e("the host is x or y", "2026-11-02")
+        old = doc(gotchas=[a, b], decisions=[d])
+        self.assertIsNone(self.chk(old, EMPTY, doc(gotchas=[new], decisions=[d]), EMPTY, self.merged(new, a, b, d)))
+
     def test_lost_entry_rejected(self):
         r = self.chk(doc(map=[A, B]), EMPTY, doc(map=[A]), EMPTY)
         self.assertEqual(r, "entry lost: " + B[:60])

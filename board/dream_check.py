@@ -248,12 +248,16 @@ def check(old_core, old_archive, new_core, new_archive, report, root=None, held=
     gone = lost(old, new, report["changed"]["merged"])
     if gone:
         return f"entry lost: {gone[0][:60]}"
-    decided = lambda pairs: {base(l) for s, l in pairs if s == "Decisions"}   # noqa: E731
-    was = decided(parse(_archive(old_core))[0] + parse(_archive(old_archive))[0])
-    stays = decided(entries + a_entries)
+    old_entries, new_entries = parse(_archive(old_core))[0] + parse(_archive(old_archive))[0], entries + a_entries
+    stays = {base(l) for s, l in new_entries if s == "Decisions"}
+    left = [l for s, l in old_entries if s == "Decisions" and base(l) not in stays]
     for l in new:   # out of Decisions an entry loses its protection against being superseded
-        if base(l) in was - stays:
+        if base(l) in {base(o) for o in left}:
             return f"entry left Decisions: {base(l)[:60]}"
+    kept = {l[:60] for s, l in new_entries if s == "Decisions"}
+    for m in report["changed"]["merged"]:   # nor through a merge or a rewording; whole lines, as `lost` matches them
+        if m["into"] not in kept and {l[:60] for l in left} & set(m["from"]):
+            return f"decision merged out of Decisions: {m['into']}"
     old_marks, new_marks = _marks(old), _marks(new)   # only the script writes and removes a mark; base() hides it above
     for key, l in new_marks.items():
         if key not in old_marks:
