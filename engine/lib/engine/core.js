@@ -904,7 +904,7 @@ function start(opts) {
       const d = detailOf(cur);
       fs.rmSync(cur.report, { force: true });
       emit("hold_answer_retold", { spec: cur.spec, job: cur.id, hold: d.answered.hold,
-        rows: [["jobs", withDetail(cur, { ...d, answered: { ...d.answered, retold: true } })]], text: `told again: ${cur.id}` });
+        rows: [["jobs", withDetail(cur, { ...d, answered: { ...d.answered, retold: true } })]], text: `telling again: ${cur.id}` });
       effects.push(() => say(cur.id, d.answered.text, "retold"));
       return undefined;
     }
