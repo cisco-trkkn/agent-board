@@ -177,6 +177,22 @@ class Spare(SpareBase):
         self.assertEqual(self.states(), {"spare-2": "ok"})
         self.assertEqual(self.steps()["check"], "done")
 
+    def test_a_resume_between_the_claim_and_the_start_goes_on_with_the_same_spare(self):
+        self.two()
+        real = np._start
+
+        def dies_at_bot(d, name, s, fn, payload=None):
+            if s != "bot":
+                real(d, name, s, fn, payload)
+
+        with mock.patch.object(np, "_start", dies_at_bot):
+            self.modal()
+        self.assertEqual((self.steps()["bot"], self.state()["spare"], self.saved()), ("pending", "spare-1", []))
+        self.assertEqual(np.on_slash(self.bot, {"name": "np1", "channel_id": "CC", "iid": "I3"}), "resumed")
+        self.assertEqual(self.saved(), [ONE + "\n"])
+        self.assertEqual(self.states(), {"spare-2": "ok"})
+        self.assertEqual((self.steps()["bot"], self.steps()["check"], self.steps()["joined"]), ("done", "done", "waiting"))
+
     def test_a_board_restart_goes_on_with_the_same_spare(self):
         self.two()
         dies = lambda fn: None if np.load("np1")["steps"]["bot"]["state"] == "running" else fn()

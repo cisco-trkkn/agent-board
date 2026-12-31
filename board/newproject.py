@@ -403,8 +403,6 @@ def _resume(d, st, iid, source="", target=""):
         if changed and _step(st, "disk")["state"] != "running":
             st["source"], st["target"], st["dir"] = source, (target if source != "new" else ""), None
             _set(st, "disk", "pending")
-        else:
-            changed = False
         old = st["card"]
         st["n"] = int(st.get("n") or 1) + 1
         st["card"] = f"np:{st['name']}:{st['n']}"
@@ -413,8 +411,7 @@ def _resume(d, st, iid, source="", target=""):
     discord_feed.outbox_write(d, {"op": "edit", "key": old, "text": f"{text}\n(moved to a new card below)"[:2000], "rows": []})
     _post_card(d, st)
     _ireply(d, iid, f"Resumed {st['name']}: the setup card is below.")
-    if changed:
-        _advance(d, name)
+    _advance(d, name)   # also when nothing changed: a reload between two steps leaves the next one pending
     return "resumed"
 
 

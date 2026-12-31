@@ -549,6 +549,43 @@ class Resume(Base):
         self.assertEqual(np.on_slash(self.bot, {"name": "np1", "channel_id": "CC", "iid": "I3"}), "already set up")
 
 
+    def test_a_setup_interrupted_between_two_steps_goes_on(self):
+        real = np._advance
+
+        def dies_after_disk(d, name):
+            if np.load(name)["steps"]["disk"]["state"] != "done":
+                real(d, name)
+
+        with mock.patch.object(np, "_advance", dies_after_disk):
+            self.modal()
+        self.assertEqual((self.steps()["disk"], self.steps()["bot"]), ("done", "pending"))
+        self.assertEqual(np.on_slash(self.bot, {"name": "np1", "channel_id": "CC", "iid": "I3"}), "resumed")
+        self.assertEqual(self.steps()["bot"], "waiting")
+        self.paste()
+        self.rest.guilds = [GUILD]
+        self.clock.t += np.POLL_S
+        np.tick(self.bot, self.clock.t)
+        self.assertEqual(self.result(self.last_op("create_channel"), ok=True, channel_id="555"), "done")
+        self.assertTrue(self.state()["done"])
+        self.assertEqual(len(self.ctl.argvs(("project", "new"))), 1)
+
+    def test_a_resume_while_a_step_runs_starts_nothing(self):
+        started = []
+        with mock.patch.object(np, "_spawn", started.append):
+            self.modal()
+            run = self.state()["steps"]["disk"]["run"]
+            self.assertEqual(self.modal(), "resumed")
+            self.assertEqual(np.on_slash(self.bot, {"name": "np1", "channel_id": "CC", "iid": "I3"}), "resumed")
+        self.assertEqual(len(started), 1)
+        self.assertEqual((self.steps()["disk"], self.state()["steps"]["disk"]["run"]), ("running", run))
+
+    def test_a_resume_does_not_rerun_a_failed_step(self):
+        self.ctl.fail["project new"] = (1, "project: clone failed: x")
+        self.modal(source="clone", target="bad")
+        self.assertEqual(np.on_slash(self.bot, {"name": "np1", "channel_id": "CC", "iid": "I3"}), "resumed")
+        self.assertEqual((self.steps()["disk"], len(self.ctl.argvs(("project", "new")))), ("failed", 1))
+
+
 class Corrections(Base):
     def test_the_form_with_a_failed_clone_takes_the_new_url(self):
         self.ctl.fail["project new"] = (1, "project: clone failed: fatal: repository 'bad' not found")
