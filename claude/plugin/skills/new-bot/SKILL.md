@@ -24,7 +24,7 @@ Ask once for the user's yes to all of these together: the bot names, Discord's d
 
 ## In the portal (every bot)
 
-Keep one tab per bot.
+Keep one tab per bot. The application list takes up to about 9 s to load, and a click made before that can open another application: take a screenshot before the first click in each tab.
 
 1. Developer Portal, Applications, **New Application**: type the name, tick the terms, **Create**.
 2. **User:** the captcha ("I am human") in every tab. The application exists only after it. Then note `<app id>` from the page's address; later steps need it.
@@ -34,7 +34,7 @@ Keep one tab per bot.
 
 ## File a spare
 
-**User**, in their own terminal:
+**User**, in their own terminal window (not with `!` in this chat: there is no hidden prompt there, and the command refuses an empty token):
 
 1. `echo "${TC_STATE:-live}"` must print `live`. Anything else is a test folder left set: `unset TC_STATE`.
 2. `tmux-ctl discord spare add spare-N`. The hidden prompt names the folder it will write to. It must be under `~/.local/state/agent-board/`; otherwise press Ctrl-C.
