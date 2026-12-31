@@ -25,7 +25,7 @@ for (const file of CAPTURES) {
   });
 }
 
-// Claude Code 2.1.358 words the dialog differently (tools/tests/fixtures/dialogs/README.md: trust-new.txt is not a byte capture).
+// Claude Code 2.1.358 words the dialog differently (a real capture: tools/tests/fixtures/dialogs/README.md).
 const NEW = fs.readFileSync(path.join(__dirname, "..", "..", "tools", "tests", "fixtures", "dialogs", "trust-new.txt"), "utf8");
 
 test("shows: the 2.1.358 dialog, also wrapped narrow", () => {

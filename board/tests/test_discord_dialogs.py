@@ -1316,20 +1316,25 @@ class RealShowTest(unittest.TestCase):
         chose = Path(self.tmp.name) / "chose"
         fake = FX / "fake_trust.py"
         self.t("new-window", "-d", "-t", "=tt:", "-n", "trust", f"python3 -I {shlex.quote(str(fake))} {shlex.quote(str(chose))}; sleep 600")
-        pane = self.t("display", "-p", "-t", "=tt:trust", "#{pane_id}").strip()
+        tid = self.t("display", "-p", "-t", "=tt:trust", "#{pane_id}").strip()
         for _ in range(200):
-            if "enter to confirm" in self.t("capture-pane", "-p", "-t", pane):
+            if "enter to confirm" in self.t("capture-pane", "-p", "-t", tid):
                 break
             time.sleep(0.05)
-        show = dd._show(self.run_real, pane)
+        show = dd._show(self.run_real, tid)
         self.assertIsInstance(show, dict)
-        key = key_of(pane, show["lines"])
+        key = key_of(tid, show["lines"])
         text, rows = dd.message(key, dd.header("proj", "claude", show), show)
         self.assertTrue(text.startswith("❓ proj · claude: Trust this folder?\n"), text)
         self.assertIn("/home/dana/np-test-nospare", text)
         self.assertEqual([b["label"] for r in rows for b in r], ["1. No, exit", "2. Yes, I trust this folder"])
         self.assertFalse(chose.exists())
-        self.run_real([str(dd.BIN / "tmux-ctl"), "dialog", pane, "press", "--expect", "\n".join(show["lines"]), "--option", "2"])
+        d = tc_env.discord_dir("proj")   # a project with a channel: scan posts, and a click on the post's button presses
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "bridge.json").write_text(json.dumps({"channel": "123"}))
+        dd.scan([sess(name="proj", panes=[pane(tid)])], 100.0, self.run_real)
+        self.assertFalse(chose.exists())
+        self.assertEqual(dd.click(d, "u1", f"ab:dlg:{key}:2", {"user": "u1", "ts": 1}, self.run_real, 200.0), "pressed: Yes, I trust this folder")
         for _ in range(200):
             if chose.exists() and chose.read_text(encoding="utf-8"):
                 break

@@ -1,6 +1,8 @@
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
  Trust this folder?
 
- /home/dana/np-test-nospare
+ /tmp/scratch
 
  Files here can run code without asking. Learn more
 
@@ -8,3 +10,40 @@
    Yes, I trust this folder
 
  enter to confirm · esc to cancel
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

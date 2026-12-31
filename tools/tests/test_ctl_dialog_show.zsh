@@ -9,8 +9,8 @@ rows() { sed -n "$2,$3p" $1 | sed -e 's/ *$//' | grep -a -v '^$' }
 # its top rule up to the key-hint footer, never the scrollback above it
 # mutation: start `lines` at the first screen row → every "lines are" check below fails
 typeset -A FROM TO
-FROM=(question-review 8 trust 3 trust-new 1 question-single 9 question-named-session 10 question-multi 28 question-two 38 question-handoff 38 plan 6 resume 3 resume-80 3 resume-70 3 team-request 38)
-TO=(question-review 16 trust 15 trust-new 9 question-single 19 question-named-session 20 question-multi 41 question-two 48 question-handoff 48 plan 48 resume 13 resume-80 13 resume-70 13 team-request 47)
+FROM=(question-review 8 trust 3 trust-new 3 question-single 9 question-named-session 10 question-multi 28 question-two 38 question-handoff 38 plan 6 resume 3 resume-80 3 resume-70 3 team-request 38)
+TO=(question-review 16 trust 15 trust-new 10 question-single 19 question-named-session 20 question-multi 41 question-two 48 question-handoff 48 plan 48 resume 13 resume-80 13 resume-70 13 team-request 47)
 # team-waiting.txt is the teammate's own "Waiting for team lead approval" box, not a dialog (Task 3's pane-class fixture): no oracle
 ran=0
 for f in $FXD/*.txt; do
