@@ -548,8 +548,27 @@ class Pairs:
             answered = pair["state"] == "answered"
             if answered or pid in waiting:
                 lost = pair["closed"]["loser"] if answered else None
-                out |= {dream_check.fact(dream_pairs.find(lines, pair[k]) or pair[k]["text"]) for k in "ab" if k != lost}
+                out |= {dream_check.fact(t) for k in "ab" if k != lost
+                        for t in (dream_pairs.find(lines, pair[k]) or pair[k]["text"], pair[k]["text"],
+                                  *pair[k].get("reworded", []))}
         return out
+
+    def _follow_confirmed(self, lines):
+        """A merge of tonight may reword an entry the user confirmed: the new wording is confirmed too. The old ones
+        stay (a Revert brings them back)."""
+        for pair in self.data["pairs"].values():
+            if pair["state"] != "answered":
+                continue
+            for k in "ab":
+                if k == pair["closed"]["loser"]:
+                    continue
+                for m in self.report.get("changed", {}).get("merged", []):
+                    # startswith: the 60 characters of a short entry in the archive run into its suffixes
+                    if any(f.startswith(t[:60]) for f in m["from"]
+                           for t in (pair[k]["text"], *pair[k].get("reworded", []))):
+                        pair[k].setdefault("reworded", []).extend(
+                            dream_check.base(l) for l in lines
+                            if l[:60] == m["into"] and not dream_check.superseded_by(l))
 
     def choose(self, failures):
         """Gather the evidence of the pairs to judge; `packs` are those with evidence that was not judged yet."""
@@ -730,6 +749,7 @@ class Pairs:
         if self.data is None:
             return
         try:
+            self._follow_confirmed(self._live()[0])
             for pid, u in self.updates.items():
                 pair = self.data["pairs"][pid]
                 if "state" not in u:

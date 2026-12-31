@@ -46,7 +46,7 @@ class Base(DreamBase):
         os.environ["REAL_FAKE"] = str(FAKE)
         os.environ["TC_DREAM_CLAUDE"] = str(FAKE.with_name("claude_pairs"))
         self.addCleanup(lambda: [os.environ.pop(k, None) for k in ("REAL_FAKE", "FAKE_PAIRS", "FAKE_PAIRS_RAW", "FAKE_CONTRADICTIONS",
-                                                 "FAKE_COPY_SUPERSEDED")])
+                                                 "FAKE_COPY_SUPERSEDED", "FAKE_REWORD")])
         self.asked_argv, self.answered_rows = [], []
         p = mock.patch.object(questions, "default_run", self.fake_run)
         p.start()
@@ -791,6 +791,113 @@ class ConfirmedTest(Base):
         newer = WU.replace("2026-11-20", "2026-11-21")
         self.core.write_text(self.core.read_text().replace(WU, newer))
         self.later_night(newer)
+
+
+def reworded(line, old="listens on", new="is on port"):
+    return line.replace(old, new)
+
+
+class ConfirmedRewordedTest(ConfirmedTest):
+    """A night's model may reword an entry the user confirmed, through a declared merge. Old and new wording stay
+    protected."""
+    test_the_side_the_user_chose_is_not_settled_the_next_night = None
+    test_both_are_true_protects_both_sides = None
+    test_an_answer_still_waiting_protects_both_sides = None
+    test_a_confirmed_entry_with_a_new_date_is_still_protected = None
+
+    def confirm(self, choice="b"):
+        self.first = self.pair_known(L, WU)
+        self.assertEqual(dream_settle.answer("p", self.first, choice, self.now, "you")[0], "applied")
+
+    def reword(self, *olds, new):
+        os.environ["FAKE_REWORD"] = json.dumps([[list(olds), new]])
+        self.night("--force")
+        del os.environ["FAKE_REWORD"]
+        self.assertEqual(self.run_json()["outcome"], "ok")
+        self.assertIn(new, self.lines())
+
+    def test_a_reworded_choice_is_still_protected(self):   # mutation: no follow -> settled
+        for new in (reworded(WU), reworded(WU, "7701", "7701."), reworded(WU, "the board", "The board")):
+            with self.subTest(new=new):
+                self.fresh()
+                self.confirm()
+                self.reword(WU, new=new)
+                self.later_night(new)
+
+    def test_both_are_true_follows_the_reworded_side(self):
+        for side in (L, WU):
+            with self.subTest(side=side):
+                self.fresh()
+                self.confirm("both")
+                new = reworded(side, "the board", "The board")
+                self.reword(side, new=new)
+                self.later_night(new)
+
+    def test_a_merge_of_two_entries_stays_protected(self):
+        other = "- the port is in docs/ports.md (files: docs/ports.md) · 2026-11-03"
+        self.core.write_text(doc("shared agent context", {"Gotchas": [L, WU, other, W3]}))
+        self.confirm()
+        new = reworded(WU, "(files", "as docs/ports.md says (files")
+        self.reword(WU, other, new=new)
+        self.later_night(new)
+
+    def test_two_rewordings_in_a_row(self):   # mutation: match only the pair's own text -> the second one is lost
+        self.confirm()
+        self.reword(WU, new=reworded(WU))
+        newer = reworded(WU, "listens on", "answers on")
+        self.reword(reworded(WU), new=newer)
+        self.later_night(newer)
+
+    def test_a_revert_of_the_reword_night_changes_nothing(self):   # mutation: replace the old wording -> settled
+        self.confirm()
+        self.reword(WU, new=reworded(WU))
+        self.assertEqual(A.revert("p", self.dj()["run"]), "reverted")
+        self.later_night(WU)
+
+    def test_a_reword_with_settling_off_is_followed(self):   # mutation: follow only with packs -> settled
+        self.confirm()
+        os.environ["TC_DREAM_SETTLE"] = "0"
+        self.reword(WU, new=reworded(WU))
+        self.on()
+        self.later_night(reworded(WU))
+
+    def test_a_short_archived_entry_is_followed(self):   # mutation: match `from` by equality -> settled
+        old, new = ("- port 7701 (files: docs/ports.md) · 2026-11-20", "- port: 7701 (files: docs/ports.md) · 2026-11-20")
+        suffix = " · archived 2026-12-01"
+        self.core.write_text(doc("shared agent context", {"Gotchas": [L, W3]}))
+        self.archive.write_text(doc("archived agent context", {"Gotchas": [old + suffix]}))
+        first = self.pair_known(L, old + suffix)
+        self.assertEqual(dream_settle.answer("p", first, "b", self.now, "you")[0], "applied")
+        self.reword(old + suffix, new=new + suffix)
+        second = self.pair_known(new, W3)
+        os.environ["FAKE_PAIRS"] = json.dumps({second: dict(WRONG, quote="port = 7702")})
+        self.night("--force")
+        self.assertEqual((self.pair(second)["state"], self.pair(second)["why"]),
+                         ("open", "the user confirmed this entry"))
+
+    def test_reopen_ends_the_protection(self):   # mutation: protect reworded texts of an open pair -> refused
+        self.confirm()
+        self.reword(WU, new=reworded(WU))
+        self.assertEqual(dream_settle.reopen("p", self.first, self.now), f"reopened {self.first}")
+        second = self.pair_known(reworded(WU), W3)
+        os.environ["FAKE_PAIRS"] = json.dumps({second: dict(WRONG, quote="port = 7702")})
+        self.night("--force")
+        self.assertEqual(self.pair(second)["state"], "settled")
+
+    def test_a_pair_the_job_settled_gives_no_protection(self):   # mutation: follow `settled` pairs too -> refused
+        first = self.pair_known(L, W3)
+        os.environ["FAKE_PAIRS"] = json.dumps({first: dict(WRONG, quote="port = 7702")})
+        self.night("--force")
+        self.assertEqual(self.pair(first)["state"], "settled")
+        self.reword(W3, new=reworded(W3))
+        (self.repo / "docs/ports.md").write_text("# ports\n\nport = 7703\n")
+        self.commit_repo("fix: the board listens on 7703")
+        w4 = "- the board listens on 7703 (files: docs/ports.md) · 2026-11-27"
+        self.core.write_text(self.core.read_text().replace(WU, w4))
+        second = self.pair_known(reworded(W3), w4)
+        os.environ["FAKE_PAIRS"] = json.dumps({second: dict(WRONG, quote="port = 7703")})
+        self.night("--force")
+        self.assertEqual(self.pair(second)["state"], "settled")
 
 
 class EntryTwiceTest(Base):
