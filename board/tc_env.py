@@ -63,6 +63,9 @@ def discord_dir(project):
     return agent_base() / "discord" / project
 
 
+HOST_PROJECT = "agent-board"   # its bot runs /new-project and gets the usage report; SOURCE_PROJECT in tools/discord-bridge/lib/commands.js
+
+
 def ops_dir():
     """The ops bot's state dir; same path as _dc_ops_dir in tools/lib/discord.zsh. `_ops` is never a valid project name."""
     return agent_base() / "discord" / "_ops"
