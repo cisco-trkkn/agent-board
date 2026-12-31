@@ -290,6 +290,18 @@ class SupersededCopyTest(unittest.TestCase):
         line = self.L + " · archived 2026-12-31"
         self.assertEqual(self.chk(new_arch=[line], held=[self.HELD]), self.refused(line))
 
+    def test_a_copy_with_another_date_src_or_files_is_refused(self):   # mutation: compare base()
+        text = "- the board listens on 7700"
+        for line in (text + " (files: board/server.py) · 2026-12-31 · src:abc234",
+                     text + " (files: board/server.py) · 2026-11-02 · src:def567",
+                     text + " (files: board/dream.py, x.py) · 2026-11-02 · src:abc234",
+                     text.replace(" listens", "   listens") + " · 2026-12-31"):
+            self.assertEqual(self.chk(new_core=[line], held=[self.HELD]), self.refused(line), line)
+
+    def test_an_entry_of_the_old_core_with_the_same_text_is_not_new(self):   # mutation: refuse what stood already
+        line = self.L.replace("2026-11-02", "2026-12-30").replace("abc234", "ghi234")
+        self.assertIsNone(self.chk(old_core=[line], new_core=[line], held=[self.HELD]))
+
     def test_a_copy_beside_the_marked_line_of_the_old_archive_is_refused(self):   # the `verify` command's case
         self.assertEqual(self.chk(new_core=[self.L], old_arch=[self.HELD], new_arch=[self.HELD]), self.refused(self.L))
 

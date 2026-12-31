@@ -26,6 +26,7 @@ REF_FORMS = ("inputs/ledgers/<n>/progress.md:<line>, inputs/reports/<f>.md:<line
 SUFFIX_RE = re.compile(r"( · archived \d{4}-\d{2}-\d{2})?( · stale: .+ gone)?(" + MARK + r")?$")
 SUPERSEDED_RE = re.compile(r" · superseded by (" + MARK_ID + r")$")
 FILES_RE = re.compile(r"\(files: ([^)]*)\)")
+_DATE_TAIL = re.compile(r" · \d{4}-\d{2}-\d{2}( · src:[a-z2-7]{6}(?:,[a-z2-7]{6})*)?$")
 STALE_RE = re.compile(r" · stale: .+ gone(?=" + MARK + r"$|$)")
 VERDICTS = ("a_wrong", "b_wrong", "unproven", "no_conflict")
 SKELETON = "".join(f"## {s}\n\n" for s in SECTIONS)
@@ -40,6 +41,11 @@ def superseded_by(line):
     """The id in the line's superseded mark, or None."""
     m = SUPERSEDED_RE.search(line)
     return m.group(1) if m else None
+
+
+def fact(line):
+    """The entry's text alone: without its `(files: …)`, date, src: and suffixes, whitespace collapsed."""
+    return " ".join(FILES_RE.sub("", _DATE_TAIL.sub("", base(line))).split())
 
 
 def plain(line):
@@ -249,10 +255,10 @@ def check(old_core, old_archive, new_core, new_archive, report, root=None, held=
     for key, l in old_marks.items():
         if key not in new_marks:
             return f"superseded mark lost: {l[:60]}"
-    superseded = {base(l) for l in [*old, *held] if superseded_by(l)}
-    stood = {base(l) for l in old if not superseded_by(l)}
+    superseded = {fact(l) for l in [*old, *held] if superseded_by(l)}   # a copy with a new date or src: is still one
+    stood = {base(l) for l in old if not superseded_by(l)}   # what was there before the night is not new
     for l in new:
-        if not superseded_by(l) and base(l) in superseded - stood:
+        if not superseded_by(l) and base(l) not in stood and fact(l) in superseded:
             return f"superseded entry added again: {l[:60]}"
     old_ids = set().union(*map(ids_of, old))
     new_ids = set().union(*map(ids_of, new))
