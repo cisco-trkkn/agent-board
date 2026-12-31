@@ -11,8 +11,10 @@ const { FakeClient, fakeCommand, fakeModal, fakeInteraction } = require('./fake-
 const VIEWS = {
   ts: 1, projects: ['alpha', 'beta'],
   status: { _all: 'ALL CARD', alpha: 'alpha block' }, queue: { alpha: 'running x (1/2)' },
-  approvals: [{ key: 'k1', project: 'alpha', kind: 'merge', title: 'Merge spec-x', link: 'https://d/1' }],
-  evidence: {},
+  approvals: {
+    alpha: { desk: true, read: true, items: [{ title: 'spec-x: merge it?', link: 'https://d/1' }, { title: 'alpha · user gate: check', link: '' }] },
+    beta: { desk: true, read: true, items: [{ title: 'beta: other question', link: 'https://d/2' }] },
+  },
   tasks: { alpha: 'T1 do it\nT2 done' },
   leads: {
     alpha: { window: 'claude', pane: '%3', pid: 4242, state: 'idle', holds_bot: true, context_pct: 41, session_id: 'sess-abc', doc: '/h/2026-handoff-a.md', doc_age_s: 540 },
@@ -28,7 +30,7 @@ function setup({ project = 'alpha', views = VIEWS, channel = 'C1', clock } = {})
   fs.writeFileSync(path.join(dir, 'bridge.json'), JSON.stringify({ ...(channel ? { channel } : {}), user: 'U1' }));
   fs.writeFileSync(path.join(dir, '.env'), 'DISCORD_BOT_TOKEN=TOK.abc.SECRETSECRETSECRET\n');
   fs.writeFileSync(path.join(dir, 'access.json'), JSON.stringify({ allowFrom: ['U1'] }));
-  if (views) { fs.mkdirSync(path.join(root, '_ops'), { recursive: true }); fs.writeFileSync(path.join(root, '_ops', 'views.json'), JSON.stringify(views)); } // old ops folder
+  if (views) { fs.mkdirSync(path.join(root, '_shared'), { recursive: true }); fs.writeFileSync(path.join(root, '_shared', 'views.json'), JSON.stringify(views)); }
   const client = new FakeClient({ guildId: 'G1' });
   const logs = []; let tick = 0;
   const bridge = createBridge({ dir, client, log: (l) => logs.push(l), now: clock || (() => 1700000000000 + (tick += 1)), sleep: async () => {} });
@@ -38,15 +40,14 @@ function setup({ project = 'alpha', views = VIEWS, channel = 'C1', clock } = {})
 }
 const evShape = (s) => s.events().map((e) => { const { ts, ...r } = e; return r; });
 
-test('payload: 8 chat-input commands; no project option is required', () => {
+test('payload: chat-input commands; none has a project option', () => {
   const names = ['status', 'queue', 'pause', 'resume', 'idea', 'new-spec', 'ideas', 'approvals', 'tasks', 'lead', 'gauth'];
   const o = commands.payload('myproj');
   assert.deepStrictEqual(o.map((c) => c.name), names);
   // /new-project, /source and /sources: the agent-board project bot only, never another project's bot
   assert.deepStrictEqual(commands.payload('agent-board').map((c) => c.name), [...names, 'new-project', 'source', 'sources']);
   assert.ok(o.every((c) => c.type === 1));
-  const req = (list) => Object.fromEntries(list.map((c) => [c.name, c.options?.find((x) => x.name === 'project')?.required ?? null]));
-  assert.deepStrictEqual(req(o), { status: false, queue: false, pause: false, resume: false, idea: false, 'new-spec': false, ideas: false, approvals: null, tasks: false, lead: false, gauth: false });
+  for (const c of commands.payload('agent-board')) assert.ok(!(c.options || []).some((x) => x.name === 'project'), c.name);
   const act = o.find((c) => c.name === 'lead').options.find((x) => x.name === 'action');
   assert.deepStrictEqual([act.type, act.required, act.choices.map((c) => c.value)], [3, true, ['status', 'restart', 'handoff']]);
   assert.ok(o.every((c) => (c.options || []).every((x) => x.type === 3)));
@@ -89,31 +90,55 @@ test('non-allowlisted modal submit is rejected too', async () => {
   assert.deepStrictEqual(evShape(s), [{ type: 'rejected', what: 'ab:modal:idea:alpha', user: 'U7' }]);
 });
 
-test('/status is the own block in the home channel and with the project named; elsewhere it is the card', async () => {
+test('/status is the own block in any channel, with or without the own project named', async () => {
   const s = setup();
   const a = await s.run(fakeCommand({ name: 'status', channelId: 'CC' }));
   const b = await s.run(fakeCommand({ name: 'status', options: { project: 'alpha' } }));
   const c = await s.run(fakeCommand({ name: 'status' }));
-  assert.deepStrictEqual([a.replies[0].content, a.replies[0].flags], ['ℹ️ ALL CARD', 64]);
+  assert.deepStrictEqual([a.replies[0].content, a.replies[0].flags], ['ℹ️ alpha block', 64]);
   assert.deepStrictEqual([b.replies[0].content, c.replies[0].content], ['ℹ️ alpha block', 'ℹ️ alpha block']);
   assert.deepStrictEqual(a.replies[0].allowedMentions, { parse: [] });
   assert.deepStrictEqual(evShape(s), Array(3).fill({ type: 'read', what: '/status', user: 'U1' }));
 });
 
-test('/queue answers as bullets; unknown project says so with only the read event', async () => {
+test('/queue answers as bullets; a project with none says so', async () => {
   const s = setup();
-  const a = await s.run(fakeCommand({ name: 'queue', options: { project: 'alpha' } }));
+  const a = await s.run(fakeCommand({ name: 'queue' }));
   assert.strictEqual(a.replies[0].content, 'ℹ️ alpha queue: 1 lines\n• running x (1/2)');
   const n = setup({ project: 'nope' });
-  const b = await n.run(fakeCommand({ name: 'queue', options: { project: 'nope' } }));
-  assert.deepStrictEqual([b.replies[0].content, b.replies[0].flags], ['Unknown project: nope', 64]);
+  const b = await n.run(fakeCommand({ name: 'queue' }));
+  assert.deepStrictEqual([b.replies[0].content, b.replies[0].flags], ['No queue for nope.', 64]);
   assert.deepStrictEqual([...evShape(s), ...evShape(n)].map((e) => e.type), ['read', 'read']);
 });
 
-test('/approvals lists the open decisions', async () => {
-  const s = setup();
-  const a = await s.run(fakeCommand({ name: 'approvals' }));
-  assert.strictEqual(a.replies[0].content, 'ℹ️ open decisions: 1\n• alpha · Merge spec-x https://d/1');
+const answer = async (views, project = 'alpha') => {
+  const s = setup({ views, project });
+  const i = await s.run(fakeCommand({ name: 'approvals' }));
+  assert.deepStrictEqual(evShape(s), [{ type: 'read', what: '/approvals', user: 'U1' }]);
+  return i.replies[0].content;
+};
+const entry = (e) => ({ ...VIEWS, approvals: { alpha: e, beta: VIEWS.approvals.beta } });
+const ITEM = { title: 'alpha · user gate: check', link: '' };
+const DESK_OFF = "The desk is off: open decisions are in this channel's messages.";
+const UNREAD = 'The question table could not be read; open the board.';
+
+test('approvals: own project only', async () => {
+  assert.strictEqual(await answer(VIEWS), 'ℹ️ open decisions: 2\n• spec-x: merge it? https://d/1\n• alpha · user gate: check');
+  assert.strictEqual(await answer(VIEWS, 'beta'), 'ℹ️ open decisions: 1\n• beta: other question https://d/2');
+  assert.strictEqual(await answer(entry({ desk: true, read: true, items: [] })), 'No open decisions.');
+});
+
+test('approvals: desk off and unreadable', async () => {
+  const list = '\nℹ️ open decisions: 1\n• alpha · user gate: check';
+  assert.strictEqual(await answer(entry({ desk: false, read: true, items: [ITEM] })), DESK_OFF + list);
+  assert.strictEqual(await answer(entry({ desk: false, read: true, items: [] })), DESK_OFF);
+  assert.strictEqual(await answer(entry({ desk: true, read: false, items: [ITEM] })), UNREAD + list);
+  assert.strictEqual(await answer(entry({ desk: true, read: false, items: [] })), UNREAD);
+  assert.strictEqual(await answer(entry({ desk: false, read: false, items: [] })), DESK_OFF);
+});
+
+test('approvals: no entry for the own project is not an empty list', async () => {
+  assert.strictEqual(await answer({ ...VIEWS, approvals: {} }), 'Board data not available yet.');
 });
 
 test('/pause and /resume reply Sent to <project>. and write a slash event', async () => {
@@ -165,13 +190,13 @@ test('project mode: project defaults to the dir name; actions go to its own even
   assert.strictEqual(m.modals[0].custom_id, 'ab:modal:idea:myproj');
 });
 
-test('views.json is read from the sibling folder; absent -> setup message; actions still work', async () => {
-  const s = setup({ project: 'myproj', views: { ...VIEWS, status: { myproj: 'my block' } } });
-  const a = await s.run(fakeCommand({ name: 'status' }));
-  assert.strictEqual(a.replies[0].content, 'ℹ️ my block');
+test('no views.json: every command that reads it says so; actions still work', async () => {
   const none = setup({ project: 'myproj', views: null });
-  const b = await none.run(fakeCommand({ name: 'queue' }));
-  assert.strictEqual(b.replies[0].content, 'Ops bot not set up (tmux-ctl discord ops-channels).');
+  for (const [name, options] of [['status'], ['queue'], ['tasks'], ['approvals'], ['lead', { action: 'status' }], ['lead', { action: 'restart' }], ['lead', { action: 'handoff' }]]) {
+    const i = await none.run(fakeCommand({ name, options }));
+    assert.deepStrictEqual([i.replies[0].content, i.replies[0].flags], ['Board data not available yet.', 64], name);
+  }
+  assert.ok(evShape(none).every((e) => e.type === 'read'));
   const c = await none.run(fakeCommand({ name: 'resume' }));
   assert.strictEqual(c.replies[0].content, 'Sent to myproj.');
 });
@@ -198,24 +223,13 @@ test('attach wires command and modal interactions through the same handler', asy
   assert.strictEqual(i.replies[0].content, 'ℹ️ alpha block');
 });
 
-test('project option has max_length 60 so the modal custom_id stays under 100 chars', () => {
-  for (const project of ['myproj', 'agent-board']) {
-    for (const c of commands.payload(project).filter((x) => x.options && x.name !== 'source')) assert.strictEqual(c.options.find((x) => x.name === (c.name === 'new-project' ? 'name' : 'project')).max_length, 60, c.name); // lead: action comes first (required before optional)
-  }
+test('option lengths keep the custom_ids under 100 chars', () => {
+  const np = commands.payload('agent-board').find((c) => c.name === 'new-project');
+  assert.strictEqual(np.options.find((x) => x.name === 'name').max_length, 60);
   assert.ok(`ab:modal:new-spec:${'p'.repeat(60)}`.length <= 100);
   // /source has its own options, each with a max_length: the URL, then the optional name (scout_sources.NAME_RE allows 40)
   const src = commands.payload('agent-board').find((c) => c.name === 'source');
   assert.deepStrictEqual(src.options.map((x) => [x.name, x.required, x.max_length]), [['url', true, 500], ['name', false, 40]]);
-});
-
-test('pause/resume/idea/new-spec reject an unknown project when views.projects exists', async () => {
-  const s = setup({ project: 'nope' });
-  for (const name of ['pause', 'resume', 'idea', 'new-spec']) {
-    const i = await s.run(fakeCommand({ name, options: { project: 'nope' } }));
-    assert.strictEqual(i.replies[0].content, 'Unknown project: nope', name);
-    assert.strictEqual(i.modals.length, 0);
-  }
-  assert.deepStrictEqual(s.events(), []);
 });
 
 test('a whitespace-only required modal field: Empty <field>. and no event', async () => {
@@ -229,14 +243,7 @@ test('a whitespace-only required modal field: Empty <field>. and no event', asyn
 
 test('ctx.views is the one reader of views.json', () => {
   const s = setup();
-  assert.strictEqual(s.bridge.ctx.views().status._all, 'ALL CARD');
-});
-
-test('/status with an unknown project answers Unknown project and still writes exactly one read event', async () => {
-  const s = setup({ project: 'nope' });
-  const i = await s.run(fakeCommand({ name: 'status', options: { project: 'nope' } }));
-  assert.strictEqual(i.replies[0].content, 'Unknown project: nope');
-  assert.deepStrictEqual(evShape(s), [{ type: 'read', what: '/status', user: 'U1' }]);
+  assert.strictEqual(s.bridge.ctx.views().status.alpha, 'alpha block');
 });
 
 const ACK = (p) => `asked the ${p} lead, about 1 min`;
@@ -276,23 +283,12 @@ test('ideas: a fresh lead-state saying down is no live lead', async () => {
   assert.deepStrictEqual(s.events(), []);
 });
 
-test('/ideas on a project bot refuses another project in one line and writes no event', async () => {
-  const s = setup({ project: 'myproj' });
-  const i = await s.run(fakeCommand({ name: 'ideas', options: { project: 'other' } }));
-  assert.strictEqual(i.replies[0].content, '/ideas here covers only myproj; use the ops bot for other');
-  assert.strictEqual(s.events().length, 0);
-});
-
-test('/ideas <project> writes that project; an unknown one is answered and writes no event', async () => {
+test('/ideas <own project> writes it', async () => {
   const s = setup();
   leadState(s, 'alpha');
   const a = await s.run(fakeCommand({ name: 'ideas', options: { project: 'alpha' } }));
   assert.strictEqual(a.replies[0].content, ACK('alpha'));
   assert.deepStrictEqual(evShape(s), [{ type: 'slash', command: 'ideas', project: 'alpha', bridge: 'alpha', user: 'U1' }]);
-  const n = setup({ project: 'nope' });
-  const u = await n.run(fakeCommand({ name: 'ideas', options: { project: 'nope' } }));
-  assert.strictEqual(u.replies[0].content, 'Unknown project: nope');
-  assert.deepStrictEqual([s.events().length, n.events().length], [1, 0]);
 });
 
 // ---- /tasks, /lead, /gauth, ireply (lead recovery) ----
@@ -307,7 +303,6 @@ test('strangers are refused for every new command, button, select and modal', as
     fakeCommand({ name: 'gauth', options: { project: 'alpha' }, user: 'U7' }),
     fakeInteraction({ customId: 'ab:lead:restart:alpha:1700000000000', user: 'U7' }),
     fakeInteraction({ customId: 'ab:lead:cancel:alpha:1700000000000', user: 'U7' }),
-    fakeInteraction({ customId: 'ab:tasks:pick', user: 'U7', values: ['alpha'] }),
     fakeInteraction({ customId: 'ab:gauth:code:alpha', user: 'U7' }),
     fakeModal({ customId: 'ab:modal:gauth:alpha', fields: { code: 'x' }, user: 'U7' }),
   ];
@@ -316,7 +311,7 @@ test('strangers are refused for every new command, button, select and modal', as
     assert.deepStrictEqual(i.replies.map((r) => [r.content, r.flags]), [['Not authorized.', 64]]);
   }
   const ev = evShape(s);
-  assert.strictEqual(ev.length, 8);
+  assert.strictEqual(ev.length, 7);
   assert.ok(ev.every((e) => e.type === 'rejected' && e.user === 'U7'));
   assert.deepStrictEqual(items.map((i) => (i.deferredReplies?.length || 0) + (i.modals?.length || 0) + (i.edits?.length || 0) + (i.updates?.length || 0)), items.map(() => 0));
 });
@@ -329,19 +324,10 @@ test('/tasks <p>: private bulleted reply from views.tasks, or no task list', asy
   assert.strictEqual(reply0(b).content, 'no task list for beta');
 });
 
-test('/tasks alone: a select of projects with tasks; picking one gives the same reply', async () => {
-  const s = setup();
+test('/tasks alone outside the home channel: the own list, no menu', async () => {
+  const s = setup({ views: { ...VIEWS, tasks: { alpha: 'M1', beta: 'T1' } } });
   const a = await s.run(fakeCommand({ name: 'tasks', channelId: 'CC' }));
-  const sel = reply0(a).components[0].components[0];
-  assert.deepStrictEqual([reply0(a).flags, sel.type, sel.custom_id, sel.options.map((o) => o.value)], [64, 3, 'ab:tasks:pick', ['alpha']]);
-  const p = await s.run(fakeInteraction({ customId: 'ab:tasks:pick', user: 'U1', values: ['alpha'], ephemeral: true }));
-  assert.strictEqual(p.updates[0].content, 'ℹ️ alpha tasks: 2 lines\n• T1 do it\n• T2 done');
-});
-
-test('/tasks alone with no task lists says so', async () => {
-  const s = setup({ views: { ...VIEWS, tasks: {} } });
-  const a = await s.run(fakeCommand({ name: 'tasks', channelId: 'CC' }));
-  assert.strictEqual(reply0(a).content, 'no task lists');
+  assert.strictEqual(reply0(a).content, 'ℹ️ alpha tasks: 1 lines\n• M1');
   assert.ok(!reply0(a).components);
 });
 
@@ -525,45 +511,48 @@ test('/gauth modal: the answer follows the write; a failed write answers could n
   assert.strictEqual(bad.replies[0].content, 'could not send the code; run /gauth again');
 });
 
-test('project bot: no project defaults to its own only in its home channel; elsewhere it needs one named', async () => {
-  const s = setup({ project: 'myproj', views: { ...VIEWS, tasks: { alpha: 'T1', myproj: 'M1' } } });
-  const home = await s.run(fakeCommand({ name: 'tasks' }));
-  assert.match(home.replies[0].content, /M1/);
-  const away = await s.run(fakeCommand({ name: 'tasks', channelId: 'CC' }));
-  assert.strictEqual(away.replies[0].content, 'Pick a project');
-  assert.strictEqual(away.replies[0].components[0].components[0].custom_id, 'ab:tasks:pick');
-  for (const name of ['lead', 'gauth', 'pause']) {
-    const o = name === 'lead' ? { action: 'restart' } : {};
-    const i = await s.run(fakeCommand({ name, options: o, channelId: 'CC' }));
-    assert.strictEqual(i.replies[0].content, 'Pick a project.', name);
-    assert.strictEqual(i.deferredReplies.length, 0, name);
+test('outside the home channel, in a DM and with no channel in bridge.json a command acts on the own project', async () => {
+  for (const [channel, extra] of [['C1', { channelId: 'CC' }], ['C1', { channelId: 'D1', channel: { id: 'D1', parentId: null } }], [null, {}]]) {
+    const s = setup({ project: 'myproj', channel });
+    const p = await s.run(fakeCommand({ name: 'pause', ...extra }));
+    assert.strictEqual(p.replies[0].content, 'Sent to myproj.');
+    const m = await s.run(fakeCommand({ name: 'idea', ...extra }));
+    assert.strictEqual(m.modals[0].custom_id, 'ab:modal:idea:myproj');
+    await s.run(fakeCommand({ name: 'gauth', ...extra }));
+    assert.deepStrictEqual(evShape(s).map((e) => [e.command, e.project]), [['pause', 'myproj'], ['gauth', 'myproj']]);
   }
-  assert.deepStrictEqual(evShape(s).filter((e) => e.type === 'slash'), []);
 });
 
-test('project bot: a thread of the home channel, a DM and a bridge.json without channel', async () => {
-  const s = setup({ project: 'myproj', views: { ...VIEWS, tasks: { alpha: 'T1', myproj: 'M1' } } });
-  const thread = await s.run(fakeCommand({ name: 'tasks', channelId: 'T9', channel: { id: 'T9', parentId: 'C1' } }));
-  assert.match(thread.replies[0].content, /M1/);
-  const dm = await s.run(fakeCommand({ name: 'lead', options: { action: 'status' }, channelId: 'D1', channel: { id: 'D1', parentId: null } }));
-  assert.strictEqual(dm.replies[0].content, 'Pick a project.');
-  const none = setup({ project: 'myproj', channel: null });
-  const n = await none.run(fakeCommand({ name: 'pause' }));
-  assert.strictEqual(n.replies[0].content, 'Pick a project.');
-  assert.deepStrictEqual(evShape(none), []);
-});
-
-test('project bot: another project is refused in any channel with a rejected event, nothing else', async () => {
-  const s = setup({ project: 'myproj', views: { ...VIEWS, projects: ['alpha', 'myproj'] } });
-  const asks = [['lead', { action: 'status', project: 'alpha' }], ['lead', { action: 'restart', project: 'alpha' }], ['gauth', { project: 'alpha' }], ['pause', { project: 'alpha' }], ['tasks', { project: 'alpha' }], ['status', { project: 'alpha' }]];
+test('a named other project is refused', async () => {
+  const s = setup({ project: 'myproj', views: { ...VIEWS, projects: ['beta', 'myproj'] } });
+  leadState(s, 'beta');
+  const asks = [['status'], ['queue'], ['tasks'], ['pause'], ['resume'], ['idea'], ['new-spec'], ['ideas'], ['approvals'],
+    ['lead', { action: 'status' }], ['lead', { action: 'restart' }], ['lead', { action: 'handoff' }], ['gauth']];
   for (const channelId of ['C1', 'CC']) {
     for (const [name, options] of asks) {
-      const i = await s.run(fakeCommand({ name, options, channelId }));
-      assert.strictEqual(i.replies[0].content, 'Not allowed for alpha.', name);
-      assert.strictEqual(i.deferredReplies.length, 0, name);
+      const i = await s.run(fakeCommand({ name, options: { ...options, project: 'beta' }, channelId }));
+      assert.deepStrictEqual(i.replies.map((r) => [r.content, r.flags]), [['This bot covers only myproj.', 64]], name);
+      assert.deepStrictEqual([i.deferredReplies.length, i.modals.length], [0, 0], name);
     }
   }
-  assert.ok(evShape(s).length === 12 && evShape(s).every((e) => e.type === 'rejected' && e.project === 'alpha'), JSON.stringify(evShape(s)));
-  const own = await s.run(fakeCommand({ name: 'pause', options: { project: 'myproj' }, channelId: 'CC' })); // its own project is unchanged
-  assert.strictEqual(own.replies[0].content, 'Sent to myproj.');
+  assert.deepStrictEqual(evShape(s), [...asks, ...asks].map(([name]) => ({ type: 'rejected', what: `/${name}`, project: 'beta', user: 'U1' })));
+});
+
+// The board drops an event that names another project without answering, so a deferred reply would never complete.
+for (const [name, options] of [['lead', { action: 'restart' }], ['gauth', {}]]) {
+  test(`/${name} naming another project is answered before any defer`, async () => {
+    const s = setup({ project: 'myproj' });
+    const i = await s.run(fakeCommand({ name, options: { ...options, project: 'beta' } }));
+    assert.deepStrictEqual([i.replies[0].content, i.deferred, i.deferredReplies.length], ['This bot covers only myproj.', 0, 0]);
+    assert.deepStrictEqual(evShape(s).map((e) => e.type), ['rejected']);
+  });
+}
+
+test('the own project named is a normal answer, also when views.json does not list it', async () => {
+  const s = setup({ project: 'nope' });
+  const a = await s.run(fakeCommand({ name: 'pause', options: { project: 'nope' } }));
+  assert.strictEqual(a.replies[0].content, 'Sent to nope.');
+  const b = await s.run(fakeCommand({ name: 'status', options: { project: 'nope' } }));
+  assert.strictEqual(b.replies[0].content, 'ℹ️ No status for nope.');
+  assert.deepStrictEqual(evShape(s).map((e) => e.type), ['slash', 'read']);
 });

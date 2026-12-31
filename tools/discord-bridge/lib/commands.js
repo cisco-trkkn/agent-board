@@ -2,6 +2,7 @@
 // Slash commands and idea/new-spec forms of a project bridge.
 // Exports: payload(project), handle(i, ctx), SOURCE_PROJECT.
 // /new-project, /source and /sources belong to the bridge of the SOURCE_PROJECT folder alone.
+// Every command acts on the bridge's own project (the folder name), in any channel.
 // handle(i, ctx) gets the bridge's ctx: {dir, views, allowFrom, writeEvent, now, say, snip, answer, keep, notePrompt}.
 const path = require('node:path');
 const { readState, stale } = require('./liveness');
@@ -9,11 +10,9 @@ const shape = require('../../../engine/lib/discord/shape');
 
 const REPLY_MAX = 2000;
 const PROJECT_MAX = 60; // ab:modal:new-spec:<project> stays under Discord's 100-char custom_id limit
-const ACTIONS = new Set(['pause', 'resume', 'idea', 'new-spec', 'ideas', 'lead', 'gauth']); // rejected up front; read commands answer it and still write their read event
-const NEEDS_PROJECT = new Set(['queue', 'pause', 'resume', 'idea', 'new-spec', 'lead', 'gauth']);
 const LEAD_ACTIONS = ['status', 'restart', 'handoff'];
 const CONFIRM_TTL_MS = 5 * 60 * 1000; // a /lead Confirm older than this has expired
-const COMPONENT_RE = /^ab:(?:lead:(restart|handoff|cancel):(.+):([0-9]+)|(tasks:pick)|gauth:code:(.+)|np:token:([A-Za-z0-9][A-Za-z0-9_-]{0,59}))$/;
+const COMPONENT_RE = /^ab:(?:lead:(restart|handoff|cancel):(.+):([0-9]+)|gauth:code:(.+)|np:token:([A-Za-z0-9][A-Za-z0-9_-]{0,59}))$/;
 // /new-project names: today's project-name rule without '.', at most 60 chars (dev maps '.' to '_' in the session name;
 // ab:np:retry:<name>:<step> stays under Discord's 100-char custom_id limit)
 const NP_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/;
@@ -33,7 +32,9 @@ const DESCRIPTIONS = {
   source: 'Add a scout source from a URL',
   sources: 'List the scout sources, with a Remove button each',
 };
-const NOT_SET_UP = 'Ops bot not set up (tmux-ctl discord ops-channels).';
+const NO_DATA = 'Board data not available yet.';
+const DESK_OFF = "The desk is off: open decisions are in this channel's messages.";
+const UNREAD = 'The question table could not be read; open the board.';
 const FORMS = {
   idea: { title: 'New idea', inputs: [['title', 'Title', 1, 100], ['text', 'Text', 2, 1000]], ack: (p) => `💡 noted for ${p}` },
   'new-spec': { title: 'New spec request', inputs: [['what', 'What', 1, 100], ['why', 'Why', 2, 1000]], ack: (p) => `Sent to ${p}'s lead.` },
@@ -50,11 +51,8 @@ function payload(project) {
         { name: 'name', description: 'Source name (default: from the URL)', type: 3, max_length: SOURCE_NAME_MAX, required: false }];
     } else if (name === 'new-project') {
       c.options = [{ name: 'name', description: 'Resume the unfinished setup of this project', type: 3, max_length: PROJECT_MAX, required: false }];
-    } else if (name !== 'approvals' && name !== 'sources') {
-      c.options = [{ name: 'project', description: 'Project name', type: 3, max_length: PROJECT_MAX, required: false }];
-    }
-    if (name === 'lead') {
-      c.options.unshift({ name: 'action', description: 'What to do', type: 3, required: true, choices: LEAD_ACTIONS.map((v) => ({ name: v, value: v })) });
+    } else if (name === 'lead') {
+      c.options = [{ name: 'action', description: 'What to do', type: 3, required: true, choices: LEAD_ACTIONS.map((v) => ({ name: v, value: v })) }];
     }
     return c;
   });
@@ -69,12 +67,14 @@ function listReply(subject, text, empty) {
   return { content: r.body, files: r.files };
 }
 
-// The /approvals list: {content, files}.
-function approvalsText(data) {
-  const list = Array.isArray(data.approvals) ? data.approvals : [];
-  if (!list.length) return { content: 'No open decisions.', files: [] };
-  const r = shape.format({ kind: 'info', subject: 'open decisions', outcome: String(list.length), bullets: list.map((a) => `${a.project} · ${a.title}${a.link ? ` ${a.link}` : ''}`) });
-  return { content: r.body, files: r.files };
+// The /approvals answer for one project's views.json entry {desk, read, items}: {content, files}. A list that may be short
+// (desk off, or the question table unreadable) says why first and never claims there is nothing open.
+function approvalsText(entry) {
+  const note = !entry.desk ? DESK_OFF : !entry.read ? UNREAD : null;
+  const items = Array.isArray(entry.items) ? entry.items : [];
+  if (!items.length) return { content: note ?? 'No open decisions.', files: [] };
+  const r = shape.format({ kind: 'info', subject: 'open decisions', outcome: String(items.length), bullets: items.map((a) => `${a.title}${a.link ? ` ${a.link}` : ''}`) });
+  return { content: note ? `${note}\n${r.body}` : r.body, files: r.files };
 }
 
 const TASKS_NONE = (p) => `no task list for ${p}`;
@@ -105,11 +105,6 @@ async function leadPreview(i, ctx, action, project, l) {
   await ctx.answer(i, text, [{ type: 1, components: [btn(3, 'Confirm', `ab:lead:${action}:${project}:${ms}`), btn(2, 'Cancel', `ab:lead:cancel:${project}:${ms}`)] }]);
 }
 
-// A project bot acts on its own project only.
-function crossDenied(ctx, project) {
-  return !!project && project !== path.basename(ctx.dir);
-}
-
 // True (and answered) when this /new-project interaction is on another bridge or outside the home channel.
 async function npRefused(i, ctx, event) {
   if (path.basename(ctx.dir) !== SOURCE_PROJECT) { await ctx.answer(i, 'Not available here.'); return true; }
@@ -125,12 +120,15 @@ async function handleCommand(i, ctx) {
   const what = `/${name}`;
   const user = String(i.user?.id);
   const event = (e) => ctx.writeEvent({ ...e, user, ts: ctx.now() });
-  const own = path.basename(ctx.dir);
+  const project = path.basename(ctx.dir);
+  // No command has a project option any more; a client with an old registration may still send one. Answered here, before
+  // any defer: the board drops an event that names another project without a reply.
   const given = i.options?.getString?.('project') || null;
-  // the own project is the default only in the home channel (or a thread of it); elsewhere it has to be named
-  const homeId = ctx.homeChannel?.();
-  const inHome = !!homeId && (i.channelId === homeId || i.channel?.parentId === homeId); // an unknown home channel means no default
-  const project = name === 'ideas' ? own : (given || (inHome ? own : null)); // /ideas covers only the own project
+  if (given && given !== project) {
+    await ctx.answer(i, `This bot covers only ${project}.`);
+    event({ type: 'rejected', what, project: given });
+    return;
+  }
 
   if (name === 'new-project') {
     if (await npRefused(i, ctx, { what, project: null })) return;
@@ -151,7 +149,7 @@ async function handleCommand(i, ctx) {
     return;
   }
   if (name === 'source') {
-    if (own !== SOURCE_PROJECT) { await ctx.answer(i, 'Not available here.'); return; }
+    if (project !== SOURCE_PROJECT) { await ctx.answer(i, 'Not available here.'); return; }
     const url = String(i.options?.getString?.('url') ?? '').trim();
     if (!url || /\s/.test(url)) { await ctx.answer(i, 'Give one URL.'); return; }
     await i.deferReply(); // public: this reply becomes the prompt that takes the ✅
@@ -167,7 +165,7 @@ async function handleCommand(i, ctx) {
     return;
   }
   if (name === 'sources') { // the board answers with the list (an ireply op); its Remove / Prev / Next edits arrive as edit ops keyed scout-src:<message id>
-    if (own !== SOURCE_PROJECT) { await ctx.answer(i, 'Not available here.'); return; }
+    if (project !== SOURCE_PROJECT) { await ctx.answer(i, 'Not available here.'); return; }
     await i.deferReply(); // public, like /source: an edit op fetches the message by id in its channel
     ctx.keep(i);
     let mid;
@@ -180,17 +178,6 @@ async function handleCommand(i, ctx) {
     event({ type: 'sources', iid: String(i.id), channel_id: String(i.channelId), message_id: mid });
     return;
   }
-  if (NEEDS_PROJECT.has(name) && !project) { await ctx.answer(i, 'Pick a project.'); return; }
-  if (name === 'ideas' && given && given !== own) { await ctx.answer(i, `/ideas here covers only ${own}; use the ops bot for ${given}`); return; }
-  if (crossDenied(ctx, project)) {
-    await ctx.answer(i, `Not allowed for ${project}.`);
-    event({ type: 'rejected', what, project });
-    return;
-  }
-  const data = ctx.views();
-  const unknown = project && given && Array.isArray(data?.projects) && !data.projects.includes(project);
-  if (unknown && ACTIONS.has(name)) { await ctx.answer(i, `Unknown project: ${project}`); return; }
-
   if (name === 'idea' || name === 'new-spec') {
     const f = FORMS[name];
     await i.showModal({
@@ -199,26 +186,18 @@ async function handleCommand(i, ctx) {
     });
     return;
   }
-  if (name === 'tasks') {
-    if (project) { await reply(ctx, i, tasksReply(data, project)); event({ type: 'read', what }); return; }
-    const withTasks = Object.keys(data?.tasks || {}).filter((p) => data.tasks[p]).slice(0, 25);
-    if (!withTasks.length) { await ctx.answer(i, 'no task lists'); event({ type: 'read', what }); return; }
-    await ctx.answer(i, 'Pick a project', [{ type: 1, components: [{ type: 3, custom_id: 'ab:tasks:pick', placeholder: 'Project', options: withTasks.map((p) => ({ label: p.slice(0, 100), value: p })) }] }]);
-    event({ type: 'read', what });
-    return;
-  }
   if (name === 'lead') {
     const action = i.options?.getString?.('action');
     if (!LEAD_ACTIONS.includes(action)) { await ctx.answer(i, 'Pick status, restart or handoff.'); return; }
-    const l = data?.leads?.[project];
-    if (action === 'status') {
-      if (!l) await ctx.answer(i, `no lead info for ${project}`);
-      else {
-        const r = shape.format({ kind: 'info', subject: `${project} lead`, outcome: 'status', bullets: leadStatus(l).split('\n') });
-        await reply(ctx, i, { content: r.body, files: r.files });
-      }
-      event({ type: 'read', what: `/lead status` });
-    } else await leadPreview(i, ctx, action, project, l || {});
+    const data = ctx.views();
+    if (!data) await ctx.answer(i, NO_DATA);
+    else if (action !== 'status') { await leadPreview(i, ctx, action, project, data.leads?.[project] || {}); return; }
+    else if (!data.leads?.[project]) await ctx.answer(i, `no lead info for ${project}`);
+    else {
+      const r = shape.format({ kind: 'info', subject: `${project} lead`, outcome: 'status', bullets: leadStatus(data.leads[project]).split('\n') });
+      await reply(ctx, i, { content: r.body, files: r.files });
+    }
+    if (action === 'status') event({ type: 'read', what: `/lead status` });
     return;
   }
   if (name === 'gauth') {
@@ -233,20 +212,21 @@ async function handleCommand(i, ctx) {
     return;
   }
   if (name === 'ideas') {
-    if (!project) { await ctx.answer(i, 'name a project: /ideas <project>'); return; }
     // the request is typed into the lead's pane, so without a live lead nothing is sent
-    const lead = readState(path.join(ctx.dir, '..', project, 'lead-state.json'));
+    const lead = readState(path.join(ctx.dir, 'lead-state.json'));
     if (stale(lead, ctx.now()) || lead.state === 'down') { await ctx.answer(i, `no lead running for ${project}`); return; }
     await ctx.answer(i, `asked the ${project} lead, about 1 min`);
-    event({ type: 'slash', command: 'ideas', project, bridge: own });
+    event({ type: 'slash', command: 'ideas', project, bridge: project });
     return;
   }
   // Read-only: answered from views.json.
-  if (!data) { await ctx.answer(i, NOT_SET_UP); event({ type: 'read', what }); return; }
-  if (name === 'approvals') await reply(ctx, i, approvalsText(data));
-  else if (unknown) await ctx.answer(i, `Unknown project: ${project}`);
+  const data = ctx.views();
+  const open = data?.approvals?.[project];
+  if (!data || (name === 'approvals' && !open)) await ctx.answer(i, NO_DATA);
+  else if (name === 'approvals') await reply(ctx, i, approvalsText(open));
+  else if (name === 'tasks') await reply(ctx, i, tasksReply(data, project));
   else if (name === 'status') {
-    const r = shape.fit(project ? (data.status?.[project] ?? `No status for ${project}.`) : (data.status?._all ?? 'No status yet.'), 'info');
+    const r = shape.fit(data.status?.[project] ?? `No status for ${project}.`, 'info');
     await reply(ctx, i, { content: r.body, files: r.files });
   } else await reply(ctx, i, listReply(`${project} queue`, data.queue?.[project], `No queue for ${project}.`)); // queue
   event({ type: 'read', what });
@@ -304,23 +284,16 @@ async function handleModal(i, ctx, m) {
 
 const consumedByCtx = new WeakMap(); // ctx -> Set of /lead Confirm and Cancel custom ids already clicked (a second click is a no-op)
 
-// A click on a /lead Confirm or Cancel, the /tasks select, or the /gauth Enter code button.
+// A click on a /lead Confirm or Cancel, or the /gauth Enter code button.
 async function handleComponent(i, ctx, c) {
   const user = String(i.user?.id);
-  if (c[4]) { // ab:tasks:pick
-    const p = String(i.values?.[0] ?? '');
-    if (crossDenied(ctx, p, user)) { await ctx.answer(i, `Not allowed for ${p}.`, []); ctx.writeEvent({ type: 'rejected', what: 'ab:tasks:pick', project: p, user, ts: ctx.now() }); return; }
-    await reply(ctx, i, tasksReply(ctx.views(), p), []);
-    ctx.writeEvent({ type: 'read', what: 'ab:tasks:pick', user, ts: ctx.now() });
-    return;
-  }
-  if (c[6]) { // ab:np:token:<name>: the one-field private token form
+  if (c[5]) { // ab:np:token:<name>: the one-field private token form
     if (await npRefused(i, ctx, { what: i.customId })) return;
-    await i.showModal({ custom_id: `ab:modal:np-token:${c[6]}`, title: `Bot token for ${c[6]}`.slice(0, 45), components: [{ type: 1, components: [{ type: 4, custom_id: 'token', label: 'Bot token (Reset Token in the portal)', style: 1, max_length: 100, required: true }] }] });
+    await i.showModal({ custom_id: `ab:modal:np-token:${c[5]}`, title: `Bot token for ${c[5]}`.slice(0, 45), components: [{ type: 1, components: [{ type: 4, custom_id: 'token', label: 'Bot token (Reset Token in the portal)', style: 1, max_length: 100, required: true }] }] });
     return;
   }
-  if (c[5]) { // ab:gauth:code:<project>
-    await i.showModal({ custom_id: `ab:modal:gauth:${c[5]}`, title: 'Google auth code', components: [{ type: 1, components: [{ type: 4, custom_id: 'code', label: 'Code', style: 1, max_length: 400, required: true }] }] });
+  if (c[4]) { // ab:gauth:code:<project>
+    await i.showModal({ custom_id: `ab:modal:gauth:${c[4]}`, title: 'Google auth code', components: [{ type: 1, components: [{ type: 4, custom_id: 'code', label: 'Code', style: 1, max_length: 400, required: true }] }] });
     return;
   }
   const [, action, project, ms] = c;

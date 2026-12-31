@@ -1292,7 +1292,7 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
 
   // views.json, written by the board.
   const views = () => {
-    const v = readJson(path.join(path.dirname(dir), '_ops', 'views.json'), null); // old ops folder
+    const v = readJson(path.join(path.dirname(dir), '_shared', 'views.json'), null);
     return v && typeof v === 'object' ? v : null;
   };
 

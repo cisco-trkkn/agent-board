@@ -17,14 +17,13 @@ const VIEWS = {
   leads: { alpha: { window: 'claude', pane: '%3', pid: 4242, state: 'idle', holds_bot: true, context_pct: 41, session_id: 'sess-abc', doc: DOC, doc_age_s: 540 } },
 };
 
-// <root>/alpha is the project bot's folder; views.json is in both places a bridge may read it from.
+// <root>/alpha is the project bot's folder; views.json is in the shared one.
 function setup(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dbo-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const dir = path.join(root, 'alpha');
   for (const d of [dir, path.join(root, '_shared')]) fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(root, '_shared', 'views.json'), JSON.stringify(VIEWS));
-  fs.mkdirSync(path.join(root, '_ops'), { recursive: true }); fs.writeFileSync(path.join(root, '_ops', 'views.json'), JSON.stringify(VIEWS)); // old ops folder
   fs.writeFileSync(path.join(dir, 'bridge.json'), JSON.stringify({ channel: 'C1', user: 'U1' }));
   fs.writeFileSync(path.join(dir, '.env'), 'DISCORD_BOT_TOKEN=TOK.abc.SECRETSECRETSECRET\n');
   fs.writeFileSync(path.join(dir, 'access.json'), JSON.stringify({ allowFrom: ['U1'] }));
