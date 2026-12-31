@@ -92,11 +92,11 @@ class Base(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.home = home
-        self.ops = tc_env.ops_dir()
-        self.ops.mkdir(parents=True)
-        (self.ops / "bridge.json").write_text(json.dumps({"command_center": "CC", "approvals": "AP", "user": "U1"}))
-        (self.ops / "access.json").write_text(json.dumps({"allowFrom": ["U1"]}))
-        (self.ops / "bridge-state.json").write_text(json.dumps({"guild_id": GUILD}))
+        self.bot = tc_env.discord_dir("agent-board")
+        self.bot.mkdir(parents=True)
+        (self.bot / "bridge.json").write_text(json.dumps({"channel": "CC"}))
+        (self.bot / "access.json").write_text(json.dumps({"allowFrom": ["U1"]}))
+        (self.bot / "bridge-state.json").write_text(json.dumps({"guild_id": GUILD}))
         self.rest, self.ctl, self.clock = FakeRest(), FakeCtl(), FakeClock()
         self.sessions = set()
         self.err = io.StringIO()
@@ -109,7 +109,7 @@ class Base(unittest.TestCase):
 
     # ---- helpers ----
     def outbox(self):
-        box = self.ops / "outbox"
+        box = self.bot / "outbox"
         return [json.loads(f.read_text()) for f in sorted(box.glob("*.json"))] if box.exists() else []
 
     def ireplies(self):
@@ -128,18 +128,19 @@ class Base(unittest.TestCase):
         return {s: v["state"] for s, v in self.state(name)["steps"].items()}
 
     def modal(self, name="np1", source="new", target="", channel="CC", user="U1"):
-        return np.on_modal(self.ops, {"type": "modal", "form": "new-project", "fields": {"name": name, "source": source, "target": target},
+        return np.on_modal(self.bot, {"type": "modal", "form": "new-project", "fields": {"name": name, "source": source, "target": target},
                                       "user": user, "channel_id": channel, "iid": "I1"})
 
     def paste(self, name="np1", tok=TOKEN):
+        tc_env.ensure_shared_dir()
         d = np.token_dir()
-        d.mkdir(parents=True, exist_ok=True)
+        d.mkdir(exist_ok=True)
         f = d / "1700000000001-0a1b2c3d.tok"
         f.write_text(tok)
-        return np.on_token(self.ops, {"type": "np_token", "name": name, "file": f.name, "user": "U1", "iid": "I2"}), f
+        return np.on_token(self.bot, {"type": "np_token", "name": name, "file": f.name, "user": "U1", "iid": "I2"}), f
 
     def result(self, op, **kw):
-        return np.on_result(self.ops, {"type": "np_result", "action": op["op"], "name": op["name"], "req": op["req"], **kw})
+        return np.on_result(self.bot, {"type": "np_result", "action": op["op"], "name": op["name"], "req": op["req"], **kw})
 
     def last_op(self, kind):
         return [o for o in self.outbox() if o["op"] == kind][-1]
@@ -153,7 +154,7 @@ class Base(unittest.TestCase):
         self.to_joined()
         self.rest.guilds = [GUILD]
         self.clock.t += np.POLL_S
-        np.tick(self.ops, self.clock.t)
+        np.tick(self.bot, self.clock.t)
         self.assertEqual(self.steps()["channel"], "running")
 
 
@@ -175,13 +176,13 @@ class FullRun(Base):
         self.assertIn(f"https://discord.com/oauth2/authorize?client_id=777&scope=bot&permissions=2252109051432000&guild_id={GUILD}&disable_guild_select=true",
                       self.last_card()["text"])
         self.assertEqual(self.steps()["joined"], "waiting")
-        np.tick(self.ops, self.clock.t + 1)                 # not in the guild yet
+        np.tick(self.bot, self.clock.t + 1)                 # not in the guild yet
         self.assertEqual(self.steps()["joined"], "waiting")
         self.rest.guilds = [GUILD]
-        np.tick(self.ops, self.clock.t + 5)                 # under 10 s since the last poll: no poll
+        np.tick(self.bot, self.clock.t + 5)                 # under 10 s since the last poll: no poll
         self.assertEqual(self.rest.calls.count(("GET", "/users/@me/guilds")), 1)
         self.clock.t += np.POLL_S + 1
-        np.tick(self.ops, self.clock.t)
+        np.tick(self.bot, self.clock.t)
         self.assertEqual(self.steps()["joined"], "done")
         cc = self.last_op("create_channel")
         self.assertEqual({k: cc[k] for k in ("guild", "name")}, {"guild": GUILD, "name": "np1"})
@@ -220,7 +221,7 @@ class FullRun(Base):
         st["steps"]["start"]["state"] = "pending"
         st["channel_id"] = "555"
         np._save(st)
-        np._advance(self.ops, "np3")
+        np._advance(self.bot, "np3")
         self.assertEqual(self.ctl.argvs(("project", "start")), [["project", "start", "np3", "--dir", str(repo)]])
 
 
@@ -258,12 +259,15 @@ class Refusals(Base):
         os.system(f"git init -q -b main {other}")
         self.assertIn("The folder is named other, not np1", self.refused(source="folder", target=str(other)))
 
-    def test_outside_the_command_center(self):
-        self.assertEqual(self.refused(channel="AP"), "Use /new-project in the command center.")
+    def test_outside_the_home_channel(self):
+        self.assertEqual(self.refused(channel="AP"), "Use /new-project in #agent-board.")
 
-    def test_ops_bot_not_connected(self):
-        (self.ops / "bridge-state.json").unlink()
-        self.assertIn("has not connected yet", self.refused())
+    def test_the_agent_board_bot_not_connected(self):
+        (self.bot / "bridge-state.json").unlink()
+        self.assertEqual(self.refused(), "The agent-board bot has not connected yet; try again in a minute.")
+
+    def test_token_files_are_in_the_shared_folder(self):
+        self.assertEqual(np.token_dir(), tc_env.shared_dir() / "np-token")
 
 
 class Failures(Base):
@@ -275,14 +279,14 @@ class Failures(Base):
         self.assertIn({"label": "Retry project on disk", "style": 2, "custom_id": "ab:np:retry:np1:disk"}, self.last_card()["rows"][0])
         self.assertEqual(self.steps()["bot"], "pending")
         del self.ctl.fail["project new"]
-        self.assertEqual(np.on_click(self.ops, "U1", "ab:np:retry:np1:disk"), "retrying")
+        self.assertEqual(np.on_click(self.bot, "U1", "ab:np:retry:np1:disk"), "retrying")
         self.assertEqual(len(self.ctl.argvs(("project", "new"))), 2)
         self.assertEqual((self.steps()["disk"], self.steps()["bot"]), ("done", "waiting"))
 
     def test_a_done_step_reruns_nothing(self):
         self.modal()
         n = len(self.ctl.calls)
-        self.assertEqual(np.on_click(self.ops, "U1", "ab:np:retry:np1:disk"), "not failed")
+        self.assertEqual(np.on_click(self.bot, "U1", "ab:np:retry:np1:disk"), "not failed")
         self.assertEqual(len(self.ctl.calls), n)
 
     def test_token_rejected_asks_for_the_token_again(self):
@@ -304,15 +308,15 @@ class Failures(Base):
         self.assertEqual(self.steps()["joined"], "pending")
         self.assertNotIn("oauth2/authorize", self.last_card()["text"])
         self.rest.flags = 1 << 19   # the LIMITED flag counts too
-        np.on_click(self.ops, "U1", "ab:np:retry:np1:check")
+        np.on_click(self.bot, "U1", "ab:np:retry:np1:check")
         self.assertEqual(self.steps()["joined"], "waiting")
 
     def test_invite_not_accepted_after_30_minutes_and_retry_polls_again(self):
         self.to_joined()
         self.clock.t += np.JOIN_TIMEOUT_S
-        np.tick(self.ops, self.clock.t)
+        np.tick(self.bot, self.clock.t)
         self.assertEqual(self.state()["steps"]["joined"]["error"], "invite not accepted")
-        np.on_click(self.ops, "U1", "ab:np:retry:np1:joined")
+        np.on_click(self.bot, "U1", "ab:np:retry:np1:joined")
         self.assertEqual(self.steps()["joined"], "waiting")
         self.assertEqual(self.state()["join"]["since"], self.clock.t)
 
@@ -320,8 +324,8 @@ class Failures(Base):
         self.to_channel()
         first = self.last_op("create_channel")
         self.assertEqual(self.result(first, ok=False, error="missing permissions"), "failed")
-        self.assertEqual(self.state()["steps"]["channel"]["error"], "ops bot lacks Manage Channels")
-        np.on_click(self.ops, "U1", "ab:np:retry:np1:channel")
+        self.assertEqual(self.state()["steps"]["channel"]["error"], "the agent-board bot lacks Manage Channels")
+        np.on_click(self.bot, "U1", "ab:np:retry:np1:channel")
         second = self.last_op("create_channel")
         self.assertNotEqual(first["req"], second["req"])
         # mutation: drop the req match in on_result -> the late answer to the first op creates the channel
@@ -336,7 +340,7 @@ class Failures(Base):
         self.result(self.last_op("channel_overwrite"), ok=False, error="missing permissions")
         self.assertIn("lacks Manage Roles", self.state()["steps"]["channel"]["error"])
         n = len([o for o in self.outbox() if o["op"] == "create_channel"])
-        np.on_click(self.ops, "U1", "ab:np:retry:np1:channel")
+        np.on_click(self.bot, "U1", "ab:np:retry:np1:channel")
         self.assertEqual(len([o for o in self.outbox() if o["op"] == "create_channel"]), n)
         self.assertEqual(self.result(self.last_op("channel_overwrite"), ok=True), "done")
 
@@ -360,7 +364,7 @@ class Failures(Base):
         self.assertEqual(self.ctl.argvs(("project", "start")), [])
         del self.ctl.fail["discord bridge"]
         n_access = len(self.ctl.argvs(("discord", "allow")))
-        np.on_click(self.ops, "U1", "ab:np:retry:np1:start")
+        np.on_click(self.bot, "U1", "ab:np:retry:np1:start")
         self.assertEqual(len(self.ctl.argvs(("discord", "allow"))), n_access)
         self.assertEqual(self.ctl.argvs(("project", "start")), [["project", "start", "np1"]])
         self.assertTrue(self.state()["done"])
@@ -369,7 +373,7 @@ class Failures(Base):
 class Resume(Base):
     def test_slash_resumes_an_unfinished_setup_on_a_new_card(self):
         self.modal()
-        self.assertEqual(np.on_slash(self.ops, {"name": "np1", "channel_id": "CC", "iid": "I3"}), "resumed")
+        self.assertEqual(np.on_slash(self.bot, {"name": "np1", "channel_id": "CC", "iid": "I3"}), "resumed")
         old, new = self.cards()[-2:]
         self.assertEqual((old["op"], old["key"], old["rows"]), ("edit", "np:np1:1", []))
         self.assertIn("(moved to a new card below)", old["text"])
@@ -384,12 +388,12 @@ class Resume(Base):
         self.assertEqual(len(self.ctl.argvs(("project", "new"))), 1)
 
     def test_unknown_and_finished_setups(self):
-        self.assertEqual(np.on_slash(self.ops, {"name": "zz", "channel_id": "CC", "iid": "I3"}), "no setup")
+        self.assertEqual(np.on_slash(self.bot, {"name": "zz", "channel_id": "CC", "iid": "I3"}), "no setup")
         self.modal()
         st = self.state()
         st["done"] = True
         np._save(st)
-        self.assertEqual(np.on_slash(self.ops, {"name": "np1", "channel_id": "CC", "iid": "I3"}), "already set up")
+        self.assertEqual(np.on_slash(self.bot, {"name": "np1", "channel_id": "CC", "iid": "I3"}), "already set up")
 
 
 class Corrections(Base):
@@ -444,9 +448,9 @@ class DiskTimeout(Base):
     def test_a_disk_run_is_not_stale_before_its_own_timeout(self):
         with mock.patch.object(np, "_spawn", lambda fn: None):
             self.modal(source="clone", target="u")
-        np.tick(self.ops, NOW + np.STALE_RUN_S + 1)
+        np.tick(self.bot, NOW + np.STALE_RUN_S + 1)
         self.assertEqual(self.steps()["disk"], "running")
-        np.tick(self.ops, NOW + np.DISK_TIMEOUT_S + np.STALE_RUN_S + 1)
+        np.tick(self.bot, NOW + np.DISK_TIMEOUT_S + np.STALE_RUN_S + 1)
         self.assertEqual(self.steps()["disk"], "failed")
 
 
@@ -477,7 +481,7 @@ class Robustness(Base):
     def test_a_running_step_with_no_answer_fails_after_15_minutes(self):
         with mock.patch.object(np, "_spawn", lambda fn: None):
             self.modal()
-        np.tick(self.ops, NOW + np.DISK_TIMEOUT_S + np.STALE_RUN_S + 1)
+        np.tick(self.bot, NOW + np.DISK_TIMEOUT_S + np.STALE_RUN_S + 1)
         self.assertEqual(self.state()["steps"]["disk"]["error"], "interrupted; Retry")
 
     def test_token_for_a_setup_not_waiting_is_deleted_unread(self):
@@ -490,17 +494,18 @@ class Robustness(Base):
         secret = self.home / "secret.txt"
         secret.write_text("x")
         self.modal()
-        r = np.on_token(self.ops, {"type": "np_token", "name": "np1", "file": "../../home/secret.txt", "user": "U1", "iid": "I2"})
+        r = np.on_token(self.bot, {"type": "np_token", "name": "np1", "file": "../../home/secret.txt", "user": "U1", "iid": "I2"})
         self.assertEqual(r, "bad token")
         self.assertTrue(secret.exists())
 
     def test_orphan_token_files_are_swept_after_10_minutes(self):
+        tc_env.ensure_shared_dir()
         d = np.token_dir()
-        d.mkdir(parents=True)
+        d.mkdir()
         f = d / "1-00000000.tok"
         f.write_text(TOKEN)
         os.utime(f, (NOW - np.TOKEN_FILE_TTL_S - 1, NOW - np.TOKEN_FILE_TTL_S - 1))
-        np.tick(self.ops, NOW)
+        np.tick(self.bot, NOW)
         self.assertFalse(f.exists())
 
 

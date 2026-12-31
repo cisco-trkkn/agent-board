@@ -3,9 +3,10 @@
 Seven steps, in order: disk, bot, check, joined, channel, access, start. Each step's state is one of pending, running,
 waiting, done, failed; it lives with its last error in <agent_base>/newproject/<name>.json (mode 600), never the token.
 Mac-side steps run tmux-ctl in a worker (`_spawn`); the two Discord-side steps are create_channel / channel_overwrite
-outbox ops on the ops bridge, answered by np_result events that carry the op's req. Every worker result is applied only
+outbox ops on the agent-board bridge, answered by np_result events that carry the op's req. Every worker result is applied only
 if the step still carries the worker's run id, so a stale or repeated answer changes nothing. The card is one post in the
-command center (key np:<name>:<n>), edited after every change. discord_ops dispatches the events here; its tick calls tick().
+agent-board bot's home channel (key np:<name>:<n>), edited after every change. discord_controls and discord_commands
+dispatch that bot's events here; `d` is always that bot's folder.
 Seams for tests: _http, _run, _spawn, _clock, _session_exists, _env_fn. Test: tests/test_newproject.py."""
 import contextlib
 import fcntl
@@ -118,7 +119,7 @@ def _path(name):
 
 
 def token_dir():
-    return tc_env.ops_dir() / "np-token"
+    return tc_env.shared_dir() / "np-token"
 
 
 def load(name):
@@ -254,18 +255,23 @@ def _audit(d, user, step, name, result):
 
 
 # ---- refusals and the start of a setup ----
-def _command_center():
+def _host_value(file, key):
+    """A value from a JSON file of the host bot's folder, "" when it can't be read."""
     try:
-        return str(json.loads((tc_env.ops_dir() / "bridge.json").read_text(encoding="utf-8")).get("command_center") or "")
-    except (OSError, ValueError):
+        return str(json.loads((tc_env.discord_dir(tc_env.HOST_PROJECT) / file).read_text(encoding="utf-8")).get(key) or "")
+    except (OSError, ValueError, AttributeError):
         return ""
+
+
+def _home_channel():
+    return _host_value("bridge.json", "channel")
 
 
 def _guild():
-    try:
-        return str(json.loads((tc_env.ops_dir() / "bridge-state.json").read_text(encoding="utf-8")).get("guild_id") or "")
-    except (OSError, ValueError):
-        return ""
+    return _host_value("bridge-state.json", "guild_id")
+
+
+WRONG_CHANNEL = f"Use /new-project in #{tc_env.HOST_PROJECT}."
 
 
 def _refusal(name, source, target):
@@ -289,7 +295,7 @@ def _refusal(name, source, target):
         if p.name != name:
             return f"The folder is named {p.name}, not {name}: the dev session takes the folder's name."
     if not _guild():
-        return "The ops bot has not connected yet; try again in a minute."
+        return "The agent-board bot has not connected yet; try again in a minute."
     return None
 
 
@@ -298,9 +304,9 @@ def on_modal(d, ev):
     f = ev.get("fields") if isinstance(ev.get("fields"), dict) else {}
     name, source, target = str(f.get("name") or ""), str(f.get("source") or ""), str(f.get("target") or "").strip()
     user, iid = str(ev.get("user") or ""), ev.get("iid")
-    if str(ev.get("channel_id") or "") != _command_center():
-        _ireply(d, iid, "Use /new-project in the command center.")
-        return "refused: not the command center"
+    if str(ev.get("channel_id") or "") != _home_channel():
+        _ireply(d, iid, WRONG_CHANNEL)
+        return "refused: not the home channel"
     st = load(name)
     if st is not None:
         return _resume(d, st, iid, source, target)
@@ -374,9 +380,9 @@ def _resume(d, st, iid, source="", target=""):
 def on_slash(d, ev):
     """/new-project <name>: resume an unfinished setup."""
     name, iid = str(ev.get("name") or ""), ev.get("iid")
-    if str(ev.get("channel_id") or "") != _command_center():
-        _ireply(d, iid, "Use /new-project in the command center.")
-        return "refused: not the command center"
+    if str(ev.get("channel_id") or "") != _home_channel():
+        _ireply(d, iid, WRONG_CHANNEL)
+        return "refused: not the home channel"
     st = load(name)
     if st is None:
         _ireply(d, iid, f"No setup for {name}; run /new-project without a name to start one.")
@@ -550,7 +556,7 @@ def _overwrite_op(d, st):
 
 
 def on_result(d, ev):
-    """np_result from the ops bridge. Matched by req: a stale, repeated or out-of-order answer is dropped."""
+    """np_result from the agent-board bridge. Matched by req: a stale, repeated or out-of-order answer is dropped."""
     name, req, action = str(ev.get("name") or ""), str(ev.get("req") or ""), ev.get("action")
     advance = False
     with _locked(name) if NAME_RE.match(name) else contextlib.nullcontext():
@@ -564,7 +570,7 @@ def on_result(d, ev):
                 _overwrite_op(d, st)
                 result = "channel created"
             else:
-                err = "ops bot lacks Manage Channels" if ev.get("error") == "missing permissions" else f"could not create the channel: {ev.get('error')}"
+                err = "the agent-board bot lacks Manage Channels" if ev.get("error") == "missing permissions" else f"could not create the channel: {ev.get('error')}"
                 _set(st, "channel", "failed", err[:300])
                 _save(st)
                 result = "failed"
@@ -573,7 +579,7 @@ def on_result(d, ev):
                 _set(st, "channel", "done")
                 result, advance = "done", True
             else:
-                err = ("ops bot lacks Manage Roles (or one of the eight permissions) for the channel overwrite"
+                err = ("the agent-board bot lacks Manage Roles (or one of the eight permissions) for the channel overwrite"
                        if ev.get("error") == "missing permissions" else f"could not set the channel overwrite: {ev.get('error')}")
                 _set(st, "channel", "failed", err[:300])
                 result = "failed"
@@ -703,7 +709,7 @@ def tick(d, now):
                 step = _step(st, s)
                 limit = DISK_TIMEOUT_S + STALE_RUN_S if s == "disk" else STALE_RUN_S
                 if step["state"] == "running" and now - float(step.get("at") or 0) > limit:
-                    _set(st, s, "failed", "no answer from the ops bridge; Retry" if s == "channel" else "interrupted; Retry")
+                    _set(st, s, "failed", "no answer from the agent-board bot; Retry" if s == "channel" else "interrupted; Retry")
                     changed = stale = True
             j = st.get("join") or {}
             if _step(st, "joined")["state"] == "waiting" and now - float(j.get("last") or 0) >= POLL_S:

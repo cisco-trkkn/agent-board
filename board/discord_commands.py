@@ -18,6 +18,7 @@ import discord_shape
 import discord_views
 import gauth
 import ideas
+import newproject
 import paneclass
 import sessions
 import tc_env
@@ -275,12 +276,14 @@ def _passed(add_line, project, line):
 
 
 def handle_event(project, d, ev, add_line, allow, run=None, spawn=None):
-    """One slash / modal / read / rejected event of the bot of `project`, whose dir is `d`: act, audit there, return the result."""
+    """One slash / modal / read / rejected / np_token event of the bot of `project`, whose dir is `d`: act, audit there, return the result."""
     user, kind = str(ev.get("user") or ""), str(ev.get("type") or "")
     what = str(ev.get("command") or ev.get("form") or ev.get("what") or "")
     target = what
     other = next((str(v) for v in (ev.get("project"), ev.get("bridge")) if v and v != project), "")
     spawn = spawn or _spawn_thread
+    if kind == "np_token" or (kind == "modal" and ev.get("form") == "new-project") or (kind == "slash" and ev.get("command") == "new-project"):
+        return _new_project(project, d, ev, user, kind, allow, other)
     if kind == "rejected" or user not in allow:
         result = "rejected"
     elif other:
@@ -329,4 +332,25 @@ def handle_event(project, d, ev, add_line, allow, run=None, spawn=None):
     if result == "started":   # a worker audits the final result itself
         return result
     discord_feed.audit_append(d, user, kind, f"{project}:{target}" if target else str(project or ""), result)
+    return result
+
+
+def _new_project(project, d, ev, user, kind, allow, other):
+    """/new-project's form, its resume and its pasted token (board/newproject.py), taken from the host bot only. A token
+    file named by an event that is not acted on is deleted. Audited here, never with the token."""
+    f = ev.get("fields") if isinstance(ev.get("fields"), dict) else {}
+    name = str(ev.get("name") or f.get("name") or "")[:60]
+    if user not in allow:
+        result = "rejected"
+    elif other or project != tc_env.HOST_PROJECT:
+        result = "refused: other project"
+    elif kind == "np_token":
+        result = newproject.on_token(d, ev)
+    elif kind == "slash":
+        result = newproject.on_slash(d, ev)
+    else:
+        result = newproject.on_modal(d, ev)
+    if kind == "np_token" and result in ("rejected", "refused: other project"):
+        newproject.drop_token_file(ev)
+    discord_feed.audit_append(d, user, kind, f"{name}:new-project", result)
     return result

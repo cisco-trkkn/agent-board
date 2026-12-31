@@ -1,15 +1,17 @@
 # tier: fast
-"""newproject through discord_ops: the ops events (form, token, Retry click, np_result) dispatched by consume(), and the
+"""newproject through discord_controls: the agent-board bot's events (form, slash, token, Retry click, np_result)
+dispatched by consume_events(), the same events on another project's bot, and the
 leak test over every place the token could land. Fakes and helpers come from test_newproject. Spec: docs/superpowers/
 specs/2026-11-23-new-project-remote-design.md §2, §3."""
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import discord_ops as ops  # noqa: E402
+import discord_controls as controls  # noqa: E402
 import newproject as np  # noqa: E402
 import tc_env  # noqa: E402
 from test_newproject import GUILD, NOW, TOKEN, Base  # noqa: E402
@@ -17,26 +19,35 @@ from test_newproject import GUILD, NOW, TOKEN, Base  # noqa: E402
 
 class Leak(Base):
     def haystacks(self):
-        state = tc_env.agent_base()
-        texts = {"state file": (np._dir() / "np1.json").read_text(), "audit": (self.ops / "audit.jsonl").read_text() if (self.ops / "audit.jsonl").exists() else "",
-                 "board log": self.err.getvalue(), "cards and replies": json.dumps(self.outbox(), ensure_ascii=False)}
-        ev = self.ops / "events"
-        texts["events"] = "".join(p.read_text() for p in ev.rglob("*.json")) if ev.exists() else ""
-        texts["newproject dir"] = "".join(p.read_text() for p in np._dir().iterdir() if p.is_file())
+        """The board log and every file under the temp state folder, but the new bot's own .env (the one place for its token)."""
+        state = Path(os.environ["TC_STATE"])
+        env = tc_env.discord_dir("np1") / ".env"
+        texts = {str(p.relative_to(state)): p.read_bytes().decode("utf-8", "replace") for p in sorted(state.rglob("*")) if p.is_file() and p != env}
+        texts["board log"] = self.err.getvalue()
         return texts
 
-    def through_consume(self, ev):
-        """Write ev as the ops bridge would and let discord_ops.consume dispatch it."""
-        e = self.ops / "events"
-        e.mkdir(exist_ok=True)
+    def through_consume(self, ev, project="agent-board"):
+        """Write ev as that project's bridge would and let discord_controls.consume_events dispatch it."""
+        d = tc_env.discord_dir(project)
+        e = d / "events"
+        e.mkdir(parents=True, exist_ok=True)
         (e / f"{len(list(e.iterdir())):04d}.json").write_text(json.dumps(ev))
-        ops.consume(lambda *a: None, lambda argv: "", NOW)
+        controls.consume_events(d, project, {}, lambda argv: "", lambda *a: None)
 
-    def paste_via_consume(self, tok=TOKEN, user="U1"):
+    def audit(self, d=None):
+        p = (d or self.bot) / "audit.jsonl"
+        return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+    def token_file(self, tok=TOKEN):
+        tc_env.ensure_shared_dir()
         d = np.token_dir()
-        d.mkdir(parents=True, exist_ok=True)
+        d.mkdir(exist_ok=True)
         f = d / "1700000000001-0a1b2c3d.tok"
         f.write_text(tok)
+        return f
+
+    def paste_via_consume(self, tok=TOKEN, user="U1"):
+        f = self.token_file(tok)
         self.through_consume({"type": "np_token", "name": "np1", "file": f.name, "user": user, "iid": "I2", "ts": 1})
         return f
 
@@ -46,7 +57,7 @@ class Leak(Base):
         f = self.paste_via_consume()
         self.rest.guilds = [GUILD]
         self.clock.t += np.POLL_S
-        np.tick(self.ops, self.clock.t)
+        np.tick(self.bot, self.clock.t)
         self.through_consume({"type": "np_result", "action": "create_channel", "name": "np1", "req": self.last_op("create_channel")["req"], "ok": True, "channel_id": "555", "ts": 2})
         self.through_consume({"type": "np_result", "action": "channel_overwrite", "name": "np1", "req": self.last_op("channel_overwrite")["req"], "ok": True, "ts": 3})
         self.assertTrue(self.state()["done"])
@@ -71,7 +82,7 @@ class Leak(Base):
         f = self.paste_via_consume(user="EVIL")
         self.assertFalse(f.exists())
         self.assertEqual(self.ctl.argvs(("discord", "token")), [])
-        self.assertEqual(json.loads((self.ops / "audit.jsonl").read_text().splitlines()[-1])["result"], "rejected")
+        self.assertEqual(self.audit()[-1]["result"], "rejected")
 
     def test_retry_clicks_reach_the_step_machine_through_consume(self):
         self.ctl.fail["project new"] = (1, "project: clone failed: fatal: x")
@@ -80,7 +91,53 @@ class Leak(Base):
         self.through_consume({"type": "click", "custom_id": "ab:np:retry:np1:disk", "user": "U1", "message_id": "m1", "channel_id": "CC", "ts": 2})
         self.assertEqual(self.steps()["disk"], "done")
         self.through_consume({"type": "click", "custom_id": "ab:np:retry:np1:disk", "user": "EVIL", "message_id": "m1", "channel_id": "CC", "ts": 3})
-        self.assertEqual(json.loads((self.ops / "audit.jsonl").read_text().splitlines()[-1])["result"], "rejected")
+        self.assertEqual(self.audit()[-1]["result"], "rejected")
+
+    def test_a_slash_resume_and_a_repeated_np_result_through_consume(self):
+        self.through_consume({"type": "modal", "form": "new-project", "fields": {"name": "np1", "source": "new", "target": ""}, "user": "U1", "channel_id": "CC", "iid": "I1", "ts": 1})
+        self.through_consume({"type": "slash", "command": "new-project", "name": "np1", "user": "U1", "channel_id": "CC", "iid": "I3", "ts": 2})
+        self.assertEqual(self.audit()[-1]["result"], "resumed")
+        self.paste_via_consume()
+        self.rest.guilds = [GUILD]
+        self.clock.t += np.POLL_S
+        np.tick(self.bot, self.clock.t)
+        answer = {"type": "np_result", "action": "create_channel", "name": "np1", "req": self.last_op("create_channel")["req"], "ok": True, "channel_id": "555", "ts": 3}
+        self.through_consume(answer)
+        before = (self.state(), self.outbox())
+        self.through_consume(dict(answer, channel_id="556"))
+        self.assertEqual((self.state(), self.outbox()), before)
+        self.assertEqual(self.audit()[-1]["result"], "stale")
+
+    def test_a_token_for_a_setup_that_is_not_waiting_is_deleted(self):
+        f = self.paste_via_consume()
+        self.assertFalse(f.exists())
+        self.assertEqual(self.audit()[-1]["result"], "not waiting")
+        self.assertEqual(self.ctl.argvs(("discord", "token")), [])
+
+    def test_the_same_events_on_another_bot_do_nothing(self):
+        # mutation: drop the HOST_PROJECT check in any of the three dispatch branches -> the setup moves or a new one starts
+        other = tc_env.discord_dir("other")
+        other.mkdir(parents=True)
+        for name in ("bridge.json", "access.json", "bridge-state.json"):
+            (other / name).write_text((self.bot / name).read_text())
+        self.ctl.fail["project new"] = (1, "project: clone failed: fatal: x")
+        self.through_consume({"type": "modal", "form": "new-project", "fields": {"name": "np1", "source": "clone", "target": "u"}, "user": "U1", "channel_id": "CC", "iid": "I1", "ts": 1})
+        del self.ctl.fail["project new"]
+        before = (self.state(), self.outbox(), len(self.ctl.calls))
+        for ev in ({"type": "modal", "form": "new-project", "fields": {"name": "np2", "source": "new", "target": ""}, "user": "U1", "channel_id": "CC", "iid": "I4", "ts": 2},
+                   {"type": "slash", "command": "new-project", "name": "np1", "user": "U1", "channel_id": "CC", "iid": "I5", "ts": 3},
+                   {"type": "click", "custom_id": "ab:np:retry:np1:disk", "user": "U1", "message_id": "m1", "channel_id": "CC", "ts": 4},
+                   {"type": "np_result", "action": "create_channel", "name": "np1", "req": "x", "ok": True, "channel_id": "555", "ts": 5}):
+            self.through_consume(ev, project="other")
+            self.assertEqual(self.audit(other)[-1]["result"], "refused: other project", ev["type"])
+        for user, result in (("U1", "refused: other project"), ("EVIL", "rejected")):
+            f = self.token_file()
+            self.through_consume({"type": "np_token", "name": "np1", "file": f.name, "user": user, "iid": "I6", "ts": 6}, project="other")
+            self.assertFalse(f.exists(), user)
+            self.assertEqual(self.audit(other)[-1]["result"], result)
+        self.assertEqual((self.state(), self.outbox(), len(self.ctl.calls)), before)
+        self.assertIsNone(np.load("np2"))
+        self.assertFalse((other / "outbox").exists())
 
 
 if __name__ == "__main__":
