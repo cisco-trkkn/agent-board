@@ -347,3 +347,33 @@ test("leak check: the real engine directory was not touched", () => {
   const real = path.join(os.homedir(), ".local/state/agent-board/engine");
   assert.equal(fs.existsSync(real) && fs.readdirSync(real).some((f) => f.startsWith("demo.")), false);
 });
+
+// mutation: word the Confirm card before the action runs -> it says "✅ … confirmed" above the refusal
+test("a typed answer to a hold is refused: its Confirm card says so and the hold card keeps its buttons", async (t) => {
+  const { h, card } = await parked(t);
+  h.say("answer demo approve");
+  await h.step();
+  const ask = h.last();
+  assert.equal(ask.type, "confirm");
+  h.tap(ask.buttons[0].custom_id);
+  await h.step();
+  assert.deepEqual(h.cards().filter((c) => c.edit), [{ id: ask.id, type: "confirm", edit: true, buttons: [],
+    text: `${ask.text.split("\n")[0].replace(/^⏸/, "ℹ️")}\n• not done: refused` }]);
+  assert.equal(h.signals().length, 0);
+  assert.equal(h.db.prepare("SELECT used_at FROM desk_cards WHERE id=?").get(card.id).used_at, null);
+});
+
+test("a refused git push Confirm loses its buttons too", async (t) => {
+  const { h, card } = await parked(t, { tool: "Bash", input: { command: "git push origin x" }, rule: "git_push" });
+  h.tap(card.buttons[0].custom_id);
+  await h.step();
+  const ask = h.last();
+  assert.equal(ask.type, "confirm");
+  h.db.prepare("UPDATE desk_cards SET used_at=1 WHERE id=?").run(card.id); // the hold card went between the two taps
+  h.tap(ask.buttons[0].custom_id);
+  await h.step();
+  assert.deepEqual(h.cards().filter((c) => c.edit), [{ id: ask.id, type: "confirm", edit: true, buttons: [],
+    text: `${ask.text.split("\n")[0].replace(/^⏸/, "ℹ️")}\n• not done: refused` }]);
+  assert.equal(h.last().text, "ℹ️ state changed; ask again");
+  assert.equal(h.signals().length, 0);
+});

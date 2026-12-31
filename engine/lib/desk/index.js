@@ -19,6 +19,7 @@ const qtext = require("../questions/text");
 const parse = (s) => { if (s && typeof s === "object") return s; try { return JSON.parse(s); } catch (_) { return null; } };
 const RESUMED = "already resumed; nothing to change";
 const ENDED = "spec ended; nothing to change";
+const REFUSED = "not done: refused";
 const waitEvent = (db, kind, waitId) => !!db.prepare("SELECT 1 FROM events WHERE kind=? AND json_extract(detail, '$.wait')=? LIMIT 1").get(kind, waitId);
 // the wait's answer was held and then applied (a signal event names it): only then could a Change answer button exist
 const resumed = (db, waitId) => waitEvent(db, "answer_held", waitId) && waitEvent(db, "signal", waitId);
@@ -249,12 +250,20 @@ function onTap(dctx, row, p) {
     if (res.ok) {
       emit("desk", { step: "confirm", row: row.id, rows: [use(card), use(hc)], card: shut(card, "confirmed"), action: card.action, args });
       emit("desk", { step: "shut", spec: args.spec, wait: w.id, card: shut(hc, `answered ${args.option}`) }); // an event carries one card
-    }
+    } else emit("desk", { step: "confirm", row: row.id, rows: [use(card)], card: shut(card, REFUSED, false), action: card.action, args });
     reply(dctx, "confirm", res.text, { row: row.id });
     return undefined;
   }
-  emit("desk", { step: "confirm", row: row.id, rows: [use(card)], card: shut(card, "confirmed"), action: card.action, args });
+  // the card is used before the action runs; its edit waits for the result
+  emit("desk", { step: "confirm", row: row.id, rows: [use(card)], action: card.action, args });
+  const w = card.action === "answer" ? inbox.answerableWait(db, args.spec) : null; // before the answer closes it
   const res = actions.run(dctx, card.action, args, sourceOf(db, card.src_row));
+  emit("desk", { step: "shut", card: res.refused ? shut(card, REFUSED, false) : shut(card, "confirmed") });
+  if (w && !res.refused) { // a typed answer closes its question's card, as a tap on that card does
+    for (const c of db.prepare("SELECT * FROM desk_cards WHERE type='question' AND wait=? AND used_at IS NULL").all(w.id)) {
+      emit("desk", { step: "shut", spec: c.spec, wait: w.id, rows: [use(c)], card: shut(c, `answered ${cards.optionLabel(w, args.option)}`) });
+    }
+  }
   reply(dctx, "action", res.text, { row: row.id, action: card.action, args }, res.react && res.react_to ? { react: res.react, react_to: res.react_to } : {});
   return undefined;
 }

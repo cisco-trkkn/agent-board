@@ -77,7 +77,7 @@ async function capped(t) {
   for (let i = 0; i < 400 && !(spec() && spec().state === "awaiting_you" && card()); i++) await step();
   assert.ok(card(), "parked with the cap card");
   assert.equal(q("SELECT step FROM waits WHERE spec=?", A).at(-1).step, "core:budget:cap");
-  return { eng, q, spec, step, card: card(), edits: () => feed().filter((c) => c.edit), tap(cid) { inbox.insert(eng.db, { source: "button", source_id: "900001", kind: "tap",
+  return { eng, q, spec, step, card: card(), edits: () => feed().filter((c) => c.edit), tap(cid, sid = "900001") { inbox.insert(eng.db, { source: "button", source_id: sid, kind: "tap",
     payload: { custom_id: cid, message_id: "m", author_id: "1" } }, clock.t); } };
 }
 
@@ -97,4 +97,25 @@ test("a tap on +50% extends the budget and a tap on Stop fails the spec", async 
   for (let i = 0; i < 20 && !String(g.spec().outcome || "").startsWith("failed"); i++) await g.step();
   assert.ok(String(g.spec().outcome || "").startsWith("failed"), `outcome ${g.spec().outcome}`);
   assert.deepEqual(g.edits(), [shut(g, "answered Stop")]);
+});
+
+// mutation: drop the question-card `shut` in the Confirm branch -> only the Confirm card is edited and this fails
+test("a typed answer closes the card of its question, and a repeated Confirm runs it once", async (t) => {
+  const h = await capped(t);
+  inbox.insert(h.eng.db, { source: "user", source_id: "100001", kind: "message",
+    payload: { text: "approve", message_id: "501", author_id: "1", reply_card: h.card.id } }, 0);
+  await h.step();
+  const ask = h.q("SELECT id FROM desk_cards WHERE type='confirm'");
+  assert.equal(ask.length, 1);
+  const yes = `ab:desk:${ask[0].id}:confirm:${h.q("SELECT hash FROM desk_cards WHERE id=?", ask[0].id)[0].hash.slice(0, 12)}`;
+  h.tap(yes, "900001");
+  h.tap(yes, "900002");
+  for (let i = 0; i < 10 && !h.q("SELECT 1 FROM events WHERE kind='budget_extended'").length; i++) await h.step();
+  await h.step();
+  assert.equal(h.q("SELECT * FROM inbox WHERE kind='signal'").length, 1);
+  assert.equal(h.q("SELECT 1 FROM events WHERE kind='budget_extended'").length, 1);
+  assert.deepEqual(h.edits().map((c) => [c.id, c.text.split("\n")[1], c.buttons]),
+    [[ask[0].id, "• confirmed", []], [h.card.id, "• answered +50%", []]]);
+  assert.ok(h.edits().every((c) => c.text.startsWith("✅")));
+  assert.notEqual(h.q("SELECT used_at FROM desk_cards WHERE id=?", h.card.id)[0].used_at, null);
 });

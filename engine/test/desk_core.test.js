@@ -1035,3 +1035,32 @@ test("edited swaps ⏸ for ✅ and keeps the answered line whole", () => {
   assert.equal(tail, "• answered approve at 09:05Z; resumes when beta is done");
   assert.equal(c.edit, true);
 });
+
+// Each action can be refused after its Confirm card was posted, with the card's state key unchanged.
+// mutation: drop `refused` from one of these returns in actions.run -> that row's card says "✅ … confirmed"
+test("a Confirm card of a refused action loses its buttons and says it was refused", async () => {
+  const h = mk({ paused: false, integrate: pending({}) });
+  const refused = async (text, reply, before = () => {}) => {
+    h.say(text); await h.eng.tick();
+    const c = h.last();
+    assert.equal(c.type, "confirm", text);
+    before();
+    const n = h.cardsOut().length;
+    h.tap(c.buttons[0].custom_id); await h.eng.tick();
+    const out = h.cardsOut().slice(n);
+    assert.deepEqual(out.filter((x) => x.id === c.id), [{ id: c.id, type: "confirm", edit: true,
+      text: `${c.text.split("\n")[0].replace(/^⏸/, "ℹ️")}\n• not done: refused`, buttons: [] }], text);
+    assert.equal(out.at(-1).text, `ℹ️ ${reply}`);
+    assert.notEqual(h.db.prepare("SELECT used_at FROM desk_cards WHERE id=?").get(c.id).used_at, null);
+  };
+  try {
+    h.integrating(A);
+    await h.eng.tick();
+    await refused("resume", "nothing is paused");
+    await refused("reorder alpha 1", "only a pending spec moves");
+    await refused("enqueue docs/superpowers/specs/2026-01-09-none-design.md",
+      "docs/superpowers/specs/2026-01-09-none-design.md is not committed on main");
+    await refused("skip alpha", "alpha has merged already; it finishes on its own",
+      () => h.seed("steps", { key: "merge:alpha", spec: A, kind: "merge", state: "done", result: "{}", created_at: 1, updated_at: 1 }));
+  } finally { h.done(); }
+});
