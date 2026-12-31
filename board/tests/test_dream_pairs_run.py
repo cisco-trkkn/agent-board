@@ -260,6 +260,31 @@ class CopiedBackTest(Base):
         self.assertIn("superseded entry added again: " + L[:40], self.run_json()["check"])
 
 
+class GatherFailureTest(TwoPairs):
+    """A pair whose gathering raises is named in the run record and goes to the back of the order."""
+    def raising(self, *of):
+        real = dream_evidence.gather
+
+        def gather(root, pair, *args, **kwargs):
+            if pair["id"] in of:
+                raise RuntimeError("boom")
+            return real(root, pair, *args, **kwargs)
+        return mock.patch.object(dream_evidence, "gather", gather)
+
+    def test_the_run_record_names_it_and_the_others_settle(self):   # mutation: no failed= list -> pairs_error None
+        with self.raising(self.first):
+            self.night("--force")
+        self.assertEqual(self.run_json()["pairs_error"], f"{self.first}: RuntimeError: boom")
+        self.assertEqual((self.pair(self.first)["state"], self.pair(self.second)["state"]), ("open", "settled"))
+        self.assertTrue(self.pair(self.first)["gathered"])
+
+    def test_every_pair_that_raised_is_named(self):   # mutation: keep the first error only
+        with self.raising(self.first), mock.patch.object(dream_judge, "judge", side_effect=ValueError("bad")):
+            self.night("--force")
+        self.assertEqual(self.run_json()["pairs_error"],
+                         f"{self.first}: RuntimeError: boom; {self.second}: ValueError: bad")
+
+
 class MalformedPairsTest(Base):
     """T10-3: a sloppy answer about a pair never throws away the rest of the night."""
     def test_a_bad_pairs_item_still_commits_the_rest(self):   # mutation: report_problem refuses it -> night failed

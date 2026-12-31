@@ -503,8 +503,11 @@ class Pairs:
         self.before = False   # the bytes of pairs.json before note_pending; False: it wrote nothing
 
     def fail(self, e, where=""):
-        why = f"{where}{type(e).__name__}: {e}"
-        self.res["pairs_error"] = self.res["pairs_error"] or why
+        self.note(f"{where}{type(e).__name__}: {e}")
+
+    def note(self, why):
+        """Every error of the night's pair steps goes to the run record."""
+        self.res["pairs_error"] = "; ".join(filter(None, [self.res["pairs_error"], why]))
         print(f"dream: {self.project}: pairs: {why}", file=sys.stderr)
 
     def _live(self):
@@ -560,9 +563,13 @@ class Pairs:
             # gathering has a time limit: never gathered first, then the longest ago, so every pair gets its turn
             todo.sort(key=lambda t: t[0].get("gathered", ""))   # stable: then oldest first
             self.records = context_sources.load(self.project)
-            packs = dream_evidence.gather_all(self.root, todo, lines, self.records, home=self.home)
-            # one too slow to gather even as the first goes to the back too, or it would hold the head every night
-            for pid in [p["pair"] for p in packs] or [todo[0][0]["id"]]:
+            failed = []
+            packs = dream_evidence.gather_all(self.root, todo, lines, self.records, home=self.home, failed=failed)
+            for pid, why in failed:
+                self.note(f"{pid}: {why}")
+            # a pair that raised goes to the back too, and so does one too slow to gather even as the first
+            tried = [p["pair"] for p in packs] + [pid for pid, _ in failed]
+            for pid in tried or [todo[0][0]["id"]]:
                 self.data["pairs"][pid]["gathered"] = P.iso_utc(self.now)
             self.dirty = True
             due = [p for p in packs if p["sig"] != self.data["pairs"][p["pair"]]["judged"]]
