@@ -2,6 +2,7 @@
 """dream_discord.post_run: the nightly post lists the entries added from lead transcripts. Scratch TC_STATE; nothing is posted."""
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -154,7 +155,7 @@ class PostRunTest(unittest.TestCase):
         self.assertEqual(len(lines), 8)
         for i, l in enumerate(lines):
             self.assertIn(pairs[i]["pair"], l)
-            for part in ('kept "the board', 'over "the board', 'file docs/ports.md, 2026-12-20: "port'):
+            for part in ('kept "…listens on 7701', 'over "…listens on 7700', 'file docs/ports.md, 2026-12-20: "port'):
                 self.assertIn(part, l)
         self.assertTrue(t.endswith("\nfake summary"))
 
@@ -227,6 +228,77 @@ class PostRunTest(unittest.TestCase):
         [op] = self.ops()
         self.assertNotIn(token, op["text"])
         self.assertNotIn(token, Path(op["files"][1]).read_text())
+
+    LATE = "the dev server of the board starts with the whole project, reads bridge.json and then listens on port {} for it"
+
+    def late(self, i=0, **evidence):
+        """A pair whose entries differ only after character 80."""
+        pair = self.pair(i, **evidence)
+        pair["kept"], pair["superseded"] = (f"- {self.LATE.format(n)} · 2026-11-02" for n in (7701, 7700))
+        return pair
+
+    def shown(self):
+        """(line, kept, superseded) of each settled line."""
+        lines = [l for l in self.text().split("\n") if l.startswith("⚖️")]
+        return [(l, *re.match(r'⚖️ \S+: kept "(.*?)" over "(.*?)" · ', l).groups()) for l in lines]
+
+    def test_eight_pairs_that_differ_late_show_the_difference(self):   # mutation: cut both entries from the end
+        ref = "docs/superpowers/plans/" + "a-long-plan-name/" * 6 + "progress.md"
+        pairs = [self.late(i, ref=ref, quote="the board listens on port 7701 " + "q" * 80) for i in range(8)]
+        for pair in pairs:   # a long tail too: no line can stand whole
+            for k in ("kept", "superseded"):
+                pair[k] = pair[k].replace(" · ", " and nothing else" * 20 + " · ")
+        DD.notify(self.quiet(settled=pairs, filed_note="3 proposals not filed: x", run_dir=self.run_dir()))
+        self.assertLessEqual(len(self.text()), DD.TEXT_MAX)
+        self.assertIn("undo one: tmux-ctl context dream-reopen p <pair>", self.text())
+        got = self.shown()
+        self.assertEqual(len(got), 8)
+        for i, (line, kept, gone) in enumerate(got):
+            self.assertIn(f"⚖️ {pairs[i]['pair']}: ", line)
+            self.assertNotEqual(kept, gone)
+            self.assertIn("port 7701", kept)
+            self.assertIn("port 7700", gone)
+            self.assertRegex(line, r' · file …[^ ]{28}progress\.md, 2026-12-20: "')
+            self.assertTrue(kept.startswith("…") and gone.startswith("…"), line)
+            self.assertIn(kept[1:].split()[0], self.LATE.split())   # starts on a whole word
+            self.assertRegex(line, r': "[^"]{20,26}"$')
+
+    def test_one_pair_with_a_very_long_reference_keeps_its_end(self):   # mutation: no cap on the ref
+        DD.notify(self.quiet(settled=[self.late(ref="docs/" + "very-long-folder/" * 100 + "progress.md:14")]))
+        [(line, kept, gone)] = self.shown()
+        self.assertEqual((kept, gone), (self.LATE.format(7701), self.LATE.format(7700)))
+        ref = re.search(r" · file (\S+), 2026-12-20", line).group(1)
+        self.assertEqual((ref[0], len(ref), ref[-len("progress.md:14"):]), ("…", DD.REF_MAX, "progress.md:14"))
+
+    def test_nothing_is_cut_that_fits(self):   # mutation: a fixed limit a line, or the quote always cut
+        pairs = [self.late(i, quote="the board listens on port 7701 and says so in its log") for i in range(2)]
+        DD.notify(self.quiet(settled=pairs))
+        for line, kept, gone in self.shown():
+            self.assertEqual((kept, gone), (self.LATE.format(7701), self.LATE.format(7700)))
+            self.assertTrue(line.endswith(': "the board listens on port 7701 and says so in its log"'), line)
+
+    def test_entries_that_differ_only_in_their_files_still_differ(self):   # mutation: always show the bare text
+        pair = self.pair()
+        pair["kept"], pair["superseded"] = (f"- the port is set here (files: {f}) · 2026-11-02" for f in ("a.py", "b.py"))
+        DD.notify(self.quiet(settled=[pair]))
+        [(_, kept, gone)] = self.shown()
+        self.assertEqual((kept.count("a.py"), gone.count("b.py")), (1, 1))
+
+    def test_markdown_in_a_pair_cannot_swallow_lines(self):   # mutation: post the marks as they are
+        pair = self.pair(quote="run ```sh``` || now", ref="docs/`a`|b.md")
+        pair["kept"] = "- use ```sh rm``` here ||spoil · 2026-11-02"
+        DD.notify(self.quiet(settled=[pair], run_dir=self.run_dir()))
+        [op] = self.ops()
+        line = [l for l in op["text"].split("\n") if l.startswith("⚖️")][0]
+        self.assertNotIn("`", line)
+        self.assertNotIn("|", line)
+        self.assertIn("```sh rm```", Path(op["files"][1]).read_text())
+
+    def test_no_transcript_header_without_an_entry(self):   # mutation: keep the header
+        r = self.quiet(settled=[self.late(i) for i in range(8)], from_sessions=[{"entry": "y" * 300, "id": "abc234"}])
+        r["summary"] = "s" * 3000
+        DD.notify(r)
+        self.assertNotIn("from lead transcripts", self.text())
 
 
 if __name__ == "__main__":

@@ -23,8 +23,10 @@ TEXT_MAX = 1900
 CID_MAX = 100
 FILED_MAX = 150   # characters of a filed proposal in the post
 FILED_LINES = 8   # filed proposals named in the post
-LINE_MAX, LINES_MAX = 330, 1300   # characters of one settled line, and of all of them
-PART_MIN = 12   # characters each entry and the quote keep in a settled line
+REF_MAX, QUOTE_MAX = 40, 25   # characters of the evidence's ref, and of its quote in a line that is cut
+PART_MIN = 24   # characters each entry keeps in a settled line: enough to reach its first difference
+LINE_ENOUGH = 200   # characters of a settled line that the transcript list may not take away
+SETTLED_LINE = '⚖️ {}: kept "{}" over "{}" · {} {}, {}: "{}"'
 SUMMARY_MIN = 150   # characters of the summary that the lists leave free
 
 
@@ -68,30 +70,58 @@ def _shares(texts, room):
     return out
 
 
-def _settled_line(row, limit):
-    """One pair in at most `limit` characters: the evidence head stays, the entries and the quote share the rest. A
-    ref too long for that keeps its end."""
+def _plain(text):
+    """One line without the marks that could open a code block or a spoiler over the lines below it."""
+    return " ".join(text.split()).replace("`", "ˋ").replace("|", "∣")
+
+
+def _settled_parts(row):
+    """The values of SETTLED_LINE for one pair, the entries and the quote still whole."""
     ev = row["evidence"]
-    ref = " ".join(_clean(ev["ref"]).split())
+    ref = _plain(_clean(ev["ref"]))
     if ev["kind"] == "commit":
         ref = ref[:12]
-    line = '⚖️ {}: kept "{}" over "{}" · {} {}, {}: "{}"'
-    empty = len(line.format(row["pair"], "", "", ev["kind"], "", ev["day"], ""))
-    longest = limit - empty - 3 * PART_MIN
-    if len(ref) > longest:
-        ref = "…" + ref[1 - longest:]
-    kept, gone = (dream_check.fact(_clean(row[k]))[2:] for k in ("kept", "superseded"))
-    kept, gone, quote = _shares([kept, gone, " ".join(_clean(ev["quote"]).split())], limit - empty - len(ref))
-    return line.format(row["pair"], kept, gone, ev["kind"], ref, ev["day"], quote)
+    if len(ref) > REF_MAX:
+        ref = "…" + ref[1 - REF_MAX:]
+    lines = [_clean(row[k]) for k in ("kept", "superseded")]
+    kept, gone = (_plain(dream_check.fact(l)[2:]) for l in lines)
+    if kept == gone:   # they differ only in what fact() takes off: show that too
+        kept, gone = (_plain(dream_check.base(l)[2:]) for l in lines)
+    return [row["pair"], kept, gone, ev["kind"], ref, ev["day"], _plain(_clean(ev["quote"]))]
 
 
-def _settled_block(res):
-    settled = res.get("settled") or []
-    if not settled:
-        return ""
-    limit = min(LINE_MAX, LINES_MAX // len(settled))
+def _settled_line(parts, limit):
+    """One pair in `limit` characters. Uncut when it fits; else the quote gets QUOTE_MAX and the entries share the
+    rest, both starting just before their first difference, so the two never read the same."""
+    pid, kept, gone, kind, ref, day, quote = parts
+    if len(SETTLED_LINE.format(*parts)) <= limit:
+        return SETTLED_LINE.format(*parts)
+    if len(quote) > QUOTE_MAX:
+        quote = quote[:QUOTE_MAX - 1] + "…"
+    room = limit - len(SETTLED_LINE.format(pid, "", "", kind, ref, day, quote))
+    if len(kept) + len(gone) > room:
+        differ = len(os.path.commonprefix([kept, gone]))
+        start = max(differ - 10, 0)
+        word = kept.rfind(" ", 0, start + 1) + 1
+        if differ - word <= 20:   # a longer word would push the difference out of the line
+            start = word
+        if start:
+            kept, gone = "…" + kept[start:], "…" + gone[start:]
+        kept, gone = _shares([kept, gone], max(room, 2 * PART_MIN))
+    return SETTLED_LINE.format(pid, kept, gone, kind, ref, day, quote)
+
+
+def _settled_block(res, room):
+    """The settled pairs in `room` characters; what a short line leaves goes to the longer ones."""
     head = f"settled with proof (undo one: tmux-ctl context dream-reopen {res['project']} <pair>):\n"
-    return head + "".join(_settled_line(r, limit) + "\n" for r in settled)
+    parts = [_settled_parts(r) for r in res["settled"]]
+    room -= len(head) + len(parts)
+    lines = [""] * len(parts)
+    order = sorted(range(len(parts)), key=lambda i: len(SETTLED_LINE.format(*parts[i])))
+    for left, i in zip(range(len(parts), 0, -1), order):
+        lines[i] = _settled_line(parts[i], room // left)
+        room -= len(lines[i])
+    return head + "".join(l + "\n" for l in lines)
 
 
 def _settled_file(res):
@@ -119,6 +149,8 @@ def _fit(res, learned, room):
     most = max(room - keep - len(_filed_lines(res, 0)), 0)
     if len(learned) > most:
         learned = learned[:learned[:most].rfind("\n") + 1]
+        if "\n+ " not in learned:   # the header alone says nothing
+            learned = ""
     shown = FILED_LINES
     filed = _filed_lines(res, shown)
     while shown and len(learned) + len(filed) + len(summary) > room:
@@ -151,9 +183,10 @@ def post_run(res):
             f"added {c.get('added', 0)}; {k} proposals; {n} contradictions\n{_filed_note(res)}")
     cid = f"ab:dream:revert:{p}:{run}"
     tail = f"\nrevert: tmux-ctl context dream-revert {p} {run}" if len(cid) > CID_MAX else ""
-    settled = _settled_block(res)
-    if settled:
-        head += settled
+    if res.get("settled"):
+        left = (TEXT_MAX - len(tail) - len(head) - min(len(res.get("summary") or ""), SUMMARY_MIN)
+                - len(_filed_lines(res, 0)))
+        head += _settled_block(res, max(left - len(learned), min(left, len(res["settled"]) * LINE_ENOUGH)))
         text = head + _fit(res, learned, TEXT_MAX - len(tail) - len(head))
     else:
         text = head + learned + _filed_lines(res) + (res.get("summary") or "")
