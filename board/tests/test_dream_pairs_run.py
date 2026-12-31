@@ -1,0 +1,415 @@
+"""The nightly run and the contradiction pairs (Task 10): real dream.run_project runs against a fake model, on a repo
+whose docs/ports.md proves the newer entry. questions.default_run is a recorder. Each guard test names the mutation
+that must fail it."""
+import json
+import os
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent))
+import context  # noqa: E402
+import dream  # noqa: E402
+import dream_actions as A  # noqa: E402
+import dream_check  # noqa: E402
+import dream_evidence  # noqa: E402
+import dream_judge  # noqa: E402
+import dream_pairs  # noqa: E402
+import questions  # noqa: E402
+from test_dream import FAKE, DreamBase  # noqa: E402
+
+L = "- the board listens on 7700 (files: docs/ports.md) · 2026-11-02"
+W = "- the board listens on 7701 (files: docs/ports.md) · 2026-11-20 · src:def567"
+LX = L + " · archived 2026-12-01 · superseded by def567"
+OLD = "- an old archived fact (files: none) · 2026-10-01 · archived 2026-11-01"
+WRONG = {"verdict": "a_wrong", "evidence": "e1", "quote": "port = 7701"}
+
+
+def doc(title, by_section):
+    return f"# p: {title}\n\n" + "".join(f"## {s}\n" + "".join(l + "\n" for l in by_section.get(s, [])) + "\n"
+                                        for s in dream_check.SECTIONS)
+
+
+class Base(DreamBase):
+    def setUp(self):
+        super().setUp()
+        (self.repo / "docs/ports.md").write_text("# ports\n\nport = 7701\n")
+        self.commit_repo("fix: the board listens on 7701")
+        os.environ["REAL_FAKE"] = str(FAKE)
+        os.environ["TC_DREAM_CLAUDE"] = str(FAKE.with_name("claude_pairs"))
+        self.addCleanup(lambda: [os.environ.pop(k, None) for k in ("REAL_FAKE", "FAKE_PAIRS", "FAKE_CONTRADICTIONS")])
+        self.asked_argv, self.answered_rows = [], []
+        p = mock.patch.object(questions, "default_run", self.fake_run)
+        p.start()
+        self.addCleanup(p.stop)
+        self.archive = context.archive_path("p")
+        self.core.write_text(doc("shared agent context", {"Gotchas": [L, W]}))
+        self.pairs_file = dream_pairs.pairs_path("p")
+
+    def commit_repo(self, subject):
+        for c in (["add", "-A"], ["commit", "-qm", subject]):
+            subprocess.run(["git", "-C", str(self.repo)] + c, check=True, capture_output=True)
+
+    def fake_run(self, argv):
+        self.asked_argv.append(argv[3:])
+        if argv[3] == "answered":
+            return "".join(json.dumps(r) + "\n" for r in self.answered_rows)
+        return "q1\n"
+
+    def verbs(self, verb):
+        return [a for a in self.asked_argv if a[0] == verb]
+
+    def lines(self):
+        return [l for p in (self.core, self.archive) if p.is_file() for _, l in context.entries(p.read_text())]
+
+    def pair_known(self, a=L, b=W, **fields):
+        data = dream_pairs.load("p", self.lines(), self.now)
+        pid, = dream_pairs.record(data, self.lines(), [{"a": a, "b": b, "note": "ports differ"}], self.now)
+        data["pairs"][pid].update(fields)
+        dream_pairs.save("p", data)
+        self.pid = pid
+        return pid
+
+    def pair(self, pid=None):
+        return json.loads(self.pairs_file.read_text())["pairs"][pid or self.pid]
+
+    def state(self):
+        return self.pair()["state"]
+
+    def on(self):
+        os.environ["TC_DREAM_SETTLE"] = "1"
+
+    def answer(self, verdict=None, **fields):
+        os.environ["FAKE_PAIRS"] = json.dumps({"*": dict(WRONG, **fields) if verdict is None
+                                               else {"verdict": verdict, "evidence": "", "quote": ""}})
+
+    def calls(self):
+        return [c for c in super().calls() if "argv" in c]
+
+    def seen(self):
+        return [c for c in super().calls() if "pairs" in c]
+
+    def pair_files_seen(self):
+        return self.seen()[-1]["pairs"]
+
+    def run_json(self):
+        runs = sorted((self.D / "dream/p").glob("*/out/run.json"))
+        return json.loads(runs[-1].read_text())
+
+    def snapshot(self):
+        return [p.read_bytes() if p.is_file() else None for p in (self.core, self.archive, self.pairs_file)]
+
+    def night(self, *args, mode="unchanged"):
+        rc, out = self.run_dream(*args, mode=mode)
+        self.assertEqual(rc, 0, out)
+        return out
+
+
+class SwitchTest(Base):
+    def test_off_by_default(self):                             # mutation: settle_on() returns True -> fails
+        self.pair_known()
+        self.answer()
+        self.night("--force")
+        self.assertEqual((self.pair_files_seen(), self.state()), ([], "open"))
+        self.assertFalse((dream.P.project_dir("p") / self.dj().get("run", "-") / "inputs/pairs").exists())
+        self.assertEqual(self.asked_argv, [])
+
+    def test_the_file_turns_it_on_and_the_variable_wins(self):   # mutation: read the file before the variable -> fails
+        self.pair_known()
+        (self.D / "dream.settle").write_text("")
+        os.environ["TC_DREAM_SETTLE"] = "0"
+        self.night("--force")
+        self.assertEqual(self.pair_files_seen(), [])
+        del os.environ["TC_DREAM_SETTLE"]
+        self.night("--force")
+        self.assertEqual(self.pair_files_seen(), [self.pid])
+
+    def test_off_still_records_contradictions_and_asks_nothing(self):
+        os.environ["FAKE_CONTRADICTIONS"] = json.dumps([{"a": L, "b": W, "note": "ports"}])
+        self.night("--force")
+        pid, = json.loads(self.pairs_file.read_text())["pairs"]
+        self.assertEqual((self.pair(pid)["state"], self.pair(pid)["asked"], self.asked_argv), ("open", None, []))
+
+    def test_off_asks_only_the_ask_only_pairs(self):   # mutation: ask_due without ask_only_only -> the judged one is asked
+        other = "- the port file is docs/ports.md (files: docs/ports.md) · 2026-11-03"
+        self.core.write_text(doc("shared agent context", {"Gotchas": [L, W, other]}))
+        judged = self.pair_known(L, other, judged="x")
+        reverted = self.pair_known(ask_only=True)
+        self.night("--force")
+        self.assertEqual((self.pair(reverted)["asked"] is not None, self.pair(judged)["asked"]), (True, None))
+        self.assertEqual(self.run_json()["asked"], [reverted])
+
+    def test_the_off_switches_still_stop_everything(self):
+        self.pair_known()
+        self.on()
+        os.environ["TC_DREAM"] = "0"
+        h = self.snapshot()
+        self.assertEqual(self.run_dream(), (0, "dream: off\n"))
+        self.assertEqual((self.snapshot(), self.asked_argv, self.calls()), (h, [], []))
+
+
+class UnchangedSourcesTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.night("--force")              # the sources are now "unchanged"
+        self.pair_known()
+        self.on()
+
+    def test_an_unproven_pair_does_not_run_the_model_again(self):   # mutation: do not store `judged` -> 3 calls
+        self.answer("unproven")
+        self.night()
+        self.assertEqual(len(self.calls()), 2)
+        self.assertIsNotNone(self.pair()["judged"])
+        out = self.night()
+        self.assertEqual(out, "dream: p skipped, unchanged sources\n")
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_changed_evidence_runs_it_again(self):   # mutation: compare the pair id, not the signature -> 1 call more missing
+        self.answer("unproven")
+        self.night()
+        (self.repo / "docs/ports.md").write_text("# ports\n\nport = 7701\nthe board listens here\n")
+        self.commit_repo("docs: say where the board listens")
+        self.night()
+        self.assertEqual(len(self.calls()), 3)
+
+    def test_a_pair_left_out_twice_counts_as_unproven(self):   # mutation: never count `missed` -> judged stays None
+        self.night()
+        self.assertEqual((self.pair()["judged"], self.pair()["missed"]), (None, 1))
+        self.night()
+        self.assertIsNotNone(self.pair()["judged"])
+        self.night()
+        self.assertEqual(len(self.calls()), 3)
+
+    def test_a_skipped_night_keeps_the_question_it_asked(self):   # F9; mutation: no save on the skip path -> fails
+        data = json.loads(self.pairs_file.read_text())
+        data["pairs"][self.pid]["ask_only"] = True
+        self.pairs_file.write_text(json.dumps(data))
+        self.assertIn("skipped, unchanged sources", self.night())
+        self.assertIsNotNone(self.pair()["asked"])
+
+    def test_a_skipped_night_keeps_the_takeover_of_old_reports(self):   # F9; mutation: save only after asking -> no file
+        self.pairs_file.unlink()
+        os.environ.pop("TC_DREAM_SETTLE")
+        self.assertIn("skipped, unchanged sources", self.night())
+        self.assertTrue(self.pairs_file.is_file())
+
+
+class FoundTest(Base):
+    def test_a_pair_found_in_one_run_is_judged_in_the_next(self):   # mutation: record before choosing -> seen at once
+        self.on()
+        self.answer()
+        os.environ["FAKE_CONTRADICTIONS"] = json.dumps([{"a": L, "b": W, "note": "ports"}])
+        self.night("--force")
+        self.assertEqual(self.pair_files_seen(), [])
+        pid, = json.loads(self.pairs_file.read_text())["pairs"]
+        self.pid = pid
+        self.assertEqual(self.state(), "open")
+        out = self.night()
+        self.assertEqual(self.pair_files_seen(), [pid])
+        self.assertEqual(self.state(), "settled", out)
+
+
+class SettleTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.pair_known()
+        self.on()
+        self.answer()
+
+    def test_a_night_that_only_settles_commits_and_can_be_reverted(self):   # F8; mutation: `unchanged` before settling
+        before = self.core.read_text()
+        out = self.night("--force")
+        self.assertIn("1 settled", out)
+        res = self.run_json()
+        self.assertEqual(res["outcome"], "ok")
+        self.assertEqual(res["settled"], [{"pair": self.pid, "kept": W, "superseded": L, "evidence": {
+            "kind": "file", "ref": "docs/ports.md", "day": res["settled"][0]["evidence"]["day"], "quote": "port = 7701"}}])
+        self.assertNotIn(L + "\n", self.core.read_text())
+        self.assertIn("superseded by def567", self.archive.read_text())
+        closed = self.pair()["closed"]
+        self.assertEqual((self.state(), closed["by"], closed["run"], closed["loser"], closed["from"], closed["line"]),
+                         ("settled", "run", res["run"], "a", "core", L))
+        self.assertNotIn("pending", self.pair())
+        self.assertEqual(A.revert("p", res["run"]), "reverted")
+        self.assertEqual(self.core.read_text(), before)
+        self.assertEqual((self.state(), self.pair()["ask_only"]), ("open", True))
+
+    def test_a_loser_the_run_archived_itself_is_still_settled(self):   # F1; mutation: match the whole line -> open
+        self.core.write_text(doc("shared agent context", {"Gotchas": [W, "- filler one (files: none) · 2026-11-01", L]}))
+        self.night("--force", mode="good")
+        closed = self.pair()["closed"]
+        self.assertEqual((self.state(), closed["from"], closed["line"]), ("settled", "core", L))
+        self.assertIn(" · archived ", self.archive.read_text())
+        self.assertEqual(A.revert("p", self.run_json()["run"]), "reverted")
+        self.assertIn(L + "\n", self.core.read_text())
+
+    def test_an_entry_merged_away_is_not_settled(self):   # mutation: settle the old text anyway -> fails the multiset
+        w = "- the board listens on 7701 (files: docs/ports.md) · 2026-11-20"   # an id would be lost by the merge
+        self.core.write_text(doc("shared agent context", {"Map": [L, w]}))
+        self.pairs_file.unlink()
+        self.pair_known(L, w)
+        self.answer(evidence="e1", quote="port = 7701")
+        with mock.patch.object(dream_pairs, "sync", return_value={"closed": [], "changed": []}):
+            self.night("--force", mode="merged")
+        self.assertEqual((self.state(), self.pair()["judged"], self.run_json()["settled"]), ("open", None, []))
+        self.assertIsNone(self.run_json()["pairs_error"])
+
+    def test_no_conflict_closes_the_pair_and_changes_no_entry(self):
+        self.answer("no_conflict")
+        h = self.snapshot()[:2]
+        self.night("--force")
+        self.assertEqual((self.state(), self.snapshot()[:2], self.run_json()["outcome"]),
+                         ("no_conflict", h, "unchanged"))
+
+    def test_a_failed_check_changes_nothing(self):             # mutation: save pairs before the checks -> fails
+        h = self.snapshot()
+        rc, out = self.run_dream("--force", mode="lost")
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.snapshot(), h)
+
+    def test_a_failed_commit_changes_nothing(self):   # mutation: leave the pending note saved -> fails
+        h = self.snapshot()
+        with mock.patch.object(dream, "commit", return_value=("write failed: x", None, None)):
+            rc, out = self.run_dream("--force", mode="unchanged")
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.snapshot(), h)
+
+    def test_the_loser_is_noted_before_the_files_change(self):   # mutation: note it after the commit -> fails
+        noted = []
+        real = dream.commit
+
+        def commit(*a, **k):
+            noted.append(self.pair().get("pending"))
+            return real(*a, **k)
+        with mock.patch.object(dream, "commit", commit):
+            self.night("--force")
+        self.assertEqual(noted, [{"loser": "a", "from": "core", "line": L}])
+
+    def test_an_answered_question_is_not_settled_by_the_job(self):   # mutation: do not read `answered` -> settled
+        self.pair_known_asked()
+        self.answered_rows = [{"id": "q1", "source": "memory", "key": f"memory:{self.pid}", "answer": "both"}]
+        self.night("--force")
+        self.assertEqual((self.state(), self.pair_files_seen()), ("open", []))
+        self.assertEqual(self.verbs("withdraw"), [])
+
+    def test_an_answer_given_while_the_model_runs_is_not_overwritten(self):   # mutation: ask only before the model
+        self.pair_known_asked()
+        replies = [[], [{"id": "q1", "source": "memory", "key": f"memory:{self.pid}", "answer": "both"}]]
+
+        def run(argv):
+            if argv[3] == "answered":
+                return "".join(json.dumps(r) + "\n" for r in replies.pop(0))
+            return self.fake_run(argv)
+        with mock.patch.object(questions, "default_run", run):
+            self.night("--force")
+        self.assertEqual((self.state(), self.pair_files_seen()), ("open", [self.pid]))
+
+    def test_settling_an_asked_pair_withdraws_its_question(self):   # mutation: no withdraw -> fails
+        self.pair_known_asked()
+        self.night("--force")
+        self.assertEqual(self.state(), "settled")
+        self.assertIn(f"memory:{self.pid}", self.verbs("withdraw")[0])
+
+    def pair_known_asked(self):
+        data = json.loads(self.pairs_file.read_text())
+        data["pairs"][self.pid]["asked"] = "2026-12-01T00:00:00Z"
+        self.pairs_file.write_text(json.dumps(data))
+
+    def test_dry_run_shows_the_lines_and_writes_nothing(self):   # mutation: save in a dry run -> fails
+        h = self.snapshot()
+        out = self.night("--dry-run")
+        self.assertIn("superseded by def567", out)
+        self.assertIn("1 settled", out)
+        self.assertEqual((self.snapshot(), self.asked_argv), (h, []))
+        self.assertFalse((self.D / "dream/p/run.lock").exists())
+
+    def test_an_unreadable_pairs_file_stops_only_the_pairs(self):   # mutation: let ValueError out -> failed night
+        self.pairs_file.write_text("{broken")
+        self.night("--force", mode="good")
+        res = self.run_json()
+        self.assertEqual((res["outcome"], res["settled"], self.pair_files_seen()), ("ok", [], []))
+        self.assertIn("pairs.json", res["pairs_error"])
+        self.assertEqual(self.pairs_file.read_text(), "{broken")
+
+    def test_an_error_in_a_pair_step_keeps_the_rest_of_the_night(self):
+        for name, target in (("gather", (dream_evidence, "gather_all")), ("judge", (dream_judge, "judge")),
+                             ("record", (dream_pairs, "record"))):
+            with self.subTest(name), mock.patch.object(*target, side_effect=RuntimeError("boom " + name)):
+                self.night("--force")
+                res = self.run_json()
+                self.assertIn("boom " + name, res["pairs_error"])
+                self.assertIn(res["outcome"], ("ok", "unchanged"))
+
+    def test_the_time_for_gathering_comes_out_of_the_models_time(self):   # mutation: always pass TIMEOUT
+        real, got = dream_evidence.gather_all, []
+
+        def slow(*a, **k):
+            time.sleep(1.2)
+            return real(*a, **k)
+        model = dream.run_model
+
+        def run_model(*a, **k):
+            got.append(k.get("timeout"))
+            return model(*a, **k)
+        with mock.patch.object(dream_evidence, "gather_all", slow), mock.patch.object(dream, "run_model", run_model):
+            self.night("--force")
+        self.assertLessEqual(got[0], dream.TIMEOUT - 1.2)
+
+
+class HeldBackTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.core.write_text(doc("shared agent context", {"Gotchas": [W]}))
+        self.archive.write_text(doc("archived agent context", {"Gotchas": [LX, OLD]}))
+
+    def test_superseded_lines_are_not_shown_to_the_model(self):   # mutation: prepare the full archive -> fails
+        self.night("--force")
+        saw = self.seen()[-1]
+        self.assertNotIn("superseded", saw["archive"])
+        self.assertIn(OLD, saw["archive"])
+        self.assertEqual(saw["superseded"], f"| {L}\n")
+
+    def test_an_unchanged_night_leaves_the_archive_as_it_was(self):   # mutation: always put them back at the end
+        h = self.archive.read_bytes()
+        out = self.night("--force")
+        self.assertEqual((self.archive.read_bytes(), self.run_json()["outcome"]), (h, "unchanged"), out)
+
+    def test_they_come_back_at_the_end_of_their_section(self):   # mutation: diff the reduced archive -> a `+` line
+        self.core.write_text(doc("shared agent context",
+                                 {"Gotchas": [W, "- filler one (files: none) · 2026-11-01",
+                                              "- filler two (files: none) · 2026-11-02"]}))
+        self.night("--force", mode="good")
+        rows = [l for s, l in context.entries(self.archive.read_text()) if s == "Gotchas"]
+        self.assertEqual(rows[-1], LX)
+        self.assertIn(OLD, rows)
+        diff = self.run_json()
+        text = (self.D / "dream/p" / diff["run"] / "out/diff.txt").read_text()
+        self.assertEqual([l for l in text.splitlines() if l.startswith("+- ") and "7700" in l and "-- " + L not in l], [])
+        self.assertEqual(diff["counts"]["archived"], 1)
+
+
+class BackOffTest(Base):
+    def test_the_pair_limit_halves_with_each_failed_night(self):   # mutation: always 8 -> fails
+        others = [f"- the board has port number {i} (files: docs/ports.md) · 2026-11-02" for i in range(10)]
+        self.core.write_text(doc("shared agent context", {"Gotchas": [W] + others}))
+        data = dream_pairs.load("p", self.lines(), self.now)
+        dream_pairs.record(data, self.lines(), [{"a": o, "b": W, "note": "n"} for o in others], self.now)
+        dream_pairs.save("p", data)
+        self.on()
+        fresh = self.pairs_file.read_bytes()   # no subtest sees what the one before judged
+        for failures, want in ((1, 4), (2, 2), (3, 1), (4, 0), (0, 8)):
+            with self.subTest(failures=failures):
+                self.pairs_file.write_bytes(fresh)
+                state = dict(dream.P.load("p"), failures=failures)
+                dream.P.save("p", state)
+                self.night("--force")
+                self.assertEqual(len(self.pair_files_seen()), want)
+
+
+if __name__ == "__main__":
+    unittest.main()

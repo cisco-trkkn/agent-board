@@ -71,7 +71,7 @@ class DreamBase(unittest.TestCase):
         p = mock.patch.dict(os.environ, env)
         p.start()
         self.addCleanup(p.stop)
-        for k in ("TC_DREAM", "FAKE_DREAM_MODE", "FAKE_DREAM_SLEEP"):
+        for k in ("TC_DREAM", "TC_DREAM_SETTLE", "FAKE_DREAM_MODE", "FAKE_DREAM_SLEEP"):
             os.environ.pop(k, None)
         (self.tmp / "home").mkdir()
         self.core = self.D / "p.md"

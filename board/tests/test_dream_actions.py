@@ -347,8 +347,8 @@ class RevertTest(Base):
         context.add("p", "Map", "night two fact " + "z" * 200 + " (files: board/gone-two.py)")
         real = dream.run_model
         seen = []
-        def mid(*args):
-            r = real(*args)
+        def mid(*args, **kw):
+            r = real(*args, **kw)
             before = self.files()
             seen.append((A.revert("p", a), A.file_proposals("p"), before == self.files()))
             return r

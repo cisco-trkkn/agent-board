@@ -3,12 +3,15 @@
 
 For a project key P it copies the shared context core and archive into a run dir, lets `claude -p` condense them there,
 checks the result (dream_check) and commits it under the context lock, with backups. A failed run changes no context file.
+With the settling switch (file <context dir>/dream.settle, or TC_DREAM_SETTLE=1|0) it also settles the contradictions
+that dated evidence proves (class Pairs; spec 2026-12-31-memory-self-resolve-design.md).
 
   dream.py run <project>|--all [--dry-run] [--force] [--root DIR]
   dream.py report <project>          the last run's out/run.json and report
 
 Tests: board/tests/test_dream.py (fake model: board/tests/fixtures/dream/claude)."""
 import argparse
+import collections
 import contextlib
 import fcntl
 import hashlib
@@ -28,14 +31,19 @@ import context_sources  # noqa: E402
 import dream_actions  # noqa: E402
 import dream_check  # noqa: E402
 import dream_discord  # noqa: E402
+import dream_evidence  # noqa: E402
+import dream_judge  # noqa: E402
+import dream_pairs  # noqa: E402
 import dream_paths as P  # noqa: E402
 import dream_sessions  # noqa: E402
+import dream_settle  # noqa: E402
 import ideas  # noqa: E402
 import metrics  # noqa: E402
 import metrics_lead  # noqa: E402
 import paneclass  # noqa: E402
 import sessions  # noqa: E402
 import planview  # noqa: E402
+import questions  # noqa: E402
 import redact  # noqa: E402
 import tc_env  # noqa: E402,F401
 import usage  # noqa: E402
@@ -276,7 +284,7 @@ def _save_model_output(run_dir, out, err):
         pass
 
 
-def run_model(run_dir, project, now):
+def run_model(run_dir, project, now, timeout=None):
     """(failure text or None, info). G6: argv, cwd, scrubbed environment, the prompt on stdin."""
     argv = [os.environ.get("TC_DREAM_CLAUDE") or "claude", "-p", "--model", "sonnet", "--effort", "medium", "--restricted",
             "--tools", "Read,Grep,Glob,Write,Edit", "--permission-mode", "dontAsk",
@@ -291,7 +299,7 @@ def run_model(run_dir, project, now):
     except OSError:
         return "model error", {}
     try:
-        out, err = proc.communicate(prompt, timeout=TIMEOUT)
+        out, err = proc.communicate(prompt, timeout=TIMEOUT if timeout is None else timeout)
     except subprocess.TimeoutExpired:
         _kill_group(proc)
         return "model timeout", {}
@@ -462,6 +470,241 @@ def _json_safe_write(path, obj):
     path.write_text(json.dumps(obj, indent=1, sort_keys=True, default=str))
 
 
+def settle_on():
+    """Whether this run settles contradiction pairs: TC_DREAM_SETTLE 1 or 0, else whether dream.settle exists."""
+    v = os.environ.get("TC_DREAM_SETTLE")
+    if v in ("0", "1"):
+        return v == "1"
+    return (context.context_dir() / "dream.settle").exists()
+
+
+def _entry_lines(*texts):
+    return [l for t in texts for _, l in context.entries(t)]
+
+
+def _shown(line):
+    return redact.redact_text(redact.mask_pem_lines(dream_check.base(line)))
+
+
+class Pairs:
+    """The contradiction pairs during one run, which holds run.lock. No step raises: an error goes to
+    res["pairs_error"] and the rest of the night goes on. load, choose and settle change no file; skipped and finish
+    save. `data` is None when pairs.json cannot be used."""
+
+    def __init__(self, res, project, root, now):
+        self.res, self.project, self.root, self.now = res, project, root, now
+        self.home = str(usage.root().parent)
+        self.data, self.dirty, self.report = None, False, {}
+        self.packs, self.records, self.sections = [], [], {}
+        self.updates, self.pending, self.stale = {}, {}, []
+        self.before = False   # the bytes of pairs.json before note_pending; False: it wrote nothing
+
+    def fail(self, e, where=""):
+        why = f"{where}{type(e).__name__}: {e}"
+        self.res["pairs_error"] = self.res["pairs_error"] or why
+        print(f"dream: {self.project}: pairs: {why}", file=sys.stderr)
+
+    def _live(self):
+        """(lines, {base: section}) of the two live files."""
+        rows = [r for p in (context.context_path(self.project), context.archive_path(self.project))
+                if p.is_file() for r in context.entries(p.read_text())]
+        return [l for _, l in rows], {dream_check.base(l): s for s, l in rows}
+
+    def _sync(self, lines, sections):
+        asked = {p["id"] for p in dream_pairs.open_pairs(self.data) if p["asked"]}
+        result = dream_pairs.sync(self.data, lines, self.now, sections)
+        self.stale += [(pid, "the entries changed") for pid in result["closed"] + result["changed"] if pid in asked]
+
+    def load(self):
+        try:
+            lines, self.sections = self._live()
+            seeded = not dream_pairs.pairs_path(self.project).is_file()
+            self.data = dream_pairs.load(self.project, lines, self.now, self.sections)
+            was = json.dumps(self.data, sort_keys=True)
+            self._sync(lines, self.sections)
+            self.dirty = seeded or json.dumps(self.data, sort_keys=True) != was
+        except Exception as e:  # noqa: BLE001
+            self.data = None
+            self.fail(e, "pairs.json: ")
+
+    def _answered(self):
+        """The ids of the open pairs whose question the user has answered, with the answer not applied yet."""
+        if not any(p["asked"] for p in dream_pairs.open_pairs(self.data)):
+            return set()
+        rows = questions.answered(questions.default_run, self.project)
+        return {str(r.get("key")).partition(":")[2] for r in rows if r.get("source") == "memory"}
+
+    def choose(self, failures):
+        """Gather the evidence of the pairs to judge; `packs` are those with evidence that was not judged yet."""
+        limit = 8 >> max(failures, 0)   # a model that times out on the evidence must recover by itself
+        if self.data is None or not limit or not settle_on():
+            return
+        try:
+            lines, _ = self._live()
+            core = context.context_path(self.project)
+            in_core = {dream_check.base(l) for l in _entry_lines(core.read_text() if core.is_file() else "")}
+            skip, todo = self._answered(), []
+            for pair in dream_pairs.open_pairs(self.data):
+                if pair["ask_only"] or pair["id"] in skip:
+                    continue
+                a, b = (dream_pairs.find(lines, pair[k]) for k in ("a", "b"))
+                if not a or not b or dream_check.superseded_by(a) or dream_check.superseded_by(b):
+                    continue
+                both_archived = not {dream_check.base(a), dream_check.base(b)} & in_core
+                todo.append((pair, a, b, both_archived))
+            if not todo:
+                return
+            self.records = context_sources.load(self.project)
+            packs = dream_evidence.gather_all(self.root, todo, lines, self.records, home=self.home)
+            due = [p for p in packs if p["sig"] != self.data["pairs"][p["pair"]]["judged"]]
+            self.packs = dream_evidence.choose(due, limit)
+        except Exception as e:  # noqa: BLE001
+            self.packs = []
+            self.fail(e)
+
+    def write(self, run_dir):
+        if not self.packs:
+            return
+        try:
+            dream_evidence.write_inputs(run_dir, self.packs)
+        except Exception as e:  # noqa: BLE001
+            self.packs = []
+            shutil.rmtree(Path(run_dir) / "inputs" / "pairs", ignore_errors=True)
+            self.fail(e)
+
+    def settle(self, report, old_core, old_arch, new_core, new_arch):
+        """Judge the model's answers and apply the proven ones to the new texts -> (failed check or None, core, arch)."""
+        self.report = report
+        if not self.packs:
+            return None, new_core, new_arch
+        core, arch = new_core, new_arch
+        updates, pending, settled = {}, {}, []
+        try:
+            answered, given = self._answered(), dream_judge.answers(report, self.packs)
+            old_core_bases = {dream_check.base(l) for l in _entry_lines(old_core)}
+            old = {dream_check.base(l): l for l in _entry_lines(old_arch, old_core) if not dream_check.superseded_by(l)}
+            for pack in self.packs:
+                pid, answer = pack["pair"], given.get(pack["pair"])
+                if pid in answered:
+                    continue
+                if answer is None:
+                    missed = self.data["pairs"][pid]["missed"] + 1
+                    updates[pid] = {"missed": missed} if missed < 2 else \
+                        {"missed": 0, "judged": pack["sig"], "why": "the model gave no answer"}
+                    continue
+                sections = {k: self.sections.get(dream_check.base(pack[k])) for k in ("a", "b")}
+                result = dream_judge.judge(pack, answer, self.records, sections, home=self.home)
+                if result["verdict"] == "unproven":
+                    updates[pid] = {"missed": 0, "judged": pack["sig"], "why": result["why"]}
+                elif result["verdict"] == "no_conflict":
+                    updates[pid] = {"state": "no_conflict", "fields": {}}
+                else:
+                    loser = result["loser"]
+                    gone, stays = (dream_check.base(pack[k]) for k in (loser, "b" if loser == "a" else "a"))
+                    # by base: the night may have moved an entry to the archive, which adds a suffix
+                    there = {dream_check.base(l): l for l in _entry_lines(core, arch) if not dream_check.superseded_by(l)}
+                    if gone not in there or stays not in there:
+                        continue   # merged away tonight: the pair stays open and due
+                    try:
+                        core, arch = dream_settle.settle_texts(core, arch, there[gone], there[stays], context._today(self.now))
+                    except ValueError as e:
+                        print(f"dream: {self.project}: {pid} not settled: {e}", file=sys.stderr)
+                        continue
+                    was = {"loser": loser, "from": "core" if gone in old_core_bases else "archive",
+                           "line": dream_check.plain(old[gone])}
+                    pending[pid] = was
+                    updates[pid] = {"state": "settled", "fields": dict(was, evidence=result["evidence"])}
+                    proof = dict(result["evidence"])
+                    proof["quote"] = redact.redact_text(proof["quote"])
+                    settled.append({"pair": pid, "kept": _shown(stays), "superseded": _shown(gone), "evidence": proof})
+        except Exception as e:  # noqa: BLE001
+            self.fail(e)
+            return None, new_core, new_arch
+        if settled:
+            problems = dream_check.parse(core)[1] + dream_check.parse(arch)[1]
+            count = lambda *t: collections.Counter(map(dream_check.base, _entry_lines(*t)))   # noqa: E731
+            if problems or count(core, arch) != count(new_core, new_arch):
+                return f"settle check failed: {problems[0] if problems else 'the entries differ'}", new_core, new_arch
+        self.updates, self.pending = updates, pending
+        self.res["settled"] = settled
+        return None, core, arch
+
+    def note_pending(self):
+        """Before the commit: after a stop, the marked line alone no longer says where the loser was."""
+        if not self.pending:
+            return
+        try:
+            p = dream_pairs.pairs_path(self.project)
+            self.before = p.read_bytes() if p.is_file() else None
+            for pid, was in self.pending.items():
+                self.data["pairs"][pid]["pending"] = was
+            dream_pairs.save(self.project, self.data)
+        except Exception as e:  # noqa: BLE001
+            self.fail(e)
+
+    def restore(self):
+        """The commit failed: pairs.json as it was."""
+        if self.before is False:
+            return
+        try:
+            p = dream_pairs.pairs_path(self.project)
+            if self.before is None:
+                p.unlink(missing_ok=True)
+            else:
+                p.write_bytes(self.before)
+        except OSError as e:
+            self.fail(e)
+
+    def _ask(self):
+        """Withdraw the questions of pairs that closed or changed, then ask what is due."""
+        for pid, reason in self.stale:
+            dream_settle.withdraw_question(self.project, pid, reason)
+        try:
+            asked = dream_settle.ask_due(self.project, self.data, self.now, ask_only_only=not settle_on())
+            if asked:
+                self.res["asked"] = asked
+                dream_pairs.save(self.project, self.data)
+        except Exception as e:  # noqa: BLE001
+            self.fail(e)
+
+    def skipped(self):
+        """A night without the model."""
+        if self.data is None:
+            return
+        try:
+            if self.dirty:
+                dream_pairs.save(self.project, self.data)
+        except Exception as e:  # noqa: BLE001
+            self.fail(e)
+        self._ask()
+
+    def finish(self, run):
+        """After a good run's commit (or none needed): the verdicts, the new contradictions, the questions."""
+        if self.data is None:
+            return
+        try:
+            for pid, u in self.updates.items():
+                pair = self.data["pairs"][pid]
+                if "state" not in u:
+                    pair.update(u)
+                    continue
+                if pair["asked"]:
+                    self.stale.append((pid, "settled by the nightly run"))
+                pair.pop("pending", None)
+                dream_pairs.close(pair, u["state"], "run", self.now, run=run, **u["fields"])
+            dream_pairs.save(self.project, self.data)
+        except Exception as e:  # noqa: BLE001
+            self.fail(e)
+        try:
+            lines, sections = self._live()
+            dream_pairs.record(self.data, lines, self.report.get("contradictions") or [], self.now, sections)
+            self._sync(lines, sections)
+            dream_pairs.save(self.project, self.data)
+        except Exception as e:  # noqa: BLE001
+            self.fail(e)
+        self._ask()
+
+
 def run_project(project, now, dry_run=False, force=False, root=None):
     """Run one project. -> result dict; outcome is ok | unchanged | failed | skipped."""
     t0 = time.monotonic()
@@ -469,7 +712,8 @@ def run_project(project, now, dry_run=False, force=False, root=None):
     res = {"project": project, "run": run, "outcome": "skipped", "dry_run": dry_run, "failures": 0, "at": P.iso_utc(now),
            "check": None, "counts": None, "cost_usd": None, "tokens": None, "duration_s": 0, "proposals": [],
            "contradictions": [], "posted": False, "message": None, "diff": "", "notice": None, "summary": "", "lint": None,
-           "from_sessions": [], "session_lines": None, "filed": [], "filed_note": ""}
+           "from_sessions": [], "session_lines": None, "filed": [], "filed_note": "", "settled": [], "asked": [],
+           "pairs_error": None}
     state = P.load(project)
     res["failures"] = state.get("failures", 0) if isinstance(state.get("failures"), int) else 0
     root = resolve_root(project, state, root)
@@ -490,8 +734,15 @@ def run_project(project, now, dry_run=False, force=False, root=None):
     run_dir = None
     try:
         before = digest(project, root, dream_sessions.since_of(state, now))
-        if not force and state.get("sources_digest") == before:
+        pairs = Pairs(res, project, root, now)
+        pairs.load()
+        gather_t0 = time.monotonic()
+        pairs.choose(res["failures"])
+        gather_s = time.monotonic() - gather_t0
+        if not force and state.get("sources_digest") == before and not pairs.packs:
             res["message"] = f"dream: {project} skipped, unchanged sources"
+            if not dry_run:
+                pairs.skipped()
             return res
         if dry_run:
             run_dir = Path(tempfile.mkdtemp(prefix="dream-dry."))
@@ -502,17 +753,19 @@ def run_project(project, now, dry_run=False, force=False, root=None):
                 return res
             run_dir.mkdir(parents=True)
         res["run_dir"] = str(run_dir)
-        check = _attempt(res, project, now, root, state, run_dir, run, dry_run)
+        check = _attempt(res, project, now, root, state, run_dir, run, dry_run, pairs, max(1, TIMEOUT - gather_s))
         res["check"] = check
         if check:
-            res["outcome"] = "failed"
+            res["outcome"], res["settled"] = "failed", []
+        elif not dry_run:
+            pairs.finish(run)
         res["duration_s"] = round(time.monotonic() - t0, 3)
         if not dry_run:
             _finish(res, project, state, root, now, run_dir, run)
         return res
     except Exception as e:   # one project's surprise (git missing, an OSError copying an input) is a failed night, not a crash
         res["check"] = f"error: {type(e).__name__}: {e}"
-        res["outcome"] = "failed"
+        res["outcome"], res["settled"] = "failed", []
         res["duration_s"] = round(time.monotonic() - t0, 3)
         if not dry_run:
             try:
@@ -527,7 +780,7 @@ def run_project(project, now, dry_run=False, force=False, root=None):
             lock_fd.close()
 
 
-def _attempt(res, project, now, root, state, run_dir, run, dry_run):
+def _attempt(res, project, now, root, state, run_dir, run, dry_run, pairs, timeout):
     """Everything between the skips and the bookkeeping; -> failure text or None. Fills res."""
     cp, ap = context.context_path(project), context.archive_path(project)
     old_core = cp.read_text() if cp.is_file() else ""
@@ -537,8 +790,14 @@ def _attempt(res, project, now, root, state, run_dir, run, dry_run):
         problems = dream_check.parse(text)[1]
         if problems:
             return f"{name} invalid: {problems[0]}"
-    res["session_lines"] = prepare(run_dir, project, root, state, old_core, arch_work, now)
-    fail, info = run_model(run_dir, project, now)
+    # superseded entries are held back from the model and put back after it
+    held = [(s, l) for s, l in context.entries(arch_work) if dream_check.superseded_by(l)]
+    seen = dream_settle._without(arch_work, dream_check.superseded_by) if held else arch_work
+    res["session_lines"] = prepare(run_dir, project, root, state, old_core, seen, now)
+    if held:
+        (Path(run_dir) / "inputs" / "superseded.md").write_text("".join(f"| {dream_check.base(l)}\n" for _, l in held))
+    pairs.write(run_dir)
+    fail, info = run_model(run_dir, project, now, timeout=timeout)
     res.update({k: v for k, v in info.items() if k in ("cost_usd", "tokens")})
     if fail:
         return fail
@@ -554,27 +813,39 @@ def _attempt(res, project, now, root, state, run_dir, run, dry_run):
         new_arch = (Path(run_dir) / "archive.md").read_text()
     except OSError:
         return "core invalid: core.md or archive.md is missing"
-    bad = dream_check.check(old_core, arch_work, new_core, new_arch, report, root)
+    bad = dream_check.check(old_core, seen, new_core, new_arch, report, root)
     if bad:
         return bad
-    res["counts"] = dream_check.counts(old_core, old_arch or "", new_core, new_arch, report)
+    res["counts"] = dream_check.counts(old_core, seen if old_arch is not None else "", new_core, new_arch, report)
     res["proposals"] = report["proposals"]
     res["contradictions"] = report["contradictions"]
     res["summary"] = report["summary"]
+    from_sessions, new_records = [], []
+    if new_core != old_core or new_arch != seen:
+        bad, new_core, new_arch, new_records = stamp_sources(run_dir, root, report, old_core, seen, new_core, new_arch,
+                                                             context_sources.load(project), now, from_sessions)
+        if bad:
+            return bad
+    # an archive the model left alone stays as it is, the held-back lines where they were
+    new_arch = arch_work if new_arch == seen else context.append_missing(new_arch, held)
+    bad, new_core, new_arch = pairs.settle(report, old_core, arch_work, new_core, new_arch)
+    if bad:
+        return bad
     if new_core == old_core and new_arch == arch_work:
         res["outcome"] = "unchanged"
         return None
-    from_sessions = []
-    bad, new_core, new_arch, new_records = stamp_sources(run_dir, root, report, old_core, arch_work, new_core, new_arch,
-                                                         context_sources.load(project), now, from_sessions)
-    if bad:
-        return bad
     res["from_sessions"] = from_sessions
     res["outcome"] = "ok"
     res["diff"] = dream_check.diff(old_core, arch_work, new_core, new_arch, project)
     if dry_run:
         return None
-    err, final_core, notice = commit(project, (old_core, old_arch), new_core, new_arch, run, run_dir, records=new_records)
+    pairs.note_pending()
+    err = "not committed"
+    try:
+        err, final_core, notice = commit(project, (old_core, old_arch), new_core, new_arch, run, run_dir, records=new_records)
+    finally:
+        if err:
+            pairs.restore()
     if err:
         return err
     res["notice"] = notice
@@ -586,7 +857,7 @@ def _attempt(res, project, now, root, state, run_dir, run, dry_run):
 
 def _write_run_json(out, res):
     keys = ("project", "run", "outcome", "check", "counts", "cost_usd", "tokens", "duration_s", "proposals", "contradictions", "posted",
-            "lint", "from_sessions", "filed", "filed_note")
+            "lint", "from_sessions", "filed", "filed_note", "settled", "asked", "pairs_error")
     _json_safe_write(out / "run.json", {k: res[k] for k in keys})
 
 
@@ -678,7 +949,8 @@ def render(res):
     else:
         c = res["counts"]
         s = (f"dream: {p} {word} — merged {c['merged']}, archived {c['archived']}, stale {c['stale']}, added {c['added']}; "
-             f"{len(res['proposals'])} proposals; {len(res['contradictions'])} contradictions\n")
+             f"{len(res['proposals'])} proposals; {len(res['contradictions'])} contradictions"
+             + (f"; {len(res['settled'])} settled" if res.get("settled") else "") + "\n")
     if res["dry_run"] and res["diff"]:
         s += res["diff"] if res["diff"].endswith("\n") else res["diff"] + "\n"
     if res.get("notice"):
