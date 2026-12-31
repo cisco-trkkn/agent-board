@@ -1,12 +1,17 @@
 """newproject: the /new-project step machine against a fake Discord REST and a fake tmux-ctl (argv recorded).
 Scratch TC_STATE and HOME; workers run inline (_spawn); the clock is a FakeClock. Spec: docs/superpowers/specs/
 2026-11-23-new-project-remote-design.md §1-§3."""
+import http.client
 import io
 import json
 import os
+import socket
+import ssl
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -705,6 +710,107 @@ class DiskTimeout(Base):
         self.assertEqual(self.steps()["disk"], "running")
         np.tick(self.bot, NOW + np.DISK_TIMEOUT_S + np.STALE_RUN_S + 1)
         self.assertEqual(self.steps()["disk"], "failed")
+
+
+class LocalServer:
+    """A server on 127.0.0.1 that answers every GET and PATCH with `status`. seen: [(method, path, Authorization)]."""
+    def __init__(self, case, status=200, body=b"", location=None):
+        self.status, self.body, self.location, self.seen = status, body, location, []
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                server.seen.append((self.command, self.path, self.headers.get("Authorization")))
+                self.send_response(server.status)
+                if server.location:
+                    self.send_header("Location", server.location)
+                self.send_header("Content-Length", str(len(server.body)))
+                self.end_headers()
+                self.wfile.write(server.body)
+
+            do_PATCH = do_GET
+
+            def log_message(self, *a):
+                pass
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, args=(0.05,), daemon=True)
+        thread.start()
+        case.addCleanup(httpd.server_close)
+        case.addCleanup(httpd.shutdown)
+
+
+class Http(unittest.TestCase):
+    """The real _http against local servers, with a made-up token."""
+    def setUp(self):
+        p = mock.patch.dict(os.environ, {"no_proxy": "*"})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def api(self, base):
+        p = mock.patch.object(np, "API", base)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_redirect_is_returned_as_its_status_and_the_other_host_gets_nothing(self):
+        # mutation: go back to urlopen -> the GET cases reach the second server with the token
+        other = LocalServer(self)
+        first = LocalServer(self, location=f"http://localhost:{other.port}/elsewhere")
+        self.api(f"http://127.0.0.1:{first.port}")
+        for status in (301, 302, 303, 307, 308):
+            for method, body in (("GET", None), ("PATCH", {"name": "x"})):
+                with self.subTest(status=status, method=method):
+                    first.status = status
+                    del first.seen[:], other.seen[:]
+                    result = np._http(method, "/channels/1", TOKEN, body=body)
+                    self.assertEqual(other.seen, [])
+                    self.assertEqual(result, (status, None))
+                    self.assertEqual(first.seen, [(method, "/channels/1", f"Bot {TOKEN}")])
+
+    def test_a_200_returns_the_parsed_body(self):
+        server = LocalServer(self, body=b'{"id": "1"}')
+        self.api(f"http://127.0.0.1:{server.port}")
+        self.assertEqual(np._http("GET", "/users/@me", TOKEN), (200, {"id": "1"}))
+        self.assertEqual(np._http("PATCH", "/channels/1", TOKEN, body={"name": "x"}), (200, {"id": "1"}))
+
+    def test_an_empty_200_returns_none(self):
+        server = LocalServer(self)
+        self.api(f"http://127.0.0.1:{server.port}")
+        self.assertEqual(np._http("GET", "/users/@me", TOKEN), (200, None))
+
+    def test_a_4xx_returns_its_status(self):
+        server = LocalServer(self, status=403, body=b'{"message": "no"}')
+        self.api(f"http://127.0.0.1:{server.port}")
+        self.assertEqual(np._http("GET", "/channels/1", TOKEN), (403, None))
+
+    def test_a_network_failure_raises_oserror(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        self.api(f"http://127.0.0.1:{port}")
+        with self.assertRaises(OSError):
+            np._http("GET", "/users/@me", TOKEN)
+
+    def test_https_uses_the_verifying_context_of_ssl_context(self):
+        # mutation: drop HTTPSHandler(context=_ssl_context()) -> the connection gets another context
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        self.api(f"https://127.0.0.1:{port}")
+        used, real = [], http.client.HTTPSConnection.__init__
+
+        def spy(conn, *a, **kw):
+            used.append(kw.get("context"))
+            real(conn, *a, **kw)
+
+        with mock.patch.object(http.client.HTTPSConnection, "__init__", spy), self.assertRaises(OSError):
+            np._http("GET", "/users/@me", TOKEN)
+        self.assertEqual(len(used), 1)
+        self.assertIs(used[0], np._ssl_context())
+        self.assertEqual(used[0].verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(used[0].check_hostname)
 
 
 class RunKillsTheGroup(unittest.TestCase):

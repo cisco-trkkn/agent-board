@@ -102,18 +102,27 @@ def _ssl_context():
     return ctx
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is never followed: urllib would send the Authorization header to whatever host it names."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _http(method, path, token, body=None):
-    """(status, parsed JSON or None) for a Discord REST call with a bot token; `body` is sent as JSON. A network failure
-    raises OSError."""
+    """(status, parsed JSON or None) for a Discord REST call with a bot token; `body` is sent as JSON. A redirect is
+    returned as its 3xx status. A network failure raises OSError."""
     headers = {"Authorization": f"Bot {token}", "User-Agent": "DiscordBot (agent-board, 1)"}
     if body is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(API + path, method=method, headers=headers,
                                  data=None if body is None else json.dumps(body).encode("utf-8"))
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=_ssl_context()), _NoRedirect)
     try:
-        with urllib.request.urlopen(req, timeout=15, context=_ssl_context()) as r:
+        with opener.open(req, timeout=15) as r:
             return r.status, json.loads(r.read().decode("utf-8") or "null")
     except urllib.error.HTTPError as e:
+        e.close()
         return e.code, None
 
 
