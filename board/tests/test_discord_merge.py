@@ -1,10 +1,10 @@
 """discord_merge: merge evidence from a fixture git repo (temp dir), request(), on_merge() and the CLI main().
 Scratch TC_STATE; the repo is built with `git -c user.name=t -c user.email=t@t`; no Discord, no live outbox.
 Each guard test names the mutation that must make it fail."""
-import hashlib
 import io
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -17,7 +17,6 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 import discord_feed as df  # noqa: E402
 import discord_merge as dm  # noqa: E402
-import discord_ops as ops  # noqa: E402
 import questions  # noqa: E402
 import tc_env  # noqa: E402
 
@@ -36,6 +35,7 @@ class Base(unittest.TestCase):
         p = mock.patch.dict(os.environ, {"TC_STATE": self.tmp.name + "/state", "HOME": self.tmp.name + "/home"})
         p.start()
         self.addCleanup(p.stop)
+        os.environ.pop("TC_DESK", None)
         self.repo = Path(self.tmp.name) / "repo"
         self.repo.mkdir()
         git(self.repo, "init", "-q", "-b", "main")
@@ -43,14 +43,9 @@ class Base(unittest.TestCase):
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-q", "-m", "base")
         git(self.repo, "checkout", "-q", "-b", "feat")
-        self.ops = tc_env.ops_dir()
+        self.store = tc_env.shared_dir() / "evidence"
         self.lines = []
         self.add = lambda p, t: self.lines.append((p, t))
-
-    def configure(self):
-        self.ops.mkdir(parents=True, exist_ok=True)
-        (self.ops / "bridge.json").write_text(json.dumps({"command_center": "C", "approvals": "A", "user": "U1"}))
-        (self.ops / "access.json").write_text(json.dumps({"allowFrom": ["U1"]}))
 
     def commit_files(self, files, msg="work"):
         for name, body in files.items():
@@ -68,7 +63,7 @@ class Base(unittest.TestCase):
         return [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
 
     def evfile(self, task="7"):
-        return json.loads((self.ops / "evidence" / f"proj-{task}.json").read_text())
+        return json.loads((self.store / f"proj-{task}.json").read_text())
 
 
 class Evidence(Base):
@@ -111,14 +106,6 @@ class Evidence(Base):
         self.assertEqual((by["bin.dat"]["add"], by["bin.dat"]["del"]), (0, 0))   # mutation: int('-') -> ValueError
         self.assertEqual((by["a.txt"]["add"], by["a.txt"]["del"]), (1, 0))
 
-    def test_long_diff_cut_with_note_short_diff_whole(self):
-        self.commit_files({"big.txt": "line of text number\n" * 200, "small.txt": "x\n"})
-        ev = dm.evidence(str(self.repo), "feat", "main")
-        d = ev["diffs"]["big.txt"]
-        self.assertTrue(d.endswith("\n… too long, see board"))
-        self.assertEqual(len(d), 1800 + len("\n… too long, see board"))
-        self.assertNotIn("too long", ev["diffs"]["small.txt"])
-
     def test_sha_is_rev_parse_and_rename_listed_by_new_path(self):
         self.commit_files({"old.txt": "keep\n" * 5})
         git(self.repo, "checkout", "-q", "main")
@@ -132,37 +119,29 @@ class Evidence(Base):
 
 
 class Request(Base):
-    def test_writes_evidence_and_one_feed_event(self):
-        self.configure()
+    def test_desk_off_stores_nothing(self):
         self.commit_files({"a.txt": "1\n"})
         sha = git(self.repo, "rev-parse", "feat")
         r = self.request(findings=["f1"])
-        f = self.evfile()
-        self.assertEqual((f["sha"], f["project"], f["task"], f["spec"], f["branch"], f["target"]), (sha, "proj", "7", "spec-x", "feat", "main"))
-        self.assertEqual(f["files"], [{"path": "a.txt", "add": 1, "del": 0}])
-        self.assertIn("a.txt", f["diffs"])
-        self.assertEqual(oct((self.ops / "evidence" / "proj-7.json").stat().st_mode & 0o777), "0o600")
         (ev,) = self.feed()
         self.assertEqual((ev["kind"], ev["tier"], ev["spec"], ev["project"], ev["ts"]), ("merge_approval", "decision", "spec-x", "proj", NOW))
-        self.assertEqual(ev["refs"]["task"], "7")
-        self.assertEqual(ev["refs"]["sha"], sha)
-        self.assertEqual(ev["refs"]["evidence"], str(self.ops / "evidence" / "proj-7.json"))
+        self.assertEqual(ev["refs"], {"task": "7", "sha": sha, "branch": "feat"})
         self.assertTrue(ev["text"].startswith("merge approval: spec-x"))
-        self.assertTrue(r["ops"])
+        self.assertEqual(ev["text"].split("\n")[-1], "answer at the terminal")
+        self.assertNotIn("question", r)
+        self.assertFalse(tc_env.shared_dir().exists())
 
-    def test_without_ops_still_posts_the_feed_event(self):
+    def test_the_last_line_survives_the_cut(self):
         self.commit_files({"a.txt": "1\n"})
-        r = self.request()
-        self.assertFalse(r["ops"])
-        self.assertEqual(len(self.feed()), 1)
-        self.assertFalse((self.ops / "evidence").exists())
+        self.request(findings=["z" * 200] * 20)
+        text = self.feed()[0]["text"]
+        self.assertEqual((len(text), text.split("\n")[-1]), (1900, "answer at the terminal"))
 
     def test_ops_key_for_the_event_carries_the_sha(self):
         self.assertEqual(df.merge_key({"task": "7", "sha": "abcdef0123456789"}), "merge:7:abcdef01")
         self.assertEqual(df.merge_key({"task": "7"}), "merge:7")
 
     def test_bad_values_write_nothing(self):
-        self.configure()
         self.commit_files({"a.txt": "1\n"})
         for kw in ({"branch": "-x"}, {"branch": "a b"}, {"branch": "$(id)"}, {"branch": "a;b"}, {"branch": "a..b"}, {"branch": ""},
                    {"task": "../x"}, {"task": ""}, {"spec": ""}):
@@ -173,7 +152,7 @@ class Request(Base):
         with self.assertRaises(ValueError):
             dm.request("../p", str(self.repo), "7", "s", "feat", "main", "t", "v", [], NOW)
         self.assertEqual(self.feed(), [])
-        self.assertFalse((self.ops / "evidence").exists())
+        self.assertFalse(self.store.exists())
 
     def test_every_git_call_is_an_argv_list_with_double_dash_before_paths(self):
         self.commit_files({"a.txt": "1\n"})
@@ -201,12 +180,31 @@ class Request(Base):
         self.assertFalse(marker.exists())
 
 
-class OnMerge(Base):
+class DeskOn(Base):
+    """A desk-on project: a merge request is a row of the question table (open_q is patched; no engine runs here)."""
+
+    def setUp(self):
+        super().setUp()
+        self.asked, self.withdrawn = [], []
+        self.run_fn = lambda argv: self.fail(f"unexpected command {argv}")
+
+        def fake_open(run, project, source, subject, key, question, options, **kw):
+            self.asked.append((run, project, source, subject, key, question, options, kw))
+            return f"q{len(self.asked)}"
+
+        def fake_withdraw(run, project, reason, qid=None, key=None):
+            self.withdrawn.append((run, project, reason, qid, key, len(self.asked)))
+            return "withdrawn q1"
+        for p in (mock.patch.object(tc_env, "desk_on", return_value=True), mock.patch.object(questions, "open_q", fake_open),
+                  mock.patch.object(questions, "withdraw", fake_withdraw)):
+            p.start()
+            self.addCleanup(p.stop)
+
+
+class OnMerge(DeskOn):
     def posted(self):
-        self.configure()
         self.commit_files({"a.txt": "1\n"})
-        r = self.request()
-        return r["src_key"]
+        return self.request()["src_key"]
 
     def rec(self, src):
         return {"project": "proj", "kind": "merge", "src_key": src, "spec": "spec-x", "title": "t", "link": "", "ts": NOW}
@@ -219,25 +217,23 @@ class OnMerge(Base):
         # mutation: send the line without " @ <sha>" (or with the 8-char key) -> fails
         self.assertEqual(self.lines, [("proj", f"[Discord] merge approved for spec-x @ {sha}")])
         self.assertEqual(out, {"result": "merged", "text": "merge approved — sent to the lead"})
-        self.assertEqual(len(self.feed()), 1)
+        self.assertEqual(len(self.asked), 1)
 
-    def test_changed_branch_edits_and_posts_fresh_request(self):
+    def test_changed_branch_asks_a_fresh_question(self):
         src = self.posted()
         self.commit_files({"b.txt": "2\n"}, "more")
         new = git(self.repo, "rev-parse", "feat")
         out = dm.on_merge("proj", src, self.rec(src), self.add, NOW + 5)
         self.assertEqual(self.lines, [])   # mutation: send the merge line anyway
         self.assertEqual(out, {"result": "stale", "text": "branch changed since this was posted"})
-        evs = self.feed()
-        self.assertEqual(len(evs), 2)
-        self.assertEqual(evs[1]["refs"]["sha"], new)
+        self.assertEqual(len(self.asked), 2)
+        self.assertEqual(self.asked[1][7]["ref"]["sha"], new)
         self.assertEqual(self.evfile()["sha"], new)
-        self.assertEqual(sorted(f["path"] for f in self.evfile()["files"]), ["a.txt", "b.txt"])
-        self.assertNotEqual(df.merge_key(evs[0]["refs"]), df.merge_key(evs[1]["refs"]))
+        self.assertNotEqual(self.asked[0][4], self.asked[1][4])
+        self.assertEqual(self.feed(), [])
 
     def test_merge_request_from_a_spec_worktree_survives_its_removal(self):
         # I1: --repo omitted, run inside a linked worktree; the stored repo must be the main checkout
-        self.configure()
         git(self.repo, "checkout", "-q", "main")
         wt = Path(self.tmp.name) / "wt"
         git(self.repo, "worktree", "add", "-q", "-b", "spec", str(wt))
@@ -255,33 +251,32 @@ class OnMerge(Base):
         self.assertEqual(rc, 0)
         self.assertEqual(os.path.realpath(self.evfile()["repo"]), os.path.realpath(self.repo))
         git(self.repo, "worktree", "remove", "--force", str(wt))
-        src = [e for e in self.feed() if e.get("kind") == "merge_approval"][-1]
         src = f"merge:7:{self.evfile()['sha'][:8]}"
         out = dm.on_merge("proj", src, self.rec(src), self.add, NOW + 5)
         self.assertEqual(out["result"], "merged")
         self.assertEqual(self.lines, [("proj", f"[Discord] merge approved for spec-x @ {self.evfile()['sha']}")])
 
-    def test_diffs_ignore_user_git_config_color_and_external_diff(self):
-        # M1: a real git run with color.ui=always and diff.external set; the stored output must be plain
+    def test_the_stat_ignores_user_git_config_color_and_external_diff(self):
+        # M1: a real git run with color.ui=always and diff.external set; the output must be plain
         self.commit_files({"a.txt": "1\n"})
         env = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "color.ui", "GIT_CONFIG_VALUE_0": "always",
                "GIT_CONFIG_KEY_1": "diff.external", "GIT_CONFIG_VALUE_1": "false"}
         with mock.patch.dict(os.environ, env):
             ev = dm.evidence(str(self.repo), "feat", "main")
-        self.assertNotIn("\x1b", "".join(ev["stat"]) + ev["diffs"]["a.txt"])
-        self.assertIn("+1", ev["diffs"]["a.txt"])
+        self.assertNotIn("\x1b", "".join(ev["stat"]))
+        self.assertEqual(ev["files"], [{"path": "a.txt", "add": 1, "del": 0}])
 
     def test_branch_gone_is_stale_without_a_new_request(self):
         src = self.posted()
         git(self.repo, "checkout", "-q", "main")
         git(self.repo, "branch", "-D", "feat")
         out = dm.on_merge("proj", src, self.rec(src), self.add, NOW + 5)
-        self.assertEqual((out["result"], self.lines, len(self.feed())), ("stale", [], 1))
+        self.assertEqual((out["result"], self.lines, len(self.asked)), ("stale", [], 1))
         self.assertIn("branch changed", out["text"])
 
     def test_missing_or_superseded_evidence_is_stale_and_sends_nothing(self):
         src = self.posted()
-        (self.ops / "evidence" / "proj-7.json").unlink()
+        (self.store / "proj-7.json").unlink()
         out = dm.on_merge("proj", src, self.rec(src), self.add, NOW)
         self.assertEqual((out["result"], self.lines), ("stale", []))
         src2 = self.request()["src_key"]
@@ -291,47 +286,9 @@ class OnMerge(Base):
         self.assertIn("newer", out["text"])
         self.assertTrue(src2)
 
-    def test_second_tap_is_unknown_through_discord_ops(self):
-        # the click path: first tap merges, the record is popped, the second tap audits unknown and sends nothing
-        src = self.posted()
-        proj_dir = tc_env.discord_dir("proj")
-        proj_dir.mkdir(parents=True)
-        k = hashlib.sha1(("proj\0" + src).encode()).hexdigest()[:12]
-        (self.ops / "ops-state.json").write_text(json.dumps({"approvals": {k: self.rec(src)}}))
-        for n in (1, 2):
-            (self.ops / "events").mkdir(exist_ok=True)
-            (self.ops / "events" / f"{n}.json").write_text(json.dumps({"type": "click", "custom_id": f"ab:ops:merge:{k}", "user": "U1", "ts": NOW}))
-            ops.consume(self.add, lambda argv: "", NOW, on_merge=dm.on_merge)
-        audit = [json.loads(l) for l in (self.ops / "audit.jsonl").read_text().splitlines()]
-        self.assertEqual([a["result"] for a in audit], ["merged", "unknown"])
-        self.assertEqual(self.lines, [("proj", f"[Discord] merge approved for spec-x @ {self.evfile()['sha']}")])
-        self.assertEqual(ops._default_merge.__name__, "_default_merge")
-
-    def test_default_on_merge_is_discord_merge(self):
-        src = self.posted()
-        out = ops._default_merge("proj", src, self.rec(src), self.add, NOW)
-        self.assertEqual(out["result"], "merged")
-
-
-class Questions(Base):
-    """A desk-on project: a merge request is a row of the question table (open_q is patched; no engine runs here)."""
-
+class Questions(DeskOn):
     def setUp(self):
         super().setUp()
-        self.asked, self.withdrawn = [], []
-        self.run_fn = lambda argv: self.fail(f"unexpected command {argv}")
-
-        def fake_open(run, project, source, subject, key, question, options, **kw):
-            self.asked.append((run, project, source, subject, key, question, options, kw))
-            return f"q{len(self.asked)}"
-
-        def fake_withdraw(run, project, reason, qid=None, key=None):
-            self.withdrawn.append((run, project, reason, qid, key, len(self.asked)))
-            return "withdrawn q1"
-        self.desk = mock.patch.object(tc_env, "desk_on", return_value=True)
-        for p in (self.desk, mock.patch.object(questions, "open_q", fake_open), mock.patch.object(questions, "withdraw", fake_withdraw)):
-            p.start()
-            self.addCleanup(p.stop)
         self.commit_files({"a.txt": "1\n"})
 
     def row(self, answer):
@@ -346,8 +303,8 @@ class Questions(Base):
         self.assertEqual((project, source, subject, key), ("proj", "merge", "spec-x", f"merge:7:{sha[:8]}"))
         self.assertEqual((question, options), ("merge feat into main?", ["merge", "keep"]))
         self.assertEqual(kw["ref"], {"task": "7", "sha": sha, "branch": "feat"})
-        self.assertEqual(kw["evidence"], self.evfile()["text"])   # ops not configured: stored all the same
-        self.assertEqual((r["question"], r["src_key"], r["ops"]), ("q1", key, False))
+        self.assertEqual(kw["evidence"], self.evfile()["text"])
+        self.assertEqual((r["question"], r["src_key"]), ("q1", key))
         self.assertEqual(self.feed(), [])
 
     def test_a_rerequest_for_a_moved_tip_withdraws_the_older_row_first(self):
@@ -372,18 +329,22 @@ class Questions(Base):
         self.request()
         self.assertEqual([w[4] for w in self.withdrawn], [old])
 
+    def test_the_stored_file_holds_only_what_the_check_and_the_question_need(self):
+        old = os.umask(0o022)
+        try:
+            self.request(findings=["f1"])
+        finally:
+            os.umask(old)
+        self.assertEqual(sorted(self.evfile()), sorted(["project", "task", "spec", "branch", "target", "repo", "tests", "verdict",
+                                                        "findings", "ts", "sha", "text"]))
+        mode = lambda p: stat.S_IMODE(p.stat().st_mode)
+        self.assertEqual((mode(tc_env.shared_dir()), mode(self.store), mode(self.store / "proj-7.json")), (0o700, 0o700, 0o600))
+        self.assertFalse((tc_env.agent_base() / "discord" / "_ops").exists())   # old ops folder
+
     def test_evidence_text_is_cut_at_1500(self):
         self.request(findings=["z" * 200] * 20)
         self.assertEqual(self.asked[0][7]["evidence"], self.evfile()["text"][:1500])
         self.assertEqual(len(self.asked[0][7]["evidence"]), 1500)
-
-    def test_desk_off_request_is_unchanged(self):
-        with mock.patch.object(tc_env, "desk_on", return_value=False):
-            r = self.request()
-        self.assertEqual(self.asked, [])
-        self.assertNotIn("question", r)
-        self.assertEqual([e["kind"] for e in self.feed()], ["merge_approval"])
-        self.assertFalse((self.ops / "evidence").exists())
 
     def test_apply_merge_on_same_tip_is_applied(self):
         self.request()
@@ -421,7 +382,7 @@ class Questions(Base):
         with redirect_stdout(out):
             rc = dm.main(["request", "--project", "proj", "--task", "7", "--spec", "spec-x", "--branch", "feat",
                           "--tests", "ok", "--verdict", "OK", "--repo", str(self.repo)])
-        self.assertEqual((rc, out.getvalue()), (0, "merge-request: asked q1 for spec-x\n"))
+        self.assertEqual((rc, out.getvalue()), (0, f"merge-request: asked q1 for spec-x @ {git(self.repo, 'rev-parse', 'feat')}\n"))
 
     def test_main_reports_a_question_that_could_not_be_opened(self):
         err = io.StringIO()
@@ -440,17 +401,11 @@ class Cli(Base):
 
     BASE = ["request", "--project", "proj", "--task", "7", "--spec", "spec-x", "--branch", "feat", "--tests", "12 passed", "--verdict", "OK"]
 
-    def test_posted_with_ops(self):
-        self.configure()
+    def test_posted(self):
         self.commit_files({"a.txt": "1\n"})
         rc, out, _ = self.run_main(*self.BASE, "--repo", str(self.repo), "--finding", "f1", "--finding", "f2")
-        self.assertEqual((rc, out), (0, "merge-request: posted spec-x\n"))
+        self.assertEqual((rc, out), (0, f"merge-request: posted spec-x @ {git(self.repo, 'rev-parse', 'feat')}\n"))
         self.assertIn("f2", self.feed()[0]["text"])
-
-    def test_posted_without_ops_says_so(self):
-        self.commit_files({"a.txt": "1\n"})
-        rc, out, _ = self.run_main(*self.BASE, "--repo", str(self.repo))
-        self.assertEqual((rc, out), (0, "merge-request: posted spec-x (ops bot not set up: project channel only)\n"))
 
     def test_repo_defaults_to_the_callers_toplevel(self):
         self.commit_files({"a.txt": "1\n"})
@@ -461,14 +416,13 @@ class Cli(Base):
         self.assertEqual(rc, 0)
 
     def test_bad_branch_rc_2_nothing_written_value_not_echoed(self):
-        self.configure()
         secret = "MTIzNDU2.abcdef.ghijklmnopqrstuvwxyz0123456789ABCDEFG;x"
         rc, out, err = self.run_main("request", "--project", "proj", "--task", "7", "--spec", "s", "--branch", secret,
                                      "--tests", "t", "--verdict", "v", "--repo", str(self.repo))
         self.assertEqual(rc, 2)
         self.assertNotIn(secret, out + err)
         self.assertEqual(self.feed(), [])
-        self.assertFalse((self.ops / "evidence").exists())
+        self.assertFalse(self.store.exists())
 
     def test_unknown_option_rc_2_without_echo(self):
         rc, out, err = self.run_main("request", "--nope", "SECRETVALUE")

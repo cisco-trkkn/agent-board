@@ -242,33 +242,7 @@ test('a card op in project mode sends nothing', async () => {
   put(s, { op: 'card', text: 'status again' });
   await s.bridge.tick();
   assert.deepStrictEqual(s.client.calls, []);
-  assert.deepStrictEqual([outboxLeft(s), failedLeft(s), s.logs, s.st().card_message_id], [[], [], [], s.card.id]);
-});
-
-test('a card op in ops mode still creates and edits', async () => {
-  const s = setup();
-  fs.writeFileSync(path.join(s.dir, 'bridge.json'), JSON.stringify({ command_center: 'C1', user: 'U1' }));
-  const bridge = createBridge({ dir: s.dir, client: s.client, ops: true, log: () => {}, now: () => s.clock.t, sleep: async () => {} });
-  put(s, { op: 'card', text: 'v1' });
-  await bridge.tick();
-  const id = s.st().card_message_id;
-  assert.ok(id);
-  s.clock.t += 31000;
-  put(s, { op: 'card', text: 'v2' });
-  await bridge.tick();
-  assert.deepStrictEqual([did(s, 'send'), did(s, 'edit'), did(s, 'delete')], [['C1'], [id], []]);
-});
-
-test('an ops bridge keeps its status card when it draws a needs_you op', async () => {
-  const s = setup();
-  fs.writeFileSync(path.join(s.dir, 'bridge.json'), JSON.stringify({ command_center: 'C1', user: 'U1' }));
-  const bridge = createBridge({ dir: s.dir, client: s.client, ops: true, log: () => {}, now: () => s.clock.t, sleep: async () => {} });
-  put(s, { op: 'card', text: 'v1' });
-  await bridge.tick();
-  const id = s.st().card_message_id;
-  put(s, board('v1'));
-  await bridge.tick();
-  assert.deepStrictEqual([did(s, 'delete'), s.st().card_message_id], [[], id]);
+  assert.deepStrictEqual([outboxLeft(s), failedLeft(s), s.logs, s.st().card_message_id], [[], [], ['dropped old card op', 'dropped old card op'], s.card.id]);
 });
 
 // ---- a project with no engine gets no needs_you op: the old card goes when the client is ready ----
@@ -282,15 +256,6 @@ test('ready with a board keeps the old card for the draw to delete', async () =>
   const s = await seeded({ withBoard: true });
   await s.bridge.onReady();
   assert.deepStrictEqual([did(s, 'delete'), s.st().card_message_id], [[], s.card.id]);
-});
-
-test('ready in ops mode keeps the status card', async () => {
-  const s = setup();
-  fs.writeFileSync(path.join(s.dir, 'bridge.json'), JSON.stringify({ command_center: 'C1', user: 'U1' }));
-  fs.writeFileSync(path.join(s.dir, 'bridge-state.json'), JSON.stringify({ card_message_id: 'm77' }));
-  const bridge = createBridge({ dir: s.dir, client: s.client, ops: true, log: () => {}, now: () => s.clock.t, sleep: async () => {} });
-  await bridge.onReady();
-  assert.deepStrictEqual([did(s, 'delete'), s.st().card_message_id], [[], 'm77']);
 });
 
 test('ready forgets an old card that is already gone, without a log line about it', async () => {

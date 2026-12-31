@@ -63,9 +63,20 @@ def discord_dir(project):
     return agent_base() / "discord" / project
 
 
-def ops_dir():
-    """The ops bot's state dir; same path as _dc_ops_dir in tools/lib/discord.zsh. `_ops` is never a valid project name."""
-    return agent_base() / "discord" / "_ops"
+HOST_PROJECT = "agent-board"   # its bot runs /new-project and gets the usage report; SOURCE_PROJECT in tools/discord-bridge/lib/commands.js
+
+
+def shared_dir():
+    """What the project bots share: views.json, ideas, sign-ins, merge evidence. `_shared` is never a valid project name."""
+    return agent_base() / "discord" / "_shared"
+
+
+def ensure_shared_dir():
+    """shared_dir(), created with mode 700 (and closed to 700 when it was open). Every writer into it calls this first."""
+    d = shared_dir()
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    d.chmod(0o700)
+    return d
 
 
 def feed_path(project):

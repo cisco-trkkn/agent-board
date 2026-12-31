@@ -24,7 +24,7 @@ labels="$({ grep -oE '^  [a-z_|-]+\)' "$R/bin/tmux-ctl" | tr -d ' )' | tr '|' '\
   grep -oE '"\$cmd" == [a-z-]+' "$R/bin/tmux-ctl" | awk '{print $3}' })"
 subs="$(sed -n '/^const SUBS = \[/,/\];/p' "$R/engine/lib/engine/cli.js" | grep -oE '"[a-z-]+"' | tr -d '"')"
 # the words of `tmux-ctl discord`'s own usage line: each alternative's first word
-dsubs="$(grep -F '_dc_usage() {' "$R/tools/lib/discord.zsh" | sed -e 's/.*\[--ops\] //' | tr '|' '\n' | awk '{print $1}')"
+dsubs="$(grep -F '_dc_usage() {' "$R/tools/lib/discord.zsh" | sed -e 's/.*tmux-ctl discord //' | tr '|' '\n' | awk '{print $1}')"
 known() { (( ${${(f)1}[(Ie)$2]} )) }
 typeset -A seen
 once() { [[ -z "${seen[$1]}" ]] && seen[$1]=1 }

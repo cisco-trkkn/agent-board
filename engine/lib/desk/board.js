@@ -1,6 +1,6 @@
 "use strict";
 // The pinned board (S4 d2 spec, "Design"): what needs the user, what is being worked on, what is next and what ended
-// since they last wrote. `gather` reads the engine database and the objects given; only the two readers touch files. Its
+// since they last wrote. `gather` reads the engine database and the objects given; only the readers touch files. Its
 // result is plain data with no Discord markup, which `render` turns into the board's text. Every time here (events.ts,
 // `now`, `seenAt`, the lead file's `ts` and `completed[].ts`) is in epoch seconds, fractions allowed.
 const fs = require("node:fs");
@@ -18,6 +18,8 @@ const PLAN_RUN = "Plan & run:"; // board/discord_feed.py _PLAN_RUN
 const LEAD_STALE_S = 30; // 3 x the board's 10 s tick
 const DONE_SHOWN = 6;
 const DAY_S = 86400;
+const SPARES_PROJECT = "agent-board"; // board/tc_env.py HOST_PROJECT
+const SPARES_LOW = 2; // fewer than this and the board says so
 
 const list = (v) => (Array.isArray(v) ? v : []);
 const isRun = (t) => String(t.subject).startsWith(PLAN_RUN);
@@ -143,16 +145,17 @@ function threadCount(db) {
   } catch (_) { return null; } // a database from before the threads
 }
 
-// -> {needs: open question rows, doing: [line], next: [line], done: {items: [{text, ts}], total, counts: {word: n}}, threads: {active, max} | null}
+// spares: readSpares' count or null.
+// -> {needs: open question rows, doing: [line], next: [line], done: {items: [{text, ts}], total, counts: {word: n}}, threads: {active, max} | null, spares: n | null}
 // lead: readLead's object or null. seenAt: readSeen's mark or null (then Done is the last 24 h).
-function gather(db, now, { config, lead, seenAt }) {
+function gather(db, now, { config, lead, seenAt, spares = null }) {
   const ts = lead && Number.isFinite(lead.ts) ? lead.ts : null;
   const fresh = ts !== null && now - ts <= LEAD_STALE_S ? lead : null; // a stale file shows nothing of the lead's side
   const tasks = list(fresh && fresh.tasks);
   const doing = doingLines(db, now, config, fresh, tasks);
   if (!fresh) doing.push(ts === null ? "lead side unknown" : `lead side unknown since ${since(ts, now)}`);
   const done = doneList(db, now, fresh, seenAt);
-  return { needs: store.openRows(db), threads: threadCount(db), doing: doing.map(oneLine), next: nextLines(db, tasks).map(oneLine),
+  return { needs: store.openRows(db), threads: threadCount(db), spares, doing: doing.map(oneLine), next: nextLines(db, tasks).map(oneLine),
     done: { ...done, items: done.items.map((i) => ({ ...i, text: oneLine(i.text) })) } };
 }
 
@@ -171,6 +174,18 @@ const readLead = (project) => readJson(project, "lead-board.json");
 function readSeen(project) {
   const v = (readJson(project, "bridge-state.json") || {}).user_seen_at;
   return Number.isFinite(v) ? v : null;
+}
+
+// The spare bots left (board/discord_spares.py): the folders of discord/_spare/ whose spare.json says `ok`. Only the
+// agent-board project's board shows it, so every other project gets null. An unreadable spare is not left.
+function readSpares(project) {
+  if (project !== SPARES_PROJECT) return null;
+  const root = path.join(path.dirname(path.dirname(outbox.dirOf(project))), "_spare");
+  let names;
+  try { names = fs.readdirSync(root); } catch (_) { return 0; }
+  return names.filter((name) => {
+    try { return JSON.parse(fs.readFileSync(path.join(root, name, "spare.json"), "utf8")).state === "ok"; } catch (_) { return false; }
+  }).length;
 }
 
 // The board's text. CARD_MAX leaves room under Discord's 2000 characters a message; DOING_SHORT keeps a collapsed Doing entry on one line.
@@ -209,7 +224,9 @@ function render(data, { updated, header, items = data.needs.map((r) => ({ row: r
   const needs = items.length ? [title, ...all.lines].join("\n") : "Nothing needs you";
   const foot = `updated ${pause.fmt(updated, updated)}`;
   const threads = data.threads ? `Threads: ${data.threads.active} of ${data.threads.max} active` : null;
-  const page = (sections, collapsed) => [header, sections[0], threads, ...sections.slice(1), collapsed ? `${HINT}\n${foot}` : foot].filter(Boolean).join("\n\n");
+  // a line of its own like Threads: no collapse step drops it
+  const spares = Number.isInteger(data.spares) && data.spares < SPARES_LOW ? `Spare bots: ${data.spares} left, top up at the Mac` : null;
+  const page = (sections, collapsed) => [header, sections[0], threads, spares, ...sections.slice(1), collapsed ? `${HINT}\n${foot}` : foot].filter(Boolean).join("\n\n");
   const fits = (t) => text.textLength(t) <= CARD_MAX;
   const op = (t, rows, full) => ({ op: "needs_you", text: t, rows, full });
 
@@ -238,4 +255,4 @@ function render(data, { updated, header, items = data.needs.map((r) => ({ row: r
   return op(page([[title, ...some.lines, more(items.length - some.shown, hidden.card)].join("\n")], true), some.rows, full);
 }
 
-module.exports = { gather, readLead, readSeen, render, since };
+module.exports = { gather, readLead, readSeen, readSpares, render, since };

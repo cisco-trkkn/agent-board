@@ -1,6 +1,5 @@
 'use strict';
-// Agent Board discord bridge: consumes <dir>/outbox, keeps the pinned board (reposted on `status`; ops mode: the status
-// card) and threads, writes <dir>/bridge-state.json, turns ab: component clicks into <dir>/events/*.json.
+// Agent Board discord bridge: consumes <dir>/outbox, keeps the pinned board (reposted on `status`) and threads, writes <dir>/bridge-state.json, turns ab: component clicks into <dir>/events/*.json.
 // The bot needs Manage Messages and Pin Messages.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -17,7 +16,6 @@ const shape = require('../../engine/lib/discord/shape');
 const sentLog = require('../../engine/lib/discord/sent_log');
 const deskMatch = require('../../engine/lib/desk/match'); // the engine's own command words: the bridge keeps no list
 
-const CARD_MIN_MS = 30000;
 const BACKOFF_START = 1000;
 const BACKOFF_CAP = 60000;
 const TICK_MS = 2000;
@@ -40,12 +38,8 @@ const DAY_MS = 24 * 3600 * 1000;
 const PIN_NOTICE_TYPE = 6; // discord.js MessageType.ChannelPinnedMessage
 const PIN_NOTICE_WAIT_MS = 1000;
 const PIN_FAILED_LINE = "couldn't pin the board; the old one stays";
-const HELD = Symbol('held');
 const PROMPT_MAX = 1500;
 const PROMPTS_KEEP = 200;
-const APPROVALS_KEEP = 500;
-const FILES_PAGE = 10;
-const SELECT_MAX = 25;
 const REPLY_MAX = 2000;
 const REPLY_TEXT_MAX = 1000;
 const DIALOGS_KEEP = 200;
@@ -137,12 +131,11 @@ function isRetryable(e) {
   return /socket hang up|fetch failed|network|timed? ?out/i.test(String(e?.message));
 }
 
-// desk: null (TC_DESK=0, ops mode, tests that do not inject one) or {add(row), start(), feedFile} (lib/desk.js real()).
-function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), heartbeat = watch.heartbeatFile(), desk = null, download = fetchBytes }) {
+// desk: null (TC_DESK=0, tests that do not inject one) or {add(row), start(), feedFile} (lib/desk.js real()).
+function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), heartbeat = watch.heartbeatFile(), desk = null, download = fetchBytes, Rest = null }) {
   const token = readToken(dir);
+  const isHost = path.basename(dir) === commands.SOURCE_PROJECT; // this bridge runs /new-project
   let st = stateLib.read(dir);
-  let pendingCard = null; // {text} held back by the 30 s throttle
-  let lastCardAt = -Infinity;
   let busy = false;
   let closed = false;
   let lastLiveAt = -Infinity;
@@ -180,21 +173,13 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
 
   const cfg = () => readJson(path.join(dir, 'bridge.json'), {});
   const save = () => stateLib.write(dir, st, now());
-  // The channel a bridge.json key names: `channel` in project mode, `command_center` / `approvals` in ops mode.
-  const chan = async (field) => {
-    const channel = cfg()[field];
-    if (!channel) throw new Error(`bridge.json has no ${field}`);
+  const home = async () => {
+    const { channel } = cfg();
+    if (!channel) throw new Error('bridge.json has no channel');
     const ch = await client.channels.fetch(channel);
     if (ch?.guildId && st.guild_id !== ch.guildId) { st.guild_id = ch.guildId; save(); }
     return ch;
   };
-  const home = () => chan(ops ? 'command_center' : 'channel');
-  const CARD_ROW = [{ type: 1, components: [
-    { type: 2, style: 4, label: 'Pause all', custom_id: 'ab:ops:pause-all' },
-    { type: 2, style: 3, label: 'Resume all', custom_id: 'ab:ops:resume-all' },
-    { type: 2, style: 2, label: 'Inbox', custom_id: 'ab:ops:inbox' },
-  ] }];
-  const cardPayload = (text) => ({ content: text, allowedMentions: { parse: [] }, ...(ops ? { components: CARD_ROW } : {}) });
 
   let pinWarned = false; // one `pin failed` line per process, create and retry paths alike
   const pinFailed = (e) => {
@@ -212,56 +197,8 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   // (desk cards), bridge (interaction answers, ireplies and the bridge's own notices).
   // The mention prefix and the thread link are added by the bridge: the shape check reads the text without them.
   const unwrapped = (t) => String(t ?? '').replace(/^<@[^>]+> /, '').replace(/\nhttps:\/\/discord\.com\/channels\/[^/\s]+\/[^/\s]+(?=\n| \(thread |$)/, '');
-  const logged = (via, p) => sentLog.logSent({ via, writer: ops ? '_ops' : path.basename(dir), text: p.content ?? '', passed: shape.check(unwrapped(p.content), { caps: 'post', files: p.files }).ok, now: now() });
+  const logged = (via, p) => sentLog.logSent({ via, writer: path.basename(dir), text: p.content ?? '', passed: shape.check(unwrapped(p.content), { caps: 'post', files: p.files }).ok, now: now() });
   const sendOwn = async (ch, payload, via = 'board') => { const msg = noteOwn(await ch.send(payload)); logged(via, payload); return msg; };
-
-  async function createCard(text) {
-    const ch = await home();
-    const msg = await sendOwn(ch, cardPayload(text));
-    st.card_message_id = msg.id; save();
-    lastCardAt = now();
-    try { await msg.pin(); st.card_pinned = true; } catch (e) { st.card_pinned = false; pinFailed(e); }
-    save();
-  }
-
-  async function doCard(text) {
-    if (!st.card_message_id) return createCard(text);
-    const ch = await home();
-    try {
-      const msg = await ch.messages.fetch(st.card_message_id);
-      await msg.edit(cardPayload(text));
-      lastCardAt = now();
-      if (st.card_pinned === false) { // a missing key is a legacy, already pinned card
-        try { await msg.pin(); st.card_pinned = true; save(); } catch (e) { pinFailed(e); }
-      }
-    } catch (e) {
-      if (e?.code !== UNKNOWN_MESSAGE) throw e;
-      st.card_message_id = null;
-      await createCard(text);
-    }
-  }
-
-  // Delete the held card files (superseded ops) once an edit has been accepted.
-  function release() {
-    for (const n of pendingCard?.names || []) outbox.remove(dir, n);
-    pendingCard = null;
-  }
-
-  async function opCard(op, name) {
-    if (st.card_message_id && now() - lastCardAt < CARD_MIN_MS) {
-      pendingCard = { text: op.text, names: [...(pendingCard?.names || []), name] };
-      return HELD; // files stay in the outbox until the coalesced edit is accepted
-    }
-    await doCard(op.text);
-    release(); // this op and any held, superseded card ops were accepted
-  }
-
-  async function flushCard() {
-    if (pendingCard && now() - lastCardAt >= CARD_MIN_MS) {
-      await doCard(pendingCard.text);
-      release();
-    }
-  }
 
   async function opThread(op) {
     if (st.threads[op.key]) return;
@@ -272,7 +209,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
 
   // ---- Idea threads (spec S3 b threads §3, §4). st.threads[key] is the record; idea-threads.json is rewritten from it.
   const isIdea = (key) => String(key ?? '').startsWith('idea:'); // any such key: an idea post never goes to the home channel
-  function saveIdeas() { save(); if (!ops) idea.write(dir, st.threads); }
+  function saveIdeas() { save(); idea.write(dir, st.threads); }
 
   // Engine rows wait in st.idea_rows until inbox-add takes them: a threadDelete event has no outbox file to retry.
   // Delivery semantics: at least once, in order; the engine drops a repeat by its source id.
@@ -475,14 +412,14 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   // page or a failed fetch says so in that thread; a failed one keeps the gap for the next ready.
   // Called first thing at a ready, before any await: a live message that arrives meanwhile moves idea_last, not the gap.
   function markIdeaGaps() {
-    if (ops || !desk) return;
+    if (!desk) return;
     for (const key of ideaKeys()) st.idea_gap[key] ||= st.idea_last[key] || '0';
     save();
   }
   const gapWarned = new Set();
   let ideaCatching = null;
   function catchUpIdeas() {
-    if (ops || !desk) return Promise.resolve();
+    if (!desk) return Promise.resolve();
     if (ideaCatching) return ideaCatching;
     ideaCatching = (async () => {
       try {
@@ -511,7 +448,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   // The Start button of the engine-stopped line: an allowlisted user in an idea thread; an engine that already runs is
   // success (desk.start treats `already running` as done). No expiry: the button stands as long as the message does.
   async function onIdeaStart(i) {
-    const key = desk && !ops ? idea.keyOf(st, i.channelId ?? i.channel?.id) : null;
+    const key = desk ? idea.keyOf(st, i.channelId ?? i.channel?.id) : null;
     if (!key) { await answer(i, 'This button belongs to an idea thread.'); return; }
     try { await i.update({ content: 'Starting the engine.', allowedMentions: { parse: [] }, components: [] }); } catch (e) { say(`ack failed: ${snip(e?.message)}`); }
     try { await desk.start(); st.idea_down = {}; save(); say(`desk: engine start asked from ${key}`); } catch (e) {
@@ -705,7 +642,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     payload.content = sp.content;
     if (sp.files.length) payload.files = sp.files;
     let sent;
-    try { sent = await sendOwn(await (ops ? chan('approvals') : home()), payload); } finally { sp.done(); }
+    try { sent = await sendOwn(await home(), payload); } finally { sp.done(); }
     st.dialogs[op.key] = sent.id;
     trim(st.dialogs, DIALOGS_KEEP);
     save();
@@ -751,55 +688,6 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     say(`prompt ${snip(op.key)} ${snip(op.tool)}`);
   }
 
-  const cut = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t);
-
-  async function opApproval(op) {
-    if (!ops) throw new Error('approval op needs ops mode');
-    const c = cfg();
-    const key = String(op.key);
-    const row = (buttons) => ({ type: 1, components: buttons });
-    const comps = [];
-    if (op.kind === 'perm') {
-      comps.push(row([
-        { type: 2, style: 3, label: 'Allow once', custom_id: `ab:ops:allow:${key}` },
-        { type: 2, style: 4, label: 'Deny', custom_id: `ab:ops:deny:${key}` },
-      ]));
-    } else if (op.kind === 'merge') {
-      comps.push(row([
-        { type: 2, style: 3, label: 'Merge', custom_id: `ab:ops:merge:${key}` },
-        { type: 2, style: 2, label: 'Keep branch', custom_id: `ab:ops:keep:${key}` },
-        { type: 2, style: 1, label: 'Show files', custom_id: `ab:ops:files:${key}:0` },
-      ]));
-      const files = views()?.evidence?.[key]?.files;
-      if (Array.isArray(files) && files.length) {
-        comps.push(row([{
-          type: 3, custom_id: `ab:ops:diff:${key}`, placeholder: 'Show a diff',
-          options: files.slice(0, SELECT_MAX).map((f) => ({ label: cut(String(f.path), 100), value: String(f.path).slice(0, 100) })),
-        }]));
-      }
-    } else if (op.link) {
-      const project = op.project || views()?.approvals?.find((a) => a.key === key)?.project || 'project';
-      comps.push(row([{ type: 2, style: 5, label: cut(`Reply in ${project}`, 80), url: String(op.link) }]));
-    }
-    let text = String(op.text ?? '');
-    const payload = { allowedMentions: { parse: [] } };
-    if (op.mention_user && c.user) {
-      text = `<@${c.user}> ${text}`;
-      payload.allowedMentions = { users: [String(c.user)] };
-    }
-    const sp = spillOut(text, REPLY_MAX);
-    payload.content = sp.content;
-    if (sp.files.length) payload.files = sp.files;
-    if (comps.length) payload.components = comps;
-    const ch = await chan('approvals');
-    let msg;
-    try { msg = await sendOwn(ch, payload); } finally { sp.done(); }
-    st.approvals[key] = msg.id;
-    trim(st.approvals, APPROVALS_KEEP);
-    save();
-    say(`approval ${snip(key)} ${snip(op.kind)}`);
-  }
-
   async function opEdit(op) {
     const key = op.key;
     let cleared = false;
@@ -808,7 +696,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     const sp = Object.hasOwn(st.source_prompts, key) ? st.source_prompts[key] : null; // a /source reply lives in the channel the command ran in
     const postHome = () => (Object.hasOwn(st.post_channels, key) ? client.channels.fetch(st.post_channels[key]) : home());
     const where = sp ? [{ [key]: sp.id }, () => client.channels.fetch(sp.channel)]
-      : [[st.prompts, home], [st.posts, postHome], [st.approvals, () => chan('approvals')], [st.dialogs, () => (ops ? chan('approvals') : home())]].find(([m]) => m[key]);
+      : [[st.prompts, home], [st.posts, postHome], [st.dialogs, home]].find(([m]) => m[key]);
     if (!where) { say(`edit ${snip(key)}: no message`); return; }
     let ch = null;
     try {
@@ -831,11 +719,11 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     }
   }
 
-  // The board replaces the old status card (S4 d2, project mode): once the board's id is saved, delete the card and forget
+  // The board replaces the old status card (S4 d2): once the board's id is saved, delete the card and forget
   // it. A delete that fails for any reason but a gone message keeps the id for the next draw.
   let oldCardWarned = false;
   async function dropOldCard(ch) {
-    if (ops || !st.card_message_id) return;
+    if (!st.card_message_id) return;
     try { await (await ch.messages.fetch(st.card_message_id)).delete(); } catch (e) {
       if (e?.code !== UNKNOWN_MESSAGE) {
         if (!oldCardWarned) { oldCardWarned = true; say(`old card delete failed: ${snip(e?.message)}`); }
@@ -992,22 +880,47 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     say(`ireply ${snip(iid)} fell back to post`);
   }
 
-  // /new-project (ops only): the two Discord-side steps. Each answers with an np_result event carrying the op's req, so the
+  // /new-project (the host bridge only): the two Discord-side steps. Each answers with an np_result event carrying the op's req, so the
   // board can drop a stale or repeated answer. 5xx/429/network failures are retried by withRetry; any other failure is an answer.
   const SNOWFLAKE = /^[0-9]{1,20}$/;
   const NP_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/;
   const npResult = (op, extra) => writeEvent({ type: 'np_result', action: op.op, name: String(op.name), req: String(op.req), ...extra, ts: now() });
   const npError = (e) => (e?.code === 50013 || statusOf(e) === 403 ? 'missing permissions' : `status ${statusOf(e) ?? '?'}: ${snip(e?.message)}`);
+  // One POST makes the channel private: everyone is denied View Channel; the user, the new bot and this (the agent-board) bot are
+  // allowed. Without its own overwrite a bot does not see the channel it made, and a repeated op would make a second one.
+  // A channel of that name is only reported: the board asks the user before it uses one.
+  const VIEW_CHANNEL = String(1 << 10);
+  // For the create POST alone. discord.js resends a request itself on a 5xx, a timeout or a reset, a POST too and without the
+  // look-up: a lost answer would make a second channel. With no retry there, withRetry reruns the whole op, list first.
+  let once;
+  const onceRest = () => (once ??= new (Rest ?? require('discord.js').REST)({ version: '10', retries: 0 }).setToken(readToken(dir)));
   async function opCreateChannel(op) {
-    if (!ops) throw new Error('create_channel op needs ops mode');
-    if (!SNOWFLAKE.test(String(op.guild)) || !NP_NAME.test(String(op.name)) || typeof op.req !== 'string') throw new Error('create_channel: bad guild, name or req');
+    if (!isHost) throw new Error('create_channel op needs the agent-board bridge');
+    if (![op.guild, op.user, op.bot].every((v) => SNOWFLAKE.test(String(v))) || !/^[0-9]{1,20}$/.test(String(op.allow))
+      || !NP_NAME.test(String(op.name)) || typeof op.req !== 'string') throw new Error('create_channel: bad guild, user, bot, allow, name or req');
     const want = String(op.name).toLowerCase(); // Discord stores text channel names in lower case
     try {
       const list = await client.rest.get(`/guilds/${op.guild}/channels`);
-      const have = (Array.isArray(list) ? list : []).find((c) => c?.type === 0 && String(c.name).toLowerCase() === want);
-      const ch = have || await client.rest.post(`/guilds/${op.guild}/channels`, { body: { name: want, type: 0 } });
-      npResult(op, { ok: true, channel_id: String(ch.id), existed: !!have });
-      say(`create_channel ${snip(want)} ${have ? 'existed' : 'created'}`);
+      if (!Array.isArray(list)) {
+        npResult(op, { ok: false, error: 'could not list channels' });
+        say(`create_channel ${snip(want)} failed: could not list channels`);
+        return;
+      }
+      // any channel of that name counts, a category (type 4) excepted; one that can hold messages (text, announcement) first
+      const named = list.filter((c) => c && c.type !== 4 && String(c.name).toLowerCase() === want);
+      const have = named.find((c) => c.type === 0 || c.type === 5) || named[0];
+      if (have) {
+        npResult(op, { ok: false, error: 'channel exists', channel_id: String(have.id), channel_type: have.type });
+        say(`create_channel ${snip(want)} exists`);
+        return;
+      }
+      const member = (id, allow) => ({ id: String(id), type: 1, allow, deny: '0' });
+      const ch = await onceRest().post(`/guilds/${op.guild}/channels`, { body: { name: want, type: 0, permission_overwrites: [
+        { id: String(op.guild), type: 0, allow: '0', deny: VIEW_CHANNEL }, // the @everyone role's id is the guild's
+        member(op.user, VIEW_CHANNEL), member(op.bot, String(op.allow)), member(client.user.id, VIEW_CHANNEL),
+      ] } });
+      npResult(op, { ok: true, channel_id: String(ch.id) });
+      say(`create_channel ${snip(want)} created`);
     } catch (e) {
       if (isRetryable(e)) throw e;
       npResult(op, { ok: false, error: npError(e) });
@@ -1015,7 +928,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     }
   }
   async function opChannelOverwrite(op) {
-    if (!ops) throw new Error('channel_overwrite op needs ops mode');
+    if (!isHost) throw new Error('channel_overwrite op needs the agent-board bridge');
     if (!SNOWFLAKE.test(String(op.channel)) || !SNOWFLAKE.test(String(op.user)) || !/^[0-9]{1,20}$/.test(String(op.allow))
       || !NP_NAME.test(String(op.name)) || typeof op.req !== 'string') throw new Error('channel_overwrite: bad channel, user, allow, name or req');
     try {
@@ -1029,7 +942,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     }
   }
 
-  // ---- Lead liveness (spec 2026-11-23-remote-lead-liveness §2). Project mode only.
+  // ---- Lead liveness (spec 2026-11-23-remote-lead-liveness §2).
   // Delivery semantics: handlers run on one JS thread and liveTick only inside the serialized tick(); an out-of-order or
   // repeated messageCreate is dropped by the snowflake `newer` guard (no reset, no file write); the outbox ops are
   // at-least-once and idempotent (adding or removing the same emoji twice ends in the same state). `shown` and `added`
@@ -1050,7 +963,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   }
 
   function track(msg) {
-    if (ops || !msg || msg.channel?.id !== cfg().channel) return;
+    if (!msg || msg.channel?.id !== cfg().channel) return;
     if (msg.id !== undefined && (!st.home_last_id || newer(msg.id, st.home_last_id))) { st.home_last_id = String(msg.id); save(); }
     const t = L.target;
     if (msg.author?.id === client.user?.id) {
@@ -1073,7 +986,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   }
 
   function liveTick() {
-    if (ops || closed || !L.target || now() - lastLiveAt < LIVE_MS) return;
+    if (closed || !L.target || now() - lastLiveAt < LIVE_MS) return;
     lastLiveAt = now();
     const answered = L.bot_after.some((id) => !st.own_sent.includes(id));
     const want = liveness.pick(liveness.readState(path.join(dir, 'lead-state.json')), { ...L.target, answered }, now());
@@ -1128,10 +1041,10 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     try { await sendOwn(await home(), { content: sp.content, allowedMentions: { parse: [] }, ...(sp.files.length ? { files: sp.files } : {}) }); } finally { sp.done(); }
   }
 
-  // Project mode has no status card: a `card` op is consumed and nothing is sent.
-  const dropCard = () => {};
+  // `card` and `approval` ops of an older board that are still in an outbox: consumed, nothing is sent.
+  const dropOld = (op) => { say(`dropped old ${op.op} op`); };
 
-  const handlers = { needs_you: drawNeedsYou, liveness_reply: opLivenessReply, liveness: opLiveness, create_channel: opCreateChannel, channel_overwrite: opChannelOverwrite, ireply: opIreply, presence: opPresence, approval: opApproval, dialog: opDialog, prompt: opPrompt, edit: opEdit, post: opPost, card: ops ? opCard : dropCard, thread: opThread, archive: opArchive, idea_thread: opIdeaThread };
+  const handlers = { needs_you: drawNeedsYou, liveness_reply: opLivenessReply, liveness: opLiveness, create_channel: opCreateChannel, channel_overwrite: opChannelOverwrite, ireply: opIreply, presence: opPresence, approval: dropOld, dialog: opDialog, prompt: opPrompt, edit: opEdit, post: opPost, card: dropOld, thread: opThread, archive: opArchive, idea_thread: opIdeaThread };
 
   // Run fn until it succeeds; 5xx/network backs off 1s,2s,4s… capped at 60s. Throws on 4xx.
   async function withRetry(fn) {
@@ -1172,11 +1085,6 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (busy) return;
     busy = true;
     try {
-      try { await withRetry(flushCard); } catch (e) {
-        say(`card flush failed: ${snip(e?.message)}`);
-        for (const n of pendingCard?.names || []) { try { outbox.moveToFailed(dir, n, reasonOf(e)); } catch { /* already gone */ } }
-        pendingCard = null;
-      }
       for (const name of queuedOps()) {
         if (closed) break;
         let op;
@@ -1186,8 +1094,8 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
         const h = op && handlers[op.op];
         if (!h) { outbox.moveToFailed(dir, name, `invalid op: ${snip(op?.op)}`); say(`failed ${name}: invalid op`); continue; }
         try {
-          const r = await withRetry(() => h(op, name));
-          if (r !== HELD) outbox.remove(dir, name);
+          await withRetry(() => h(op));
+          outbox.remove(dir, name);
         } catch (e) {
           if (closed && isRetryable(e)) break; // shutting down: leave the file for the next run
           outbox.moveToFailed(dir, name, reasonOf(e));
@@ -1309,11 +1217,11 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     return posted;
   }
 
-  // Night watch (spec 2026-11-23-night-watch-design.md §5): project mode only, called every watch.CHECK_MS by main().
+  // Night watch (spec 2026-11-23-night-watch-design.md §5): called every watch.CHECK_MS by main().
   // State in <dir>/watch-state.json, so a bridge restart neither repeats a down post nor forgets one.
   let watching = false;
   async function watchTick() {
-    if (ops || closed || watching) return null;
+    if (closed || watching) return null;
     watching = true;
     try {
       const file = path.join(dir, 'watch-state.json');
@@ -1336,7 +1244,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   async function register(ch) {
     if (registered || !ch?.guildId) return;
     registered = true;
-    try { await client.application.commands.set(commands.payload(ops, path.basename(dir)), ch.guildId); say('commands registered'); } catch (e) {
+    try { await client.application.commands.set(commands.payload(path.basename(dir)), ch.guildId); say('commands registered'); } catch (e) {
       registered = false;
       say(`commands registration failed: ${snip(e?.message)}`);
     }
@@ -1354,7 +1262,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   function advance(id) { if (st.gap_after && newer(id, st.gap_after)) { st.gap_after = String(id); save(); } }
   function catchUp(snapshot) {
     if (catching) return catching;
-    if (ops || !st.gap_after) return Promise.resolve();
+    if (!st.gap_after) return Promise.resolve();
     catching = (async () => {
       try {
         const ch = await home();
@@ -1407,16 +1315,10 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     return new Set(Array.isArray(a) ? a.map(String) : []);
   }
 
-  // views.json: the ops dir's own, or from a project dir the sibling _ops dir's.
+  // views.json, written by the board.
   const views = () => {
-    const v = readJson(ops ? path.join(dir, 'views.json') : path.join(path.dirname(dir), '_ops', 'views.json'), null);
+    const v = readJson(path.join(path.dirname(dir), '_shared', 'views.json'), null);
     return v && typeof v === 'object' ? v : null;
-  };
-
-  // The ops bot's allowlist (a project bot only): who may act on a project that is not its own.
-  const opsAllow = () => {
-    const a = readJson(path.join(path.dirname(dir), '_ops', 'access.json'), null)?.allowFrom;
-    return new Set(Array.isArray(a) ? a.map(String) : []);
   };
 
   function writeEvent(ev) {
@@ -1448,63 +1350,6 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
       else await i.reply({ ...body, flags: EPHEMERAL });
       logged('bridge', body);
     } catch (e) { say(`reply failed: ${snip(e?.message)}`); } finally { sp.done(); for (const o of own) { try { fs.unlinkSync(o.attachment); } catch { /* already gone */ } } }
-  }
-
-  const fence = commands.fence;
-
-  function filesPage(key, page, data) {
-    const files = data?.evidence?.[key]?.files;
-    if (!Array.isArray(files) || !files.length) return { content: 'No file list for this approval.' };
-    const pages = Math.ceil(files.length / FILES_PAGE);
-    const p = Math.min(Math.max(page, 0), pages - 1);
-    const body = files.slice(p * FILES_PAGE, (p + 1) * FILES_PAGE).map((f) => `${f.path} +${f.add} -${f.del}`).join('\n');
-    const btns = [];
-    if (p > 0) btns.push({ type: 2, style: 2, label: 'Prev', custom_id: `ab:ops:files:${key}:${p - 1}` });
-    if (p < pages - 1) btns.push({ type: 2, style: 2, label: 'Next', custom_id: `ab:ops:files:${key}:${p + 1}` });
-    return { content: `${body}\npage ${p + 1}/${pages}`, components: btns.length ? [{ type: 1, components: btns }] : [] };
-  }
-
-  // ab:ops:* clicks in ops mode. Read-only buttons are answered here from views.json; actions become click events.
-  async function onOpsInteraction(i, id) {
-    const user = String(i.user?.id);
-    const ev = (e) => writeEvent({ ...e, user, ts: now() });
-    const read = (what) => { ev({ type: 'read', what }); say(`read ${snip(what)}`); };
-    let m;
-    if (id === 'ab:ops:inbox' || (m = /^ab:ops:files:([^:]+):(\d+)$/.exec(id)) || (m = /^ab:ops:diff:([^:]+)$/.exec(id))) {
-      const data = views();
-      if (!data || typeof data !== 'object') { await answer(i, 'Board data not available yet.'); read(id); return; }
-      if (id === 'ab:ops:inbox') { const r = commands.inboxText(data); await answer(i, r.content, undefined, r.files); }
-      else if (id.startsWith('ab:ops:files:')) { const r = filesPage(m[1], Number(m[2]), data); await answer(i, r.content, r.components); }
-      else {
-        const ev0 = data.evidence?.[m[1]];
-        const want = String(i.values?.[0] ?? '');
-        const file = ev0?.files?.find((f) => String(f.path).slice(0, 100) === want);
-        const d = ev0?.diffs?.[file ? file.path : want];
-        await answer(i, typeof d === 'string' ? `\`\`\`diff\n${fence(d)}\n\`\`\`` : `No diff stored for ${cut(want, 200)}.`);
-      }
-      read(id);
-      return;
-    }
-    if ((m = /^ab:ops:spec:([^:]+)$/.exec(id))) {
-      const data = views();
-      if (!data || typeof data !== 'object') { await answer(i, 'Board data not available yet.'); read(id); return; }
-      const want = String(i.values?.[0] ?? '');
-      const spec = (Array.isArray(data.specs?.[m[1]]) ? data.specs[m[1]] : []).find((x) => String(x?.key) === want);
-      await answer(i, spec ? cut(String(spec.summary ?? ''), REPLY_MAX) : 'that spec is no longer in the queue');
-      read(id);
-      return;
-    }
-    if (id === 'ab:ops:pause-all') {
-      await answer(i, 'Pause every running queue?', [{ type: 1, components: [
-        { type: 2, style: 4, label: 'Confirm pause all', custom_id: `ab:ops:pause-all-confirm:${now()}` },
-      ] }]);
-      read(id);
-      return;
-    }
-    if (id.startsWith('ab:ops:pause-all-confirm:') || id === 'ab:ops:resume-all') await answer(i, 'Sent.', []);
-    else { try { await i.deferUpdate(); } catch (e) { say(`ack failed: ${snip(e?.message)}`); } }
-    ev({ type: 'click', custom_id: id, message_id: i.message?.id, channel_id: i.channelId });
-    say(`event ${snip(id)}`);
   }
 
   // A plain {type:2,...} button of the clicked message's rows, from a discord.js component or a plain object.
@@ -1575,7 +1420,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   // `source: <url> [name]` by an allowlisted user outside the home channel (a home-channel message is the lead's): one
   // source event with the text as typed. Only the scout's own project bot forwards it; liveness tracking is untouched.
   function onSourceMessage(msg) {
-    if (ops || path.basename(dir) !== commands.SOURCE_PROJECT) return;
+    if (path.basename(dir) !== commands.SOURCE_PROJECT) return;
     const text = String(msg.content ?? '').trim();
     const channel = String(msg.channel?.id ?? msg.channelId ?? '');
     if (!SOURCE_RE.test(text) || !channel || channel === cfg().channel) return;
@@ -1663,7 +1508,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
       { prompt: isCmd, failed: () => { if (mine()) { delete L.target.desk; save(); } } }); // not taken: the lead-down mark applies again
     say(`desk message ${snip(msg.id)}`);
   }
-  const isHome = (msg) => !ops && String(msg.channel?.id ?? msg.channelId ?? '') === String(cfg().channel ?? '');
+  const isHome = (msg) => String(msg.channel?.id ?? msg.channelId ?? '') === String(cfg().channel ?? '');
 
   // The mark behind the board's "Done since you last wrote": st.user_seen_at, epoch seconds, never moving backwards.
   // Delivery semantics: the value is a max, so a repeated, caught-up or out-of-order delivery is harmless.
@@ -1677,7 +1522,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   const readOnly = (text) => deskMatch.match(text, { specs: [], replyCard: null }) !== null && READ_ONLY.has(text.split(/\s+/)[0].toLowerCase());
   // An allowlisted user's own message in the home channel or one of its threads.
   function noteSeen(msg) {
-    if (!desk || ops || !allowFrom().has(String(msg.author?.id)) || !isPlain(msg)) return;
+    if (!desk || !allowFrom().has(String(msg.author?.id)) || !isPlain(msg)) return;
     if (!isHome(msg) && !(cfg().channel && msg.channel?.parentId === cfg().channel)) return;
     const text = String(msg.content ?? '').trim();
     if (text && !readOnly(text)) markSeen(msg.createdTimestamp);
@@ -1691,7 +1536,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     noteSeen(msg); // here, before the routing: thread text goes to onSourceMessage, an armed reply returns below
     const ref = msg.reference?.messageId;
     if (!ref || !Object.hasOwn(st.reply_armed, ref)) {
-      const key = desk && !ops ? idea.keyOf(st, msg.channel?.id ?? msg.channelId) : null; // a message of an idea thread: the engine's, never a home command, `source:` or `missed`
+      const key = desk ? idea.keyOf(st, msg.channel?.id ?? msg.channelId) : null; // a message of an idea thread: the engine's, never a home command, `source:` or `missed`
       if (key) return ideaIntake(key, msg);
       return desk && isHome(msg) ? onDeskMessage(msg) : onSourceMessage(msg);
     }
@@ -1709,8 +1554,8 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (await commands.handle(i, ctx)) return;
     const id = i?.customId;
     if (typeof id !== 'string' || !id.startsWith('ab:')) return;
-    const qTap = desk && !ops && deskLib.QTAP_RE.test(id);
-    const deskTap = desk && !ops && (deskLib.TAP_RE.test(id) || qTap);
+    const qTap = desk && deskLib.QTAP_RE.test(id);
+    const deskTap = desk && (deskLib.TAP_RE.test(id) || qTap);
     const ideaStart = id === IDEA_START;
     const startTap = deskLib.START_RE.exec(id); // matched with no desk too: a leftover prompt is never an event
     // desk cards live in the home channel and in idea threads; the bridge's own Start prompt at home only
@@ -1718,7 +1563,6 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (!allowFrom().has(String(i.user?.id)) || (deskTap && !cardPlace) || (startTap && !isHome(i))) {
       try { const no = { content: 'Not authorized.', flags: 64 }; await i.reply(no); logged('bridge', no); } catch (e) { say(`reply failed: ${snip(e?.message)}`); }
       say(`click ${snip(id)}: not authorized`);
-      if (ops && id.startsWith('ab:ops:')) writeEvent({ type: 'rejected', what: id, user: String(i.user?.id), ts: now() });
       return;
     }
     if (ideaStart) return onIdeaStart(i);
@@ -1733,7 +1577,6 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     }
     const dm = DLG_RE.exec(id);
     if (dm) return onDialogInteraction(i, id, dm);
-    if (ops && id.startsWith('ab:ops:')) return onOpsInteraction(i, id);
     try { await i.deferUpdate(); } catch (e) { say(`ack failed: ${snip(e?.message)}`); }
     const ts = now();
     const base = { user: i.user?.id, message_id: i.message?.id, ts };
@@ -1767,8 +1610,8 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (user?.partial) user = await user.fetch();
     if (!user || user.bot || !allowFrom().has(String(user.id))) return;
     const emoji = String(reaction.emoji?.name ?? '').replace(/\uFE0F/g, '');
-    if (!ops && emoji === '❓') return onAsk(reaction, user);
-    if (!ops && emoji === '✅') { // a pending scout source prompt, in whatever channel it is: the board adds the source
+    if (emoji === '❓') return onAsk(reaction, user);
+    if (emoji === '✅') { // a pending scout source prompt, in whatever channel it is: the board adds the source
       const prompts = readJson(path.join(dir, SCOUT_PROMPTS), null);
       const mid = String(reaction.message?.id ?? '');
       if (mid && prompts && typeof prompts === 'object' && !Array.isArray(prompts) && Object.hasOwn(prompts, mid)) {
@@ -1784,7 +1627,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
     if (!msg || msg.author?.id !== client.user?.id) return;
     const home = cfg().channel;
     if (!home || (msg.channel?.id !== home && msg.channel?.parentId !== home)) return;
-    const command = desk && !ops ? DESK_REACT[emoji] : undefined;
+    const command = desk ? DESK_REACT[emoji] : undefined;
     if (command) { // a desk row, answered by the engine's Confirm card
       let taken = true;
       await deskAdd({ source: 'user', source_id: String(now() * 100 + (reactSeq++ % 100)), payload: { text: command, reaction: true, message_id: String(msg.id), author_id: String(user.id) } },
@@ -1822,32 +1665,34 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
   function close() { closed = true; }
 
   // At start: the list the lead's plugin reads is rebuilt from the state.
-  if (!ops) { try { idea.write(dir, st.threads); } catch (e) { say(`idea-threads.json not written: ${snip(e?.message)}`); } }
+  try { idea.write(dir, st.threads); } catch (e) { say(`idea-threads.json not written: ${snip(e?.message)}`); }
 
-  // /new-project's pasted token (ops only): a one-shot mode-600 file under <dir>/np-token/, never an event or a log line.
+  // /new-project's pasted token (the host bridge only): a one-shot mode-600 file under <state>/discord/_shared/np-token/, never
+  // an event or a log line.
   // Returns the file's base name; the board reads it, pipes it into tmux-ctl discord token and deletes it.
+  const tokenDir = path.join(path.dirname(dir), '_shared', 'np-token');
   function writeTokenFile(tok) {
-    if (!ops) throw new Error('token files need ops mode');
-    const tdir = path.join(dir, 'np-token');
-    fs.mkdirSync(tdir, { recursive: true, mode: 0o700 });
-    fs.chmodSync(tdir, 0o700);
+    if (!isHost) throw new Error('token files need the agent-board bridge');
+    fs.mkdirSync(tokenDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(tokenDir, 0o700);
     const name = `${now()}-${crypto.randomBytes(4).toString('hex')}.tok`;
-    fs.writeFileSync(path.join(tdir, name), tok, { mode: 0o600, flag: 'wx' });
+    fs.writeFileSync(path.join(tokenDir, name), tok, { mode: 0o600, flag: 'wx' });
     return name;
   }
-  const dropTokenFile = (name) => { try { fs.rmSync(path.join(dir, 'np-token', path.basename(String(name))), { force: true }); } catch { /* gone */ } };
+  const dropTokenFile = (name) => { try { fs.rmSync(path.join(tokenDir, path.basename(String(name))), { force: true }); } catch { /* gone */ } };
 
   // /source: remember the interaction's reply (kept on disk, unlike the interaction itself), so the board's later
   // `edit` op with key scout-src:<message id> changes that message in place.
   const notePrompt = (mid, channel) => { st.source_prompts[`scout-src:${mid}`] = { id: String(mid), channel: String(channel) }; trim(st.source_prompts, PROMPTS_KEEP); save(); };
 
-  const ctx = { dir, ops, notePrompt, homeChannel: () => (ops ? null : cfg().channel), commandCenter: () => (ops ? cfg().command_center ?? null : null), writeTokenFile, dropTokenFile, opsAllow, views, allowFrom, writeEvent, now, say, snip, answer, fence, keep, logged, NO_MENTIONS };
+  const ctx = { dir, notePrompt, homeChannel: () => cfg().channel, writeTokenFile, dropTokenFile, views, allowFrom, writeEvent, now, say, snip, answer, keep, logged, NO_MENTIONS };
   return { ctx, tick, watchTick, onInteraction, onReaction, onMessage, onReady, onDisconnect, attach, close, TICK_MS };
 }
 
 function main() {
   const dir = process.argv[2];
-  if (!dir) { console.error('usage: node bridge.js <dir> [--ops]'); process.exit(2); }
+  if (!dir) { console.error('usage: node bridge.js <dir>'); process.exit(2); }
+  if (path.basename(path.resolve(dir)).startsWith('_')) { console.error('not a project folder'); process.exit(2); } // shared state, not a bot
   fs.mkdirSync(dir, { recursive: true });
   const token = readToken(dir);
   if (!token) { console.error('no DISCORD_BOT_TOKEN in <dir>/.env'); process.exit(2); }
@@ -1870,9 +1715,8 @@ function main() {
     intents: [I.Guilds, I.GuildMessages, I.GuildMessageReactions, I.DirectMessages, I.DirectMessageReactions, I.MessageContent],
     partials: [Partials.Message, Partials.Channel, Partials.Reaction, Partials.User],
   });
-  const isOps = process.argv.includes('--ops');
-  const desk = !isOps && process.env.TC_DESK !== '0' ? deskLib.real({ dir, tmuxCtl: process.env.TC_TMUX_CTL || path.resolve(__dirname, '../../bin/tmux-ctl') }) : null;
-  bridge = createBridge({ dir, client, ops: isOps, log, desk });
+  const desk = process.env.TC_DESK !== '0' ? deskLib.real({ dir, tmuxCtl: process.env.TC_TMUX_CTL || path.resolve(__dirname, '../../bin/tmux-ctl') }) : null;
+  bridge = createBridge({ dir, client, log, desk });
   bridge.attach();
   timer = setInterval(() => { bridge.tick().catch((e) => log(`tick error: ${scrub(e?.message)}`)); }, TICK_MS);
   setInterval(() => { bridge.watchTick().catch((e) => log(`watch error: ${scrub(e?.message)}`)); }, watch.CHECK_MS);

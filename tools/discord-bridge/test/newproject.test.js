@@ -1,6 +1,7 @@
 'use strict';
-// /new-project on the ops bridge (spec 2026-11-23-new-project-remote §2 Ops bridge): registration, the two forms, the token
-// file, the create_channel and channel_overwrite outbox ops against the fake REST client, and the allowlist on every new interaction.
+// /new-project on the agent-board project's bridge (spec 2026-11-23-new-project-remote): registration, the two forms, the token
+// file, the create_channel and channel_overwrite outbox ops against the fake REST client, the home channel and the allowlist on
+// every new interaction, and that no other bridge does any of it.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -12,33 +13,50 @@ const { FakeClient, fakeCommand, fakeModal, fakeInteraction } = require('./fake-
 
 const TOKEN = 'NEWBOT.tok3n.SECRETSECRETSECRETSECRETSECRET';
 
-function setup({ ops = true } = {}) {
+// discord.js's REST resends a request itself (retries, 3 by default) on a 5xx, a timeout or a reset, a POST too.
+const resends = (e) => e.status >= 500 || e.name === 'AbortError' || e.code === 'ECONNRESET';
+const restOver = (client) => class {
+  constructor(options) { this.retries = options.retries ?? 3; }
+  setToken() { return this; }
+  async post(route, o) {
+    for (let n = 0; ; n++) {
+      try { return await client.rest.post(route, o); } catch (e) { if (!resends(e) || n >= this.retries) throw e; }
+    }
+  }
+};
+
+function setup({ project = 'agent-board', Rest } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dbnp-'));
-  const dir = path.join(root, ops ? '_ops' : 'myproj');
+  const dir = path.join(root, project);
+  const tdir = path.join(root, '_shared', 'np-token');
   fs.mkdirSync(path.join(dir, 'outbox'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'bridge.json'), JSON.stringify(ops ? { command_center: 'CC', approvals: 'AP', user: 'U1' } : { channel: 'C1', user: 'U1' }));
-  fs.writeFileSync(path.join(dir, '.env'), 'DISCORD_BOT_TOKEN=OPS.abc.SECRETSECRETSECRET\n');
+  fs.writeFileSync(path.join(dir, 'bridge.json'), JSON.stringify({ channel: 'C1', user: 'U1' }));
+  fs.writeFileSync(path.join(dir, '.env'), 'DISCORD_BOT_TOKEN=HOST.abc.SECRETSECRETSECRET\n');
   fs.writeFileSync(path.join(dir, 'access.json'), JSON.stringify({ allowFrom: ['U1'] }));
   const client = new FakeClient({ guildId: 'G1' });
   const logs = []; let t = 0;
-  const bridge = createBridge({ dir, client, ops, log: (l) => logs.push(l), now: () => 1700000000000 + (t += 1), sleep: async () => {} });
+  const bridge = createBridge({ dir, client, log: (l) => logs.push(l), now: () => 1700000000000 + (t += 1), sleep: async () => {}, Rest: Rest ? Rest(client) : restOver(client) });
   const events = () => { try { return fs.readdirSync(path.join(dir, 'events')).filter((n) => n.endsWith('.json')).sort().map((n) => JSON.parse(fs.readFileSync(path.join(dir, 'events', n), 'utf8'))); } catch { return []; } };
-  const tokFiles = () => { try { return fs.readdirSync(path.join(dir, 'np-token')); } catch { return []; } };
+  const tokFiles = () => { try { return fs.readdirSync(tdir); } catch { return []; } };
   const op = (o) => fs.writeFileSync(path.join(dir, 'outbox', `${String(Date.now()).padStart(13, '0')}-${Math.random().toString(16).slice(2, 10)}.json`), JSON.stringify(o));
   const failed = () => { try { return fs.readdirSync(path.join(dir, 'outbox', 'failed')).filter((n) => n.endsWith('.json')); } catch { return []; } };
-  return { dir, client, logs, bridge, events, tokFiles, op, failed, run: async (i) => { await bridge.onInteraction(i); return i; } };
+  return { root, dir, tdir, client, logs, bridge, events, tokFiles, op, failed, run: async (i) => { await bridge.onInteraction(i); return i; } };
 }
 const shape = (evs) => evs.map(({ ts, ...r }) => r);
 
-test('payload: /new-project on the ops bot only, with one optional name option', () => {
-  const o = commands.payload(true).find((c) => c.name === 'new-project');
+test('payload: /new-project on the agent-board bridge only, with one optional name option', async () => {
+  const s = setup();
+  await s.bridge.onReady();
+  const o = s.client.callsOf('setCommands')[0].payload.find((c) => c.name === 'new-project');
   assert.deepStrictEqual(o.options, [{ name: 'name', description: 'Resume the unfinished setup of this project', type: 3, max_length: 60, required: false }]);
-  assert.strictEqual(commands.payload(false).find((c) => c.name === 'new-project'), undefined);
+  const p = setup({ project: 'myproj' });
+  await p.bridge.onReady();
+  assert.strictEqual(p.client.callsOf('setCommands')[0].payload.find((c) => c.name === 'new-project'), undefined);
 });
 
-test('/new-project in the command center opens the form with name, source and target', async () => {
+test('/new-project in the home channel opens the form with name, source and target', async () => {
   const s = setup();
-  const i = await s.run(fakeCommand({ name: 'new-project', channelId: 'CC' }));
+  const i = await s.run(fakeCommand({ name: 'new-project', channelId: 'C1' }));
   assert.strictEqual(i.modals.length, 1);
   assert.strictEqual(i.modals[0].custom_id, 'ab:modal:new-project');
   assert.deepStrictEqual(i.modals[0].components.map((r) => r.components[0].custom_id), ['name', 'source', 'target']);
@@ -46,26 +64,34 @@ test('/new-project in the command center opens the form with name, source and ta
   assert.deepStrictEqual(s.events(), []);
 });
 
-test('/new-project outside the command center is refused with one line and audited as rejected', async () => {
-  // mutation: drop the command-center check -> the form opens and modals.length is 1
+test('/new-project outside the home channel is refused with one line and audited as rejected', async () => {
+  // mutation: drop the home-channel check -> the form opens and modals.length is 1
   const s = setup();
-  const i = await s.run(fakeCommand({ name: 'new-project', channelId: 'AP' }));
+  const i = await s.run(fakeCommand({ name: 'new-project', channelId: 'C9' }));
   assert.strictEqual(i.modals.length, 0);
-  assert.strictEqual(i.replies[0].content, 'Use /new-project in the command center.');
+  assert.strictEqual(i.replies[0].content, 'Use /new-project in #agent-board.');
+  assert.deepStrictEqual(shape(s.events()), [{ type: 'rejected', what: '/new-project', project: null, user: 'U1' }]);
+});
+
+test('/new-project in a thread of the home channel is refused like any other channel', async () => {
+  // mutation: take a thread of home as home (channel.parentId) -> the form opens and modals.length is 1
+  const s = setup();
+  const i = await s.run(fakeCommand({ name: 'new-project', channelId: 'T9', channel: { id: 'T9', parentId: 'C1' } }));
+  assert.deepStrictEqual([i.replies.map((r) => r.content), i.modals.length], [['Use /new-project in #agent-board.'], 0]);
   assert.deepStrictEqual(shape(s.events()), [{ type: 'rejected', what: '/new-project', project: null, user: 'U1' }]);
 });
 
 test('/new-project <name> defers privately and hands the resume to the board', async () => {
   const s = setup();
-  const i = await s.run(fakeCommand({ name: 'new-project', channelId: 'CC', options: { name: 'np1' }, id: 'I7' }));
+  const i = await s.run(fakeCommand({ name: 'new-project', channelId: 'C1', options: { name: 'np1' }, id: 'I7' }));
   assert.deepStrictEqual(i.deferredReplies, [{ flags: 64 }]);
-  assert.deepStrictEqual(shape(s.events()), [{ type: 'slash', command: 'new-project', name: 'np1', channel_id: 'CC', iid: 'I7', user: 'U1' }]);
+  assert.deepStrictEqual(shape(s.events()), [{ type: 'slash', command: 'new-project', name: 'np1', channel_id: 'C1', iid: 'I7', user: 'U1' }]);
 });
 
 test('/new-project <name> with a bad name answers one line and writes nothing', async () => {
   const s = setup();
   for (const nm of ['bad.name', '-x', 'a'.repeat(61)]) {
-    const i = await s.run(fakeCommand({ name: 'new-project', channelId: 'CC', options: { name: nm } }));
+    const i = await s.run(fakeCommand({ name: 'new-project', channelId: 'C1', options: { name: nm } }));
     assert.match(i.replies[0].content, /^Bad name/);
   }
   assert.deepStrictEqual(s.events(), []);
@@ -73,19 +99,19 @@ test('/new-project <name> with a bad name answers one line and writes nothing', 
 
 test('the new-project form: a valid submit defers and writes one modal event; target is dropped for new', async () => {
   const s = setup();
-  const i = await s.run(fakeModal({ customId: 'ab:modal:new-project', channelId: 'CC', id: 'I8', fields: { name: 'np1', source: 'New', target: 'ignored' } }));
+  const i = await s.run(fakeModal({ customId: 'ab:modal:new-project', channelId: 'C1', id: 'I8', fields: { name: 'np1', source: 'New', target: 'ignored' } }));
   assert.deepStrictEqual(i.deferredReplies, [{ flags: 64 }]);
-  assert.deepStrictEqual(shape(s.events()), [{ type: 'modal', form: 'new-project', fields: { name: 'np1', source: 'new', target: '' }, user: 'U1', channel_id: 'CC', iid: 'I8' }]);
+  assert.deepStrictEqual(shape(s.events()), [{ type: 'modal', form: 'new-project', fields: { name: 'np1', source: 'new', target: '' }, user: 'U1', channel_id: 'C1', iid: 'I8' }]);
 });
 
-test('the new-project form refuses up front with one line: bad name, bad source, missing url or path, outside the command center', async () => {
+test('the new-project form refuses up front with one line: bad name, bad source, missing url or path, outside the home channel', async () => {
   const s = setup();
   const cases = [
-    [{ name: 'a.b', source: 'new' }, 'CC', /^Bad name/],
-    [{ name: 'np1', source: 'zip' }, 'CC', /^Source must be new, clone or folder\.$/],
-    [{ name: 'np1', source: 'clone' }, 'CC', /^Source clone needs a git URL\.$/],
-    [{ name: 'np1', source: 'folder' }, 'CC', /^Source folder needs a path\.$/],
-    [{ name: 'np1', source: 'new' }, 'AP', /^Use \/new-project in the command center\.$/],
+    [{ name: 'a.b', source: 'new' }, 'C1', /^Bad name/],
+    [{ name: 'np1', source: 'zip' }, 'C1', /^Source must be new, clone or folder\.$/],
+    [{ name: 'np1', source: 'clone' }, 'C1', /^Source clone needs a git URL\.$/],
+    [{ name: 'np1', source: 'folder' }, 'C1', /^Source folder needs a path\.$/],
+    [{ name: 'np1', source: 'new' }, 'C9', /^Use \/new-project in #agent-board\.$/],
   ];
   for (const [fields, channelId, re] of cases) {
     const i = await s.run(fakeModal({ customId: 'ab:modal:new-project', channelId, fields }));
@@ -97,7 +123,7 @@ test('the new-project form refuses up front with one line: bad name, bad source,
 
 test('Paste token opens the one-field private form', async () => {
   const s = setup();
-  const i = await s.run(fakeInteraction({ customId: 'ab:np:token:np1', user: 'U1' }));
+  const i = await s.run(fakeInteraction({ customId: 'ab:np:token:np1', user: 'U1', channelId: 'C1' }));
   assert.strictEqual(i.modals[0].custom_id, 'ab:modal:np-token:np1');
   assert.deepStrictEqual(i.modals[0].components.map((r) => r.components[0].custom_id), ['token']);
   assert.deepStrictEqual(s.events(), []);
@@ -106,12 +132,12 @@ test('Paste token opens the one-field private form', async () => {
 test('the token form writes a mode-600 one-shot file and an event naming it; the token is in no event and no log line', async () => {
   // mutation: put the token into the event (text: tok) -> the leak assertion on events fails
   const s = setup();
-  const i = await s.run(fakeModal({ customId: 'ab:modal:np-token:np1', channelId: 'CC', id: 'I9', fields: { token: ` ${TOKEN} ` } }));
+  const i = await s.run(fakeModal({ customId: 'ab:modal:np-token:np1', channelId: 'C1', id: 'I9', fields: { token: ` ${TOKEN} ` } }));
   assert.deepStrictEqual(i.deferredReplies, [{ flags: 64 }]);
   const files = s.tokFiles();
   assert.strictEqual(files.length, 1);
   assert.match(files[0], /^[0-9]+-[0-9a-f]{8}\.tok$/);
-  const f = path.join(s.dir, 'np-token', files[0]);
+  const f = path.join(s.tdir, files[0]);
   assert.strictEqual(fs.readFileSync(f, 'utf8'), TOKEN);
   assert.strictEqual(fs.statSync(f).mode & 0o777, 0o600);
   assert.strictEqual(fs.statSync(path.dirname(f)).mode & 0o777, 0o700);
@@ -134,9 +160,9 @@ test('the token form refuses an empty or spaced token and writes no file', async
 test('every new interaction is refused for a non-allowlisted user: nothing opens, no file, a rejected event', async () => {
   // mutation: skip the allowlist check in commands.handle -> the form opens or the token file is written
   const s = setup();
-  const a = await s.run(fakeCommand({ name: 'new-project', channelId: 'CC', user: 'EVIL' }));
-  const b = await s.run(fakeCommand({ name: 'new-project', channelId: 'CC', user: 'EVIL', options: { name: 'np1' } }));
-  const c = await s.run(fakeModal({ customId: 'ab:modal:new-project', channelId: 'CC', user: 'EVIL', fields: { name: 'np1', source: 'new' } }));
+  const a = await s.run(fakeCommand({ name: 'new-project', channelId: 'C1', user: 'EVIL' }));
+  const b = await s.run(fakeCommand({ name: 'new-project', channelId: 'C1', user: 'EVIL', options: { name: 'np1' } }));
+  const c = await s.run(fakeModal({ customId: 'ab:modal:new-project', channelId: 'C1', user: 'EVIL', fields: { name: 'np1', source: 'new' } }));
   const d = await s.run(fakeInteraction({ customId: 'ab:np:token:np1', user: 'EVIL' }));
   const e = await s.run(fakeModal({ customId: 'ab:modal:np-token:np1', user: 'EVIL', fields: { token: TOKEN } }));
   const f = await s.run(fakeInteraction({ customId: 'ab:np:retry:np1:disk', user: 'EVIL' }));
@@ -148,40 +174,137 @@ test('every new interaction is refused for a non-allowlisted user: nothing opens
   assert.deepStrictEqual(shape(s.events()).map((x) => [x.type, x.what]), [
     ['rejected', '/new-project'], ['rejected', '/new-project'], ['rejected', 'ab:modal:new-project'],
     ['rejected', 'ab:np:token:np1'], ['rejected', 'ab:modal:np-token:np1'],
-  ]); // the Retry click is refused by onInteraction, which audits only ab:ops: ids (as today)
+  ]); // the Retry click is refused by onInteraction, which writes no rejected event for a button
 });
 
 test('Retry is a click event for the board', async () => {
   const s = setup();
-  await s.run(fakeInteraction({ customId: 'ab:np:retry:np1:disk', user: 'U1', messageId: 'm5', channelId: 'CC' }));
-  assert.deepStrictEqual(shape(s.events()), [{ type: 'click', custom_id: 'ab:np:retry:np1:disk', user: 'U1', message_id: 'm5', channel_id: 'CC' }]);
+  await s.run(fakeInteraction({ customId: 'ab:np:retry:np1:disk', user: 'U1', messageId: 'm5', channelId: 'C1' }));
+  assert.deepStrictEqual(shape(s.events()), [{ type: 'click', custom_id: 'ab:np:retry:np1:disk', user: 'U1', message_id: 'm5', channel_id: 'C1' }]);
 });
 
-test('create_channel creates #<name> in lower case and answers with the channel id', async () => {
+const CREATE = { op: 'create_channel', guild: '999', name: 'Np1', user: '42', bot: '777', allow: '2252109051432000', req: 'r1' };
+const VIEW = '1024';
+const BODY = { name: 'np1', type: 0, permission_overwrites: [
+  { id: '999', type: 0, allow: '0', deny: VIEW },
+  { id: '42', type: 1, allow: VIEW, deny: '0' },
+  { id: '777', type: 1, allow: '2252109051432000', deny: '0' },
+  { id: 'BOT', type: 1, allow: VIEW, deny: '0' },
+] };
+
+// Discord lists a private channel only to a bot that has an overwrite in it: the creator gets none by itself.
+function hideChannels(client) {
+  const made = [];
+  client.rest.get = async (route) => { client._record('restGet', route); return made.filter((c) => c.permission_overwrites.some((o) => o.id === client.user.id && o.allow !== '0')).map((c) => ({ ...c })); };
+  const post = client.rest.post;
+  client.rest.post = async (route, o) => { const c = await post(route, o); made.push({ ...c, permission_overwrites: o.body.permission_overwrites }); return c; };
+  return made;
+}
+
+test('create_channel sends one POST that makes #<name> private, and answers with the channel id', async () => {
   const s = setup();
-  s.op({ op: 'create_channel', guild: '999', name: 'Np1', req: 'r1' });
+  s.op(CREATE);
   await s.bridge.tick();
-  assert.deepStrictEqual(s.client.callsOf('restPost').map((c) => [c.target, c.payload]), [['/guilds/999/channels', { name: 'np1', type: 0 }]]);
-  assert.deepStrictEqual(shape(s.events()), [{ type: 'np_result', action: 'create_channel', name: 'Np1', req: 'r1', ok: true, channel_id: 'ch1', existed: false }]);
+  assert.deepStrictEqual(s.client.callsOf('restPost').map((c) => [c.target, c.payload]), [['/guilds/999/channels', BODY]]);
+  assert.deepStrictEqual(s.client.callsOf('restPut'), []);
+  assert.deepStrictEqual(shape(s.events()), [{ type: 'np_result', action: 'create_channel', name: 'Np1', req: 'r1', ok: true, channel_id: 'ch1' }]);
 });
 
-test('create_channel run twice reuses the channel: no second channel', async () => {
-  // mutation: drop the lookup of an existing channel -> two restPost calls
+test('a channel of that name, in any case, is reported and not touched', async () => {
   const s = setup();
-  s.op({ op: 'create_channel', guild: '999', name: 'np1', req: 'r1' });
+  s.client.guildChannels.push({ id: 'cat', type: 4, name: 'np1' }, { id: 'voice', type: 2, name: 'np1' }, { id: '555', type: 0, name: 'NP1' });
+  s.op(CREATE);
   await s.bridge.tick();
-  s.op({ op: 'create_channel', guild: '999', name: 'np1', req: 'r2' });
+  assert.deepStrictEqual(['restPost', 'restPut'].map((m) => s.client.callsOf(m).length), [0, 0]);
+  assert.deepStrictEqual(shape(s.events()), [{ type: 'np_result', action: 'create_channel', name: 'Np1', req: 'r1', ok: false, error: 'channel exists', channel_id: '555', channel_type: 0 }]);
+});
+
+test('a channel of any type but a category counts as existing', async () => {
+  for (const type of [2, 5, 13, 15, 16]) {
+    const s = setup();
+    s.client.guildChannels.push({ id: '555', type, name: 'np1' });
+    s.op(CREATE);
+    await s.bridge.tick();
+    assert.strictEqual(s.client.callsOf('restPost').length, 0, `type ${type}`);
+    assert.deepStrictEqual(shape(s.events()).map((e) => [e.error, e.channel_type]), [['channel exists', type]]);
+  }
+  const s = setup();
+  s.client.guildChannels.push({ id: 'cat', type: 4, name: 'np1' });
+  s.op(CREATE);
   await s.bridge.tick();
   assert.strictEqual(s.client.callsOf('restPost').length, 1);
-  assert.deepStrictEqual(shape(s.events()).map((e) => [e.req, e.channel_id, e.existed]), [['r1', 'ch1', false], ['r2', 'ch1', true]]);
+});
+
+test('a channel list that is not a list creates nothing', async () => {
+  const s = setup();
+  s.client.rest.get = async () => ({ message: 'odd' });
+  s.op(CREATE);
+  await s.bridge.tick();
+  assert.strictEqual(s.client.callsOf('restPost').length, 0);
+  assert.deepStrictEqual(shape(s.events()).map((e) => [e.ok, e.error]), [[false, 'could not list channels']]);
+});
+
+// mutation: drop `retries: 0` -> the library sends the POST again without the list look-up
+const LOST = [['a 502', { status: 502 }], ['a timeout', { name: 'AbortError' }], ['a reset', { code: 'ECONNRESET' }]];
+for (const [label, fail] of LOST) {
+  test(`${label} on the create POST: one POST per attempt of the op, the list first`, async () => {
+    const s = setup();
+    s.client.failNext('restPost', fail);
+    s.op(CREATE);
+    await s.bridge.tick();
+    assert.deepStrictEqual(s.client.calls.filter((c) => c.method.startsWith('rest')).map((c) => c.method), ['restGet', 'restPost', 'restGet', 'restPost']);
+    assert.deepStrictEqual(shape(s.events()).map((e) => e.ok), [true]);
+  });
+}
+
+test('a create whose answer is lost ends in channel exists, never in a second channel', async () => {
+  const s = setup();
+  const made = hideChannels(s.client);
+  const post = s.client.rest.post;
+  s.client.rest.post = async (route, o) => { const c = await post(route, o); if (made.length === 1) throw Object.assign(new Error('lost'), { status: 502 }); return c; };
+  s.op(CREATE);
+  await s.bridge.tick();
+  assert.strictEqual(made.length, 1);
+  assert.deepStrictEqual(shape(s.events()).map((e) => [e.ok, e.error]), [[false, 'channel exists']]);
+});
+
+const discordjs = (() => { try { return require('discord.js'); } catch { return null; } })();
+test('the real discord.js REST sends the create POST once per attempt', { skip: !discordjs && 'needs node_modules' }, async () => {
+  const sent = [];
+  const answers = [502, 'AbortError', 'ECONNRESET'];
+  const makeRequest = async (url, init) => {
+    sent.push(init.method);
+    const how = answers.shift();
+    if (how === 'AbortError') throw Object.assign(new Error('aborted'), { name: how });
+    if (how === 'ECONNRESET') throw Object.assign(new Error('read ECONNRESET'), { code: how });
+    return new Response(JSON.stringify(how ? {} : { id: '555' }), { status: how || 200, headers: { 'content-type': 'application/json' } });
+  };
+  const s = setup({ Rest: () => class extends discordjs.REST { constructor(o) { super({ ...o, makeRequest }); } } });
+  s.op(CREATE);
+  await s.bridge.tick();
+  assert.deepStrictEqual(sent, ['POST', 'POST', 'POST', 'POST']); // 4 attempts of the op
+  assert.strictEqual(s.client.callsOf('restGet').length, 4);
+  assert.deepStrictEqual(shape(s.events()).map((e) => [e.ok, e.channel_id]), [[true, '555']]);
+});
+
+test('an op repeated after a lost answer finds its own hidden channel: never a second one', async () => {
+  // mutation: drop the agent-board bot's overwrite -> it can't see the channel and creates a second one
+  const s = setup();
+  const made = hideChannels(s.client);
+  s.op(CREATE);
+  await s.bridge.tick();
+  s.op({ ...CREATE, req: 'r2' });
+  await s.bridge.tick();
+  assert.strictEqual(made.length, 1);
+  assert.deepStrictEqual(shape(s.events()).map((e) => [e.req, e.ok, e.error, e.channel_id]), [['r1', true, undefined, 'ch1'], ['r2', false, 'channel exists', 'ch1']]);
 });
 
 test('create_channel without Manage Channels answers ok false, missing permissions; the op is not retried or failed', async () => {
   const s = setup();
   s.client.failNext('restPost', { status: 403, code: 50013, message: 'Missing Permissions' });
-  s.op({ op: 'create_channel', guild: '999', name: 'np1', req: 'r1' });
+  s.op(CREATE);
   await s.bridge.tick();
-  assert.deepStrictEqual(shape(s.events()), [{ type: 'np_result', action: 'create_channel', name: 'np1', req: 'r1', ok: false, error: 'missing permissions' }]);
+  assert.deepStrictEqual(shape(s.events()), [{ type: 'np_result', action: 'create_channel', name: 'Np1', req: 'r1', ok: false, error: 'missing permissions' }]);
   assert.deepStrictEqual(s.failed(), []);
   assert.strictEqual(s.client.callsOf('restPost').length, 1);
 });
@@ -189,7 +312,7 @@ test('create_channel without Manage Channels answers ok false, missing permissio
 test('create_channel retries a 500 and then answers once', async () => {
   const s = setup();
   s.client.failNext('restPost', { status: 500 });
-  s.op({ op: 'create_channel', guild: '999', name: 'np1', req: 'r1' });
+  s.op(CREATE);
   await s.bridge.tick();
   assert.strictEqual(s.client.callsOf('restPost').length, 2);
   assert.deepStrictEqual(shape(s.events()).map((e) => e.ok), [true]);
@@ -211,16 +334,98 @@ test('channel_overwrite refused by Discord answers ok false', async () => {
   assert.deepStrictEqual(shape(s.events()).map((e) => [e.ok, e.error]), [[false, 'missing permissions']]);
 });
 
-test('malformed channel ops go to failed/ and answer nothing; a project bridge refuses both ops', async () => {
+test('malformed channel ops go to failed/ and answer nothing', async () => {
   const s = setup();
-  s.op({ op: 'create_channel', guild: 'abc', name: 'np1', req: 'r1' });
+  const bad = [{ guild: 'abc' }, { user: 'U1' }, { bot: undefined }, { allow: '1e3' }];
+  for (const b of bad) s.op({ ...CREATE, ...b });
   s.op({ op: 'channel_overwrite', channel: '555', user: '777', allow: '1e3', name: 'np1', req: 'r2' });
   await s.bridge.tick();
-  assert.strictEqual(s.failed().length, 2);
+  assert.strictEqual(s.failed().length, bad.length + 1);
+  assert.deepStrictEqual(s.client.callsOf('restPost'), []);
   assert.deepStrictEqual(s.events(), []);
-  const p = setup({ ops: false });
-  p.op({ op: 'create_channel', guild: '999', name: 'np1', req: 'r1' });
+});
+
+test('another bridge refuses both channel ops and calls nothing', async () => {
+  const p = setup({ project: 'myproj' });
+  p.op(CREATE);
+  p.op({ op: 'channel_overwrite', channel: '555', user: '777', allow: '1024', name: 'np1', req: 'r2' });
   await p.bridge.tick();
-  assert.strictEqual(p.failed().length, 1);
-  assert.strictEqual(p.client.callsOf('restGet').length, 0);
+  assert.strictEqual(p.failed().length, 2);
+  assert.deepStrictEqual(['restGet', 'restPost', 'restPut'].map((m) => p.client.callsOf(m).length), [0, 0, 0]);
+  assert.deepStrictEqual(p.events(), []);
+});
+
+const newProjectInteractions = () => [
+  fakeCommand({ name: 'new-project' }),
+  fakeCommand({ name: 'new-project', options: { name: 'np1' } }),
+  fakeModal({ customId: 'ab:modal:new-project', fields: { name: 'np1', source: 'new' } }),
+  fakeInteraction({ customId: 'ab:np:token:np1', user: 'U1' }),
+  fakeModal({ customId: 'ab:modal:np-token:np1', fields: { token: TOKEN } }),
+];
+const nothingLeaked = (s) => {
+  assert.deepStrictEqual(s.tokFiles(), []);
+  assert.strictEqual(JSON.stringify(s.events()).includes(TOKEN), false);
+  assert.strictEqual(s.logs.join('\n').includes(TOKEN), false);
+};
+
+test('on another bridge every /new-project interaction answers Not available here.: no modal, event or file', async () => {
+  const p = setup({ project: 'myproj' });
+  for (const i of newProjectInteractions()) {
+    await p.run(i);
+    assert.deepStrictEqual([i.replies.map((r) => r.content), (i.modals || []).length, (i.deferredReplies || []).length], [['Not available here.'], 0, 0]);
+  }
+  assert.deepStrictEqual(p.events(), []);
+  assert.strictEqual(fs.existsSync(path.join(p.root, '_shared')), false);
+  nothingLeaked(p);
+});
+
+test('outside the home channel the Paste token button and both forms are refused too', async () => {
+  const s = setup();
+  for (const i of newProjectInteractions()) {
+    i.channelId = 'C9';
+    await s.run(i);
+    assert.deepStrictEqual([i.replies.map((r) => r.content), (i.modals || []).length, (i.deferredReplies || []).length], [['Use /new-project in #agent-board.'], 0, 0]);
+  }
+  assert.deepStrictEqual(shape(s.events()).map((e) => [e.type, e.what]), [
+    ['rejected', '/new-project'], ['rejected', '/new-project'], ['rejected', 'ab:modal:new-project'],
+    ['rejected', 'ab:np:token:np1'], ['rejected', 'ab:modal:np-token:np1'],
+  ]);
+  nothingLeaked(s);
+});
+
+test('a bridge with no home channel accepts /new-project nowhere', async () => {
+  const s = setup();
+  fs.writeFileSync(path.join(s.dir, 'bridge.json'), JSON.stringify({ user: 'U1' }));
+  const i = await s.run(fakeCommand({ name: 'new-project' }));
+  assert.deepStrictEqual([i.replies[0].content, i.modals.length], ['Use /new-project in #agent-board.', 0]);
+});
+
+test('an open token folder is closed to mode 700 before the token is written', async () => {
+  const s = setup();
+  fs.mkdirSync(s.tdir, { recursive: true });
+  fs.chmodSync(s.tdir, 0o755);
+  await s.run(fakeModal({ customId: 'ab:modal:np-token:np1', fields: { token: TOKEN } }));
+  assert.strictEqual(fs.statSync(s.tdir).mode & 0o777, 0o700);
+});
+
+test('a token file that is already there is not overwritten, and the failed form leaks nothing', async (t) => {
+  const s = setup();
+  t.mock.method(require('node:crypto'), 'randomBytes', () => Buffer.from('00000000', 'hex'));
+  fs.mkdirSync(s.tdir, { recursive: true });
+  const taken = path.join(s.tdir, '1700000000001-00000000.tok'); // the bridge's first now()
+  fs.writeFileSync(taken, 'earlier');
+  const i = await s.run(fakeModal({ customId: 'ab:modal:np-token:np1', fields: { token: TOKEN } }));
+  assert.strictEqual(i.replies[0].content, 'Could not take the token; Paste token again.');
+  assert.strictEqual(fs.readFileSync(taken, 'utf8'), 'earlier');
+  assert.deepStrictEqual(s.events(), []);
+  assert.strictEqual(s.logs.join('\n').includes(TOKEN), false);
+});
+
+test('a token form that fails after the file was written removes the file and leaks nothing', async () => {
+  const s = setup();
+  const i = fakeModal({ customId: 'ab:modal:np-token:np1', fields: { token: TOKEN } });
+  i.deferReply = async () => { throw new Error('interaction gone'); };
+  await s.run(i);
+  assert.deepStrictEqual(s.events(), []);
+  nothingLeaked(s);
 });

@@ -2,7 +2,8 @@
 
 Node program that connects one project's Discord bot to the Agent Board. It runs as
 `node tools/discord-bridge/bridge.js <dir>`, where `<dir>` is `<base>/discord/<project>`
-(started by `tmux-ctl discord bridge start`).
+(started by `tmux-ctl discord bridge start`). A `<dir>` whose name starts with `_` is shared state, not a project: the
+bridge exits 2 with `not a project folder`.
 
 What it does:
 
@@ -13,9 +14,9 @@ What it does:
   with no mention. When the user types `status` the op carries `repost: true`: the bridge sends a fresh board at the
   bottom of the channel and pins it, unpins and deletes the old one and deletes Discord's "pinned a message" notice; a
   text too long for the board comes attached as `board.md`. If the pin fails, the old board stays (edited in place) and
-  one line says so. In project mode a `card` op is dropped and the old status card is deleted (after the first board
-  draw, or once the client is ready when there is no board); in ops mode the status
-  card stays (`card` op, at most one edit per 30 s). The bot needs **Manage Messages** and **Pin Messages**.
+  one line says so. A status card from before the board is deleted (after the first board draw, or once the client is
+  ready when there is no board). A `card` or `approval` op still in an outbox is dropped with one log line. The bot needs
+  **Manage Messages** and **Pin Messages**.
 - Keeps one public thread per key (`thread`, `archive`), and posts (`post`, with optional mention, deep link and files).
 - `post` `files` (absolute paths): at most 10 per post and 25 MB each. A missing file is dropped and the text gains
   `<name> not found`; a bigger one gains `<name> too large (<size>)`; beyond 10, `<k> more files not sent (10 max)`
@@ -28,7 +29,7 @@ What it does:
   `bridge-state.json` `prompts[key] = message id` (newest 200). `edit` `{key, text}` rewrites that post and
   removes its buttons; an unknown key or a deleted message is dropped with a log line, not failed.
 - `dialog` `{key, text, rows, mention_user}` posts `text` (with `<@user> ` in front when `mention_user`) with up to 5 rows
-  of up to 5 buttons `{label, style, custom_id}` to the home channel (ops mode: `#approvals`) and keeps
+  of up to 5 buttons `{label, style, custom_id}` to the home channel and keeps
   `bridge-state.json` `dialogs[key] = message id` (newest 200). `edit` also finds a `dialogs` key; with `rows` it sets
   those buttons, without it removes them.
 - Dialog ids, key `p<digits>-<16 hex>`: `ab:dlg:<key>:<n>` (an option), `…:<n>:confirm|cancel`, `…:t<n>` (toggle),
@@ -39,8 +40,8 @@ What it does:
   `Reply to that message with your answer.` and arms the message (`reply_armed[message id] = key`); the next message
   from an allowlisted user that replies to it writes `{type:"reply", key, text, user, message_id, ts}` (text trimmed,
   at most 1000 characters, `message_id` = the dialog message) and disarms it. `ab:dlg:` and `ab:gate:` clicks are
-  events in project and in ops mode; this needs the `MessageContent` intent: every bot whose bridge runs (project and
-  ops) must have **Message Content Intent** switched on in the Developer Portal, and a bot without it exits at login.
+  events; this needs the `MessageContent` intent: every bot whose bridge runs must have **Message Content Intent**
+  switched on in the Developer Portal, and a bot without it exits at login.
 - Turns component clicks whose `customId` starts with `ab:` into `<dir>/events/<ts>-<id>.json`. The user must be in
   `<dir>/access.json` `allowFrom` (re-read on every click; missing file = nobody); otherwise the reply is an
   ephemeral `Not authorized.` and nothing is written. Allowed clicks are deferred first, then written:
@@ -51,7 +52,7 @@ What it does:
   (excerpt = first 80 characters) and the bot adds 👀 once. With the engine desk, `🛑 ▶️ ⏭️` write no event: each is one
   engine inbox row (`pause`, `resume`, `skip`, marked `reaction`), answered by a Confirm card. Messages are ignored except replies to an armed dialog, the
   scout's `source:` messages and, with the engine desk, home-channel messages (below).
-- The engine desk (on unless `TC_DESK=0` in the bridge's environment; project mode only, and only for a project whose
+- The engine desk (on unless `TC_DESK=0` in the bridge's environment, and only for a project whose
   `bridge.json` names a home channel, which is also the engine's rule): a home-channel message from an
   allowlisted user becomes one engine inbox row (`tmux-ctl engine inbox-add --source user`, keyed by the message id) and
   an `ab:desk:` button tap one `--source button` row (keyed by the interaction id). Only default messages and replies

@@ -1,5 +1,6 @@
 """paneclass and tc_env must agree with the one definition in tools/lib/tc-env.zsh."""
 import os
+import stat
 import re
 import subprocess
 import sys
@@ -143,6 +144,24 @@ class CleanEnvTest(unittest.TestCase):
             self.assertEqual(got.get("AGENT_BOARD_REPO"), "r")
             self.assertEqual(os.environ.get("CLAUDECODE"), "1")
 
+
+class SharedDirTest(unittest.TestCase):
+    def test_shared_dir_follows_tc_state(self):
+        with mock.patch.dict(os.environ, {"TC_STATE": "/x/y"}):
+            self.assertEqual(tc_env.shared_dir(), Path("/x/y/discord/_shared"))
+
+    def test_ensure_shared_dir_creates_it_private_and_closes_an_open_one(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"TC_STATE": tmp}):
+            old = os.umask(0o022)
+            try:
+                d = tc_env.ensure_shared_dir()
+                self.assertEqual(d, tc_env.shared_dir())
+                self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o700)
+                d.chmod(0o755)
+                tc_env.ensure_shared_dir()
+                self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o700)
+            finally:
+                os.umask(old)
 
 if __name__ == "__main__":
     unittest.main()

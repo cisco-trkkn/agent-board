@@ -78,6 +78,23 @@ check "outside tmux, no --project: exit 2 + usage"  test $rc -eq 2 -a -n "$(grep
 run "$TOK" env -u TMUX -u TMUX_PANE $C discord token --project p1
 check "outside tmux, --project p1: saved"  test $rc -eq 0 -a "$(<$D/p1/.env)" = "DISCORD_BOT_TOKEN=$TOK"
 
+# --- the removed option and command are usage errors, and reserved names are no projects
+rm -rf "$D"
+for form in "status --ops" "token --ops" "bridge start --ops" "allow 5 --ops"; do  # old ops folder
+  rm -rf "$D"; run "$TOK" $C discord ${=form}
+  check "removed option (${form}): usage, exit 2, nothing written" test $rc -eq 2 -a -n "$(grep -i usage $S/out.$N)" -a ! -e "$D"
+done
+rm -rf "$D"; run "" $C discord ops-channels  # old ops folder
+check "removed command, bare: usage, exit 2, nothing written" test $rc -eq 2 -a -n "$(grep -i usage $S/out.$N)" -a ! -e "$D"  # old ops folder
+rm -rf "$D"; run "" $C discord ops-channels 111 222  # old ops folder
+check "removed command with two ids: exit 2, nothing written" test $rc -eq 2 -a ! -e "$D"  # old ops folder
+for name in _ops _shared _spare; do  # old ops folder
+  rm -rf "$D"; run "$TOK" $C discord token --project $name
+  check "--project $name: refused by the name rule, nothing written" test $rc -eq 2 -a -n "$(grep -i 'letters, digits' $S/out.$N)" -a ! -e "$D"
+done
+run "" $C discord bogus
+check "usage line: no removed option or command" test -n "$(grep '^usage: tmux-ctl discord token|' $S/out.$N)" -a -z "$(grep -e '--ops' -e 'ops-channels' $S/out.$N)"  # old ops folder
+
 # --- access writes (seeded with an extra key that must survive)
 rm -rf "$D"; mkdir -p "$D/tt"
 seed() { print -r -- "{\"dmPolicy\":\"pairing\",\"allowFrom\":[\"1\"],\"groups\":{\"g\":{\"x\":1}},\"pending\":{\"abc123\":{\"senderId\":\"42\",\"chatId\":\"900\",\"createdAt\":1,\"expiresAt\":$(( $(now_ms) + 3600000 )),\"replies\":1},\"old000\":{\"senderId\":\"43\",\"chatId\":\"901\",\"createdAt\":1,\"expiresAt\":5,\"replies\":1}}}" > $A; chmod 600 $A }
@@ -189,6 +206,7 @@ check "leak: no LaunchAgent written to the scratch HOME"  test -z "$(ls $HOME/Li
 h="$($C help)"
 check "help: discord token line"          test -n "$(print -r -- "$h" | grep 'tmux-ctl discord token|pair|deny|policy|allow|remove|forget|status')"
 check "help: discord uninstall-watch line" test -n "$(print -r -- "$h" | grep 'tmux-ctl discord uninstall-watch')"
+check "help: no removed option or command" test -z "$(print -r -- "$h" | grep -e '--ops' -e 'ops-channels' -e 'ops bot')"  # old ops folder
 check "help: ends at the header's last line" test "$(print -r -- "$h" | tail -1)" = "  tmux-ctl metrics <sub> …                run-log metrics (board/metrics.py)"
 
 # --- the token never appears in any output

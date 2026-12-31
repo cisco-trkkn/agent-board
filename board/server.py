@@ -32,7 +32,7 @@ sys.path.insert(0, str(HERE))
 import tc_env  # noqa: E402
 from paneclass import SHELLS, VERSION_RE, WAITING_RE, WORKING_RE, classify, holds_draft, is_claude_cmd, mod_records, mod_states, spinner_sample, tmux_cmd, usage_limit  # noqa: E402,F401
 TMUX = tmux_cmd()   # which tmux server the board shows: bin/_tc_bins.zsh decides (tmux-dash passes TMUX_DASH_TMUX_ARGS)
-import activity, artifacts, dirs, discord_controls, discord_dialogs, discord_digest, discord_feed, engine_lines, discord_ideas, discord_merge, discord_ops, gitlab_sync, ideas, newproject, notify, overview, planview, questions, restore, sessions, usage, worktree_safety  # noqa: E402
+import activity, artifacts, dirs, discord_commands, discord_controls, discord_dialogs, discord_feed, discord_views, engine_lines, discord_ideas, gitlab_sync, ideas, newproject, notify, overview, planview, questions, restore, sessions, usage, worktree_safety  # noqa: E402
 from worktree_safety import claude_lock_owner  # noqa: E402,F401
 discord_controls.BIN = BIN   # the controls step runs bin/tmux-ctl (discord_controls.py)
 from urllib.parse import parse_qs, urlsplit  # noqa: E402
@@ -293,6 +293,21 @@ def discord_line(project, text):
     COMMENTS.add_line(project, text, discord=True)
 
 
+def closed_line(project, text):
+    """add_line of a bot served without a session: always refused, so no line waits for a later lead (desk on or off)."""
+    discord_controls.refuse(project, text)
+    raise discord_controls.NoLead()
+
+
+def sessionless_host(records):
+    """tc_env.HOST_PROJECT when its bot is set up (token and channel) and this tick has no record of it: the board serves
+    that one bot then too, as /new-project runs on it. Else None."""
+    host = tc_env.HOST_PROJECT
+    if any(r["project"] == host for r in records):
+        return None
+    return host if (tc_env.discord_dir(host) / ".env").is_file() and discord_feed.channel_of(host) else None
+
+
 def deliver_comments(sessions):
     for s in sessions:
         if not COMMENTS.pending(s["name"]):
@@ -523,11 +538,12 @@ DISCORD_RECHECK_S = 60
 
 def ensure_discord_bridges(records):
     """For each project with a bot token (<dir>/.env) and a bridge.json channel, run `tmux-ctl discord bridge start` at most
-    once per DISCORD_RECHECK_S (the script is a no-op when the bridge runs). TC_DISCORD_BRIDGE=0: never."""
+    once per DISCORD_RECHECK_S (the script is a no-op when the bridge runs). The host bot (sessionless_host) is kept up
+    without a session too. TC_DISCORD_BRIDGE=0: never."""
     if os.environ.get("TC_DISCORD_BRIDGE") == "0":
         return
-    for r in records:
-        p = r["project"]
+    host = sessionless_host(records)
+    for p in [r["project"] for r in records] + ([host] if host else []):
         try:
             if not ((tc_env.discord_dir(p) / ".env").is_file() and discord_feed.channel_of(p)):
                 continue
@@ -539,16 +555,6 @@ def ensure_discord_bridges(records):
             run_script([str(BIN / "tmux-ctl"), "discord", "bridge", "start", "--keeper", "--project", p], timeout=20)
         except Exception as e:   # noqa: BLE001 - never on the request path's error budget
             print(f"tmux-dash: discord bridge ensure failed ({p}): {e}", file=sys.stderr, flush=True)
-    try:   # the ops bot: one bridge for all projects, same 60 s recheck
-        ops = tc_env.ops_dir()
-        if (ops / ".env").is_file() and discord_ops.configured():
-            now = time.monotonic()
-            last = _discord_checked.get("_ops")
-            if last is None or now - last >= DISCORD_RECHECK_S:
-                _discord_checked["_ops"] = now
-                run_script([str(BIN / "tmux-ctl"), "discord", "bridge", "start", "--keeper", "--ops"], timeout=20)
-    except Exception as e:   # noqa: BLE001
-        print(f"tmux-dash: discord bridge ensure failed (ops): {e}", file=sys.stderr, flush=True)
 
 
 def _gates(project, tasks, now):
@@ -560,7 +566,7 @@ def _gates(project, tasks, now):
 
 
 def lead_infos(projects, lead_sids, lead_pids):
-    """{project: lead info} for discord_ops views.json: the `claude` window's pane, pane pid, claude pid, session id and
+    """{project: lead info} for views.json: the `claude` window's pane, pane pid, claude pid, session id and
     state (waiting | busy | idle, from paneclass.classify). A project without that window is left out."""
     out = {}
     for p in projects:
@@ -583,15 +589,24 @@ def read_limits(now):
     """The plan limits from the statusline taps, or None when there are none (the one tap read every tick shares)."""
     try:
         return usage.plan_limits(usage.tap_entries(now, 10 ** 9))
-    except Exception:   # noqa: BLE001 -- no taps: the lines show "?", the card "—", the pace stays None
+    except Exception:   # noqa: BLE001 -- no taps: the lines show "?", the pace stays None
         return None
 
 
+def controls_step(project, record, now, add_line):
+    """One controls step (the bot's inbound events); a failure is logged, never raised."""
+    try:
+        discord_controls.step(project, record, now, run=lambda argv: run_script(argv, extra_env={"TC_SESSION": project}, timeout=20),
+                              add_line=add_line, lead_run=lambda argv: run_script(argv, timeout=120))
+    except Exception as e:   # noqa: BLE001
+        print(f"tmux-dash: discord controls failed ({project}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+
+
 def feed_tick(records, now, live=None, limits=None):
-    """The discord feed for each project with a channel: tick (derive, spool, presence, lead-board.json), then the controls step (inbound events); the dialog scan runs once before them.
+    """The discord feed for each project with a channel: tick (derive, spool, presence, lead-board.json), then the controls step (inbound events); the dialog scan runs once before them, shared_tick once after.
+    A host bot with no session gets the controls step alone, with every lead line refused.
     A failure in one project is logged and never breaks the overview or the next project."""
     home = HOME / ".claude"
-    ops_on = discord_ops.configured()
     if limits is None:
         limits = read_limits(now)
     try:   # once per tick, before the projects: it covers every session, with or without a channel
@@ -599,17 +614,14 @@ def feed_tick(records, now, live=None, limits=None):
     except Exception as e:   # noqa: BLE001
         print(f"tmux-dash: discord dialogs failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
     lead_sids, lead_pids = {}, {}
-    tasks_by_project = {}   # the ops card and views cover every project, with or without a channel of its own
+    channelled = []   # the projects with a home channel: the ones views.json covers
+    tasks_by_project = {}
     for r in records:
         p = r["project"]
         try:
             if not discord_feed.channel_of(p):
-                if ops_on:
-                    sid, pid, started = planview.lead_entry(p, home, tmux)
-                    lead_sids[p], lead_pids[p] = sid, pid
-                    tasks_by_project[p] = planview.raw_live_list(home, sid, pid, started)[1]
-                    _gates(p, tasks_by_project[p], now)
                 continue
+            channelled.append(p)
             sid, pid, started = planview.lead_entry(p, home, tmux)
             lead_sids[p], lead_pids[p] = sid, pid
             list_id, tasks = planview.raw_live_list(home, sid, pid, started)
@@ -619,11 +631,7 @@ def feed_tick(records, now, live=None, limits=None):
                               live=live, limits=limits, lead_sid=sid)
         except Exception as e:   # noqa: BLE001
             print(f"tmux-dash: discord feed failed ({p}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-        try:
-            discord_controls.step(p, r, now, run=lambda argv, p=p: run_script(argv, extra_env={"TC_SESSION": p}, timeout=20),
-                                  add_line=discord_line, lead_run=lambda argv: run_script(argv, timeout=120))
-        except Exception as e:   # noqa: BLE001 -- a tick error does not skip the controls step, and vice versa
-            print(f"tmux-dash: discord controls failed ({p}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        controls_step(p, r, now, discord_line)   # a tick error does not skip the controls step, and vice versa
         try:
             if tc_env.desk_on(p):
                 questions.tick(p, lambda argv: run_script(argv, timeout=30), discord_line, time.time())
@@ -634,36 +642,27 @@ def feed_tick(records, now, live=None, limits=None):
                               ENGINE_LINE_STATE.setdefault(p, {}))
         except Exception as e:   # noqa: BLE001 -- engine lines never break the other steps
             print(f"tmux-dash: engine lines failed ({p}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-    if ops_on:
-        ops_tick(records, tasks_by_project, now, limits=limits, live=live, lead_sids=lead_sids,
-                 lead_info=lead_infos([r["project"] for r in records], lead_sids, lead_pids))
+    host = sessionless_host(records)
+    if host:
+        controls_step(host, {"project": host}, now, closed_line)
+    shared_tick(records, tasks_by_project, now, lead_infos(channelled, lead_sids, lead_pids))
 
 
-def ops_tick(records, tasks_by_project, now, limits=None, live=None, lead_sids=None, lead_info=None):
-    """The ops bot: one tick (card, views, approvals) then one pass over its events, after every project's step.
-    A failure in either is logged and never breaks the overview."""
+def shared_tick(records, tasks_by_project, now, lead_info):
+    """The work no single bot owns, once per tick after every project's step: the views the bots answer commands from, the
+    sign-in sweep, the /new-project tick and the /ideas expiry. A failure is logged (the class only: a sign-in code or a
+    token may be in the text) and never stops the others."""
     for p in (r["project"] for r in records):
-        tasks_by_project.setdefault(p, [])   # a project whose lead list could not be read still appears on the card
-    if limits is None:
-        limits = read_limits(now)
-    try:
-        discord_ops.tick(records, tasks_by_project, limits, now, COMMENTS.add_line, live=live, lead_sids=lead_sids,
-                         lead_info=lead_info, holder_panes=discord_leads)
-    except Exception as e:   # noqa: BLE001
-        print(f"tmux-dash: discord ops failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-    try:
-        discord_ops.consume(discord_line, lambda argv: run_script(argv, timeout=20), now, on_merge=discord_merge.on_merge,
-                             lead_run=lambda argv: run_script(argv, timeout=120))
-    except Exception as e:   # noqa: BLE001
-        print(f"tmux-dash: discord ops failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-    try:
-        discord_ideas.expire(time.time())
-    except Exception as e:   # noqa: BLE001
-        print(f"tmux-dash: ideas expire failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-    try:
-        discord_digest.tick(records, limits, now)
-    except Exception as e:   # noqa: BLE001
-        print(f"tmux-dash: discord ops failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        tasks_by_project.setdefault(p, [])   # a project whose lead list could not be read still appears
+    for what, job in (
+            ("views", lambda: discord_views.write(records, tasks_by_project, now, lead_info=lead_info, holder_panes=discord_leads)),
+            ("gauth sweep", lambda: discord_commands.gauth_sweep(now)),   # this thread also runs the controls step
+            ("new-project tick", lambda: newproject.tick(tc_env.discord_dir(tc_env.HOST_PROJECT), now)),
+            ("ideas expire", lambda: discord_ideas.expire(time.time()))):
+        try:
+            job()
+        except Exception as e:   # noqa: BLE001
+            print(f"tmux-dash: {what} failed: {type(e).__name__}", file=sys.stderr, flush=True)
 
 
 def build_overview(now=None, limits=None):
@@ -728,7 +727,7 @@ def overview_payload():
         if _overview_cache["value"] is not None and time.monotonic() - _overview_cache["at"] < OVERVIEW_EVERY:
             return _overview_cache["value"]
         now = time.time()
-        limits = read_limits(now)   # the tick's one tap read: the overview (pace) and feed_tick/ops_tick share it
+        limits = read_limits(now)   # the tick's one tap read: the overview (pace) and feed_tick share it
         ov = build_overview(now, limits)
         observe_overview(ov)
         write_heartbeat(ov, now)

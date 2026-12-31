@@ -105,19 +105,37 @@ class PostTest(Base):
         dd.gates("proj", [task("9")], 110.0)
         self.assertEqual(len(self.ops()), 1)
 
-    def test_no_channel_posts_to_the_ops_dir(self):
-        tc_env.ops_dir().mkdir(parents=True)
-        (tc_env.ops_dir() / "bridge.json").write_text(json.dumps({"command_center": "1", "approvals": "2"}))
+    def test_a_project_without_a_channel_posts_nothing_until_it_has_one(self):
+        # mutation: record the gate although nothing was posted -> the later tick posts nothing
+        old = tc_env.agent_base() / "discord" / "_ops"   # old ops folder
+        old.mkdir(parents=True)
+        (old / "bridge.json").write_text(json.dumps({"command_center": "1", "approvals": "2"}))   # old ops folder
         dd.gates("nochan", [task()], 100.0)
-        self.assertEqual(len(self.ops(tc_env.ops_dir())), 1)
-
-    def test_nothing_configured_posts_nothing_and_a_later_tick_still_can(self):
-        dd.gates("nochan", [task()], 100.0)
-        self.assertEqual(self.ops(tc_env.ops_dir()), [])
-        tc_env.ops_dir().mkdir(parents=True)
-        (tc_env.ops_dir() / "bridge.json").write_text(json.dumps({"command_center": "1", "approvals": "2"}))
+        self.assertEqual(self.ops(old), [])
+        self.assertEqual(json.loads(dd.state_path().read_text(encoding="utf-8"))["gates"], {})
+        d = tc_env.discord_dir("nochan")
+        d.mkdir(parents=True)
+        (d / "bridge.json").write_text(json.dumps({"channel": "9"}))
         dd.gates("nochan", [task()], 110.0)
-        self.assertEqual(len(self.ops(tc_env.ops_dir())), 1)
+        self.assertEqual(len(self.ops(d)), 1)
+        self.assertEqual(self.ops(old), [])
+
+    def test_a_record_of_another_folder_is_dropped_without_an_edit(self):
+        # mutation: remove the drop -> Done writes its edit there, and the folder appears
+        dd.gates("proj", [task()], 100.0)
+        k = gkey("proj", SUBJECT)
+        elsewhere = tc_env.agent_base() / "discord" / "_ops"   # old ops folder
+        sp = dd.state_path()
+        st = json.loads(sp.read_text(encoding="utf-8"))
+        st["gates"][k]["dir"] = str(elsewhere)
+        sp.write_text(json.dumps(st), encoding="utf-8")
+        dd.scan([], 110.0, None)
+        self.assertEqual(json.loads(sp.read_text(encoding="utf-8"))["gates"], {})
+        self.assertEqual(self.click(f"ab:gate:{k}:done")[2], "already answered")
+        self.assertEqual(self.lines, [])
+        self.assertFalse(elsewhere.exists())
+        dd.gates("proj", [task()], 120.0)   # the task is still pending: it posts again, in the project's own folder
+        self.assertEqual([o["op"] for o in self.ops()], ["dialog", "dialog"])
 
     def test_an_edited_subject_is_a_new_gate(self):
         dd.gates("proj", [task()], 100.0)
@@ -201,19 +219,6 @@ class RouteTest(Base):
         dc.consume_events(self.d, "proj", {}, None, self.add)
         self.assertEqual(self.audit(self.d), [("gate", "evil", "rejected"), ("gate", "u1", "done"), ("gate", "u1", "already answered")])
         self.assertEqual(self.lines, [("proj", f"[Discord] gate done {SUBJECT}")])
-
-    def test_ops_routes_gate_clicks_of_a_project_without_a_channel(self):
-        import discord_ops as ops
-        tc_env.ops_dir().mkdir(parents=True)
-        (tc_env.ops_dir() / "bridge.json").write_text(json.dumps({"command_center": "1", "approvals": "2"}))
-        (tc_env.ops_dir() / "access.json").write_text(json.dumps({"allowFrom": ["u1"]}))
-        dd.gates("nochan", [task()], 100.0)
-        k = gkey("nochan", SUBJECT)
-        self.events(tc_env.ops_dir(), {"type": "click", "custom_id": f"ab:gate:{k}:done", "user": "u1", "ts": 1},
-                    {"type": "click", "custom_id": f"ab:gate:{k}:done", "user": "evil", "ts": 2})
-        ops.consume(self.add, None, 300.0)
-        self.assertEqual(self.audit(tc_env.ops_dir()), [("gate", "u1", "done"), ("gate", "evil", "rejected")])
-        self.assertEqual(self.lines, [("nochan", f"[Discord] gate done {SUBJECT}")])
 
 
 if __name__ == "__main__":

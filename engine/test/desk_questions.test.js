@@ -551,3 +551,36 @@ test("needsLines numbers the lines that fit the budget, each link counted as LIN
   assert.deepEqual([two.shown, two.rows.map((r) => r[0].label)], [2, ["1. ok", "2. ok"]]);
   assert.equal(text.needsLines(items, 2 * cost - 1).shown, 1);
 });
+
+test("spares: the number changes without a ping", () => {
+  const h = mk();
+  try {
+    const dctx = { ...h.dctx, project: "agent-board" };
+    const dir = path.join(h.e.state, "discord", "agent-board", "outbox");
+    const seen = new Set();
+    const written = (t) => {
+      h.clock.t = t;
+      questions.tick(dctx);
+      let names = [];
+      try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".json") && !seen.has(n)); } catch (_) { /* none yet */ }
+      return names.map((n) => { seen.add(n); return JSON.parse(fs.readFileSync(path.join(dir, n), "utf8")); });
+    };
+    const spare = (name, state) => {
+      const d = path.join(h.e.state, "discord", "_spare", name);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, "spare.json"), JSON.stringify({ added: 1, state }));
+    };
+    spare("spare-1", "ok");
+    spare("spare-2", "ok");
+    const [two] = written(1000);
+    assert.doesNotMatch(two.text, /Spare bots/);
+    spare("spare-2", "claimed");
+    const one = written(1031);
+    assert.deepEqual(one.map((o) => [o.op, o.repost]), [["needs_you", undefined]]); // an edit of the pinned message, no post
+    assert.match(one[0].text, /^Spare bots: 1 left, top up at the Mac$/m);
+    spare("spare-1", "bad");
+    const none = written(1062);
+    assert.deepEqual(none.map((o) => o.op), ["needs_you"]);
+    assert.match(none[0].text, /^Spare bots: 0 left, top up at the Mac$/m);
+  } finally { h.done(); }
+});

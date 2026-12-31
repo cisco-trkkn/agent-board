@@ -352,6 +352,18 @@ class SpecProgressTest(Base):
         self.assertIsNone(df.spec_floor("proj"))
 
 
+class CreateChannelCheckTest(unittest.TestCase):
+    OP = {"op": "create_channel", "guild": "1", "name": "np1", "user": "2", "bot": "3", "allow": "1024", "req": "r"}
+
+    def test_the_op_names_the_user_the_new_bot_and_the_allow_set(self):
+        df._check(dict(self.OP))
+        for k in ("user", "bot", "allow"):
+            with self.assertRaises(ValueError, msg=k):
+                df._check({x: v for x, v in self.OP.items() if x != k})
+            with self.assertRaises(ValueError, msg=k):
+                df._check(dict(self.OP, **{k: 5}))
+
+
 class PresenceCheckTest(unittest.TestCase):
     def test_valid(self):
         df._check({"op": "presence", "text": "x"})
@@ -366,7 +378,7 @@ class PresenceCheckTest(unittest.TestCase):
 
 class SelectCheckTest(unittest.TestCase):
     def sel(self, n=2, **kw):
-        s = {"custom_id": "ab:ops:spec:a", "placeholder": "Pick a spec", "options": [{"label": f"l{i}", "value": str(i)} for i in range(n)]}
+        s = {"custom_id": "ab:x:spec:a", "placeholder": "Pick a spec", "options": [{"label": f"l{i}", "value": str(i)} for i in range(n)]}
         s.update(kw)
         return {"op": "post", "text": "t", "tier": "progress", "mention_user": False, "select": s}
 
@@ -435,6 +447,33 @@ class AuditTest(Base):
         self.assertEqual((line["user"], line["action"], line["result"]), ("u1", "pause", "ok"))
         df.audit_append(self.dir, "u1", "a", "t", "r")
         self.assertEqual(len((self.dir / "audit.jsonl").read_text().splitlines()), 2)
+
+
+class KeysAndApprovalTest(Base):
+    def test_check_accepts_approval_and_post_key(self):
+        df._check({"op": "approval", "key": "k", "kind": "perm", "text": "t", "mention_user": True})
+        df._check({"op": "approval", "key": "k", "kind": "question", "text": "t", "mention_user": True, "link": "https://x", "project": "a"})
+        df._check({"op": "post", "text": "t", "tier": "critical", "mention_user": True, "key": "k"})
+        with self.assertRaises(ValueError):
+            df._check({"op": "approval", "key": "k", "kind": "bogus", "text": "t", "mention_user": True})
+        with self.assertRaises(ValueError):
+            df._check({"op": "approval", "key": "k", "kind": "perm", "text": "t"})
+
+    def test_approval_survives_cap(self):
+        df.outbox_write(self.dir, {"op": "approval", "key": "k", "kind": "perm", "text": "t", "mention_user": True})
+        for _ in range(df.CAP + 5):
+            df.outbox_write(self.dir, {"op": "post", "text": "x", "tier": "progress", "mention_user": False})
+        ops = [json.loads(f.read_text())["op"] for f in (self.dir / "outbox").glob("*.json")]
+        self.assertEqual(ops.count("approval"), 1)
+
+    def test_decision_post_gets_key_and_merge_key(self):
+        evs = [{"ts": 5, "project": "a", "spec": "s", "kind": "needs_you", "tier": "decision", "text": "hi", "refs": {}},
+               {"ts": 6, "project": "a", "spec": "s", "kind": "merge_approval", "tier": "decision", "text": "m", "refs": {"task": "7"}}]
+        ops = df.ops_for_events(evs, {})
+        self.assertEqual(ops[0]["key"], "dec:" + hashlib.sha1(b"5|hi").hexdigest()[:12])
+        self.assertEqual(ops[1]["key"], "merge:7")
+        crit = df.ops_for_events([{"ts": 1, "project": "a", "spec": "", "kind": "x", "tier": "critical", "text": "c", "refs": {}}], {})
+        self.assertNotIn("key", crit[0])
 
 
 if __name__ == "__main__":

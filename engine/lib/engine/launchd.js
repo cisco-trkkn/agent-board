@@ -18,7 +18,6 @@ const MIGRATE = [
   ["com.user.agent-board-scout-weekly", "scout-weekly"],
   ["com.user.agent-board-scout-weekly-retry", "scout-weekly-retry"],
 ];
-const DIGEST_LINE = "ops digest: no launchd job (runs in the bridge's tick): nothing to migrate";
 
 const home = () => process.env.HOME || os.homedir();
 const plistPath = (label) => path.join(home(), "Library", "LaunchAgents", `${label}.plist`);
@@ -259,7 +258,6 @@ async function migrate({ dryRun, project, io }) {
       }
       say(added.status === "unchanged" ? `already migrated ${label}` : `migrated ${label} -> ${name} (${r.rule})`);
     }
-    say(DIGEST_LINE);
     return failed ? 1 : 0;
   } finally { if (db) db.close(); }
 }

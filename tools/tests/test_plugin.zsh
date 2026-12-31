@@ -139,6 +139,7 @@ check "handoff: engine swap is self-started" grep -qF 'An engine swap is self-st
 check "handoff: engine swap skips the relay" grep -qF -- '- **Engine swap:** skip the relay.' "$P/skills/handoff/SKILL.md"
 check "engine-queue: watchdog lines section" grep -qF "## Lines from the engine's watchdog" "$P/skills/engine-queue/SKILL.md"
 check "skills: no [Watch] line left" zsh -c '! grep -rqF "[Watch]" "$1/skills"' _ "$P"
+check "new-bot skill: spare add, the invite number, no token by Claude" zsh -c 'for s in "tmux-ctl discord spare add" 2252109051440192 "Claude never solves a captcha, never reads or types a token and never uses the clipboard for it" TC_STATE; do grep -qF -- "$s" "$1" || exit 1; done' _ "$P/skills/new-bot/SKILL.md"
 
 # 3. headless probe
 if ! command -v claude >/dev/null 2>&1; then

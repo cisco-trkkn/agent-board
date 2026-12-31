@@ -158,7 +158,8 @@ function draw(dctx) {
   const common = repo.stored(db);
   const items = store.openRows(db).map((row) => ({ row, buttons: buttonsOf(db, row), repo: common && repo.shown(common),
     rule: row.source === "hold" && row.wait ? actions.holdRule(db, db.prepare("SELECT * FROM waits WHERE id=?").get(row.wait)) : null }));
-  const data = board.gather(db, t, { config: dctx.config || {}, lead: board.readLead(dctx.project), seenAt: board.readSeen(dctx.project) });
+  const data = board.gather(db, t, { config: dctx.config || {}, lead: board.readLead(dctx.project), seenAt: board.readSeen(dctx.project),
+    spares: board.readSpares(dctx.project) });
   const stored = read("board_engine_at");
   const engineAt = stored === undefined ? null : Number(stored);
   const stopped = dctx.engineRunning === false && engineAt !== null && t - engineAt > ENGINE_STOPPED_S;

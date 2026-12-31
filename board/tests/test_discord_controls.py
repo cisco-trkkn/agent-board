@@ -479,12 +479,10 @@ class ScoutSourceEndToEndTest(Base):
 
 
 class ProjectBotLeadGauthTest(Base):
-    """/lead restart|handoff and /gauth arrive as slash events in a project bot's dir: they reach the same runner and spawn
-    seam the ops consumer uses (nothing here restarts a lead or starts gcloud)."""
+    """/lead restart|handoff and /gauth arrive as slash events in a project bot's dir: they reach discord_commands' runner and
+    spawn seam (nothing here restarts a lead or starts gcloud)."""
     def setUp(self):
         super().setUp()
-        import discord_ops
-        self.discord_ops = discord_ops
         self.runs = []
 
         class FG:
@@ -509,9 +507,9 @@ class ProjectBotLeadGauthTest(Base):
 
         self.fg = FG()
         FG.calls = []
-        for patcher in (mock.patch.object(discord_ops, "gauth", self.fg),
-                        mock.patch.object(discord_ops, "_pending_update", lambda *a, **k: None),
-                        mock.patch.object(discord_ops, "_pending_load", lambda: {})):
+        for patcher in (mock.patch.object(dc.discord_commands, "gauth", self.fg),
+                        mock.patch.object(dc.discord_commands, "_pending_update", lambda *a, **k: None),
+                        mock.patch.object(dc.discord_commands, "_pending_load", lambda: {})):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -523,7 +521,7 @@ class ProjectBotLeadGauthTest(Base):
         self.event(name, {"type": "slash", "user": "U1", "iid": "I1", "ts": 1, "project": "p", **ev})
 
     def lead_tmux(self, name="p"):
-        p = mock.patch.object(self.discord_ops, "_tmux", lambda *a, check=False: (
+        p = mock.patch.object(dc.discord_commands, "_tmux", lambda *a, check=False: (
             f"{name}~|~~|~\n" if a[0] == "list-sessions" else "claude~|~@1~|~%5\n"))
         p.start()
         self.addCleanup(p.stop)
@@ -536,49 +534,13 @@ class ProjectBotLeadGauthTest(Base):
         self.assertEqual([o["content"] for o in self.ops() if o["op"] == "ireply"], ["ℹ️ restarted p: pane %5"])
         self.assertEqual((self.audit()[-1]["target"], self.audit()[-1]["result"]), ("p:lead:restart", "restarted"))
 
-    def test_lead_falls_back_to_run_like_the_ops_consumer(self):
+    def test_lead_falls_back_to_run_without_a_lead_runner(self):
         self.lead_tmux()
         self.slash(command="lead", action="restart")
         r = Runner(approve="restarted p")
         dc.step("p", self.rec(), 100.0, r, self.add, spawn=lambda f: f())
         self.assertEqual(r.calls, [[str(dc.BIN / "tmux-ctl"), "engine", "pane", "restart", "%5", "--project", "p"]])
         self.assertNotIn("not available here", [o.get("content") for o in self.ops()])
-
-    def test_event_for_another_project_targets_that_project(self):
-        tc_env.discord_dir("q").mkdir(parents=True)
-        self.ops_allow(["U1"])
-        self.lead_tmux("q")
-        self.slash(command="lead", action="restart", project="q")
-        self.slash("2.json", command="gauth", project="q")
-        spawned = []
-        dc.step("p", self.rec(), 100.0, Runner(), self.add, lead_run=self.lead_run, spawn=lambda f: (spawned.append(f), f()))
-        self.assertEqual(self.runs[0][2:], ["pane", "restart", "%5", "--project", "q"])
-        self.assertIn(("load_config", "q"), self.fg.calls)
-        self.assertNotIn(("load_config", "p"), self.fg.calls)
-
-    def ops_allow(self, users):
-        od = tc_env.ops_dir()
-        od.mkdir(parents=True, exist_ok=True)
-        if users is not None:
-            (od / "access.json").write_text(json.dumps({"allowFrom": users}))
-
-    def test_another_project_needs_the_user_in_the_ops_allowlist(self):
-        tc_env.discord_dir("q").mkdir(parents=True)
-        for users in (["U2"], None):   # a different list, then no ops access.json: both refuse
-            self.slash("1.json", command="lead", action="restart", project="q")
-            self.slash("2.json", command="gauth", project="q")
-            self.slash("3.json", command="pause", project="q")
-            self.ops_allow(users)
-            spawned = []
-            dc.step("p", self.rec(), 100.0, Runner(), self.add, lead_run=self.lead_run, spawn=spawned.append)
-            self.assertEqual((self.runs, spawned, self.lines, self.fg.calls), ([], [], [], []))
-        self.assertEqual([a["result"] for a in self.audit()], ["rejected"] * 6)
-        self.assertEqual(list((self.d / "events").glob("*.json")), [])
-
-    def test_own_project_does_not_need_the_ops_allowlist(self):
-        self.slash(command="lead", action="restart")
-        dc.step("p", self.rec(), 100.0, Runner(), self.add, lead_run=self.lead_run, spawn=lambda f: f())
-        self.assertEqual(len(self.runs), 1)
 
     def test_gauth_slash_reaches_the_spawn_seam(self):
         self.slash(command="gauth")

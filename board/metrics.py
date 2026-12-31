@@ -2760,11 +2760,11 @@ def _analytics_off():
 
 
 def _destinations(repo):
-    """[(dir, idea project, projects or None, stats out or None, multi_project)]: the ops dir when the ops bot is
-    configured, else each project with a Discord home channel."""
-    import discord_feed, discord_ops, metrics_analyze
-    if discord_ops.configured():
-        return [(tc_env.ops_dir(), Path(main_root(repo)).name, None, None, True)]
+    """[(dir, idea project, projects or None, stats out or None, multi_project)]: one report over all projects in the
+    agent-board project's channel; without that channel, one report per project with a Discord home channel."""
+    import discord_feed, metrics_analyze
+    if discord_feed.channel_of(tc_env.HOST_PROJECT):
+        return [(tc_env.discord_dir(tc_env.HOST_PROJECT), Path(main_root(repo)).name, None, None, True)]
     try:
         paths = metrics_analyze.overview_projects()
     except Exception:

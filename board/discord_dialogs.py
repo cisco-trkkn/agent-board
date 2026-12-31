@@ -1,11 +1,11 @@
 """discord_dialogs: every Claude Code dialog on the tmux server, mirrored to Discord as buttons.
 
 scan(sessions, now, run) reads each waiting `claude` pane with `tmux-ctl dialog <pane id> show`, writes one `dialog` op per distinct
-dialog (key: pane number plus a hash of the dialog's lines) to the project's outbox, or to the ops dir when the session has no channel,
+dialog (key: pane number plus a hash of the dialog's lines) to the project's outbox (nothing when the project has no channel),
 and edits a message to `answered at the terminal` when its dialog left the screen. A `permission` dialog with a `Yes` and a `No` option,
 in a desk-on project with a channel, is a row of the question table instead of an op (`qid` in its record): the board presses its
 answer (apply_answer) and withdraws the row when the prompt leaves the screen first. State: <agent_base>/dialogs/state.json under its own
-flock (state.lock); never the ops-state lock. `run(argv) -> str` raises on a non-zero exit (server.run_script).
+flock (state.lock). `run(argv) -> str` raises on a non-zero exit (server.run_script).
 gates() posts pending user-gate tasks (Done / Not yet); scan() also posts an idle item (a claude pane that turned ready while a remote
 marker is fresh) with Reply only, and a reply to an idle or raw item is typed with `tmux-ctl dialog <pane> type`.
 Test: tests/test_discord_dialogs.py, tests/test_discord_gates.py."""
@@ -132,12 +132,15 @@ def message(key, head, show):
 
 
 def target_dir(project):
-    """Where a dialog of this session is posted: the project's own outbox dir when it has a channel, else the ops dir when the
-    ops bot is configured (its bridge sends `dialog` ops to #approvals), else None."""
-    if discord_feed.channel_of(project):
-        return tc_env.discord_dir(project)
-    import discord_ops   # here, not at the top: discord_ops imports discord_controls, which will import this module
-    return tc_env.ops_dir() if discord_ops.configured() else None
+    """Where a dialog of this session is posted: the project's own outbox dir when it has a channel, else None."""
+    return tc_env.discord_dir(project) if discord_feed.channel_of(project) else None
+
+
+def _drop_foreign(records):
+    """Drop every dialog or gate record whose `dir` is not its project's own folder: no edit, nothing written there."""
+    for k, rec in list(records.items()):
+        if not (isinstance(rec, dict) and rec.get("dir") == str(tc_env.discord_dir(str(rec.get("project") or "")))):
+            del records[k]
 
 
 def _warn(what, e):
@@ -382,6 +385,8 @@ def _locked():
 def scan(sessions, now, run):
     """One pass over every waiting claude pane of `sessions` (build_state()["sessions"]): post new dialogs, retire answered ones."""
     with _locked_state() as st:
+        _drop_foreign(st["dialogs"])   # before the posts: a dialog still on screen is posted again in the own folder
+        _drop_foreign(st["gates"])
         _scan(st["dialogs"], sessions, now, run, st["last_status"])
 
 

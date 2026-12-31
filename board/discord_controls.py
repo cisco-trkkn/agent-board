@@ -1,7 +1,8 @@
 """discord_controls: the board side of the discord buttons and reactions.
 
 step(project, record, now, run, add_line) consumes the bridge's react/click/reply/slash/source events from <dir>/events (dialog taps and
-replies go to discord_dialogs, which presses through `tmux-ctl dialog`; a leftover `perm` event is audited `unknown`; a scout source request and
+replies go to discord_dialogs, which presses through `tmux-ctl dialog`; a leftover `perm` event is audited `unknown`; /new-project's np_token,
+np_result and `ab:np:` events count only on the agent-board bot; a scout source request and
 the check mark on its prompt go to scout_sources) and saves <dir>/controls-state.json under flock. `run(argv) -> str` raises
 RuntimeError(output) on a non-zero exit (server.run_script); `add_line(sess, text)` is COMMENTS.add_line. Test: tests/test_discord_controls.py."""
 import fcntl
@@ -14,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 import analytics_post
+import discord_commands
 import discord_dialogs
 import discord_feed
 import discord_ideas
@@ -21,6 +23,7 @@ import discord_shape
 import discover_post
 import dream_discord
 import improve_discord
+import newproject
 import scout_list
 import scout_post
 import scout_sources
@@ -74,23 +77,6 @@ def _load(p):
 def _allow(d):
     a = _load(d / "access.json").get("allowFrom")
     return {str(x) for x in a} if isinstance(a, list) else set()
-
-
-def _ops(fn, *args):
-    """Call discord_ops.<fn> (a no-op there when the ops bot is not configured); a failure never breaks the controls step."""
-    try:
-        import discord_ops
-        return getattr(discord_ops, fn)(*args)
-    except Exception as e:  # noqa: BLE001
-        print(f"discord_controls: ops {fn} failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-
-
-def _cross_denied(own, ev, user):
-    """An event naming a project other than this bot's own needs the user in the ops bot's allowlist too (missing file: nobody)."""
-    target = ev.get("project")
-    if not target or target == own:
-        return False
-    return user not in _allow(tc_env.ops_dir())
 
 
 def _scout(project, ev, allow, add_line):
@@ -195,10 +181,13 @@ def consume_events(d, project, state, run, add_line, lead_run=None, spawn=None):
                     add_line(project, f"[Discord] missed while offline ({_hm(ev.get('created'))}Z): {' '.join(str(ev.get('text') or '').split())}")
                     result = "queued"
                 discord_feed.audit_append(d, user, "missed", str(ev.get("message_id") or ""), result)
-            elif kind in ("slash", "modal", "read", "rejected") and _cross_denied(project, ev, user):
-                discord_feed.audit_append(d, user, kind, f"{ev.get('project')}:{ev.get('command') or ev.get('form') or ev.get('what') or ''}", "rejected")
-            elif kind in ("slash", "modal", "read", "rejected"):
-                _ops("handle_event_locked", project, d, ev, add_line, allow, lead_run or run, spawn)
+            elif kind in ("slash", "modal", "read", "rejected", "np_token"):
+                try:
+                    discord_commands.handle_event(project, d, ev, add_line, allow, run=lead_run or run, spawn=spawn)
+                except Exception as e:  # noqa: BLE001 -- a failed command never breaks the controls step
+                    print(f"discord_controls: command failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            elif kind == "np_result" or (kind == "click" and str(ev.get("custom_id") or "").startswith("ab:np:")):
+                _new_project(d, project, ev, allow)
             elif kind == "click" and str(ev.get("custom_id") or "").startswith("ab:dream:"):
                 cid = str(ev.get("custom_id"))
                 discord_feed.audit_append(d, user, "click", cid, dream_discord.click(project, user, cid, time.time()) if user in allow else "rejected")
@@ -224,6 +213,25 @@ def consume_events(d, project, state, run, add_line, lead_run=None, spawn=None):
                     f.unlink()
                 except OSError:
                     pass
+
+
+def _new_project(d, project, ev, allow):
+    """/new-project's Retry clicks and the bridge's np_result answers (no user), taken from the host bot only. Audited."""
+    user, kind = str(ev.get("user") or ""), str(ev.get("type") or "")
+    result_event = kind == "np_result"
+    target = f"{str(ev.get('name') or '')[:60]}:{ev.get('action')}" if result_event else str(ev.get("custom_id"))
+    user = "" if result_event else user
+    try:
+        if not result_event and user not in allow:
+            result = "rejected"
+        elif project != tc_env.HOST_PROJECT:
+            result = "refused: other project"
+        else:
+            result = newproject.on_result(d, ev) if result_event else newproject.on_click(d, user, target)
+    except Exception as e:  # noqa: BLE001 -- a failed setup step never breaks the controls step
+        print(f"discord_controls: new-project failed: {type(e).__name__}", file=sys.stderr, flush=True)
+        result = "error"
+    discord_feed.audit_append(d, user, kind, target, result)
 
 
 SCOUT_RETRY_EVERY = 600
