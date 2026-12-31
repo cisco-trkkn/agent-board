@@ -1,0 +1,18 @@
+{
+  "kind": "trust",
+  "question": "Trust this repository?",
+  "options": [
+    {
+      "n": 1,
+      "label": "No, exit",
+      "permanent": false
+    },
+    {
+      "n": 2,
+      "label": "Yes, I trust this repository",
+      "permanent": false
+    }
+  ],
+  "multi": false,
+  "other": false
+}

@@ -217,4 +217,30 @@ pr p-team --option 3
 check "team request: pressed, chose No"               test $rc -eq 0 -a "$out" = 'dialog: p-team: chose "No"'
 check "team request: digit 3 alone"                   test "$(gotk p-team)" = GOT:33
 
+# --- the trust dialog of Claude Code 2.1.358 against a fake that moves its cursor and records the chosen row (fixtures/fake_trust.py)
+# fake <win> <start row>
+fake() { rm -f $S/chose-$1; tt new-window -d -t '=tt:' -n "$1" -c "$TT_DIR" "python3 -I ${(q)FXD:h}/fake_trust.py $S/chose-$1 $2; sleep 600"
+  local n=200; until [[ "$(tt capture-pane -p -t "=tt:$1")" == *'enter to confirm'* ]] || (( n-- <= 0 )); do sleep 0.05; done
+  dl $1 show; E="$(jget '"\n".join(d["lines"])')" }
+chose() { fwait $S/chose-$1; cat $S/chose-$1 2>/dev/null }
+for start in 1 2; do
+  for opt in 1 2; do
+    w=f$start$opt; want=("No, exit" "Yes, I trust this folder")
+    fake $w $start; pr $w --option $opt
+    check "new trust, cursor $start, option $opt: rc 0"       test $rc -eq 0 -a "$out" = "dialog: $w: chose \"$want[$opt]\""
+    check "new trust, cursor $start, option $opt: selected"   test "$(chose $w)" = "$want[$opt]"
+  done
+done
+pshow p-repo $FXD/trust-repo.txt; pr p-repo --option 2
+check "repository trust: option 2 is Down, Enter"     test $rc -eq 0 -a "$out" = 'dialog: p-repo: chose "Yes, I trust this repository"' -a "$(gotk p-repo)" = "GOT:${DOWN}${ENTER}"
+sed 's/❯/ /' $FXD/trust-repo.txt > $S/repo-nocur.txt
+replayk p-repon $S/repo-nocur.txt; dl p-repon press --expect x --option 2
+check "repository trust without a cursor: nothing sent"  test $rc -eq 1 -a "$(gotk p-repon)" = GOT:NONE
+# the cursor moves between the two reads: another screen than --expect, so nothing is pressed
+fake fmv 1; export TC_DIALOG_BEFORE_SEND="$TT_BIN send-keys -t '=tt:fmv' Down; sleep 0.5"
+pr fmv --option 1; unset TC_DIALOG_BEFORE_SEND
+check "new trust, cursor moved between reads: refused"  test $rc -eq 1 -a "$err" = "dialog: the dialog in fmv changed"
+sleep 0.5
+check "new trust, cursor moved between reads: nothing chosen"  test ! -e $S/chose-fmv
+
 tt_done

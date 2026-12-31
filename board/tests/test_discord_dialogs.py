@@ -1310,6 +1310,37 @@ class RealShowTest(unittest.TestCase):
             raise RuntimeError(out or f"exit {r.returncode}")
         return out
 
+    def test_new_trust_dialog_is_posted_and_a_click_selects_that_row(self):
+        # Claude Code 2.1.358's trust dialog through the real `dialog show` and `press`, on a fake that records the chosen row
+        import shlex
+        chose = Path(self.tmp.name) / "chose"
+        fake = FX / "fake_trust.py"
+        self.t("new-window", "-d", "-t", "=tt:", "-n", "trust", f"python3 -I {shlex.quote(str(fake))} {shlex.quote(str(chose))}; sleep 600")
+        tid = self.t("display", "-p", "-t", "=tt:trust", "#{pane_id}").strip()
+        for _ in range(200):
+            if "enter to confirm" in self.t("capture-pane", "-p", "-t", tid):
+                break
+            time.sleep(0.05)
+        show = dd._show(self.run_real, tid)
+        self.assertIsInstance(show, dict)
+        key = key_of(tid, show["lines"])
+        text, rows = dd.message(key, dd.header("proj", "claude", show), show)
+        self.assertTrue(text.startswith("❓ proj · claude: Trust this folder?\n"), text)
+        self.assertIn("/home/dana/np-test-nospare", text)
+        self.assertEqual([b["label"] for r in rows for b in r], ["1. No, exit", "2. Yes, I trust this folder"])
+        self.assertFalse(chose.exists())
+        d = tc_env.discord_dir("proj")   # a project with a channel: scan posts, and a click on the post's button presses
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "bridge.json").write_text(json.dumps({"channel": "123"}))
+        dd.scan([sess(name="proj", panes=[pane(tid)])], 100.0, self.run_real)
+        self.assertFalse(chose.exists())
+        self.assertEqual(dd.click(d, "u1", f"ab:dlg:{key}:2", {"user": "u1", "ts": 1}, self.run_real, 200.0), "pressed: Yes, I trust this folder")
+        for _ in range(200):
+            if chose.exists() and chose.read_text(encoding="utf-8"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(chose.read_text(encoding="utf-8"), "Yes, I trust this folder\n")
+
     def test_indented_first_row_survives_run_script_into_type(self):
         # mutation: re-add the .strip() for `dialog rows` in server.run_script -> the first row loses its indent and `type` is refused
         os.environ.setdefault("TMUX_DASH_TOKEN", "test-token")   # server.py reads it at import
