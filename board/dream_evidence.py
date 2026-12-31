@@ -25,15 +25,16 @@ import redact  # noqa: E402
 FILES, FILE_BYTES, FILE_LIMIT = 6, 3000, 400000
 COMMITS, COMMIT_CHARS, RECORDS = 15, 400, 5
 PACK_BYTES, RUN_BYTES = 8000, 40000
+BLAME_SECONDS, GATHER_SECONDS = 10, 120   # per file, and for all pairs of a run
 WORD_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./:-]{3,}|\d{2,}")
 _DATE_TAIL = re.compile(r" · \d{4}-\d{2}-\d{2}( · src:\S+)?$")
 _TRAILER = re.compile(r"(?:[A-Za-z][A-Za-z-]*: |🤖 )")
 
 
-def _git(root, *args):
-    """The stdout bytes of a read-only git call in `root`, or None when it fails."""
+def _git(root, *args, timeout=30):
+    """The stdout bytes of a read-only git call in `root`, or None when it fails or takes too long."""
     try:
-        r = subprocess.run(["git", "-C", str(root), "--literal-pathspecs", *args], capture_output=True, timeout=30)
+        r = subprocess.run(["git", "-C", str(root), "--literal-pathspecs", *args], capture_output=True, timeout=timeout)
     except (OSError, ValueError, subprocess.SubprocessError):   # ValueError: a NUL in a cited name
         return None
     return r.stdout if r.returncode == 0 else None
@@ -152,10 +153,27 @@ def _excerpt(texts, words):
     return chosen
 
 
-def _blame_days(root, ref, name):
-    """{line number: day} of a file on `ref`; a re-indented line, or one moved inside the file or from another one,
-    keeps its old day. The low scores err towards older. {} when git fails or times out."""
-    out = _git(root, "blame", "-w", "-M1", "-C1", "-C1", "--line-porcelain", ref, "--", name)
+def _ranges(numbers):
+    """The `-L` arguments that cover exactly these line numbers."""
+    runs = []
+    for n in sorted(numbers):
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    return [arg for first, last in runs for arg in ("-L", f"{first},{last}")]
+
+
+def _blame_days(root, ref, name, shown, deadline):
+    """{line number: day} of the `shown` lines of a file on `ref`; a re-indented line, or one moved inside the file
+    or from another one, keeps its old day. The low scores err towards older. Only those lines are blamed: the two
+    -C on a whole large file take minutes. {} when git fails or takes longer than BLAME_SECONDS or than is left
+    until `deadline`."""
+    seconds = BLAME_SECONDS if deadline is None else min(BLAME_SECONDS, deadline - time.monotonic())
+    if not shown or seconds <= 0:
+        return {}
+    out = _git(root, "blame", "-w", "-M1", "-C1", "-C1", "--line-porcelain", *_ranges(shown), ref, "--", name,
+               timeout=seconds)
     n, author, days = 0, 0, {}
     for line in _text(out).split("\n"):
         head = re.match(r"[0-9a-f]{40,64} \d+ (\d+)", line)
@@ -168,7 +186,7 @@ def _blame_days(root, ref, name):
     return days
 
 
-def _file_piece(root, ref, name, words, scores):
+def _file_piece(root, ref, name, words, scores, deadline):
     size = _git(root, "cat-file", "-s", f"{ref}:{name}")
     if size is None or int(size) > FILE_LIMIT:
         return None
@@ -179,7 +197,7 @@ def _file_piece(root, ref, name, words, scores):
     if texts and not texts[-1]:
         texts.pop()
     shown = _excerpt(texts, words)
-    days = _blame_days(root, ref, name) if shown else {}
+    days = _blame_days(root, ref, name, shown, deadline)
     lines = []
     for n in sorted(shown):
         if n in days:
@@ -299,7 +317,7 @@ def _drop_one(pieces, scores):
     return False
 
 
-def gather(root, pair, line_a, line_b, lines, records, both_archived, home=None):
+def gather(root, pair, line_a, line_b, lines, records, both_archived, home=None, deadline=None):
     """The evidence pack of `pair`, whose entries are `line_a` and `line_b`; `lines` are the entry lines of the core
     and the archive, `records` the project's provenance records. `sig` changes when the evidence does; with
     `both_archived` the records of other entries do not count for it."""
@@ -310,7 +328,7 @@ def gather(root, pair, line_a, line_b, lines, records, both_archived, home=None)
     for name in names:
         kind = _text(_git(root, "cat-file", "-t", f"{ref}:{name}")).strip()
         if kind == "blob" and len(files) < FILES:
-            piece = _file_piece(root, ref, name, words, scores)
+            piece = _file_piece(root, ref, name, words, scores, deadline)
             files += [piece] if piece else []
         elif not kind:
             piece = _gone_piece(root, ref, name)
@@ -327,6 +345,21 @@ def gather(root, pair, line_a, line_b, lines, records, both_archived, home=None)
     pack["sig"] = hashlib.sha1(said.encode("utf-8", "replace")).hexdigest()
     pack["size"] = len(_render(pack).encode("utf-8"))
     return pack
+
+
+def gather_all(root, todo, lines, records, home=None):
+    """The packs of `todo`, a list of (pair, line_a, line_b, both_archived), oldest pair first. It stops after
+    GATHER_SECONDS and returns the packs it has: a run has 15 minutes. A pair that the time ran out in is left out,
+    not judged on half its evidence."""
+    deadline, out = time.monotonic() + GATHER_SECONDS, []
+    for pair, line_a, line_b, both_archived in todo:
+        if time.monotonic() >= deadline:
+            break
+        pack = gather(root, pair, line_a, line_b, lines, records, both_archived, home=home, deadline=deadline)
+        if time.monotonic() >= deadline:
+            break
+        out.append(pack)
+    return out
 
 
 def choose(packs, limit):

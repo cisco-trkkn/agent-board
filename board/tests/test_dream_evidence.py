@@ -137,6 +137,26 @@ class FileTest(Base):
         with mock.patch.object(DE.subprocess, "run", run):
             self.assertEqual(self.pieces("file"), [])
 
+    def test_blame_reads_only_the_excerpt_lines(self):        # mutation: blame the whole file
+        text = "".join(f"filler {i}\n" for i in range(40))
+        text = text.replace("filler 5\n", "port = 7701\n").replace("filler 30\n", "port = 7701 again\n")
+        self.commit("docs/ports.md", text, "2026-12-20T12:00:00")
+        real, seen = subprocess.run, []
+
+        def run(cmd, **kw):
+            if "blame" in cmd:
+                seen.append((cmd, kw["timeout"]))
+            return real(cmd, **kw)
+
+        with mock.patch.object(DE.subprocess, "run", run):
+            lines = self.piece("file")["lines"]
+        [(cmd, timeout)] = seen
+        self.assertEqual([cmd[i + 1] for i, a in enumerate(cmd) if a == "-L"], ["4,8", "29,33"])
+        self.assertEqual([l["n"] for l in lines], [4, 5, 6, 7, 8, 29, 30, 31, 32, 33])
+        self.assertEqual({l["day"] for l in lines}, {"2026-12-20"})
+        self.assertIn("-C1", cmd)
+        self.assertEqual(timeout, 10)
+
     def test_a_tag_named_main_is_not_read(self):              # mutation: pass the short name to git
         self.commit("docs/ports.md", "port = 7700 tagged\n", "2026-11-10T12:00:00")
         self.git("tag", "main")
@@ -344,6 +364,33 @@ class CapTest(Base):
         self.assertEqual(ids(DE.choose(packs, 8)), ["0", "1", "2", "3", "4"])
         self.assertEqual(ids(DE.choose(packs, 2)), ["0", "1"])
         self.assertEqual(DE.choose([], 8), [])
+
+
+class GatherAllTest(Base):
+    def run_all(self, spent):
+        """gather_all over two pairs, on a clock that moves `spent` seconds at each blame: (pair ids, blame limits)."""
+        self.commit("docs/ports.md", "port = 7701\n", "2026-12-20T12:00:00")
+        real, clock, limits = subprocess.run, [1000.0], []
+
+        def run(cmd, **kw):
+            if "blame" in cmd:
+                limits.append(kw["timeout"])
+                clock[0] += spent
+            return real(cmd, **kw)
+
+        todo = [({"id": i}, A, B, False) for i in ("k3v7ab", "m4w8cd")]
+        with mock.patch.object(DE.subprocess, "run", run), mock.patch.object(DE.time, "monotonic", lambda: clock[0]):
+            packs = DE.gather_all(str(self.repo), todo, [A, B], [], home=self.home)
+        return [p["pair"] for p in packs], limits
+
+    def test_every_pair_within_the_time(self):
+        self.assertEqual(self.run_all(1), (["k3v7ab", "m4w8cd"], [10, 10]))
+
+    def test_the_last_blame_gets_the_time_that_is_left(self):
+        self.assertEqual(self.run_all(115), (["k3v7ab"], [10, 5]))   # the second pair ran out: no half pack
+
+    def test_no_pair_starts_after_120_seconds(self):
+        self.assertEqual(self.run_all(121), ([], [10]))
 
 
 class SignatureTest(Base):
