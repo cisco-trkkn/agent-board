@@ -110,6 +110,8 @@ def _is_own(piece, held, quote, pack, records):
     if sha and any(sha.startswith(p["sha"]) for k, p in map(_ref, own) if k == "commit"):
         return True
     said = [t for r in own for t in (_fold(_BULLET.sub("", x)) for x in _clean(r.get("excerpt")).splitlines()) if t]
+    if piece["kind"] == "record":   # a neighbour's record that only repeats an entry proves nothing about it
+        said += [t for t in (_fold(_clean(dream_check.fact(pack[k]))) for k in ("a", "b")) if t]
     for line in held:
         for other in said:
             if quote in other or line in other or (len(other) >= MIN_HELD and other in line):
