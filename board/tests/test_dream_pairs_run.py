@@ -1,6 +1,8 @@
 """The nightly run and the contradiction pairs (Task 10): real dream.run_project runs against a fake model, on a repo
 whose docs/ports.md proves the newer entry. questions.default_run is a recorder. Each guard test names the mutation
 that must fail it."""
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -613,6 +615,124 @@ class BackOffTest(Base):
                 self.night("--force")
                 self.assertEqual(len(self.pair_files_seen()), want)
 
+
+class CommandTest(Base):
+    """`dream.py reopen|answer|report`: the command-line side of a pair."""
+    def main(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = dream.main(list(argv), now=self.now)
+            except SystemExit as e:
+                rc = e.code
+        return rc, out.getvalue()
+
+    def test_answer_applies_and_withdraws_the_question(self):   # mutation: no withdraw -> no `withdraw` call
+        self.pair_known()
+        rc, out = self.main("answer", "p", self.pid, "b")
+        self.assertEqual((rc, out), (0, f"memory {self.pid}: B is right\n"))
+        self.assertNotIn(L + "\n", self.core.read_text())
+        self.assertEqual(self.state(), "answered")
+        self.assertIn(f"memory:{self.pid}", self.verbs("withdraw")[0])
+        rc, out = self.main("answer", "p", self.pid, "a")
+        self.assertEqual((rc, out), (1, "the pair was closed meanwhile\n"))
+
+    def test_answer_refuses_another_choice(self):
+        self.pair_known()
+        before = self.snapshot()
+        self.assertEqual(self.main("answer", "p", self.pid, "maybe")[0], 2)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_reopen_prints_the_result_and_its_exit_code(self):   # mutation: always 0
+        self.pair_known()
+        self.assertEqual(self.main("reopen", "p", "zzzzzz"), (1, "unknown pair\n"))
+        self.assertEqual(self.main("reopen", "p", self.pid), (1, "not closed\n"))
+        self.main("answer", "p", self.pid, "b")
+        self.assertEqual(self.main("reopen", "p", self.pid), (0, f"reopened {self.pid}\n"))
+        self.assertIn(L + "\n", self.core.read_text())
+
+    def test_a_bad_project_name_exits_2(self):
+        for argv in (("reopen", "a/b", "zzzzzz"), ("answer", "..", "zzzzzz", "a"), ("report", "a/b")):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.main(*argv)[0], 2)
+
+    def twin(self, state):
+        """A second pair on the two lines of the first, dropped because the first is `state`."""
+        first = self.pair_known()
+        data = dream_pairs.load("p", self.lines(), self.now)
+        dream_pairs.close(data["pairs"][first], state, "user", self.now)
+        copy = json.loads(json.dumps(data["pairs"][first]))
+        copy.update(id="twin22")
+        dream_pairs.close(copy, "gone", "run", self.now)
+        data["pairs"]["twin22"] = copy
+        dream_pairs.save("p", data)
+        return first
+
+    def test_reopen_of_a_dropped_twin_names_the_pair_to_reopen(self):   # mutation: reopen it -> sync drops it again
+        for state in ("answered", "no_conflict"):
+            with self.subTest(state=state):
+                self.pairs_file.unlink(missing_ok=True)
+                first = self.twin(state)
+                before = self.snapshot()
+                self.assertEqual(self.main("reopen", "p", "twin22"),
+                                 (1, f"twin22 was dropped as a second pair of {first}: reopen {first} instead\n"))
+                self.assertEqual(self.snapshot(), before)
+
+    def test_the_report_lists_open_and_closed_pairs(self):
+        other = "- export API_TOKEN=abcdef0123456789abcdef0123456789 · 2026-11-03"
+        self.core.write_text(doc("shared agent context", {"Gotchas": [L, W, other]}))
+        asked = self.pair_known(L, W, asked="2026-12-30T01:00:00Z")
+        why = self.pair_known(L, other, why="no newer proof")
+        before = self.snapshot()
+        rc, out = self.main("report", "p")
+        self.assertEqual(rc, 0)
+        self.assertTrue(out.startswith("dream: p has no run yet\n"), out)
+        self.assertIn("open pairs:\n  ", out)
+        self.assertIn(f"  {asked} · asked 2026-12-30\n    A: {L}\n    B: {W}\n", out)
+        self.assertIn(f"  {why} · no newer proof\n", out)
+        self.assertNotIn("abcdef0123456789", out)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_the_report_shows_the_10_pairs_closed_last(self):   # mutation: no cut, or oldest first
+        first = self.pair_known()
+        data = dream_pairs.load("p", self.lines(), self.now)
+        base = data["pairs"].pop(first)
+        for n in range(12):
+            pair = json.loads(json.dumps(base))
+            pair["id"] = f"pair{n:02d}"
+            dream_pairs.close(pair, "answered", "user", self.now + n * 86400)
+            data["pairs"][pair["id"]] = pair
+        dream_pairs.save("p", data)
+        out = self.main("report", "p")[1]
+        shown = [l.split()[0] for l in out.split("closed last:\n")[1].splitlines() if l.startswith("  pair")]
+        self.assertEqual(shown, [f"pair{n:02d}" for n in range(11, 1, -1)])
+        self.assertNotIn("open pairs:", out)
+
+    def test_the_report_lists_every_no_conflict_pair_with_its_reopen_command(self):   # T7-3; mutation: only the last 10
+        first = self.pair_known()
+        data = dream_pairs.load("p", self.lines(), self.now)
+        base = data["pairs"].pop(first)
+        for n in range(12):
+            pair = json.loads(json.dumps(base))
+            pair["id"] = f"pair{n:02d}"
+            dream_pairs.close(pair, "no_conflict", "run", self.now + n * 86400)
+            data["pairs"][pair["id"]] = pair
+        dream_pairs.save("p", data)
+        section = self.main("report", "p")[1].split("no conflict, closed without proof:\n")[1]
+        for n in range(12):
+            self.assertIn(f"  pair{n:02d} · tmux-ctl context dream-reopen p pair{n:02d}\n    A: {L}\n    B: {W}\n", section)
+
+    def test_a_report_with_a_run_ends_with_the_pairs(self):
+        self.night("--force")
+        self.pair_known()
+        out = self.main("report", "p")[1]
+        self.assertIn("outcome: ", out)
+        self.assertTrue(out.endswith(f"    A: {L}\n    B: {W}\n"), out)
+
+    def test_an_unreadable_pairs_file_is_named(self):
+        self.pairs_file.parent.mkdir(parents=True, exist_ok=True)
+        self.pairs_file.write_text("{")
+        self.assertEqual(self.main("report", "p")[0], 1)
 
 if __name__ == "__main__":
     unittest.main()

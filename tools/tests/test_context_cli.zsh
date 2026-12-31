@@ -27,4 +27,14 @@ print -r -- '{"proposals": [{"kind": "idea", "text": "an idea of an old night", 
 out="$(HOME="$TT_DIR" $C context dream-file tt 20260101-0300)"
 check "dream-file passes the run through"            test "$out" = "filed 1"
 check "the old night's idea is in the ideas list"    grep -q 'an idea of an old night' "$TT_DIR/ideas/tt.md"
+# the pair commands run outside tmux (the report and launchd side of the memory job)
+out="$(env -u TMUX -u TMUX_PANE HOME="$TT_DIR" $C context dream-reopen tt zzzzzz 2>&1)"; rc=$?
+check "dream-reopen of an unknown pair prints it, outside tmux"   test "$out" = "unknown pair"
+check "dream-reopen of an unknown pair exits 1"      test $rc -eq 1
+env -u TMUX -u TMUX_PANE HOME="$TT_DIR" $C context dream-answer tt zzzzzz maybe >/dev/null 2>&1; rc=$?
+check "dream-answer refuses another choice (rc 2)"   test $rc -eq 2
+env -u TMUX -u TMUX_PANE HOME="$TT_DIR" $C context dream-reopen a/b zzzzzz >/dev/null 2>&1; rc=$?
+check "dream-reopen refuses a bad project name (rc 2)"  test $rc -eq 2
+env -u TMUX -u TMUX_PANE HOME="$TT_DIR" $C context dream-answer a/b zzzzzz a >/dev/null 2>&1; rc=$?
+check "dream-answer refuses a bad project name (rc 2)"  test $rc -eq 2
 tt_done

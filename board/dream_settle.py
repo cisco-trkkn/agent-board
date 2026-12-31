@@ -255,6 +255,16 @@ def apply_answer(project, row, run, add_line, now):
         return "later", str(e)
 
 
+def _closed_on_the_same_lines(data, pair, lines):
+    """The id of the answered or `no_conflict` pair on the two lines of `pair`, else None."""
+    def on(p):
+        found = [dream_pairs.find(lines, p[k]) for k in ("a", "b")]
+        return {dream_check.base(l) for l in found} if all(found) else None
+    mine = on(pair)
+    return next((i for i, p in data["pairs"].items()
+                 if p["state"] in ("answered", "no_conflict") and mine and on(p) == mine), None)
+
+
 def _open_again(pair, now):
     dream_pairs.reopen(pair, now)
     pair.pop("pending", None)   # a close that sync found leaves it, and it would refuse the next answer
@@ -288,6 +298,9 @@ def reopen(project, pid, now):
                 return "unknown pair"
             if pair["state"] == "open":
                 return "not closed"
+            first = pair["state"] == "gone" and _closed_on_the_same_lines(data, pair, _lines(texts))
+            if first:   # the next sync would drop this one again
+                return f"{pid} was dropped as a second pair of {first}: reopen {first} instead"
             closed = pair["closed"] or {}
             if closed.get("loser"):
                 try:

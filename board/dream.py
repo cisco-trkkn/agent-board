@@ -995,7 +995,53 @@ def render(res):
     return s
 
 
+CLOSED_SHOWN = 10   # closed pairs in the report, those closed last
+
+
 def report(project):
+    """The last run's record, then the pairs."""
+    rc = _report_run(project)
+    return _report_pairs(project) or rc
+
+
+def _pair_lines(pair, head):
+    """`pair`'s block of the report. The stored texts are unredacted."""
+    return [f"  {pair['id']} · {head}"] + [f"    {k.upper()}: {_shown(pair[k]['text'])}" for k in ("a", "b")]
+
+
+def _report_pairs(project):
+    if not dream_pairs.pairs_path(project).is_file():
+        return 0
+    try:
+        texts = [p.read_text() for p in (context.context_path(project), context.archive_path(project)) if p.is_file()]
+        data = dream_pairs.load(project, _entry_lines(*texts), time.time())
+        out = []
+        waiting = dream_pairs.open_pairs(data)
+        if waiting:
+            out.append("open pairs:")
+        for p in waiting:
+            why = redact.redact_text(redact.mask_pem_lines(p["why"] or "not judged yet"))
+            out += _pair_lines(p, f"asked {p['asked'][:10]}" if p["asked"] else why)
+        closed = sorted((p for p in data["pairs"].values() if p["closed"]), key=lambda p: p["closed"]["at"], reverse=True)
+        if closed:
+            out.append("closed last:")
+        for p in closed[:CLOSED_SHOWN]:
+            lost = f", {p['closed']['loser'].upper()} superseded" if p["closed"]["loser"] else ""
+            out += _pair_lines(p, f"{p['state']} {p['closed']['at'][:10]} by {p['closed']['by']}{lost}")
+        unproven = [p for p in closed if p["state"] == "no_conflict"]   # every one: the user checks them
+        if unproven:
+            out.append("no conflict, closed without proof:")
+        for p in unproven:
+            out += _pair_lines(p, f"tmux-ctl context dream-reopen {project} {p['id']}")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"dream: {project}: unreadable pairs.json ({e})", file=sys.stderr)
+        return 1
+    for line in out:
+        print(line)
+    return 0
+
+
+def _report_run(project):
     pd = P.project_dir(project)
     runs = sorted(d for d in (pd.iterdir() if pd.is_dir() else []) if d.is_dir() and (d / "out" / "run.json").is_file())
     if not runs:
@@ -1044,6 +1090,13 @@ def main(argv=None, now=None):
     rv = sub.add_parser("revert")
     rv.add_argument("project")
     rv.add_argument("run")
+    ro = sub.add_parser("reopen")
+    ro.add_argument("project")
+    ro.add_argument("pair")
+    an = sub.add_parser("answer")
+    an.add_argument("project")
+    an.add_argument("pair")
+    an.add_argument("choice", choices=tuple(dream_settle.LABELS))
     a = ap.parse_args(argv)
     if a.cmd in ("file", "revert"):
         try:
@@ -1054,6 +1107,21 @@ def main(argv=None, now=None):
         result = dream_actions.file_proposals(a.project, a.run) if a.cmd == "file" else dream_actions.revert(a.project, a.run)
         print(result)
         return 1 if result == "busy" or result == "unknown" or result.startswith("stale") else 0
+    if a.cmd in ("reopen", "answer"):
+        now = time.time() if now is None else now
+        try:
+            context.context_path(a.project)
+            if a.cmd == "reopen":
+                text = dream_settle.reopen(a.project, a.pair, now)
+                ok = text.startswith("reopened ")
+            else:
+                verdict, text = dream_settle.answer(a.project, a.pair, a.choice, now, "the command line")
+                ok = verdict == "applied"
+        except (OSError, ValueError) as e:
+            print(f"dream: {e}", file=sys.stderr)
+            return 2 if str(e).startswith("bad project name") else 1
+        print(text)
+        return 0 if ok else 1
     if a.cmd == "report":
         try:
             context.context_path(a.project)
