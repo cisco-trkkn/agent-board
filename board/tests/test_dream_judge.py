@@ -172,7 +172,8 @@ class RefusedTest(Base):
                      p=pack(pieces=[commit_piece(day="2026-11-02")]))
 
     def test_own_record(self):                                # mutation: allow kind own
-        self.refused("the entry's own record", evidence="own1", quote="board listens on 7700", p=pack(pieces=[OWN]))
+        own = dict(OWN, text="said in the session: port is 7700")      # in no excerpt: only its kind refuses it
+        self.refused("the entry's own record", evidence="own1", quote="port is 7700", p=pack(pieces=[own]))
 
     def test_winners_own_commit(self):                        # mutation: drop the sha rule
         p = pack(pieces=[commit_piece(sha=SHA_B)])
