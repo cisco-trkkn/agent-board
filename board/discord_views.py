@@ -19,6 +19,7 @@ from engine_lines import engine_dir
 
 QUEUE_MAX = 1800
 TITLE_MAX = 100
+DB_TIMEOUT_S = 1   # how long the read of a locked question table waits
 OPEN_ROWS = "SELECT subject, question, card FROM questions WHERE answered_at IS NULL AND withdrawn_at IS NULL ORDER BY asked_at, id"
 PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 BLOCKING = ("failing", "stuck")
@@ -101,7 +102,7 @@ def _rows(project):
     if not f.exists():
         return []
     try:
-        db = sqlite3.connect(f.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)
+        db = sqlite3.connect(f.absolute().as_uri() + "?mode=ro", uri=True, timeout=DB_TIMEOUT_S)
         try:
             return db.execute(OPEN_ROWS).fetchall()
         finally:

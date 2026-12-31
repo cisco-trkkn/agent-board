@@ -320,7 +320,8 @@ class OpenItems(Base):
         self.addCleanup(held.close)
         held.execute("CREATE TABLE questions(id)")
         held.execute("BEGIN EXCLUSIVE")
-        check("locked")
+        with mock.patch.object(views, "DB_TIMEOUT_S", 0.05):
+            check("locked")
 
     def test_reading_changes_nothing(self):
         db = self.database("alpha", ("merge", "q", 1, None, None))
