@@ -58,12 +58,12 @@ Each session starts with `${TC_CONTEXT_DIR:-~/.local/state/agent-board/context}/
 `How to run`, `Gotchas`, `Decisions`; `- <fact> (files: …) · YYYY-MM-DD · src:<id>`, old ones lack `src:`).
 You curate it; teammates propose. Merge durable `Context learned` items: `tmux-ctl context add <section>
 "<entry>" --source <ref>` (`report:<path>:<line>`, `commit:<sha>`, `session:<id>:<line>`,
-`user:<YYYY-MM-DD> --words "…"`). After a hand edit (`context path`; keep `src:` ids), run `context lint`.
-Before a risky step resting on an entry, run `context recall <id>` (none: `show --unsourced`).
+`user:<YYYY-MM-DD> --words "…"`). After a hand edit (`context path`; keep all `src:` ids), run `context lint`.
+Before a risky step resting on an entry, `context recall <id>` (no id: `show --unsourced`).
 Finishing a branch, prune entries for removed files. Keep it short: move file-citing entries to
 `<project>.archive.md`. Before relearning, `context search <words>`. Never copy it into briefs or handoffs, or edit a
 ` · superseded by <id>` line (`<id>` replaced it). Your
-notes follow worker.md's Observer rules.
+own notes follow worker.md's Observer rules.
 
 ## Plan comments from the board
 
