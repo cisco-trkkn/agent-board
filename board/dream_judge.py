@@ -155,12 +155,14 @@ def judge(pack, answer, records, sections, home=None):
 
 
 def answers(report, packs):
-    """{pair id: answer}: the answer of `report` for each pair of `packs`. A pair with two different verdicts is
-    left out: a model that contradicts itself has proven nothing."""
+    """{pair id: answer}: the answer of `report` for each pair of `packs`. An item without a text `pair` and
+    `verdict` is skipped. A pair with two different verdicts is left out: a model that contradicts itself has proven
+    nothing."""
     wanted, out, split = {p["pair"] for p in packs}, {}, set()
     found = report.get("pairs")
     for answer in found if isinstance(found, list) else []:
-        if isinstance(answer, dict) and isinstance(answer.get("pair"), str) and answer["pair"] in wanted:
-            if out.setdefault(answer["pair"], answer).get("verdict") != answer.get("verdict"):
+        if isinstance(answer, dict) and all(isinstance(answer.get(k), str) for k in ("pair", "verdict")) \
+                and answer["pair"] in wanted:
+            if out.setdefault(answer["pair"], answer)["verdict"] != answer["verdict"]:
                 split.add(answer["pair"])
     return {pair: answer for pair, answer in out.items() if pair not in split}

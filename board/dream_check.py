@@ -144,7 +144,8 @@ def _is_count(v):
 
 
 def report_problem(report):
-    """None when the report has G4's shape, else the reason."""
+    """None when the report has G4's shape, else the reason. `pairs` is not looked at: one sloppy answer about a pair
+    must not lose the night (dream_judge.answers skips it)."""
     if not isinstance(report, dict):
         return "report is not an object"
     ch = report.get("changed")
@@ -179,13 +180,6 @@ def report_problem(report):
             return "proposals evidence is not a list of strings"
     if not isinstance(report.get("summary"), str):
         return "summary is not a string"
-    pairs = report.get("pairs", [])
-    if not isinstance(pairs, list):
-        return "pairs is not a list"
-    for p in pairs:
-        if not (isinstance(p, dict) and all(isinstance(p.get(k), str) for k in ("pair", "evidence", "quote"))
-                and p.get("verdict") in VERDICTS):
-            return f"pairs item needs pair, evidence, quote (strings) and a verdict ({', '.join(VERDICTS)})"
     sources = report.get("sources", [])
     if not isinstance(sources, list):
         return "sources is not a list"

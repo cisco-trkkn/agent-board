@@ -199,17 +199,12 @@ class CheckTest(unittest.TestCase):
 class ReportPairsTest(unittest.TestCase):
     OK = {"pair": "k3v7ab", "verdict": "a_wrong", "evidence": "e1", "quote": "port = 7701"}
 
-    def test_pairs_is_optional_and_checked(self):
-        self.assertIsNone(dc.report_problem(rep()))
-        self.assertIsNone(dc.report_problem(rep(pairs=[])))
-        for v in ("a_wrong", "b_wrong", "unproven", "no_conflict"):
-            self.assertIsNone(dc.report_problem(rep(pairs=[{**self.OK, "verdict": v}])), v)
-
-    def test_malformed_pairs(self):
-        for bad in ("x", {}, None, ["x"], [{**self.OK, "pair": 1}], [{**self.OK, "quote": None}],
-                    [{k: v for k, v in self.OK.items() if k != "evidence"}], [{**self.OK, "verdict": "c_wrong"}],
-                    [{**self.OK, "verdict": ["a_wrong"]}]):
-            self.assertIn("pairs", dc.report_problem(rep(pairs=bad)) or "", bad)
+    def test_pairs_never_fails_the_report(self):   # T10-3; mutation: check the items again
+        for found in ([], [self.OK], "x", {}, None, 3, ["x"], [{**self.OK, "pair": 1}], [{**self.OK, "quote": None}],
+                      [{k: v for k, v in self.OK.items() if k != "evidence"}], [{**self.OK, "verdict": "c_wrong"}],
+                      [{**self.OK, "verdict": ["a_wrong"]}], [{**self.OK, "pair": {"a": 1}}]):
+            self.assertIsNone(dc.report_problem(rep(pairs=found)), found)
+        self.assertIsNone(dc.check(EMPTY, "", EMPTY, "", rep(pairs="x")))
 
 
 class SupersededTest(unittest.TestCase):

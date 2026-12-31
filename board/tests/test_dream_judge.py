@@ -317,6 +317,15 @@ class AnswersTest(unittest.TestCase):
             self.assertEqual(DJ.answers(report, [pack()]), {})
 
 
+    def test_a_bad_item_is_skipped_and_the_good_one_counts(self):   # mutation: count an item without a text verdict
+        good = {"pair": "k3v7ab", "verdict": "a_wrong", "evidence": "e1"}
+        bad = [{"pair": ["k3v7ab"], "verdict": "a_wrong"}, {"pair": {"k": 1}}, {"pair": "k3v7ab"},
+               {"pair": "k3v7ab", "verdict": ["b_wrong"]}, {"pair": "k3v7ab", "verdict": {"v": 1}}, None, 7, []]
+        for found in (bad + [good], [good] + bad):
+            self.assertEqual(DJ.answers({"pairs": found}, [pack()]), {"k3v7ab": good}, found)
+        for found in ("x", 3, True):
+            self.assertEqual(DJ.answers({"pairs": found}, [pack()]), {}, found)
+
     def test_two_different_verdicts_leave_the_pair_out(self):    # mutation: keep the first answer
         one, two = {"pair": "k3v7ab", "verdict": "a_wrong"}, {"pair": "k3v7ab", "verdict": "b_wrong"}
         for found in ([one, two], [two, one], [one, two, one]):
