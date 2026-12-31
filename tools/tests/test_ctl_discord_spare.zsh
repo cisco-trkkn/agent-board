@@ -90,7 +90,7 @@ run "" $C discord spare add
 check "add, empty stdin: rc 1" test $rc -eq 1
 
 # --- refusals of the command line
-: > $S/argv
+mv $S/argv $S/argv.add   # kept for the final scan: these are the calls of the piped adds
 for form in "add $TOK" "add two $TOK" "add --project=$TOK" "$TOK" "list $TOK"; do
   run "$TOK" $C discord spare ${=form}
   check "token as an argument (${form%% *} ...): rc 2" test $rc -eq 2 -a -z "$out"
@@ -140,6 +140,7 @@ check "help: lists spare add and list" test -n "$(print -r -- "$h" | grep 'tmux-
 files=( $S/out.* $S/err.* $S/fake.err )
 check "scanned output files > 0 (${#files})" test ${#files} -gt 20
 check "secret hits in all output = 0" test "$(cat $files | grep -c -- $SECRET)" = 0
-check "secret hits in python's argv = 0" test "$(grep -c -- $SECRET $S/argv)" = 0
+check "argv records of the adds were kept" test -s $S/argv.add
+check "secret hits in python's argv = 0" test "$(cat $S/argv.add $S/argv | grep -c -- $SECRET)" = 0
 check "only .env files hold a token" test -z "$(grep -rl -- $SECRET $TC_STATE | grep -v '/\.env$')"
 tt_done
