@@ -255,14 +255,21 @@ check "trust-new, cursor on Yes: equals the oracle"  same_as $FXD/expect/trust-n
 sed -e 's/Trust this repository?/Trust this repository and your home folder?/' -e 's/Yes, I trust this repository$/Yes, I trust this repository and my home folder/' $FXD/trust-repo.txt > $S/tn-home.txt
 replay tn-home $S/tn-home.txt; dl tn-home show
 check "VARIANT home-folder wording: title and rows read from the screen"  test "$(jget '"|".join([d["kind"], d["question"]] + [o["label"] for o in d["options"]])')" = "trust|Trust this repository and your home folder?|No, exit|Yes, I trust this repository and my home folder"
+# the sentence under the folder, wrapped by the program over two rows, still counts
+sed 's/^ Files here can run code without asking\./ Files here can run code\n without asking./' $FXD/trust-new.txt > $S/tn-wrap.txt
+check "trust-new wrap variant wraps the sentence"  test "$(grep -a -c '^ without asking\.' $S/tn-wrap.txt)" = 1
+replay tn-wrap $S/tn-wrap.txt; dl tn-wrap show
+check "trust-new, sentence over two rows: trust"   test "$(jget 'd["kind"]')" = trust
 # nothing sure: each of these is no dialog
+# another program's question of the same shape, without that sentence
+sed -e 's/Trust this folder?/Trust this certificate?/' -e 's/No, exit/No/' -e 's/Yes, I trust this folder/Yes/' $FXD/trust-new.txt | grep -a -v 'Files here' > $S/tn-cert.txt
 sed 's/❯/ /' $FXD/trust-new.txt > $S/tn-nocur.txt
 grep -a -v 'No, exit' $FXD/trust-new.txt | sed 's/^   Yes/ ❯ Yes/' > $S/tn-one.txt
 grep -a -v 'enter to confirm' $FXD/trust-new.txt > $S/tn-nofoot.txt
 # a text row at the options' indent is not an option
 sed 's/^ Files here/   Files here/' $FXD/trust-new.txt > $S/tn-text.txt
 { cat $FXD/trust-new.txt; print -r -- '❯ typed below' } > $S/tn-quoted.txt
-for n in nocur one nofoot text quoted; do
+for n in nocur one nofoot text quoted cert; do
   replay tn-$n $S/tn-$n.txt; dl tn-$n show
   check "trust-new $n: no dialog"  test $rc -eq 1 -a "$err" = "dialog: none in tn-$n" -a -z "$out"
 done

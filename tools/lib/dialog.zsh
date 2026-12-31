@@ -185,7 +185,8 @@ _dlg_parse() {
 
     # trust (dialogs/trust.txt, trust-new.txt): the rows right above the footer, at one indent, exactly one of them under
     # the cursor; they carry no numbers on screen and are numbered 1, 2, … in screen order. The question is the first
-    # sentence of the check, or the title of the 2.1.358 dialog; there every row must also begin with Yes or No.
+    # sentence of the check, or the title of the 2.1.358 dialog; there every row must also begin with Yes or No, and the sentence
+    # `Files here can run code without asking` must stand between the title and the rows (wrapped or not).
     function trust(   i, s, qi, qt, ind, b, nc, titled) {
       reset()
       if (N2 < 5) return 0
@@ -206,6 +207,7 @@ _dlg_parse() {
       while (b - 1 > qi && indent(l[b-1]) == ind) b--
       nc = 0; for (i = b; i < N2; i++) if (hascur(l[i])) nc++
       if (N2 - b < 2 || nc != 1) return 0
+      if (titled && !index(join(qi + 1, b - 1), "Files here can run code without asking")) return 0
       if (titled) for (i = b; i < N2; i++) if (ltrim(nocur(l[i])) !~ /^(Yes|No)(,| |$)/) return 0
       for (i = b; i < N2; i++) addopt(i - b + 1, ltrim(nocur(l[i])))
       return emit("trust", qt, s + 1, N2 - 1, 0)
