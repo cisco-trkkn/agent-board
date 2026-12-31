@@ -32,7 +32,7 @@ sys.path.insert(0, str(HERE))
 import tc_env  # noqa: E402
 from paneclass import SHELLS, VERSION_RE, WAITING_RE, WORKING_RE, classify, holds_draft, is_claude_cmd, mod_records, mod_states, spinner_sample, tmux_cmd, usage_limit  # noqa: E402,F401
 TMUX = tmux_cmd()   # which tmux server the board shows: bin/_tc_bins.zsh decides (tmux-dash passes TMUX_DASH_TMUX_ARGS)
-import activity, artifacts, dirs, discord_controls, discord_dialogs, discord_digest, discord_feed, engine_lines, discord_ideas, discord_merge, discord_ops, gitlab_sync, ideas, newproject, notify, overview, planview, questions, restore, sessions, usage, worktree_safety  # noqa: E402
+import activity, artifacts, dirs, discord_commands, discord_controls, discord_dialogs, discord_digest, discord_feed, discord_views, engine_lines, discord_ideas, discord_merge, discord_ops, gitlab_sync, ideas, newproject, notify, overview, planview, questions, restore, sessions, usage, worktree_safety  # noqa: E402
 from worktree_safety import claude_lock_owner  # noqa: E402,F401
 discord_controls.BIN = BIN   # the controls step runs bin/tmux-ctl (discord_controls.py)
 from urllib.parse import parse_qs, urlsplit  # noqa: E402
@@ -560,7 +560,7 @@ def _gates(project, tasks, now):
 
 
 def lead_infos(projects, lead_sids, lead_pids):
-    """{project: lead info} for discord_ops views.json: the `claude` window's pane, pane pid, claude pid, session id and
+    """{project: lead info} for views.json: the `claude` window's pane, pane pid, claude pid, session id and
     state (waiting | busy | idle, from paneclass.classify). A project without that window is left out."""
     out = {}
     for p in projects:
@@ -588,7 +588,7 @@ def read_limits(now):
 
 
 def feed_tick(records, now, live=None, limits=None):
-    """The discord feed for each project with a channel: tick (derive, spool, presence, lead-board.json), then the controls step (inbound events); the dialog scan runs once before them.
+    """The discord feed for each project with a channel: tick (derive, spool, presence, lead-board.json), then the controls step (inbound events); the dialog scan runs once before them, shared_tick once after.
     A failure in one project is logged and never breaks the overview or the next project."""
     home = HOME / ".claude"
     ops_on = discord_ops.configured()
@@ -599,7 +599,8 @@ def feed_tick(records, now, live=None, limits=None):
     except Exception as e:   # noqa: BLE001
         print(f"tmux-dash: discord dialogs failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
     lead_sids, lead_pids = {}, {}
-    tasks_by_project = {}   # the ops card and views cover every project, with or without a channel of its own
+    channelled = []   # the projects with a home channel: the ones views.json covers
+    tasks_by_project = {}   # the ops card covers every project, with or without a channel of its own
     for r in records:
         p = r["project"]
         try:
@@ -610,6 +611,7 @@ def feed_tick(records, now, live=None, limits=None):
                     tasks_by_project[p] = planview.raw_live_list(home, sid, pid, started)[1]
                     _gates(p, tasks_by_project[p], now)
                 continue
+            channelled.append(p)
             sid, pid, started = planview.lead_entry(p, home, tmux)
             lead_sids[p], lead_pids[p] = sid, pid
             list_id, tasks = planview.raw_live_list(home, sid, pid, started)
@@ -634,9 +636,27 @@ def feed_tick(records, now, live=None, limits=None):
                               ENGINE_LINE_STATE.setdefault(p, {}))
         except Exception as e:   # noqa: BLE001 -- engine lines never break the other steps
             print(f"tmux-dash: engine lines failed ({p}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+    leads = lead_infos([r["project"] for r in records] if ops_on else channelled, lead_sids, lead_pids)
+    shared_tick(records, tasks_by_project, now, {p: i for p, i in leads.items() if p in channelled})
     if ops_on:
-        ops_tick(records, tasks_by_project, now, limits=limits, live=live, lead_sids=lead_sids,
-                 lead_info=lead_infos([r["project"] for r in records], lead_sids, lead_pids))
+        ops_tick(records, tasks_by_project, now, limits=limits, live=live, lead_sids=lead_sids, lead_info=leads)
+
+
+def shared_tick(records, tasks_by_project, now, lead_info):
+    """The work no single bot owns, once per tick after every project's step: the views the bots answer commands from, the
+    sign-in sweep, the /new-project tick and the /ideas expiry. A failure is logged (the class only: a sign-in code or a
+    token may be in the text) and never stops the others."""
+    for p in (r["project"] for r in records):
+        tasks_by_project.setdefault(p, [])   # a project whose lead list could not be read still appears
+    for what, job in (
+            ("views", lambda: discord_views.write(records, tasks_by_project, now, lead_info=lead_info, holder_panes=discord_leads)),
+            ("gauth sweep", lambda: discord_commands.gauth_sweep(now)),   # this thread also runs the controls step
+            ("new-project tick", lambda: newproject.tick(tc_env.discord_dir(tc_env.HOST_PROJECT), now)),
+            ("ideas expire", lambda: discord_ideas.expire(time.time()))):
+        try:
+            job()
+        except Exception as e:   # noqa: BLE001
+            print(f"tmux-dash: {what} failed: {type(e).__name__}", file=sys.stderr, flush=True)
 
 
 def ops_tick(records, tasks_by_project, now, limits=None, live=None, lead_sids=None, lead_info=None):
@@ -656,10 +676,6 @@ def ops_tick(records, tasks_by_project, now, limits=None, live=None, lead_sids=N
                              lead_run=lambda argv: run_script(argv, timeout=120))
     except Exception as e:   # noqa: BLE001
         print(f"tmux-dash: discord ops failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-    try:
-        discord_ideas.expire(time.time())
-    except Exception as e:   # noqa: BLE001
-        print(f"tmux-dash: ideas expire failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
     try:
         discord_digest.tick(records, limits, now)
     except Exception as e:   # noqa: BLE001

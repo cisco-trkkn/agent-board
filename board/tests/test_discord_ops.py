@@ -1354,13 +1354,6 @@ class LeadGauth(Base):
         seen[0].join(5)   # the worker still writes its reply and audit: let it finish before the temp dir goes
         self.assertFalse(seen[0].is_alive())
 
-    def test_a_dead_gauth_worker_is_closed_by_the_tick_sweep(self):
-        self.event("1.json", self.gauth())
-        ops.consume(self.add, self.fake_run, NOW, spawn=lambda f: None)   # the worker never ran
-        self.tick_now(NOW + 601)
-        self.assertIn(("close", "a"), self.g.calls)
-        self.assertEqual(self.audit()[-1]["result"], "timed out")
-
     def test_second_gauth_while_pending_is_busy(self):
         self.event("1.json", self.gauth())
         ops.consume(self.add, self.fake_run, NOW, spawn=lambda f: None)
@@ -1407,22 +1400,6 @@ class LeadGauth(Base):
         self.send(self.modal(), "2.json")
         self.assertFalse([c for c in self.g.calls if c[0] == "send_code"])
         self.assertEqual(self.audit()[-1]["result"], "ignored")
-
-    def test_tick_closes_a_timed_out_gauth(self):
-        # mutation: drop the tick sweep -> window stays open and pending stays
-        self.seed_pending(url_ts=NOW - 601)
-        self.tick_now(NOW)
-        self.assertIn(("close", "a"), self.g.calls)
-        self.assertEqual(json.loads((self.ops / "gauth-pending.json").read_text()), {})
-        self.assertIn("timed out", self.ireplies()[0]["content"])
-        self.assertTrue(self.ireplies()[0].get("private"))
-        self.assertEqual((self.audit()[-1]["target"], self.audit()[-1]["result"]), ("a:gauth", "timed out"))
-
-    def test_tick_leaves_a_fresh_gauth_alone(self):
-        self.seed_pending(url_ts=NOW - 100)
-        self.tick_now(NOW)
-        self.assertNotIn(("close", "a"), self.g.calls)
-        self.assertIn("a", json.loads((self.ops / "gauth-pending.json").read_text()))
 
 
 class FeedChanges(Base):

@@ -1,9 +1,11 @@
 """Board wiring of the discord feed: the bridge keeper, the feed tick in overview_payload, the notifier's discord sink. Every test runs on a TC_STATE temp dir; run_script and the clock are faked."""
+import importlib
 import importlib.util
 import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -543,6 +545,115 @@ class OpsTickWiringTest(OpsBase):
             server._overview_cache.update(at=0.0, value=None)
             value = server.overview_payload()
         self.assertEqual(value["projects"][0]["project"], "p")
+
+
+class SharedTickTest(OpsBase):
+    """feed_tick's shared work: views, sign-in sweep, /new-project tick, /ideas expiry, with or without an ops bot."""
+    def setUp(self):
+        super().setUp()
+        server._discord_checked.clear()
+        self.order, self.threads = [], {}
+        for target, name, kw in ((server.planview, "lead_entry", {"return_value": ("sid", 5, 6)}),
+                                 (server.planview, "raw_live_list", {"return_value": ("lid", [])}),
+                                 (server, "tmux", {"return_value": ""}),
+                                 (server.discord_feed, "tick", {}), (server.discord_dialogs, "scan", {}),
+                                 (server.engine_lines, "tick", {}), (server, "_gates", {}),
+                                 (server.tc_env, "desk_on", {"return_value": False}),
+                                 (server.discord_controls, "step", {"side_effect": lambda p, *a, **k: self.note(f"step {p}")})):
+            patcher = mock.patch.object(target, name, **kw)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def note(self, what):
+        self.order.append(what)
+        self.threads[what] = threading.get_ident()
+
+    PARTS = (("views", "discord_views", "write"), ("gauth sweep", "discord_commands", "gauth_sweep"),
+             ("new-project tick", "newproject", "tick"), ("ideas expire", "discord_ideas", "expire"))
+
+    def spies(self, fail=()):
+        """The four parts, each recording its call and then running for real (or raising)."""
+        mocks, self.patchers = {}, []
+        for what, module, fn in self.PARTS:
+            mod = importlib.import_module(module)
+            real = getattr(mod, fn)
+
+            def run(*a, what=what, real=real, **k):
+                self.note(what)
+                if what in fail:
+                    raise RuntimeError("broke")
+                return real(*a, **k)
+
+            patcher = mock.patch.object(mod, fn, side_effect=run)
+            mocks[what] = patcher.start()
+            self.patchers.append(patcher)
+            self.addCleanup(patcher.stop)
+        return mocks
+
+    def views(self):
+        return json.loads((tc_env.shared_dir() / "views.json").read_text())
+
+    def test_shared_work_runs_without_an_ops_bot(self):
+        self.configure("p")
+        m = self.spies()
+        info = {"window": "claude", "pane": "%1", "pane_pid": 1, "pid": 0, "session_id": "sid", "root": "", "state": "idle"}
+        with mock.patch.object(server, "lead_infos", return_value={"p": info}) as li:
+            server.feed_tick([rec("p"), rec("nochan")], 1000.0, live=[], limits={})
+        li.assert_called_once_with(["p"], {"p": "sid"}, {"p": 5})
+        self.assertEqual(self.order, ["step p", "views", "gauth sweep", "new-project tick", "ideas expire"])
+        self.assertEqual(self.threads["gauth sweep"], self.threads["step p"])
+        m["new-project tick"].assert_called_once_with(tc_env.discord_dir("agent-board"), 1000.0)
+        self.assertEqual(self.views()["projects"], ["p"])
+        self.assertEqual(list(self.views()["leads"]), ["p"])
+        self.assertFalse(tc_env.ops_dir().exists())
+
+    def test_one_failing_part_leaves_the_others(self):
+        self.configure("p")
+        for what, _, _ in self.PARTS:
+            with self.subTest(what):
+                self.order = []
+                self.spies(fail=(what,))
+                with mock.patch("sys.stderr") as err:
+                    server.shared_tick([rec("p")], {}, 1000.0, {})
+                self.assertEqual(self.order, [w for w, _, _ in self.PARTS])
+                self.assertIn(f"tmux-dash: {what} failed: RuntimeError", "".join(c[0][0] for c in err.write.call_args_list))
+                for patcher in self.patchers:
+                    patcher.stop()
+
+    def test_nothing_runs_twice_with_an_ops_bot(self):
+        self.configure("p")
+        self.configure_ops()
+        m = self.spies()
+        with mock.patch.object(server.discord_ops, "gauth_sweep") as old_sweep, \
+             mock.patch.object(server.discord_ops, "consume"), mock.patch.object(server.discord_digest, "tick"):
+            server.feed_tick([rec("p")], 1000.0, live=[], limits={})
+        self.assertEqual({w: spy.call_count for w, spy in m.items()}, {w: 1 for w, _, _ in self.PARTS})
+        old_sweep.assert_not_called()
+
+    def test_a_spares_join_is_seen_from_the_agent_board_folder(self):
+        # no ops folder and no session for agent-board: the tick alone moves the setup on
+        np = server.newproject
+        host = self.configure("agent-board", token=False)
+        (host / "bridge-state.json").write_text(json.dumps({"guild_id": "999"}))
+        d = self.configure("np1", channel="")
+        st = {"name": "np1", "source": "new", "target": "", "dir": "/x", "user": "u1", "guild": "999", "bot_id": "7", "app_id": "7",
+              "channel_id": None, "card": "np:np1:1", "n": 1, "steps": {}, "req": {}, "spare": "spare-1", "done": False,
+              "join": {"since": 1000.0, "last": 0, "inflight": None}, "created": 1000.0}
+        for s in np.STEPS:
+            state = "done" if s in ("disk", "bot", "check") else "waiting" if s == "joined" else "pending"
+            st["steps"][s] = {"state": state, "error": "", "at": 1000.0}
+        np._save(st)
+
+        def http(method, path, token, body=None):
+            return (200, [{"id": "999"}]) if path == "/users/@me/guilds" else (200, [])
+
+        with mock.patch.object(np, "_http", http), mock.patch.object(np, "_spawn", lambda fn: fn()), \
+             mock.patch.object(np, "_clock", lambda: 1000.0):
+            server.feed_tick([], 1000.0, live=[], limits={})
+        self.assertEqual(np.load("np1")["steps"]["joined"]["state"], "done")
+        ops = [json.loads(f.read_text()) for f in sorted((host / "outbox").glob("*.json"))]
+        self.assertIn("create_channel", [o["op"] for o in ops])
+        self.assertTrue(d.is_dir())
 
 
 class SinkTest(Base):

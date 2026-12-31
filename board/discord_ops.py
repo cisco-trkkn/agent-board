@@ -442,14 +442,6 @@ def tick(records, tasks_by_project, limits, now, add_line, live=None, lead_sids=
             _lead_question(d, st, r, links[r["project"]], now)
             _mirror_events(d, st, r["project"], links[r["project"]], now)
         _trim_open(st)
-        try:
-            gauth_sweep(d, now)
-        except Exception as e:   # noqa: BLE001 -- a bad pending record never stops the card
-            print(f"discord_ops: gauth sweep skipped: {type(e).__name__}", file=sys.stderr, flush=True)
-        try:
-            newproject.tick(d, now)
-        except Exception as e:   # noqa: BLE001 -- a bad setup record never stops the card
-            print(f"discord_ops: newproject tick skipped: {type(e).__name__}", file=sys.stderr, flush=True)
         text = render_card(records, tasks_by_project, links, limits, now, floors)
         card = card_op_due(st, text, now)
         if card:
