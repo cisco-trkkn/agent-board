@@ -343,6 +343,12 @@ def box_has_text(raw_rows):
     return False
 
 
+def holds_draft(raw_rows):
+    """True when the input box holds a draft on any row: input_has_text (the `❯` row, and the older `│ >` box), or
+    box_has_text for the rows below it. raw_rows: `capture-pane -e` rows."""
+    return input_has_text(raw_rows) or (input_box_open([_plain_and_dim(r)[0].rstrip() for r in raw_rows]) and box_has_text(raw_rows))
+
+
 def tell_refusal(raw_rows, bell, mod=None):
     """Why no line may be typed into this Claude pane, or None. raw_rows: `capture-pane -e` rows. An open input box means
     no dialog is up (a dialog replaces it), so the bell a finished turn leaves says nothing; without one the bell and the

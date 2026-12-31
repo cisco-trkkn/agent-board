@@ -207,6 +207,51 @@ test("skip needs a Confirm tap; the tap ends the spec, and a second tap is refus
   } finally { h.done(); }
 });
 
+// Every tap that uses a Confirm card edits it: no buttons, and what happened under its first line.
+// mutation: drop `card: shut(…)` from one of the three emits (cancel, state changed, confirm) -> its part fails
+test("a used Confirm card loses its buttons and says what was chosen", async () => {
+  const h = mk();
+  const edits = () => h.cardsOut().filter((c) => c.edit);
+  const ask = async (text) => { h.say(text); await h.eng.tick(); return h.last(); };
+  const shut = (c, icon, line) => ({ id: c.id, type: "confirm", edit: true, text: `${c.text.split("\n")[0].replace(/^⏸/, icon)}\n• ${line}`, buttons: [] });
+  try {
+    h.spec(A, { position: 0 }); h.spec(B, { position: 1 });
+    const cancelled = await ask("skip alpha");
+    h.tap(cancelled.buttons[1].custom_id);
+    await h.eng.tick();
+    assert.deepEqual(edits(), [shut(cancelled, "ℹ️", "cancelled")]);
+    assert.equal(h.last().text, "ℹ️ cancelled", "the reply still comes, after the edit");
+    const stale = await ask("reorder beta 1");
+    dbm.put(h.db, "specs", { ...h.db.prepare("SELECT * FROM specs WHERE id=?").get(B), position: 7 });
+    h.tap(stale.buttons[0].custom_id);
+    await h.eng.tick();
+    assert.deepEqual(edits().slice(1), [shut(stale, "ℹ️", "not done: the state changed")]);
+    const done = await ask("skip alpha");
+    h.tap(done.buttons[0].custom_id);
+    await h.eng.tick();
+    assert.deepEqual(edits().slice(2), [shut(done, "✅", "confirmed")]);
+    h.tap(done.buttons[0].custom_id); // a second tap edits nothing
+    await h.eng.tick();
+    assert.equal(edits().length, 3);
+  } finally { h.done(); }
+});
+
+// mutation: drop final_review from the reaction's states -> "no spec is running" and this fails
+test("a skip reaction works on a spec in its final review", async () => {
+  const h = mk();
+  try {
+    h.spec(A, { runner: "engine", state: "final_review" });
+    h.say("skip", { reaction: true });
+    await h.eng.tick();
+    const c = h.last();
+    assert.equal(c.type, "confirm", c.text);
+    assert.match(c.text, /^⏸ Confirm: skip alpha: /);
+    h.tap(c.buttons[0].custom_id);
+    await h.eng.tick();
+    assert.deepEqual({ ...h.db.prepare("SELECT state, outcome FROM specs WHERE id=?").get(A) }, { state: "done", outcome: "failed — skipped by the user" });
+  } finally { h.done(); }
+});
+
 // mutation: drop the stateKey comparison in onTap -> this test fails (the stale skip runs)
 test("a confirm whose state changed since it was posted replies state changed", async () => {
   const h = mk();
@@ -989,4 +1034,33 @@ test("edited swaps ⏸ for ✅ and keeps the answered line whole", () => {
   assert.ok(head.startsWith("✅ q") && head.endsWith("…") && !head.includes("⏸"));
   assert.equal(tail, "• answered approve at 09:05Z; resumes when beta is done");
   assert.equal(c.edit, true);
+});
+
+// Each action can be refused after its Confirm card was posted, with the card's state key unchanged.
+// mutation: drop `refused` from one of these returns in actions.run -> that row's card says "✅ … confirmed"
+test("a Confirm card of a refused action loses its buttons and says it was refused", async () => {
+  const h = mk({ paused: false, integrate: pending({}) });
+  const refused = async (text, reply, before = () => {}) => {
+    h.say(text); await h.eng.tick();
+    const c = h.last();
+    assert.equal(c.type, "confirm", text);
+    before();
+    const n = h.cardsOut().length;
+    h.tap(c.buttons[0].custom_id); await h.eng.tick();
+    const out = h.cardsOut().slice(n);
+    assert.deepEqual(out.filter((x) => x.id === c.id), [{ id: c.id, type: "confirm", edit: true,
+      text: `${c.text.split("\n")[0].replace(/^⏸/, "ℹ️")}\n• not done: refused`, buttons: [] }], text);
+    assert.equal(out.at(-1).text, `ℹ️ ${reply}`);
+    assert.notEqual(h.db.prepare("SELECT used_at FROM desk_cards WHERE id=?").get(c.id).used_at, null);
+  };
+  try {
+    h.integrating(A);
+    await h.eng.tick();
+    await refused("resume", "nothing is paused");
+    await refused("reorder alpha 1", "only a pending spec moves");
+    await refused("enqueue docs/superpowers/specs/2026-01-09-none-design.md",
+      "docs/superpowers/specs/2026-01-09-none-design.md is not committed on main");
+    await refused("skip alpha", "alpha has merged already; it finishes on its own",
+      () => h.seed("steps", { key: "merge:alpha", spec: A, kind: "merge", state: "done", result: "{}", created_at: 1, updated_at: 1 }));
+  } finally { h.done(); }
 });

@@ -162,6 +162,29 @@ run("the tap parks that thread, and the waiting one opens once it is parked", as
   assert.deepEqual(h.ops(), [{ op: "idea_thread", key: d, title: "dd", home_text: 'Opened the thread "dd" (3 of 3 active)' }]);
 });
 
+// mutation: drop the `card:` of onSlotTap's emit -> no edit; drop its thread_key -> the second part fails
+run("a used slot card loses its buttons and names the thread that parks, in the thread it was asked in", async (h) => {
+  const [a, b] = await h.activate("aa", "bb", "cc");
+  const edits = () => h.cardsOut().filter((c) => c.edit);
+  const shut = (card, title) => ({ id: card.id, type: "slot", edit: true, text: `${card.text.split("\n")[0].replace(/^⏸/, "✅")}\n• parking "${title}"`, buttons: [] });
+  h.say("think dd");
+  await h.tick();
+  const home = h.last();
+  h.tap(home.buttons[0].custom_id);
+  await h.tick();
+  assert.deepEqual(edits(), [shut(home, "aa")]);
+  h.move(a, "parked");
+  await h.tick(); // dd takes the slot; aa asks for one in its own thread
+  h.msg(a, "reopen");
+  await h.tick();
+  const own = h.last();
+  assert.equal(own.thread_key, a);
+  h.tap(own.buttons[0].custom_id);
+  await h.tick();
+  assert.equal(h.thread(b).state, "parking");
+  assert.deepEqual(edits().slice(1), [{ ...shut(own, "bb"), thread_key: a }]);
+});
+
 run("a tap on a thread that is no longer active: state changed while no slot is free", async (h) => {
   const [a, b] = await h.activate("aa", "bb", "cc");
   h.say("think dd");

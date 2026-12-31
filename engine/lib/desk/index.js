@@ -19,6 +19,7 @@ const qtext = require("../questions/text");
 const parse = (s) => { if (s && typeof s === "object") return s; try { return JSON.parse(s); } catch (_) { return null; } };
 const RESUMED = "already resumed; nothing to change";
 const ENDED = "spec ended; nothing to change";
+const REFUSED = "not done: refused";
 const waitEvent = (db, kind, waitId) => !!db.prepare("SELECT 1 FROM events WHERE kind=? AND json_extract(detail, '$.wait')=? LIMIT 1").get(kind, waitId);
 // the wait's answer was held and then applied (a signal event names it): only then could a Change answer button exist
 const resumed = (db, waitId) => waitEvent(db, "answer_held", waitId) && waitEvent(db, "signal", waitId);
@@ -134,7 +135,7 @@ function onMessage(dctx, row, p) {
   // a ⏭️ reaction skips the spec that is running; 🛑 and ▶️ are plain commands
   let running = null;
   if (skip) {
-    running = db.prepare("SELECT id FROM specs WHERE state IN ('running','integrating','planning') ORDER BY position, created_at LIMIT 1").get();
+    running = db.prepare("SELECT id FROM specs WHERE state IN ('running','final_review','integrating','planning') ORDER BY position, created_at LIMIT 1").get();
     if (!running) { reply(dctx, "action", "no spec is running", { row: row.id }); return undefined; }
   }
   const m = running ? { action: "skip", args: { spec: running.id } } : typed;
@@ -172,6 +173,8 @@ function onTap(dctx, row, p) {
   if (card) dctx = { ...dctx, about: { spec: card.spec || (parse(card.args) || {}).spec } };
   const t = now();
   const use = (c) => ["desk_cards", { ...c, used_at: t }];
+  // the edit of a used card, sent with the event that uses it
+  const shut = (c, line, done) => inThread(db, cards.shut(c, line, done), c.spec || (parse(c.args) || {}).spec);
   if (card && card.type === "slot") {
     if (m[4] === undefined) return { drop: "not a desk button" };
     threads.onSlotTap(dctx, card, Number(m[4]), row.id);
@@ -209,7 +212,8 @@ function onTap(dctx, row, p) {
       return undefined;
     }
     const res = actions.run(dctx, "answer", args, p);
-    if (res.ok) emit("desk", { step: "answer", row: row.id, spec: card.spec, rows: [use(card)], option: m[5], hold: w.step.slice("core:hold:".length) });
+    if (res.ok) emit("desk", { step: "answer", row: row.id, spec: card.spec, rows: [use(card)], card: shut(card, `answered ${m[5]}`),
+      option: m[5], hold: w.step.slice("core:hold:".length) });
     reply(dctx, "answer", res.text, { row: row.id });
     return undefined;
   }
@@ -222,7 +226,7 @@ function onTap(dctx, row, p) {
     }
     // a hold card answers only through its hold buttons; the card is used only once the answer went through
     const res = actions.run(dctx, "answer", { spec: card.spec, option }, p);
-    if (res.ok) emit("desk", { step: "answer", row: row.id, spec: card.spec, rows: [use(card)], option });
+    if (res.ok) emit("desk", { step: "answer", row: row.id, spec: card.spec, rows: [use(card)], card: shut(card, `answered ${cards.optionLabel(w, option)}`), option });
     reply(dctx, "answer", res.text, { row: row.id });
     return undefined;
   }
@@ -230,12 +234,12 @@ function onTap(dctx, row, p) {
   if (bad) { reply(dctx, "confirm", closedOfConfirm(db, card) || bad, { row: row.id }); return undefined; }
   const args = JSON.parse(card.args);
   if (m[2] === "cancel") {
-    emit("desk", { step: "cancel", row: row.id, rows: [use(card)], action: card.action });
+    emit("desk", { step: "cancel", row: row.id, rows: [use(card)], card: shut(card, "cancelled", false), action: card.action });
     reply(dctx, "confirm", "cancelled", { row: row.id });
     return undefined;
   }
   if (actions.stateKey(db, card.action, args) !== card.state_key) {
-    emit("desk", { step: "confirm", row: row.id, rows: [use(card)], action: card.action, args, stale: true });
+    emit("desk", { step: "confirm", row: row.id, rows: [use(card)], card: shut(card, "not done: the state changed", false), action: card.action, args, stale: true });
     reply(dctx, "confirm", closedOfConfirm(db, card) || "state changed; ask again", { row: row.id });
     return undefined;
   }
@@ -243,12 +247,23 @@ function onTap(dctx, row, p) {
     const w = inbox.answerableWait(db, args.spec);
     const hc = w ? db.prepare("SELECT * FROM desk_cards WHERE type='question' AND wait=? AND used_at IS NULL").get(w.id) : null;
     const res = hc && String(hc.hash || "").startsWith(args.hold) ? actions.run(dctx, "answer", args, p) : { text: "state changed; ask again" };
-    if (res.ok) emit("desk", { step: "confirm", row: row.id, rows: [use(card), use(hc)], action: card.action, args });
+    if (res.ok) {
+      emit("desk", { step: "confirm", row: row.id, rows: [use(card), use(hc)], card: shut(card, "confirmed"), action: card.action, args });
+      emit("desk", { step: "shut", spec: args.spec, wait: w.id, card: shut(hc, `answered ${args.option}`) }); // an event carries one card
+    } else emit("desk", { step: "confirm", row: row.id, rows: [use(card)], card: shut(card, REFUSED, false), action: card.action, args });
     reply(dctx, "confirm", res.text, { row: row.id });
     return undefined;
   }
+  // the card is used before the action runs; its edit waits for the result
   emit("desk", { step: "confirm", row: row.id, rows: [use(card)], action: card.action, args });
+  const w = card.action === "answer" ? inbox.answerableWait(db, args.spec) : null; // before the answer closes it
   const res = actions.run(dctx, card.action, args, sourceOf(db, card.src_row));
+  emit("desk", { step: "shut", card: res.refused ? shut(card, REFUSED, false) : shut(card, "confirmed") });
+  if (w && !res.refused) { // a typed answer closes its question's card, as a tap on that card does
+    for (const c of db.prepare("SELECT * FROM desk_cards WHERE type='question' AND wait=? AND used_at IS NULL").all(w.id)) {
+      emit("desk", { step: "shut", spec: c.spec, wait: w.id, rows: [use(c)], card: shut(c, `answered ${cards.optionLabel(w, args.option)}`) });
+    }
+  }
   reply(dctx, "action", res.text, { row: row.id, action: card.action, args }, res.react && res.react_to ? { react: res.react, react_to: res.react_to } : {});
   return undefined;
 }

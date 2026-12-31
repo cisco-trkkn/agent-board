@@ -331,6 +331,18 @@ class AgentsTest(Base):
         a = self.alerts(self.mods(lead=rec("busy-tool.json", turnStartedAt=NOW - 1300, lastToolAt=None)))
         self.assertEqual([x["kind"] for x in a], ["stuck"])
 
+    def test_a_wait_in_yield_is_stuck_only_from_70_minutes(self):
+        def wait(s, **over):   # the turn and the last finished tool are older than the wait itself
+            return self.alerts(self.mods(mate=rec("busy-tool.json", **{"turnStartedAt": NOW - 9000, "lastToolAt": NOW - s - 60,
+                                                                         "tool": {"name": "Yield", "arg": "", "startedAt": NOW - s}, **over})))
+        self.assertEqual(wait(4199), [])   # mutation: drop the Yield check -> alerts here
+        self.assertEqual([(a["kind"], a["session"], a["tool"]) for a in wait(4200)], [("stuck", "✦ parse", "Yield")])   # mutation: never alert for Yield -> none here
+        # a record without the start of its tool: the time since the last finished tool counts
+        self.assertEqual(wait(4000, tool={"name": "Yield", "arg": ""}), [])
+        self.assertEqual([a["kind"] for a in wait(4200, tool={"name": "Yield", "arg": ""})], ["stuck"])
+        # any other tool alerts as before
+        self.assertEqual([a["kind"] for a in wait(900, tool={"name": "Bash", "arg": "sleep 900", "startedAt": NOW - 900})], ["stuck"])
+
     def test_stuck_needs_a_busy_state_and_a_turn(self):
         long_turn = dict(turnStartedAt=NOW - 5000, lastToolAt=None)
         self.assertEqual(self.alerts(self.mods(lead=rec("busy-tool.json", state="ready", **long_turn))), [])

@@ -31,6 +31,7 @@ RECORD_KEYS = ("project", "path", "attached", "plan", "needs_you", "last_run", "
                "engine_busy")
 PLAN_RUN = "Plan & run:"
 WEEK_S = 7 * 86400
+YIELD_WAIT_S = 70 * 60   # a pending `Yield` is an agent waiting for its helpers: no stuck alert before this
 NOT_TEAMMATES = ("team-lead",)   # an owner the lead gives itself has no ✦ window
 ERRORS = (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError)
 
@@ -175,8 +176,18 @@ def project_alerts(s, live, spend, th):
     return out
 
 
+def _waits_in_yield(rec, since, now):
+    """True while the running tool is `Yield` and began less than YIELD_WAIT_S ago (`since` when the record has no start)."""
+    t = rec.get("tool")
+    if not isinstance(t, dict) or t.get("name") != "Yield":
+        return False
+    began = t.get("startedAt")
+    return now - (began if isinstance(began, (int, float)) else since) < YIELD_WAIT_S
+
+
 def agent_alerts(s, mods, now, th):
-    """failing (a streak of failed tool calls) and stuck (a long turn in which no tool call has finished for a while) per agent with a fresh file."""
+    """failing (a streak of failed tool calls) and stuck (a long turn in which no tool call has finished for a while, a wait in
+    `Yield` under YIELD_WAIT_S excepted) per agent with a fresh file."""
     out = []
     for w in s.get("windows") or []:
         for p in w.get("panes") or []:
@@ -192,7 +203,7 @@ def agent_alerts(s, mods, now, th):
                 continue
             last, began = rec.get("lastToolAt"), rec["turnStartedAt"]
             since = last if isinstance(last, (int, float)) and last >= began else began
-            if now - since >= th["stuck_quiet_s"]:
+            if now - since >= th["stuck_quiet_s"] and not _waits_in_yield(rec, since, now):
                 quiet, tool = int(now - since), _tool_text(rec)   # a tool may be running: it has not finished, so it is not a "tool call" yet
                 out.append({"kind": "stuck", "label": f"stuck {turn // 60}m", "session": w["name"], "turn_s": turn, "quiet_s": quiet, "tool": tool,
                             "context_pct": None,

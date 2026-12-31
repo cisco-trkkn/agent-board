@@ -14,6 +14,7 @@ const CAPS = { t_deliver_s: 30, t_deliver_tries: 3 };
 const line = (h, key, n) => `[Desk] message: read ${path.join(h.dir(key), "messages", `${n}.md`)}`;
 const files = (h, key) => { try { return fs.readdirSync(path.join(h.dir(key), "messages")).sort(); } catch (_) { return []; } };
 const states = (h, key) => h.messages(key).map((m) => m.state);
+const logged = (h, key) => [...fs.readFileSync(path.join(h.dir(key), "log.md"), "utf8").matchAll(/^## \S+ (user|thinker)\n(.*)$/gm)].map((m) => `${m[1]}: ${m[2]}`);
 const PERMISSION = ["Do you want to proceed?", "❯ 1. Yes", "  2. No"];
 const QUESTION = ["Enter to select · ↑/↓ to navigate"];
 
@@ -65,6 +66,22 @@ run("at the prompt: one file, one line, a pause before Enter, and the user's tex
   assert.deepEqual(h.posts(), []);
 });
 
+// mutation: append in delivered() instead of at the hand-over -> the reply comes first
+run("log.md is in conversation order: a message is in it before the reply it gets", async (h) => {
+  const { key, pane } = await h.open("alpha");
+  h.msg(key, "first");
+  await h.tick();
+  assert.deepEqual(logged(h, key), ["user: first"]);
+  // the session answers before the engine has read its transcript (board/discord_send.py appends this)
+  fs.appendFileSync(path.join(h.dir(key), "log.md"), "## 2026-12-22T10:00:00Z thinker\nthe answer\n\n");
+  h.put(pane, "user", line(h, key, 1));
+  await h.tick();
+  assert.deepEqual(states(h, key), ["delivered"]);
+  h.msg(key, "second");
+  await h.tick(3);
+  assert.deepEqual(logged(h, key), ["user: first", "thinker: the answer", "user: second"]);
+});
+
 test("proof: an enqueue row is `queued`, with or without assistant work after it; only a `user` row or an absorbed line is `read`", (t) => {
   const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "prf-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -94,7 +111,6 @@ run("mid-turn: the enqueue row means taken, not read: no second line, and `deliv
   await h.tick(6);   // well past t_deliver_s
   assert.deepEqual([h.typed(pane).length, h.enters(pane)], [1, 1], "a queued line was typed or entered again");
   assert.deepEqual(states(h, key), ["queued"]);
-  assert.ok(!fs.existsSync(path.join(h.dir(key), "log.md")), "a message the session has not read is in the log");
   assert.deepEqual(h.posts(), []);
   h.put(pane, "user", line(h, key, 1));
   await h.tick();
@@ -115,7 +131,6 @@ run("mid-turn: assistant work after the enqueue row delivers nothing; a second m
   h.put(pane, "assistant", "on it");   // the reply it was writing when the line came: it has not read the line
   await h.tick();
   assert.deepEqual(states(h, key), ["queued", "sent"], "assistant work counted as a read");
-  assert.ok(!fs.existsSync(path.join(h.dir(key), "log.md")), "a message the session has not read is in the log");
   h.put(pane, "absorbed", line(h, key, 1));   // a tool returns, and the queued line goes to the model with its result
   await h.tick();
   assert.deepEqual(states(h, key), ["delivered", "sent"]);
@@ -149,7 +164,7 @@ run("a session that crashes with a queued message hands it to the next brief as 
   await h.tick(2);
   assert.equal(h.thread(key).state, "parked");
   assert.deepEqual(states(h, key), ["failed"], "a queued message of a dead session counts as handed over");
-  assert.ok(!fs.existsSync(path.join(h.dir(key), "log.md")));
+  assert.deepEqual(logged(h, key), ["user: one more thing"]);
   h.msg(key, "still there?");
   await h.tick(2);
   const named = /^- Messages not handled yet: (.+)$/m.exec(h.w.launches.at(-1).text);
@@ -159,7 +174,7 @@ run("a session that crashes with a queued message hands it to the next brief as 
   h.boot(key);
   await h.tick();
   assert.deepEqual(states(h, key), ["delivered", "delivered"]);
-  assert.equal(fs.readFileSync(path.join(h.dir(key), "log.md"), "utf8").match(/ user\none more thing\n/g).length, 1);
+  assert.deepEqual(logged(h, key), ["user: one more thing", "user: still there?"], "a message handed over twice is logged once");
 });
 
 run("enqueue, assistant work, then the session ends: the message is in the next brief", async (h) => {
@@ -174,7 +189,6 @@ run("enqueue, assistant work, then the session ends: the message is in the next 
   h.drop(pane);   // it ends before the tool returns
   await h.tick(2);
   assert.equal(h.thread(key).state, "parked");
-  assert.ok(!fs.existsSync(path.join(h.dir(key), "log.md")), "a message the session never read is in the log");
   h.msg(key, "still there?");
   await h.tick(2);
   const named = /^- Messages not handled yet: (.+)$/m.exec(h.w.launches.at(-1).text);
@@ -387,6 +401,7 @@ run("a crash between typing and the write of `sent`: a second line for the same 
   assert.deepEqual(h.typed(pane), [line(h, key, 1), line(h, key, 1)]);
   assert.deepEqual(files(h, key), ["1.md"]);
   assert.ok(fs.readFileSync(path.join(h.dir(key), "messages", "1.md"), "utf8").includes(`message ${id}`), "the id lets the thinker see the repeat");
+  assert.deepEqual(logged(h, key), ["user: hi"]);   // mutation: append for every row of the batch, with a file or not -> twice
   assert.deepEqual(states(h, key), ["sent"]);
 });
 

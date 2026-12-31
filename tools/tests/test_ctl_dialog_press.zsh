@@ -63,8 +63,7 @@ export TC_DIALOG_BEFORE_SEND="$TT_BIN respawn-pane -k -t '=tt:p-swap' 'zsh $S/pa
 pr p-swap --option 1; unset TC_DIALOG_BEFORE_SEND
 # mutation M1: remove the second read → a key reaches the new prompt
 check "changed between reads: rc 1 + message"         test $rc -eq 1 -a "$err" = "dialog: the dialog in p-swap changed"
-touch $S/stop-p-swap2; sleep 0.5
-check "changed between reads: nothing sent"           test "$(tt capture-pane -p -J -t '=tt:p-swap' | grep -a -o 'GOT:[0-9a-fNOE]*' | tail -1)" = GOT:NONE
+check "changed between reads: nothing sent"           test "$(gotk p-swap p-swap2)" = GOT:NONE
 
 # one byte off: a trailing space on one line
 pshow p-off $FXA/bash-git.txt; nl=$'\n'; dl p-off press --expect "${E/$nl/ $nl}" --option 1   # one trailing space on the first line
@@ -207,8 +206,7 @@ mkpanek p-tysw2 $S/rowdiff.txt; mv $S/pane-p-tysw2.zsh $S/pane3.zsh
 export TC_DIALOG_BEFORE_SEND="$TT_BIN respawn-pane -k -t '=tt:p-tysw' 'zsh $S/pane3.zsh'; sleep 0.5"
 dl p-tysw type --expect "$R5" --text "x"; unset TC_DIALOG_BEFORE_SEND
 check "type, rows change between reads: rc 1 + message"  test $rc -eq 1 -a "$err" = "dialog: the screen in p-tysw changed"
-touch $S/stop-p-tysw2; sleep 0.5
-check "type, rows change between reads: nothing sent"    test "$(tt capture-pane -p -J -t '=tt:p-tysw' | grep -a -o 'GOT:[0-9a-fNOE]*' | tail -1)" = GOT:NONE
+check "type, rows change between reads: nothing sent"    test "$(gotk p-tysw p-tysw2)" = GOT:NONE
 
 # --- a teammate's request in the lead's window (fixtures/dialogs/team-request.txt): No is option 3, a digit alone, like the lead's own prompt.
 # --expect is the `lines` of show, header row ` Bash command · from the prober agent` included.

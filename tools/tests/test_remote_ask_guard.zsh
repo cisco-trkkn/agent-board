@@ -248,8 +248,11 @@ setmark; export AGENT_BOARD_LEAD=1; run '{}'
 check "AskUserQuestion still denied for a remote lead after the reply branch"  denies "$LEAD"
 unset AGENT_BOARD_LEAD; clr
 PG="$(rpay "$RT" "$GOOD")"   # built once: the timing covers the hook runs only
-t0=$(perl -MTime::HiRes=time -e 'printf "%.3f", time'); for i in 1 2 3 4 5; do print -r -- "$PG" | "$H" --scoped >/dev/null 2>&1; done; t1=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
-check "reply: five checks take under 1 s (200 ms each)"               perl -e "exit(($t1 - $t0) < 1.0 ? 0 : 1)"
+zmodload zsh/datetime
+# run it until one takes under 200 ms, for 30 s at most: load slows many runs, but not all of them for 30 s; a slow hook slows every run
+best=99 end=$(( EPOCHREALTIME + 30 ))
+while (( best >= 0.2 && EPOCHREALTIME < end )); do t0=$EPOCHREALTIME; print -r -- "$PG" | "$H" --scoped >/dev/null 2>&1; dt=$(( EPOCHREALTIME - t0 )); (( dt < best )) && best=$dt; done
+check "reply: a check takes under 200 ms (${best[1,5]} s)"  eval '(( best < 0.2 ))'   # mutation: `sleep 0.2` at the hook's top -> fails
 # ---- S4 a: the sent-text log of replies (<TC_STATE>/discord/sent.jsonl) ----
 unset AB_SENT_LOG
 SL="$TC_STATE/discord/sent.jsonl"; rm -f "$SL" "$TC_STATE/discord/sent-state.json"

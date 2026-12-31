@@ -25,7 +25,7 @@ now_ms() { python3 -c 'import time;print(int(time.time()*1000))' }
 
 # --- token
 run "$TOK" $C discord token
-check "token: message"                    test "$out" = "discord: token saved for tt (restart its lead: agent-board lead --continue, or Restart orchestrator on the board)"
+check "token: message names the folder"  test "$out" = "discord: token saved for tt in $D/tt (restart its lead: agent-board lead --continue, or Restart orchestrator on the board)"
 check "token: exit 0"                     test $rc -eq 0
 check "token: .env content"               test "$(<$D/tt/.env)" = "DISCORD_BOT_TOKEN=$TOK"
 check "token: .env mode 600"              test "$(mode $D/tt/.env)" = 600

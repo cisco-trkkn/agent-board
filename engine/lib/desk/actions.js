@@ -119,31 +119,34 @@ function holdRule(db, w) {
 const holdTag = (db, w) => { const h = holdHash(db, w); return h && h.slice(0, 12); };
 
 // Applies a confirmed (or tapped) action. dctx: {db, now, emit, repo, tmuxCtl, env, effects}; src: the source inbox
-// row's payload ({message_id}) or null. -> {text, react?, react_to?}
+// row's payload ({message_id}) or null. -> {text, react?, react_to?, refused?}; refused: the action did not go through.
 function run(dctx, action, args, src) {
   const { db, now, emit } = dctx;
   const t = now();
   if (action === "answer") {
     const w = inbox.answerableWait(db, args.spec);
-    if (!w) return { text: "state changed; ask again" };
+    if (!w) return { text: "state changed; ask again", refused: true };
     // an approval hold is answered only by a hold button whose tag is this wait's own (desk index onTap), never by text
-    if (String(w.step || "").startsWith("core:hold:") && !(args.hold && args.hold === holdTag(db, w))) return { text: NEVER_REPLY };
+    if (String(w.step || "").startsWith("core:hold:") && !(args.hold && args.hold === holdTag(db, w))) return { text: NEVER_REPLY, refused: true };
     if (String(args.spec).startsWith("lead:")) return { text: require("./lead").answer(dctx, w, args.option) };
     const r = inbox.signal(db, args.spec, args.option, "from Discord", t);
-    return { ok: r.rc === 0, text: r.rc === 0 ? `answered ${slug(args.spec)}: ${args.option}` : r.msg };
+    return { ok: r.rc === 0, refused: r.rc !== 0, text: r.rc === 0 ? `answered ${slug(args.spec)}: ${args.option}` : r.msg };
   }
   if (action === "pause") {
     const when = args.until || args.for;
     const until = when ? pause.parseWhen(when, t) : null;
-    if (when && until === null) return { text: "not a time" };
+    if (when && until === null) return { text: "not a time", refused: true };
     return { text: pause.pauseNow(emit, db, t, until) };
   }
-  if (action === "resume") return { text: pause.resumeNow(emit, db, t) };
+  if (action === "resume") {
+    const text = pause.resumeNow(emit, db, t);
+    return { text, refused: text === "nothing is paused" };
+  }
   if (action === "threshold") return { text: pause.setThreshold(emit, t, args.window, args.at) };
   if (action === "skip") {
     const s = db.prepare("SELECT * FROM specs WHERE id=?").get(args.spec);
-    if (!s || s.state === "done") return { text: `${slug(args.spec)} is already done` };
-    if (mergedAlready(db, s)) return { text: tooLate(s.id) };
+    if (!s || s.state === "done") return { text: `${slug(args.spec)} is already done`, refused: true };
+    if (mergedAlready(db, s)) return { text: tooLate(s.id), refused: true };
     const threads = require("../threads"); // at the call: threads/index.js requires this file
     const unplanned = threads.unplanned(s); // it waits for its plan, or was set aside for it: it never started
     if (s.state === "queued" || s.runner === "lead" || unplanned) { // nothing of the engine's runs for it: it ends here
@@ -166,7 +169,7 @@ function run(dctx, action, args, src) {
   if (action === "reorder") {
     const q = db.prepare("SELECT * FROM specs WHERE state='queued' ORDER BY position, created_at").all();
     const i = q.findIndex((s) => s.id === args.spec);
-    if (i < 0) return { text: "only a pending spec moves" };
+    if (i < 0) return { text: "only a pending spec moves", refused: true };
     const slots = q.map((s) => s.position).sort((a, b) => a - b);
     const order = q.filter((s) => s.id !== args.spec);
     order.splice(Math.min(args.position, q.length) - 1, 0, q[i]);
@@ -175,16 +178,16 @@ function run(dctx, action, args, src) {
     return { text: `moved ${slug(args.spec)} to ${Math.min(args.position, q.length)}` };
   }
   if (action === "enqueue") {
-    if (db.prepare("SELECT 1 FROM specs WHERE id=?").get(args.spec)) return { text: `${slug(args.spec)} is already in the queue` };
+    if (db.prepare("SELECT 1 FROM specs WHERE id=?").get(args.spec)) return { text: `${slug(args.spec)} is already in the queue`, refused: true };
     const why = enqueueCheck(dctx.repo, args.spec);
-    if (why) return { text: why };
+    if (why) return { text: why, refused: true };
     // the current batch's stored defaults: the newest enqueue row names it; else a desk batch with integration keep
     const newest = db.prepare("SELECT payload FROM inbox WHERE kind='enqueue' ORDER BY id DESC LIMIT 1").get();
     const p = (newest && parse(newest.payload)) || {};
     const batch = p.batch || `desk-${new Date(t * 1000).toISOString().slice(0, 10)}`;
     const integration = p.integration || "keep";
     const refusal = integrationRefusal(loadConfig(dctx.repo), integration); // a lead-run spec has no later check
-    if (refusal) return { text: refusal };
+    if (refusal) return { text: refusal, refused: true };
     // runner lead: the lead picks the worktree; the engine never runs a spec from the main checkout
     queue.enqueue(db, args.spec, { runner: "lead", integration, push: p.push || integration === "mr" ? 1 : 0, batch, gate: null,
       worktree: null, branch: null, plan: null, reason: "enqueued from Discord: the on-demand lead runs it" }, t);

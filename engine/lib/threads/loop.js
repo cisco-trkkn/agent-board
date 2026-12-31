@@ -70,6 +70,13 @@ function memOf(l) {
     rehold: 0, told: new Map(), probe: new Map() });
 }
 
+// Has a session worked on this thread? Its summary, a message it read or one it posted says so. The log's being there
+// does not: a message is in it from its hand-over on, before any session read it.
+function worked(l, key, log, sumAt) {
+  if (sumAt !== null || l.t.db.prepare("SELECT 1 FROM thread_messages WHERE key=? AND state='delivered' LIMIT 1").get(key)) return true;
+  try { return /^## \S+ thinker$/m.test(fs.readFileSync(log, "utf8")); } catch (_) { return false; }
+}
+
 // The first message of a thinker: what the thread is, and for a thread that had a session the paths to go on from.
 function writeBrief(l, th, now) {
   const { project } = l.t;
@@ -77,14 +84,15 @@ function writeBrief(l, th, now) {
   const sum = park.summaryFile(project, th.key);
   const log = path.join(dir, "log.md");
   const sumAt = mtime(sum);
+  const logAt = mtime(log);   // before forBrief, which writes the waiting messages into it
   const messages = deliver.forBrief(l, th.key, now);
   const last = lastStart(project, th.key);
   const lines = ["[Desk] thread brief", `Thread: ${th.key}`, `Title: ${th.title}`, `Folder: ${dir}`, briefMark(project, th.key, (last ? last.n : 0) + 1), "", "The idea:", String(th.idea || ""), ""];
-  if (sumAt === null && mtime(log) === null) lines.push("New idea: no session has worked on this thread yet. Start from the idea.");
+  if (!worked(l, th.key, log, sumAt)) lines.push("New idea: no session has worked on this thread yet. Start from the idea.");
   else {
     lines.push("This thread had a session before. Go on from these files alone: read no ledger, plan or source to rebuild context.");
     lines.push(sumAt === null ? "- Summary: none was written" : `- Summary: ${sum}`);
-    if (mtime(log) !== null) lines.push(sumAt === null ? `- Log: ${log}, all of it` : `- Log: ${log}, the entries from ${iso(sumAt)} on`);
+    if (logAt !== null) lines.push(sumAt === null ? `- Log: ${log}, all of it` : `- Log: ${log}, the entries from ${iso(sumAt)} on`);
   }
   if (messages) lines.push(`- Messages not handled yet: ${messages}`);
   fs.mkdirSync(dir, { recursive: true });

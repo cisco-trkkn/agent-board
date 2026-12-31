@@ -130,6 +130,10 @@ test("stop with a running spec is refused", async (t) => {
   assert.match((await h.stop()).err, new RegExp(`${S2} is queued: stop ends`));
   h.eng.db.prepare("UPDATE specs SET state='integrating' WHERE id=?").run(S2);
   assert.match((await h.stop()).err, new RegExp(`${S2} is integrating: stop ends`));
+  // mutation: name the active states without final_review -> the stop is asked and nothing happens
+  h.eng.db.prepare("UPDATE specs SET state='final_review' WHERE id=?").run(S2);
+  const f = await h.stop();
+  assert.deepEqual([f.rc, f.err], [1, `engine: stop: ${S2} is final_review: stop ends an idle engine; skip or drop it first\n`]);
   assert.equal(h.rows().length, 0);
 });
 
