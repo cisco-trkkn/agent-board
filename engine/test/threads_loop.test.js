@@ -45,6 +45,34 @@ run("opening: no start before Discord has made the thread; then one start, and a
   assert.deepEqual(h.posts(), []);
 });
 
+// The message is in the log before any session has read it, so a log alone does not mean that one worked here.
+// mutation: read the log's time after forBrief -> the first brief fails; take any log for a session's -> the second fails
+run("opening: a new idea with a message waiting is briefed as new, also at its second start", async (h) => {
+  h.say("think alpha");
+  await h.tick();
+  h.msg("idea:alpha", "and also this");
+  h.opened("idea:alpha", "9001");
+  await h.tick(6);   // 60 s without its brief: closed and started once more
+  const briefs = starts(h, "idea:alpha").map((l) => l.text);
+  assert.equal(briefs.length, 2);
+  for (const text of briefs) {
+    assert.ok(text.includes("New idea"), text);
+    assert.ok(!text.includes("had a session before"), text);
+    assert.match(text, /^- Messages not handled yet: /m);
+  }
+  assert.equal(fs.readFileSync(path.join(h.dir("idea:alpha"), "log.md"), "utf8").match(/ user\nand also this\n/g).length, 1);
+  // a session read it, then crashed with no summary: the next brief goes on from the log
+  h.boot("idea:alpha");
+  await h.tick();
+  h.drop(h.thinker("idea:alpha").pane);
+  await h.tick(2);
+  h.msg("idea:alpha", "still there?");
+  await h.tick(2);
+  const next = starts(h, "idea:alpha").at(-1).text;
+  assert.ok(next.includes("had a session before") && next.includes("- Summary: none was written"), next);
+  assert.ok(next.includes(`- Log: ${path.join(h.dir("idea:alpha"), "log.md")}, all of it`), next);
+}, { caps: { t_start_s: 60 } });
+
 run("opening: no thread id within t_start_s: the op once more, then parked with a line in the home channel", async (h) => {
   h.say("think alpha");
   await h.tick();

@@ -6,9 +6,12 @@
 // input box, and typed again it would merge with itself); and no new line while the last one has no proof.
 //
 // A message row: `new` (stored), `sent` (typed, or named in a start brief: then `tries` is 0), `queued` (the session
-// took the line mid-turn and has not read it yet: never typed again, not delivered), `delivered` (the session read it;
-// appended to log.md) or `failed` (given up for this session; the next session's brief names it). A session that ends
-// with `queued` rows never read them: they go to the next brief like any other undelivered message.
+// took the line mid-turn and has not read it yet: never typed again, not delivered), `delivered` (the session read it)
+// or `failed` (given up for this session; the next session's brief names it). A session that ends with `queued` rows
+// never read them: they go to the next brief like any other undelivered message.
+//
+// A message enters log.md once, when it first gets its file: before any session can answer it, so the log reads in
+// conversation order. A message no session took is in the log too, and in the next brief's file.
 //
 // Before any key goes into a pane, that pane is read again (`sure`): the tick's snapshot can be a minute old by then
 // (the watchdog awaits its closes after reading it), and Enter in a dialog that opened meanwhile answers the dialog.
@@ -157,12 +160,15 @@ function logAppend(project, key, m) {
 const set = (l, key, step, rows, fields) => {
   if (rows.length) l.t.emit("thread_delivery", { key, step, rows: rows.map((m) => ["thread_messages", { ...m, ...fields }]) });
 };
+// The rows that have no file yet get this one, and go into the log.
+function giveFile(l, key, step, rows, file, fields = {}) {
+  const first = rows.filter((m) => !m.file);
+  set(l, key, step, rows, { ...fields, file });
+  for (const m of first) logAppend(l.t.project, key, m);
+}
 const waiting = (db, key) => store.undelivered(db, key).filter((m) => m.state !== "failed");
 
-function delivered(l, key, rows) {
-  set(l, key, "delivered", rows, { state: "delivered" });
-  for (const m of rows) logAppend(l.t.project, key, m);
-}
+const delivered = (l, key, rows) => set(l, key, "delivered", rows, { state: "delivered" });
 
 // One pass for the thread `th` and its live thinker `p`. `typing: false` only looks for proof (a parking session gets
 // no new message; the next one's brief names them). -> { waiting: a typed line was not taken yet, pending: messages
@@ -204,7 +210,7 @@ async function tick(l, th, p, snap, now, { typing = true } = {}) {
   const begun = fresh.filter((m) => m.file);
   const batch = begun.length ? begun.filter((m) => m.file === begun[0].file) : fresh;
   const file = begun.length ? begun[0].file : nextFile(l, key);
-  if (!begun.length) set(l, key, "file", batch, { file });
+  if (!begun.length) giveFile(l, key, "file", batch, file);
   writeBatch(key, file, batch);
   const rows = waiting(db, key).filter((m) => m.file === file);
   const got = proof(p.transcript, line(file));
@@ -222,7 +228,7 @@ function forBrief(l, key, now) {
   if (!rows.length) return null;
   const file = nextFile(l, key);
   writeBatch(key, file, rows);
-  set(l, key, "briefed", rows, { state: "sent", file, tries: 0, sent_at: now });
+  giveFile(l, key, "briefed", rows, file, { state: "sent", tries: 0, sent_at: now });
   return file;
 }
 
@@ -231,8 +237,7 @@ function forBrief(l, key, now) {
 // by a brief in an active thread, which no pass looks at again.
 function briefShown(l, key, also = () => {}) {
   const rows = store.undelivered(l.t.db, key).filter((m) => m.state === "sent" && m.tries === 0);
-  l.t.atomic(() => { also(); set(l, key, "delivered", rows, { state: "delivered" }); });
-  for (const m of rows) logAppend(l.t.project, key, m);
+  l.t.atomic(() => { also(); delivered(l, key, rows); });
 }
 
 // A thread that parks keeps what was not handed over for its next session, and the engine stops waiting on it.
