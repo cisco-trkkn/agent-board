@@ -135,7 +135,7 @@ function ping(dctx) {
 function buttonsOf(db, q) {
   const opts = String(q.options || "").split("|").filter(Boolean);
   if (!q.card || opts.length > 5) return null;
-  if (!q.wait) return opts.map((o, i) => ({ label: o, style: 2, custom_id: `ab:desk:q${q.id}:opt:${i}` }));
+  if (!q.wait) return opts.map((o, i) => ({ label: text.labelOf(q.source, o), style: 2, custom_id: `ab:desk:q${q.id}:opt:${i}` }));
   const c = db.prepare("SELECT * FROM desk_cards WHERE id=?").get(q.card);
   if (!c || c.used_at !== null) return null;
   if (q.source === "hold") {

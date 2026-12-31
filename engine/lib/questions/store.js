@@ -4,8 +4,8 @@
 // it builds through its own emit. A row is open until it is answered or withdrawn; the board marks a row it applied.
 const { tx, put, event } = require("../engine/db");
 
-const SOURCES = ["hold", "park", "lead", "permission", "merge", "scout", "prompt"];
-const BOARD = ["permission", "merge", "scout", "prompt"]; // the board applies these answers (board/questions.py)
+const SOURCES = ["hold", "park", "lead", "permission", "merge", "scout", "prompt", "memory"];
+const BOARD = ["permission", "merge", "scout", "prompt", "memory"]; // the board applies these answers (board/questions.py)
 const OPTION_RE = /^[A-Za-z0-9._-]{1,40}$/;
 const QID_RE = /^q([0-9]{1,9})$/;
 const CLIP = { subject: 120, question: 1500, evidence: 1500, reason: 300 };

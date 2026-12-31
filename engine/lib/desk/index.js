@@ -159,7 +159,7 @@ function onQuestionTap(dctx, row, p, m) {
   const done = store.answered(q, option, p.author_id ? `<@${p.author_id}>` : "you on Discord", now());
   emit("desk", { step: "question_answered", row: row.id, question: store.qid(q), option, rows: [["questions", done]],
     ...(q.source === "lead" ? { lead_line: `[Desk] answer: ${store.qid(q)}: ${option}` } : {}) });
-  return say(`answered ${store.qid(q)} (${q.subject}): ${option}`);
+  return say(`answered ${store.qid(q)} (${q.subject}): ${qtext.labelOf(q.source, option)}`);
 }
 
 function onTap(dctx, row, p) {

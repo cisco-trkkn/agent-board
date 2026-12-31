@@ -8,7 +8,7 @@ const paths = require("../engine/paths");
 const store = require("./store");
 const { KEY_RE } = require("../threads/store");
 
-const USAGE = 'usage: engine question open "<question>" --source permission|merge|scout|prompt --subject <s> --key <k> --option <a> --option <b> '
+const USAGE = 'usage: engine question open "<question>" --source permission|merge|scout|prompt|memory --subject <s> --key <k> --option <a> --option <b> '
   + "[--spec <s>] [--evidence <t>] [--ref <json>] [--thread idea:<slug>] | withdraw <qN>|--key <k> --reason <r> | answered | applied <qN> --result <r> | list | tick [--project P]";
 const VALUE = ["--source", "--subject", "--key", "--option", "--spec", "--evidence", "--ref", "--thread", "--reason", "--result", "--project"];
 
@@ -35,7 +35,7 @@ const line = (r) => JSON.stringify({ id: store.qid(r), source: r.source, subject
 function open(p, project, io, usage, now) {
   const f = p.flags;
   if (p.pos.length !== 1 || !p.pos[0].trim()) return usage("give the question once");
-  if (!store.BOARD.includes(f.source)) return usage("--source must be permission, merge, scout or prompt (hold, park and lead rows are the engine's own)");
+  if (!store.BOARD.includes(f.source)) return usage("--source must be permission, merge, scout, prompt or memory (hold, park and lead rows are the engine's own)");
   if (!f.subject || !f.key) return usage("--subject and --key are required");
   if (f.option.length < 2 || f.option.length > 10) return usage("give 2 to 10 options");
   if (f.option.some((o) => !store.OPTION_RE.test(o))) return usage("options are 1-40 characters of A-Za-z0-9._-");
