@@ -544,12 +544,13 @@ class Commands(Base):
         self.assertEqual(self.results(), ["answered", "rejected"])
 
     def test_ideas_stays_on_the_bots_own_project(self):
-        # mutation: default the bridge to another bot -> the request is asked for that bridge
-        with mock.patch.object(cmds.discord_ideas, "request", return_value="asked") as req:
-            self.send(self.slash("ideas", bridge="a"))
-            self.send(self.slash("ideas", project=None, bridge="a"))
-            self.send(self.slash("ideas", project=None))
-        self.assertEqual([c.args[:2] for c in req.call_args_list], [("a", "a")] * 3)
+        # mutation: default the bridge to another bot -> the request file names that bot
+        self.send(self.slash("ideas", bridge="a"))
+        self.send(self.slash("ideas", project=None, bridge="a"))
+        self.send(self.slash("ideas", project=None))
+        reqs = [json.loads(f.read_text()) for f in (tc_env.shared_dir() / "ideas").glob("req-*.json")]
+        self.assertEqual([(r["project"], r["bridge"], r["state"]) for r in reqs], [("a", "a", "open")] * 3)
+        self.assertEqual([p for p, _ in self.lines], ["a"] * 3)
         self.assertEqual([(a["target"], a["result"]) for a in self.audit()], [("ideas:a", "asked"), ("ideas:all", "asked"), ("ideas:all", "asked")])
 
     def test_another_project_is_refused(self):

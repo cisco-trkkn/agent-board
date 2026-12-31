@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """discord_ideas: the /ideas command's board side. Idea ids, requests, group posts with buttons, time-out, clicks.
 
-State lives under <ops dir>/ideas/ (req-<id>.json, post-<id>.json) behind its own flock: never the ops-state lock,
-because discord_ops.consume already holds that while it calls click. Test: tests/test_discord_ideas.py.
+State lives under _shared/ideas/ (req-<id>.json, post-<id>.json) behind its own flock. Each request and post names the
+project bot it belongs to (`bridge`); one that names no project folder is closed or answered `unknown`, with no post.
+Test: tests/test_discord_ideas_shared.py.
 
   discord_ideas.py list [project]          rows "<id>\\t<project>\\t<text>"
   discord_ideas.py post <file|-> [--dry-run]   rc 0 ok, 1 refused (reason on stderr), 2 bad argv"""
@@ -19,10 +20,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import discord_feed  # noqa: E402
+import discord_views  # noqa: E402
 import ideas  # noqa: E402
 import tc_env  # noqa: E402
 
-PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")   # same as discord_ops.PROJECT_RE
+PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")   # same as discord_views.PROJECT_RE
 TIER = "progress"          # the tier discord_feed gives its plain informational posts
 ANSWER_WINDOW = 600
 TIMEOUT = 180
@@ -35,8 +37,8 @@ CID_RE = re.compile(r"^ab:ideas:(next|park|drop):([0-9a-f]{8}):(\d+)$")
 
 @contextlib.contextmanager
 def _locked():
-    d = tc_env.ops_dir() / "ideas"
-    d.mkdir(parents=True, exist_ok=True)
+    d = tc_env.ensure_shared_dir() / "ideas"
+    d.mkdir(mode=0o700, exist_ok=True)
     with open(d / "state.lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         yield d
@@ -81,21 +83,14 @@ def open_ideas(project):
     return [r[:3] for r in _open(project)]
 
 
-def _box(bridge):
-    return tc_env.ops_dir() if bridge == "_ops" else tc_env.discord_dir(bridge)
-
-
 def _known_project(project):
     if not PROJECT_RE.match(project or ""):
         return False
-    if project in _projects():
-        return True
-    import discord_ops
-    return discord_ops._known(project)
+    return project in _projects() or discord_views.known(project)
 
 
 def _valid_bridge(bridge):
-    return bridge == "_ops" or (isinstance(bridge, str) and PROJECT_RE.match(bridge) is not None and tc_env.discord_dir(bridge).is_dir())
+    return (isinstance(bridge, str) and PROJECT_RE.match(bridge) is not None and tc_env.discord_dir(bridge).is_dir())
 
 
 def request(project, bridge, add_line, now):
@@ -114,7 +109,7 @@ def request(project, bridge, add_line, now):
 
 
 def _plain(bridge, key, text):
-    discord_feed.outbox_write(_box(bridge), {"op": "post", "text": text, "tier": TIER, "mention_user": False, "key": key})
+    discord_feed.outbox_write(tc_env.discord_dir(bridge), {"op": "post", "text": text, "tier": TIER, "mention_user": False, "key": key})
 
 
 def _render(header, texts):
@@ -160,6 +155,11 @@ def post(doc, now, dry_run=False):
             return 1, "unknown request"
         if r.get("state") != "open":
             return 1, f"request is {r.get('state')}"
+        bridge = r.get("bridge")
+        if not _valid_bridge(bridge):   # an old request of another bot: closed, nothing posted
+            r["state"] = "closed"
+            _write(rf, r)
+            return 1, "unknown request"
         if now - float(r.get("ts", 0)) >= ANSWER_WINDOW:
             return 1, "request too old"
         avail = {row[0]: row for row in _open(r.get("project"))}
@@ -187,7 +187,6 @@ def post(doc, now, dry_run=False):
                 groups.append((dict(g, title=title, emoji=emoji), rows))
         if dry_run:
             return 0, f"would post {len(groups)} groups, skipped {skipped}"
-        bridge = r.get("bridge", "_ops")
         state, ops = [], []
         for n, (g, rows) in enumerate(groups):
             header = f"{g['emoji']} **{g['title']}** · {g['project']} · {len(rows)}"
@@ -210,7 +209,7 @@ def post(doc, now, dry_run=False):
         _write(rf, r)   # answered before the ops go out: a failed write must not let a retry duplicate posts
         try:
             for op in ops:
-                discord_feed.outbox_write(_box(bridge), op)
+                discord_feed.outbox_write(tc_env.discord_dir(bridge), op)
         except (OSError, ValueError) as e:
             return 1, f"error writing posts (request stays answered): {e}"
     return 0, f"posted {len(groups)} groups, skipped {skipped}"
@@ -223,13 +222,14 @@ def expire(now):
             r = _read(rf)
             if not r or r.get("state") != "open" or now - float(r.get("ts", now)) < TIMEOUT:
                 continue
-            try:
-                _plain(r.get("bridge", "_ops"), f"ideas-{r['id']}-timeout", "the lead didn't answer /ideas")
-            except (OSError, ValueError):
-                continue
+            if _valid_bridge(r.get("bridge")):   # else an old request of another bot: closed without a post
+                try:
+                    _plain(r["bridge"], f"ideas-{r['id']}-timeout", "the lead didn't answer /ideas")
+                except (OSError, ValueError):
+                    continue
+                n += 1
             r["state"] = "closed"
             _write(rf, r)
-            n += 1
     return n
 
 
@@ -241,7 +241,8 @@ def click(user, cid, add_line, now):
     with _locked() as d:
         st = _read(d / f"post-{req}.json")
         rq = _read(d / f"req-{req}.json")
-        if not st or not rq or rq.get("state") == "closed" or gi >= len(st.get("groups", [])):
+        if (not st or not rq or rq.get("state") == "closed" or not _valid_bridge(st.get("bridge"))
+                or gi >= len(st.get("groups", []))):
             return "unknown"
         g = st["groups"][gi]
         if g.get("done"):
@@ -272,7 +273,7 @@ def click(user, cid, add_line, now):
         g["done"] = act   # the action ran: a re-tap must never repeat it, even if the edit below fails
         _write(d / f"post-{req}.json", st)
         try:
-            discord_feed.outbox_write(_box(st.get("bridge", "_ops")), edit)
+            discord_feed.outbox_write(tc_env.discord_dir(st["bridge"]), edit)
         except (OSError, ValueError):
             return f"{result} (edit failed)"   # the action ran; only the message edit was lost
     return result
