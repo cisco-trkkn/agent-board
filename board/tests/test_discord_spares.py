@@ -3,6 +3,7 @@
 closed local port for the one real failing call. The tokens are dummies."""
 import base64
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -193,6 +194,47 @@ class Add(Base):
 
         with mock.patch.object(newproject, "_http", http):
             self.assertEqual(self.refused(sp.add, TOKEN), "already used by np1")
+
+    def test_the_project_check_runs_under_the_stores_lock(self):
+        # mutation: call _project_of before `with _locked()` -> the probe gets the lock
+        held, real = [], sp._project_of
+
+        def probe(bot_id):
+            with open(self.root / ".lock", "a") as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    held.append(False)
+                except BlockingIOError:
+                    held.append(True)
+            return real(bot_id)
+
+        self.root.mkdir(parents=True)
+        with mock.patch.object(sp, "_project_of", probe):
+            sp.add(TOKEN)
+        self.assertEqual(held, [True])
+
+    def test_a_saved_token_whose_bot_cannot_be_told_refuses_the_add(self):
+        self.project_token("np1", "zzzz.x.y")
+        real = self.d.__call__
+        for answer, want in ((429, "answered 429"), (500, "answered 500"), (OSError("down"), "unreachable (OSError)")):
+            def http(method, path, token, answer=answer):
+                if not token.startswith("zzzz."):
+                    return real(method, path, token)
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer, None
+
+            with mock.patch.object(newproject, "_http", http):
+                said = self.refused(sp.add, TOKEN)
+            self.assertIn(want, said)
+            self.assertIn("try again", said)
+            self.assertEqual(sp.listing(), [])
+
+    def test_a_saved_token_that_discord_rejects_does_not_block_an_add(self):
+        self.project_token("np1", "zzzz.x.y")
+        real = self.d.__call__
+        with mock.patch.object(newproject, "_http", lambda m, p, t: (401, None) if t.startswith("zzzz.") else real(m, p, t)):
+            self.assertEqual(sp.add(TOKEN), "spare-1")
 
     def test_names_are_checked_before_a_path_is_built(self):
         for bad in ("../x", "A", "-a", "a" * 33, "a.b", "a/b", "_spare"):

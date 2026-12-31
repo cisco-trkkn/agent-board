@@ -174,7 +174,7 @@ class FullRun(Base):
         self.assertEqual(self.state()["dir"], str(self.home / "np1"))
         self.assertEqual(self.steps()["bot"], "waiting")
         card = self.last_card()
-        self.assertIn("New Application → Bot → turn on Message Content Intent → Reset Token", card["text"])
+        self.assertIn("1. New Application\n   2. Bot\n   3. Turn on Message Content Intent\n   4. Reset Token", card["text"])
         self.assertIn(np.PORTAL, card["text"])
         self.assertEqual(card["rows"], [[{"label": "Paste token", "style": 1, "custom_id": "ab:np:token:np1"}]])
         self.assertEqual(self.paste()[0], "token received")

@@ -2,7 +2,8 @@
 
 Seven steps, in order: disk, bot, check, joined, channel, access, start. Each step's state is one of pending, running,
 waiting, done, failed; it lives with its last error in <agent_base>/newproject/<name>.json (mode 600), never the token.
-Mac-side steps run tmux-ctl in a worker (`_spawn`). The channel step is a create_channel outbox op on the agent-board bridge
+Mac-side steps run tmux-ctl in a worker (`_spawn`). The bot step takes a spare bot (discord_spares) when one is left, and
+asks for a token pasted from the phone when none is. The channel step is a create_channel outbox op on the agent-board bridge
 (channel_overwrite for an existing channel the user chose), answered by np_result events that carry the op's req. Every worker result is applied only
 if the step still carries the worker's run id, so a stale or repeated answer changes nothing. The card is one post in the
 agent-board bot's home channel (key np:<name>:<n>), edited after every change. discord_controls and discord_commands
@@ -58,6 +59,15 @@ class StepFailed(Exception):
     pass
 
 
+class NoSpare(Exception):
+    """The bot step found no spare left: it waits for a pasted token. The text is the card's note."""
+
+
+def _spares():
+    import discord_spares   # imports this module
+    return discord_spares
+
+
 def _spawn(fn):
     threading.Thread(target=fn, daemon=True).start()
 
@@ -92,10 +102,14 @@ def _ssl_context():
     return ctx
 
 
-def _http(method, path, token):
-    """(status, parsed JSON or None) for a Discord REST call with a bot token. A network failure raises OSError."""
-    req = urllib.request.Request(API + path, method=method, headers={
-        "Authorization": f"Bot {token}", "User-Agent": "DiscordBot (agent-board, 1)"})
+def _http(method, path, token, body=None):
+    """(status, parsed JSON or None) for a Discord REST call with a bot token; `body` is sent as JSON. A network failure
+    raises OSError."""
+    headers = {"Authorization": f"Bot {token}", "User-Agent": "DiscordBot (agent-board, 1)"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(API + path, method=method, headers=headers,
+                                 data=None if body is None else json.dumps(body).encode("utf-8"))
     try:
         with urllib.request.urlopen(req, timeout=15, context=_ssl_context()) as r:
             return r.status, json.loads(r.read().decode("utf-8") or "null")
@@ -204,12 +218,12 @@ def _line(st, s):
     head = f"{EMOJI[state]} {n}. {LABELS[s]}"
     if s == "disk" and state == "done":
         return f"{head}: {st.get('dir')}"
-    if s == "bot" and state in ("waiting", "running"):
-        body = (f"{head}: in the Developer Portal ({PORTAL}) New Application → Bot → turn on Message Content Intent → "
-                f"Reset Token, then Paste token")
-        return body + (f"\n   {err}" if err else "")
+    if s == "bot":
+        return _bot_line(st, head, state, err)
     if s == "check" and state == "done":
         return f"{head}: bot {st.get('bot_id')} ok · Invite: {invite_url(st)}"
+    if s == "joined" and state == "waiting" and st.get("spare"):
+        return f"{head}: checking that the spare bot is in the server"
     if s == "joined" and state == "waiting":
         return f"{head}: open the Invite link above and add the bot (checking every {POLL_S} s, up to {JOIN_TIMEOUT_S // 60} min)"
     if s == "channel" and state == "done":
@@ -217,6 +231,24 @@ def _line(st, s):
     if s == "start" and state == "done":
         return f"{head}: bridge and lead started; the lead says hello in <#{st.get('channel_id')}>"
     return f"{head}: {err}" if state == "failed" and err else head
+
+
+def _bot_line(st, head, state, err):
+    spare = st.get("spare")
+    notes = [f"{n}'s token was rejected: it is marked bad" for n in st.get("bad_spares") or []]
+    if state == "running" and spare:
+        head += f": taking the spare bot {spare}"
+    elif state in ("waiting", "running"):
+        gone = "No spare bot left.\n   " if st.get("no_spare") else ""
+        head += (f": {gone}In the Developer Portal ({PORTAL}):\n"
+                 "   1. New Application\n   2. Bot\n   3. Turn on Message Content Intent\n   4. Reset Token, then Paste token")
+        notes += [err] if err else []
+    elif state == "done" and spare:
+        head += f": spare bot {spare}"
+        notes += [st["name_note"]] if st.get("name_note") else []
+    elif state == "failed" and err:
+        head += f": {err}"
+    return "\n   ".join([head, *notes])
 
 
 def render(st):
@@ -236,7 +268,9 @@ def render(st):
             row.append({"label": f"Retry {LABELS[s].lower()}", "style": 2, "custom_id": f"ab:np:retry:{st['name']}:{s}"})
             if s == "channel" and offer_use:
                 row.append({"label": f"Use #{st['name']}"[:80], "style": 1, "custom_id": f"ab:np:use:{st['name']}"})
-    return "\n".join(lines)[:2000], ([row[:5]] if row else [])
+    left = _spares().left()
+    footer = f"\nSpare bots: {left} left, top up at the Mac" if left < 2 else ""
+    return "\n".join(lines)[:2000 - len(footer)] + footer, ([row[:5]] if row else [])
 
 
 def _card(d, st):
@@ -416,11 +450,7 @@ def _advance(d, name):
     if s == "disk":
         _start(d, name, "disk", _do_disk)
     elif s == "bot":
-        with _locked(name):
-            st = load(name)
-            _set(st, "bot", "waiting")
-            _save(st)
-        _card(d, st)
+        _bot_step(d, name)
     elif s == "check":
         _start(d, name, "check", _do_check)
     elif s == "joined":
@@ -438,6 +468,100 @@ def _advance(d, name):
         _start(d, name, "start", _do_start)
 
 
+def _note(name, **updates):
+    with _locked(name):
+        st = load(name)
+        st.update(updates)
+        _save(st)
+
+
+def _bot_end(d, name, state, error="", **updates):
+    with _locked(name):
+        st = load(name)
+        st.update(updates)
+        _set(st, "bot", state, error)
+        _save(st)
+    _card(d, st)
+
+
+def _bot_step(d, name):
+    """A token that is already saved ends the step (a crash after the save). Else a spare is claimed (the project's own one
+    after a crash or a Retry) and a worker takes it; with none left the step waits for a pasted token."""
+    st = load(name)
+    if _env_token(name):
+        _release_saved(st)
+        _bot_end(d, name, "done")
+        _advance(d, name)
+        return
+    try:
+        got = _spares().claim(name)
+    except Exception as e:   # noqa: BLE001 -- only the class: the text could echo a token
+        _bot_end(d, name, "failed", f"could not read the spare bots ({type(e).__name__})")
+        return
+    if got is None:
+        _bot_end(d, name, "waiting", no_spare=True, spare=None)
+        return
+    _note(name, spare=got["name"], no_spare=False)
+    _start(d, name, "bot", _do_spare)
+
+
+def _release_saved(st):
+    """Delete the spare's folder when the project's saved token is the spare's; a name that was filed again stays."""
+    if not st.get("spare"):
+        return
+    try:
+        if _spares().token(st["spare"]) == _env_token(st["name"]):
+            _spares().release(st["spare"])
+    except Exception as e:   # noqa: BLE001 -- already gone, or unreadable: the setup goes on
+        _say(f"{st['name']}: spare folder not deleted ({type(e).__name__})")
+
+
+def _patch(path, tok, body):
+    """The status of a PATCH with the bot's token; 0 when the call failed."""
+    try:
+        return _http("PATCH", path, tok, body=body)[0]
+    except Exception:   # noqa: BLE001 -- the text of the error may quote the token
+        return 0
+
+
+def _rename(st, spare, tok):
+    """Give the spare's bot the project's name: its user name, else a nickname in the server. Returns the card's note ("" for
+    none), or None when Discord rejects the token."""
+    nick = st["name"][:32]
+    code = _patch("/users/@me", tok, {"username": nick})
+    if code in (200, 401):
+        return "" if code == 200 else None
+    code = _patch(f"/guilds/{st['guild']}/members/@me", tok, {"nick": nick})
+    if code == 401:
+        return None
+    note = f"the bot's own name is still {spare}"
+    return note if code == 200 else f"{note}, and the nickname could not be set either"
+
+
+def _do_spare(st, _):
+    """Rename the claimed spare, save its token as the project's, delete its folder. A rejected token marks the spare bad
+    and takes the next one."""
+    name, spares = st["name"], _spares()
+    while True:
+        got = spares.claim(name)
+        if got is None:
+            raise NoSpare()
+        spare = got["name"]
+        _note(name, spare=spare)
+        tok = spares.token(spare)
+        note = _rename(st, spare, tok)
+        if note is None:
+            spares.mark_bad(spare, "token rejected")
+            _note(name, spare=None, bad_spares=[*(load(name).get("bad_spares") or []), spare])
+            continue
+        try:
+            _do_token(st, tok)
+        except StepFailed as e:
+            raise StepFailed(_scrub(e, tok))
+        spares.release(spare)
+        return {"name_note": note}
+
+
 def _start(d, name, s, fn, payload=None):
     """Mark s running with a fresh run id, then run fn(st, payload) -> dict of state updates in a worker. The result
     lands only while the step still carries that run id."""
@@ -450,8 +574,11 @@ def _start(d, name, s, fn, payload=None):
 
     def go():
         secret = payload if isinstance(payload, str) else None
+        no_spare = False
         try:
             upd, err = fn(load(name), payload) or {}, None
+        except NoSpare as e:
+            upd, err, no_spare = None, str(e), True
         except StepFailed as e:
             upd, err = None, _scrub(e, secret)
         except Exception as e:   # noqa: BLE001 -- only the class leaves the worker: the text could echo a token
@@ -466,7 +593,10 @@ def _start(d, name, s, fn, payload=None):
                     if k != "_steps":
                         st[k] = v
                 _set(st, s, "done")
-            elif s == "bot":   # a token that could not be saved: back to waiting, Paste token again
+            elif no_spare:
+                st["no_spare"], st["spare"] = True, None
+                _set(st, "bot", "waiting")
+            elif s == "bot" and secret:   # a pasted token that could not be saved: back to waiting, Paste token again
                 _set(st, "bot", "waiting", f"could not save the token: {err}"[:300])
             else:
                 _set(st, s, "failed", err[:300])
@@ -479,7 +609,8 @@ def _start(d, name, s, fn, payload=None):
                 st["done"] = True
             _save(st)
         _card(d, st)
-        _audit(d, st.get("user"), s, name, "done" if err is None else f"failed: {err}"[:80])
+        result = "done" if err is None else "no spare left" if no_spare else f"failed: {err}"[:80]
+        _audit(d, st.get("user"), s, name, result)
         _say(f"{name} {s}: {'done' if err is None else 'failed'}")
         if err is None:
             _advance(d, name)
@@ -500,7 +631,7 @@ def _do_disk(st, _):
 
 
 def _do_token(st, tok):
-    """Pipe the pasted token into tmux-ctl discord token (stdin only)."""
+    """Pipe a pasted or a spare token into tmux-ctl discord token (stdin only)."""
     _ctl("discord", "token", "--project", st["name"], stdin=tok + "\n")
     return {}
 
@@ -671,7 +802,7 @@ def on_token(d, ev):
     def save(st, tok):
         _do_token(st, tok)
         # the check step runs next from _advance; a token pasted after a rejected check re-arms that check
-        return {"_steps": {"check": ("pending", "")}}
+        return {"spare": None, "_steps": {"check": ("pending", "")}}   # the pasted bot is nobody's spare
     _start(d, name, "bot", save, payload=tok)
     return "token received"
 

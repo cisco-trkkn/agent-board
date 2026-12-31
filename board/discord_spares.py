@@ -135,7 +135,7 @@ def _guild():
 
 def _bot_id(tok):
     """The bot user id of a saved token: its first part is that id in base64. One that does not read so is asked for it;
-    None when Discord refuses it."""
+    None when Discord rejects the token. SpareError when Discord does not say (429, 5xx, unreachable)."""
     head = tok.split(".")[0]
     with contextlib.suppress(ValueError):
         got = base64.urlsafe_b64decode(head + "=" * (-len(head) % 4)).decode("ascii")
@@ -143,8 +143,15 @@ def _bot_id(tok):
             return got
     if not TOKEN_RE.fullmatch(tok):
         return None
-    code, me = _get("/users/@me", tok)
-    return str(me.get("id")) if code == 200 and isinstance(me, dict) else None
+    try:
+        code, me = _get("/users/@me", tok)
+    except SpareError as e:
+        raise SpareError(f"could not check the projects' bots: {e}; try again") from None
+    if code == 200 and isinstance(me, dict) and me.get("id"):
+        return str(me["id"])
+    if code == 401:
+        return None
+    raise SpareError(f"could not check the projects' bots: Discord answered {code}; try again")
 
 
 def _project_of(bot_id):
@@ -179,8 +186,8 @@ def add(tok, name=""):
         raise SpareError("turn on Message Content Intent for this bot first")
     if not any(isinstance(g, dict) and str(g.get("id")) == guild for g in _ask("/users/@me/guilds", tok, list)):
         raise SpareError("the bot is not in the server: invite it first")
-    project = _project_of(bot_id)
-    with _locked():
+    with _locked():   # release() takes it too: a spare cannot move to a project between the two checks
+        project = _project_of(bot_id)
         if project:
             raise SpareError(f"already used by {project}")
         own, meta = next(((n, m) for n, m in _all() if m.get("bot_id") == bot_id), ("", None))
