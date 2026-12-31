@@ -19,7 +19,7 @@ from engine_lines import engine_dir
 
 QUEUE_MAX = 1800
 TITLE_MAX = 100
-OPEN_ROWS = "SELECT subject, question FROM questions WHERE answered_at IS NULL AND withdrawn_at IS NULL ORDER BY asked_at, id"
+OPEN_ROWS = "SELECT subject, question, card FROM questions WHERE answered_at IS NULL AND withdrawn_at IS NULL ORDER BY asked_at, id"
 PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 BLOCKING = ("failing", "stuck")
 
@@ -95,7 +95,7 @@ def _link(project):
 
 
 def _rows(project):
-    """(subject, question) of the open rows of the project's question table; [] with no database, None when it cannot be read.
+    """(subject, question, desk card id) of the open rows of the project's question table; [] with no database, None when it cannot be read.
     mode=ro: a writing connection that closes last removes the engine's -wal and -shm files."""
     f = engine_dir() / f"{project}.sqlite"
     if not f.exists():
@@ -110,13 +110,39 @@ def _rows(project):
         return None
 
 
+def _message_links(project):
+    """(of_key, of_card): the link to the project bot's own message for a dialog or gate key, and for a desk card id; ''
+    when the bridge holds no id. bridge-state.json: `dialogs` / `posts` (+ `post_channels`, a thread) {key: message id},
+    `desk_msgs` {message id: card id} (+ `desk_chans`, a thread)."""
+    d = tc_env.discord_dir(project)
+    home, st = _load(d / "bridge.json").get("channel"), _load(d / "bridge-state.json")
+    guild = st.get("guild_id")
+    dialogs, posts, post_channels, desk_msgs, desk_chans = (
+        st[k] if isinstance(st.get(k), dict) else {} for k in ("dialogs", "posts", "post_channels", "desk_msgs", "desk_chans"))
+
+    def link(mid, thread):
+        channel = thread or home
+        return f"https://discord.com/channels/{guild}/{channel}/{mid}" if guild and channel and mid else ""
+
+    def of_key(key):
+        if dialogs.get(key):
+            return link(dialogs[key], None)
+        return link(posts.get(key), post_channels.get(key))
+
+    def of_card(card):
+        mids = [m for m, c in desk_msgs.items() if card and c == card]   # the newest is last
+        return link(mids[-1], desk_chans.get(mids[-1])) if mids else ""
+
+    return of_key, of_card
+
+
 def _waiting(project, tasks):
-    """Titles of the waiting dialogs and user gates of the project that are not question rows. Gates come from the lead's task
+    """(title, record key) of the waiting dialogs and user gates of the project that are not question rows. Gates come from the lead's task
     list: a gate record stays `open` when its task is completed elsewhere."""
     state = _load(discord_dialogs.state_path())
     dialogs, gates = (state.get(k) if isinstance(state.get(k), dict) else {} for k in ("dialogs", "gates"))
     own = str(tc_env.discord_dir(project))
-    out = [r["header"] for k in dialogs for r in [discord_dialogs._record(dialogs, k, need_show=False)]
+    out = [(r["header"], k) for k in dialogs for r in [discord_dialogs._record(dialogs, k, need_show=False)]
            if r and r.get("project") == project and r.get("dir") == own and not r.get("qid")]
     by_id = {str(t.get("id")): t for t in tasks or [] if isinstance(t, dict)}
     for t in by_id.values():
@@ -124,7 +150,7 @@ def _waiting(project, tasks):
             continue
         rec = gates.get(discord_dialogs.gkey(project, t["subject"]))
         if not (isinstance(rec, dict) and rec.get("state") == "done"):
-            out.append(f"{project} · user gate: {t['subject']}")
+            out.append((f"{project} · user gate: {t['subject']}", discord_dialogs.gkey(project, t["subject"])))
     return out
 
 
@@ -132,10 +158,11 @@ def open_items(project, tasks):
     """What waits on the user in one project: {"desk", "read", "items": [{"title", "link"}]}, the question rows first.
     `read` False: the question table could not be read, so the list may be short."""
     rows = _rows(project)
-    titles = [f"{s}: {(str(q or '').splitlines() or [''])[0]}" for s, q in rows or []] + _waiting(project, tasks)
-    link = _link(project)
+    of_key, of_card = _message_links(project)
+    items = [(f"{s}: {(str(q or '').splitlines() or [''])[0]}", of_card(card)) for s, q, card in rows or []]
+    items += [(title, of_key(key)) for title, key in _waiting(project, tasks)]
     return {"desk": tc_env.desk_on(project), "read": rows is not None,
-            "items": [{"title": " ".join(t.split())[:TITLE_MAX], "link": link} for t in titles]}
+            "items": [{"title": " ".join(t.split())[:TITLE_MAX], "link": link} for t, link in items]}
 
 
 def _part(out, project, what, build):

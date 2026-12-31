@@ -190,14 +190,15 @@ class OpenItems(Base):
         self.project("beta")
 
     def database(self, project, *rows):
-        """rows of (subject, question, asked_at, answered_at, withdrawn_at), written through a connection that stays open."""
+        """rows of (subject, question, asked_at, answered_at, withdrawn_at[, card]), written through a connection that stays open."""
         d = Path(os.environ["TC_ENGINE_DIR"])
         d.mkdir(exist_ok=True)
         shutil.copy(Path(self.template.name) / "alpha.sqlite", d / f"{project}.sqlite")
         w = sqlite3.connect(d / f"{project}.sqlite", isolation_level=None)
         self.addCleanup(w.close)
         w.execute("PRAGMA journal_mode=WAL")
-        w.executemany("INSERT INTO questions(subject, question, asked_at, answered_at, withdrawn_at) VALUES (?,?,?,?,?)", rows)
+        w.executemany("INSERT INTO questions(subject, question, asked_at, answered_at, withdrawn_at, card) VALUES (?,?,?,?,?,?)",
+                      [(*r, None)[:6] for r in rows])
         return d / f"{project}.sqlite"
 
     def state(self, dialogs=None, gates=None):
@@ -222,10 +223,37 @@ class OpenItems(Base):
         self.assertIs(got["read"], True)
         self.assertEqual(self.titles(got), [("scout: " + "A" * 200)[:100], "merge: Merge spec-b?", "alpha dialog",
                                             "alpha · user gate: User gate: a"])
-        link = "https://discord.com/channels/999/123"
-        self.assertEqual([i["link"] for i in got["items"]], [link] * 4)
         beta = views.open_items("beta", [gate("1", "User gate: b")])
         self.assertEqual(self.titles(beta), ["merge: beta question", "beta dialog", "beta · user gate: User gate: b"])
+
+    def bridge_state(self, **st):
+        (tc_env.discord_dir("alpha") / "bridge-state.json").write_text(json.dumps({"guild_id": "999", **st}))
+
+    def linked(self):
+        """One row, one dialog and one gate of alpha; their links."""
+        self.database("alpha", ("merge", "q", 1, None, None, "c4"))
+        self.state({"d1": self.dialog("alpha", "alpha dialog")})
+        return [i["link"] for i in views.open_items("alpha", [gate("1", "User gate: a")])["items"]]
+
+    def test_an_item_links_to_its_own_message(self):
+        k = dd.gkey("alpha", "User gate: a")
+        self.bridge_state(desk_msgs={"500": "c3", "501": "c4"}, dialogs={"d1": "601", k: "701"})
+        self.assertEqual(self.linked(), [f"https://discord.com/channels/999/123/{m}" for m in ("501", "601", "701")])
+
+    def test_an_item_without_a_message_id_has_no_link(self):
+        self.bridge_state(desk_msgs={"500": "c3"}, dialogs={"other": "601"})
+        self.assertEqual(self.linked(), ["", "", ""])
+
+    def test_an_item_in_a_thread_links_into_the_thread(self):
+        k = dd.gkey("alpha", "User gate: a")
+        self.bridge_state(desk_msgs={"501": "c4"}, desk_chans={"501": "41"}, posts={"d1": "601", k: "701"},
+                          post_channels={"d1": "42"})
+        self.assertEqual(self.linked(), ["https://discord.com/channels/999/41/501", "https://discord.com/channels/999/42/601",
+                                         "https://discord.com/channels/999/123/701"])
+
+    def test_no_link_without_the_server_id(self):
+        self.bridge_state(desk_msgs={"501": "c4"}, dialogs={"d1": "601"}, guild_id=None)
+        self.assertEqual(self.linked(), ["", "", ""])
 
     def test_a_dialog_with_a_question_is_listed_once(self):
         self.database("alpha", ("alpha · claude", "may it run?", 1, None, None))
