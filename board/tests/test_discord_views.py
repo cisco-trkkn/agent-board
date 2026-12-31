@@ -3,7 +3,10 @@
 import fcntl
 import json
 import os
+import shutil
+import sqlite3
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,10 +15,12 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
+import discord_dialogs as dd  # noqa: E402
 import discord_views as views  # noqa: E402
 import tc_env  # noqa: E402
 
 NOW = 1_800_000_000.0
+ENGINE_DB = HERE.parent / "engine" / "lib" / "engine" / "db.js"
 
 
 def rec(project, needs=(), alerts=()):
@@ -34,9 +39,11 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        p = mock.patch.dict(os.environ, {"TC_STATE": self.tmp.name, "HOME": self.tmp.name})
+        p = mock.patch.dict(os.environ, {"TC_STATE": self.tmp.name, "HOME": self.tmp.name,
+                                         "TC_ENGINE_DIR": str(Path(self.tmp.name) / "engine")})
         p.start()
         self.addCleanup(p.stop)
+        os.environ.pop("TC_DESK", None)
 
     def project(self, name, channel="123", guild="999"):
         d = tc_env.discord_dir(name)
@@ -93,7 +100,8 @@ class Write(Base):
         views.write(records, tasks, NOW, lead_info=info, handoffs=hd)
         v = self.file()
         self.assertEqual(sorted(v), ["approvals", "leads", "projects", "queue", "status", "tasks", "ts"])
-        self.assertEqual((v["ts"], v["projects"], v["approvals"]), (NOW, ["alpha", "beta"], {}))
+        self.assertEqual((v["ts"], v["projects"]), (NOW, ["alpha", "beta"]))
+        self.assertEqual(sorted(v["approvals"]), ["alpha", "beta"])
         self.assertEqual(sorted(v["status"]), ["alpha", "beta"])
         self.assertEqual(list(v["tasks"]), ["alpha"])
         self.assertEqual(list(tc_env.shared_dir().glob("*.tmp")), [])
@@ -160,6 +168,137 @@ class Write(Base):
         finally:
             os.umask(old)
         self.assertEqual(stat.S_IMODE(tc_env.shared_dir().stat().st_mode), 0o700)
+
+
+def gate(tid, subject, status="pending"):
+    return {"id": tid, "subject": subject, "status": status, "metadata": {"userGate": True}}
+
+
+class OpenItems(Base):
+    @classmethod
+    def setUpClass(cls):
+        """One database made by the engine's own schema (db.js), copied into each test's engine folder."""
+        cls.template = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.template.cleanup)
+        js = f"require({json.dumps(str(ENGINE_DB))}).open('alpha').close()"
+        subprocess.run(["node", "--no-warnings", "-e", js], env={**os.environ, "TC_ENGINE_DIR": cls.template.name},
+                       check=True, timeout=30)
+
+    def setUp(self):
+        super().setUp()
+        self.project("alpha")
+        self.project("beta")
+
+    def database(self, project, *rows):
+        """rows of (subject, question, asked_at, answered_at, withdrawn_at), written through a connection that stays open."""
+        d = Path(os.environ["TC_ENGINE_DIR"])
+        d.mkdir(exist_ok=True)
+        shutil.copy(Path(self.template.name) / "alpha.sqlite", d / f"{project}.sqlite")
+        w = sqlite3.connect(d / f"{project}.sqlite", isolation_level=None)
+        self.addCleanup(w.close)
+        w.execute("PRAGMA journal_mode=WAL")
+        w.executemany("INSERT INTO questions(subject, question, asked_at, answered_at, withdrawn_at) VALUES (?,?,?,?,?)", rows)
+        return d / f"{project}.sqlite"
+
+    def state(self, dialogs=None, gates=None):
+        sp = dd.state_path()
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        sp.write_text(json.dumps({"dialogs": dialogs or {}, "gates": gates or {}}))
+
+    def dialog(self, project, header, **kw):
+        return {"project": project, "header": header, "dir": str(tc_env.discord_dir(project)), "pane": "%1", **kw}
+
+    def titles(self, got):
+        return [i["title"] for i in got["items"]]
+
+    def test_row_gate_and_dialog_of_this_project_only(self):
+        self.database("alpha", ("merge", "Merge spec-b?\nsecond line", 20, None, None), ("scout", "A" * 200, 10, None, None),
+                      ("merge", "answered", 5, 6, None), ("merge", "withdrawn", 7, None, 8))
+        self.database("beta", ("merge", "beta question", 1, None, None))
+        self.state({"a": self.dialog("alpha", "alpha dialog"), "b": self.dialog("beta", "beta dialog")},
+                   {dd.gkey("beta", "User gate: b"): {"project": "beta", "subject": "User gate: b", "state": "open"}})
+        got = views.open_items("alpha", [gate("1", "User gate: a"), gate("2", "User gate: done", "completed")])
+        self.assertIs(got["desk"], True)
+        self.assertIs(got["read"], True)
+        self.assertEqual(self.titles(got), [("scout: " + "A" * 200)[:100], "merge: Merge spec-b?", "alpha dialog",
+                                            "alpha · user gate: User gate: a"])
+        link = "https://discord.com/channels/999/123"
+        self.assertEqual([i["link"] for i in got["items"]], [link] * 4)
+        beta = views.open_items("beta", [gate("1", "User gate: b")])
+        self.assertEqual(self.titles(beta), ["merge: beta question", "beta dialog", "beta · user gate: User gate: b"])
+
+    def test_a_dialog_with_a_question_is_listed_once(self):
+        self.database("alpha", ("alpha · claude", "may it run?", 1, None, None))
+        self.state({"a": self.dialog("alpha", "the same prompt", qid="q1"), "b": self.dialog("alpha", "another dialog"),
+                    "foreign": {**self.dialog("alpha", "old place"), "dir": str(tc_env.ops_dir())}, "bad": 5})
+        self.assertEqual(self.titles(views.open_items("alpha", [])), ["alpha · claude: may it run?", "another dialog"])
+
+    def test_a_gate_completed_elsewhere_is_gone(self):
+        records = {dd.gkey("alpha", s): {"project": "alpha", "subject": s, "state": st}
+                   for s, st in (("User gate: gone", "open"), ("User gate: said done", "done"), ("User gate: waits", "open"))}
+        self.state(gates=records)
+        tasks = [gate("1", "User gate: gone", "completed"), gate("2", "User gate: said done"), gate("3", "User gate: waits"),
+                 {**gate("4", "User gate: blocked"), "blockedBy": ["3"]}, {"id": "5", "subject": "plain", "status": "pending"}]
+        self.assertEqual(self.titles(views.open_items("alpha", tasks)), ["alpha · user gate: User gate: waits"])
+
+    def test_no_database_is_read_and_empty(self):
+        self.assertEqual(views.open_items("alpha", None), {"desk": True, "read": True, "items": []})
+        self.assertFalse((Path(os.environ["TC_ENGINE_DIR"]) / "alpha.sqlite").exists())
+
+    def test_unreadable_table_is_not_an_empty_list(self):
+        self.state({"a": self.dialog("alpha", "alpha dialog")})
+        d = Path(os.environ["TC_ENGINE_DIR"])
+        d.mkdir()
+        want = ["alpha dialog", "alpha · user gate: User gate: a"]
+
+        def check(case):
+            got = views.open_items("alpha", [gate("1", "User gate: a")])
+            self.assertIs(got["read"], False, case)
+            self.assertEqual(self.titles(got), want, case)
+
+        (d / "alpha.sqlite").write_bytes(b"not a database, " * 100)
+        check("damaged")
+        (d / "alpha.sqlite").unlink()
+        old = sqlite3.connect(d / "alpha.sqlite", isolation_level=None)
+        old.execute("CREATE TABLE specs(id)")
+        old.close()
+        check("no table")
+        (d / "alpha.sqlite").unlink()
+        held = sqlite3.connect(d / "alpha.sqlite", isolation_level=None)
+        self.addCleanup(held.close)
+        held.execute("CREATE TABLE questions(id)")
+        held.execute("BEGIN EXCLUSIVE")
+        check("locked")
+
+    def test_reading_changes_nothing(self):
+        db = self.database("alpha", ("merge", "q", 1, None, None))
+        files = (db, db.with_name(db.name + "-wal"))
+        for f in files:
+            os.utime(f, (NOW, NOW))
+        before = [(f.stat().st_mtime_ns, f.read_bytes()) for f in files]
+        self.assertEqual(self.titles(views.open_items("alpha", [])), ["merge: q"])
+        self.assertEqual([(f.stat().st_mtime_ns, f.read_bytes()) for f in files], before)
+
+    def test_desk_off_is_marked(self):
+        os.environ["TC_DESK"] = "0"
+        self.state({"a": self.dialog("alpha", "alpha dialog")})
+        got = views.open_items("alpha", [])
+        self.assertEqual((got["desk"], got["read"], self.titles(got)), (False, True, ["alpha dialog"]))
+
+    def test_write_holds_each_projects_items_and_one_failure_is_its_own(self):
+        self.database("alpha", ("merge", "q", 1, None, None))
+        real = views.open_items
+
+        def boom(project, tasks):
+            if project == "beta":
+                raise RuntimeError("odd")
+            return real(project, tasks)
+
+        with mock.patch.object(views, "open_items", boom), mock.patch("sys.stderr"):
+            views.write([rec("alpha"), rec("beta")], {"alpha": [gate("1", "User gate: a")]}, NOW)
+        got = self.file()["approvals"]
+        self.assertEqual(self.titles(got["alpha"]), ["merge: q", "alpha · user gate: User gate: a"])
+        self.assertEqual(got["beta"], {"desk": True, "read": False, "items": []})
 
 
 class Known(Base):

@@ -2,19 +2,24 @@
 
 write() fills, for each project with a home channel: its status line, queue and tasks texts and its lead's state. The bridges
 read the file to answer /status, /queue, /tasks and /lead. known() says whether a name is a project.
-`approvals` is {} for now. Test: tests/test_discord_views.py."""
+`approvals` holds open_items() per project, for /approvals. Test: tests/test_discord_views.py."""
 import fcntl
 import json
 import os
 import re
+import sqlite3
 import sys
 
+import discord_dialogs
 import discord_feed
 import sessions
 import tc_env
 import usage
+from engine_lines import engine_dir
 
 QUEUE_MAX = 1800
+TITLE_MAX = 100
+OPEN_ROWS = "SELECT subject, question FROM questions WHERE answered_at IS NULL AND withdrawn_at IS NULL ORDER BY asked_at, id"
 PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 BLOCKING = ("failing", "stuck")
 
@@ -89,6 +94,50 @@ def _link(project):
     return f"https://discord.com/channels/{guild}/{channel}" if channel and guild else ""
 
 
+def _rows(project):
+    """(subject, question) of the open rows of the project's question table; [] with no database, None when it cannot be read.
+    mode=ro: a writing connection that closes last removes the engine's -wal and -shm files."""
+    f = engine_dir() / f"{project}.sqlite"
+    if not f.exists():
+        return []
+    try:
+        db = sqlite3.connect(f.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)
+        try:
+            return db.execute(OPEN_ROWS).fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return None
+
+
+def _waiting(project, tasks):
+    """Titles of the waiting dialogs and user gates of the project that are not question rows. Gates come from the lead's task
+    list: a gate record stays `open` when its task is completed elsewhere."""
+    state = _load(discord_dialogs.state_path())
+    dialogs, gates = (state.get(k) if isinstance(state.get(k), dict) else {} for k in ("dialogs", "gates"))
+    own = str(tc_env.discord_dir(project))
+    out = [r["header"] for k in dialogs for r in [discord_dialogs._record(dialogs, k, need_show=False)]
+           if r and r.get("project") == project and r.get("dir") == own and not r.get("qid")]
+    by_id = {str(t.get("id")): t for t in tasks or [] if isinstance(t, dict)}
+    for t in by_id.values():
+        if not discord_dialogs._is_gate(t, by_id):
+            continue
+        rec = gates.get(discord_dialogs.gkey(project, t["subject"]))
+        if not (isinstance(rec, dict) and rec.get("state") == "done"):
+            out.append(f"{project} · user gate: {t['subject']}")
+    return out
+
+
+def open_items(project, tasks):
+    """What waits on the user in one project: {"desk", "read", "items": [{"title", "link"}]}, the question rows first.
+    `read` False: the question table could not be read, so the list may be short."""
+    rows = _rows(project)
+    titles = [f"{s}: {(str(q or '').splitlines() or [''])[0]}" for s, q in rows or []] + _waiting(project, tasks)
+    link = _link(project)
+    return {"desk": tc_env.desk_on(project), "read": rows is not None,
+            "items": [{"title": " ".join(t.split())[:TITLE_MAX], "link": link} for t in titles]}
+
+
 def _part(out, project, what, build):
     """out[project] = build(); a failure loses only this entry."""
     try:
@@ -135,7 +184,7 @@ def _leads(lead_info, now, holder_panes, handoffs):
 def _build(records, tasks_by_project, now, lead_info, holder_panes, handoffs):
     listed = _listed(records)
     tasks_by_project = tasks_by_project or {}
-    status, queue, tasks = {}, {}, {}
+    status, queue, tasks, approvals = {}, {}, {}, {}
     for p, r in listed.items():
         try:
             floor = discord_feed.spec_floor(p)
@@ -145,9 +194,11 @@ def _build(records, tasks_by_project, now, lead_info, holder_panes, handoffs):
         _part(status, p, "status", lambda: _project_line(r, own, _link(p), floor))
         _part(queue, p, "queue", lambda: queue_text(own, floor))
         _part(tasks, p, "tasks", lambda: tasks_text(own, floor))
+        _part(approvals, p, "approvals", lambda: open_items(p, own))
+        approvals.setdefault(p, {"desk": tc_env.desk_on(p), "read": False, "items": []})
     leads = _leads({p: i for p, i in (lead_info or {}).items() if p in listed and isinstance(i, dict)}, now, holder_panes, handoffs)
     return {"ts": now, "projects": sorted(listed), "status": status, "queue": queue, "tasks": {p: t for p, t in tasks.items() if t},
-            "leads": leads, "approvals": {}}
+            "leads": leads, "approvals": approvals}
 
 
 def write(records, tasks_by_project, now, lead_info=None, holder_panes=None, handoffs=None):
