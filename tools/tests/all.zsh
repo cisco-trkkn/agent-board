@@ -3,9 +3,11 @@
 #   zsh tools/tests/all.zsh [--suite board|zsh|tools|skills|statusline|hooks|engine]… [--job <name>]… [--tier fast] [--serial] [-j N] [--list]
 # One job per test file (board, zsh, tools, hooks), one for engine/ (node), or per suite dir (3 docs skills, statusline).
 # A file whose first 5 lines contain "# serial" runs alone after the parallel phase. Timings: <TC_STATE>/test-timings.tsv.
+# Each job prints "start <job>" and "end <job> <s>s rc=<rc>" as it runs: a start with no end names what a cancelled run was on.
 # --job <name> (repeatable, names as --list prints them): only those jobs, one at a time, nothing beside them; an unknown name exits 2.
 # A failed job's full log is kept at <TC_STATE>/test-logs/<run>/<job>.log (its FAIL line ends with the path); runs older than 7 days are pruned.
 # Headers, in a file's first 5 lines, as a "#" or "//" comment line: "tier: fast" puts the file in the fast tier;
+# "long: <why>" starts a file with no timing yet before all others (a CI runner has none, and a long file must not run last);
 # "quarantine: <date> <why>" runs it as a non-gating job in every mode (a failure prints QUARANTINED <job> rc=<rc>).
 # --tier fast: only the "tier: fast" files (skills and statusline are never fast), the fast engine files as one job engine-fast.
 # A job over 2 s (engine-fast: 2 s per file) or a tier over 30 s prints a SLOW: line, and with TC_FAST_STRICT=1 exits 1
@@ -42,13 +44,14 @@ done
 want() { (( ${#suites} == 0 || ${suites[(Ie)$1]} )) }
 
 cd "$root" || { print -u2 "all.zsh: no such root $root"; exit 2 }
-J_name=(); J_cmd=(); J_ser=(); J_q=(); J_lim=()   # J_q: quarantined (non-gating); J_lim: fast-tier time limit, s
+J_name=(); J_cmd=(); J_ser=(); J_q=(); J_lim=(); J_long=()   # J_q: quarantined (non-gating); J_lim: fast-tier time limit, s
 hdr() { head -5 "$1" 2>/dev/null | grep -Eq "^(#|//) $2" }   # hdr <file> <header>: one of the first 5 lines is that comment
 sel() { [[ -z $tier ]] || hdr "$1" 'tier: fast' }           # sel <file>: does this run include the file?
 add() {   # add <name> <command> [file, for its headers] [fast-tier limit in s]
   J_name+=("$1"); J_cmd+=("$2"); J_lim+=("${4:-2}")
   [[ -n $3 && -f $3 ]] && head -5 "$3" | grep -q '# serial' && J_ser+=1 || J_ser+=0
   [[ -n $3 ]] && hdr "$3" quarantine: && J_q+=1 || J_q+=0
+  [[ -n $3 ]] && hdr "$3" long: && J_long+=1 || J_long+=0
 }
 f=
 if want board;  then for f in board/tests/test_*.py(N);  do sel $f && add "board/${f:t:r}" "python3 -m unittest board.tests.${f:t:r}" $f; done; fi
@@ -98,7 +101,7 @@ if (( serial )); then jn=1
 elif [[ $jn != <1-> ]]; then jn="$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null)"; [[ $jn == <1-> ]] || jn=4
 fi
 
-# order: parallel jobs with no timing first (suite order), then slowest first; "# serial" jobs last, alone
+# order: parallel jobs with no timing first ("# long" ones, then suite order), then slowest first; "# serial" jobs last, alone
 typeset -A tm
 if [[ -r $tfile ]]; then while IFS=$'\t' read -r k v; do [[ -n $k && -n $v ]] && tm[$k]=$v; done < "$tfile"; fi
 par=(); ser=()
@@ -107,7 +110,7 @@ for (( i=1; i<=n; i++ )); do
 done
 if (( serial )); then order=($par)
 else
-  lines=(); for i in $par; do lines+=("${tm[$J_name[$i]]:-1000000000}"$'\t'"$i"); done
+  lines=(); for i in $par; do lines+=("${tm[$J_name[$i]]:-$(( 1000000000 + J_long[i] ))}"$'\t'"$i"); done
   order=(${${(f)"$(print -rl -- $lines | LC_ALL=C sort -t$'\t' -k1,1gr -k2,2n)"}##*$'\t'})
 fi
 
@@ -125,6 +128,7 @@ run_job() {   # run_job <index>: log, then <name>.res = "rc seconds" (written la
   local i=$1 name=$J_name[$i] jt t0 rc
   # short dir name: a unix socket path under TMPDIR is limited to 104 bytes on macOS
   jt="$rundir/tmp/$i"; mkdir -p "$jt/state" "$rundir/${name:h}" "$sockroot/$i"
+  print -r -- "start $name"
   t0=$EPOCHREALTIME
   if (( $+commands[perl] )); then
     env TMPDIR="$jt" TMUX_TMPDIR="$sockroot/$i" TC_REAL_TMUX_TMPDIR="$real_tmx" TC_STATE="$jt/state" perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sh -c "$J_cmd[$i]" > "$rundir/$name.log" 2>&1 &
@@ -133,6 +137,7 @@ run_job() {   # run_job <index>: log, then <name>.res = "rc seconds" (written la
   fi
   print -r -- $! > "$rundir/$name.pid"
   wait $!; rc=$?
+  print -r -- "end $name $(( int(EPOCHREALTIME - t0) ))s rc=$rc"   # before the .res: the summary comes after every end line
   print -r -- "$rc $(( EPOCHREALTIME - t0 ))" > "$rundir/$name.res.tmp" && mv "$rundir/$name.res.tmp" "$rundir/$name.res"
 }
 typeset -A jpid

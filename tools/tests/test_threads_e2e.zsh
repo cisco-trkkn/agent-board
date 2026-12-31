@@ -1,4 +1,5 @@
 source "${0:A:h}/lib.zsh"
+# long: about 7 minutes; all.zsh starts it first where it has no timings (CI)
 # Idea threads end to end (spec 2026-12-22-s3b-threads): the real engine with its watchdog and thread loop, the real
 # bridge on the fake Discord client, the board's feed pass, real tmux windows on a scratch server, and scripted sessions
 # (fixtures/fake_thinker.zsh) for the thinkers, the lead and their helpers. No network, no Claude, no live state.

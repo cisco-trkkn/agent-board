@@ -115,6 +115,32 @@ want="test_z2.zsh test_z3.zsh test_t.py test_s.py test_st.py test-h.sh test_slow
 check "order: untimed first, then slowest first (from seeded timings)" [ "$(slog)" = "$want" ]
 rm -rf $SCR/tc-all.*(N)
 
+# --- "# long" header: without a timing the file starts before every other job (a CI runner has no timings file); a timing wins
+LGROOT="$SCR/lgroot"
+stub $LGROOT board/tests/test_a.py 0.1 0
+stub $LGROOT tools/tests/test_b.zsh 0.1 0
+stub $LGROOT tools/tests/test_z.zsh 0.1 0 'long: runs for minutes'
+rm -f $SCR/st/test-timings.tsv
+run env TC_TEST_ROOT="$LGROOT" zsh $ALL -j 1
+# mutation: ignore the header → suite order, test_z starts last
+check "long: with no timings the '# long' file starts first" [ "$(slog)" = "test_z.zsh test_a.py test_b.zsh " ]
+printf 'board/test_a\t5\nzsh/test_b.zsh\t3\nzsh/test_z.zsh\t1\n' > $SCR/st/test-timings.tsv
+run env TC_TEST_ROOT="$LGROOT" zsh $ALL -j 1
+# mutation: let the header outrank the timings → test_z first
+check "long: a measured timing wins over the header" [ "$(slog)" = "test_a.py test_b.zsh test_z.zsh " ]
+# mutation: drop the header from the thread e2e → it runs alone at the tail of a CI run
+check "long: the thread e2e is marked" eval 'head -5 ${ALL:h}/test_threads_e2e.zsh | grep -q "^# long"'
+rm -rf $SCR/tc-all.*(N)
+
+# --- progress: a line when a job starts and when it ends, so that a cancelled run names what was still running
+run zsh $ALL -j 4
+# mutation: drop either line → a count is not 12
+check "progress: one start line per job (12)" [ "$(grep -Ec '^start [^ ]+$' <<<"$out")" = 12 ]
+check "progress: one end line per job, with seconds and rc (12)" [ "$(grep -Ec '^end [^ ]+ [0-9]+s rc=0$' <<<"$out")" = 12 ]
+check "progress: a '# serial' job has both lines" [ "$(grep -Ec '^(start|end) zsh/test_ser1\.zsh' <<<"$out")" = 2 ]
+check "progress: the verdict is still the last line" [ "$(tail -1 <<<"$out" | cut -c1-8)" = "ALL PASS" ]
+rm -rf $SCR/tc-all.*(N)
+
 # --- timings: rewritten after a full run, untouched by a --suite run
 printf 'bogus\t99\n' > $SCR/st/test-timings.tsv
 run zsh $ALL -j 4
@@ -322,6 +348,8 @@ for p in $(<$SCR/ipids_fin) $(<$SCR/ipids_run); do kill $p 2>/dev/null; done   #
 # mutation: signal every job's group, finished or not → the finished job's straggler dies (finalive=0)
 check "interrupt: a finished job's process group is not signalled" [ $finalive -eq 1 ]
 check "interrupt: the still-running job's tree is gone" [ $runalive -eq 0 ]
+# mutation: print progress only in the summary → the interrupted run names nothing
+check "interrupt: the output names the finished job and, with no end line, the running one" eval 'grep -Eq "^end zsh/test_fin\.zsh " $SCR/int.out && grep -qx "start zsh/test_run.zsh" $SCR/int.out && ! grep -q "^end zsh/test_run" $SCR/int.out'
 rm -rf $SCR/tc-all.*(N)
 
 # --- I3: a job that ignores INT and TERM is KILLed, after a grace period, in under 5 s in total
