@@ -79,21 +79,45 @@ class Base(unittest.TestCase):
 
 
 class Write(Base):
-    def test_same_text_as_the_ops_tick(self):
-        import discord_ops as ops
+    def test_the_texts_of_each_project(self):
+        # mutations: swap the blockers and alerts filter, drop the floor, or look the holder up once per project -> fails
         records, tasks, info, hd = self.fixture()
-        tc_env.ops_dir().mkdir(parents=True)
-        (tc_env.ops_dir() / "bridge.json").write_text(json.dumps({"command_center": "1", "approvals": "2"}))
-        holders = lambda panes: {"%3"}
-        ops.tick(records, tasks, None, NOW, lambda *a: None, lead_info=info, holder_panes=holders, handoffs=hd)
-        old = json.loads((tc_env.ops_dir() / "views.json").read_text(encoding="utf-8"))
-        self.assertIs(views.write(records, tasks, NOW, lead_info=info, holder_panes=holders, handoffs=hd), True)
+        calls = []
+        self.assertIs(views.write(records, tasks, NOW, lead_info=info, holder_panes=lambda panes: calls.append(panes) or {"%3"},
+                                  handoffs=hd), True)
         new = self.file()
-        for key in ("status", "queue", "tasks", "leads"):
-            for p in ("alpha", "beta"):
-                self.assertEqual(new[key].get(p), old[key].get(p), (key, p))
-        self.assertTrue(new["leads"]["alpha"]["holds_bot"])
-        self.assertIn("alpha", new["tasks"])
+        self.assertEqual(new["status"], {
+            "alpha": "**alpha** · queue: running y (tasks 1/2 · spec 2 of 3) · blockers: stuck 5m · alerts: ctx 90%"
+                     " · waiting on you: 1 · <https://discord.com/channels/999/123>",
+            "beta": "**beta** · queue: idle · blockers: none · waiting on you: 0"})
+        self.assertEqual(new["queue"], {"alpha": "queue: running y (tasks 1/2 · spec 2 of 3)\n✓ x — merged\n▶ y\n· z",
+                                        "beta": "queue: idle"})
+        self.assertEqual(new["tasks"], {"alpha": "#4 completed w1 standard " + "S" * 60 + "\n#5 pending - - next"})
+        self.assertEqual(new["leads"], {
+            "alpha": {"window": "claude", "pane": "%3", "pid": 101, "state": "busy", "holds_bot": True, "context_pct": 42,
+                      "session_id": "sid-a", "doc": os.path.join(hd, "h.md"), "doc_age_s": 90},
+            "beta": {"window": "claude", "pane": "%4", "pid": None, "state": "idle", "holds_bot": False, "context_pct": None,
+                     "session_id": None, "doc": None, "doc_age_s": None}})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(sorted(calls[0]), [("%3", 100), ("%4", 200)])
+
+    def test_the_queue_and_tasks_texts_are_cut_at_1800(self):
+        many = [run_task(i, "s" * 100, "pending") for i in range(1, 60)]
+        self.assertLessEqual(len(views.queue_text(many)), 1800)
+        own = [{"id": str(i), "subject": "s" * 100, "status": "pending"} for i in range(1, 80)]
+        self.assertLessEqual(len(views.tasks_text(own, 0)), 1800)
+
+    def test_a_blocker_alone_has_no_alerts_part(self):
+        self.project("alpha")
+        views.write([rec("alpha", alerts=[("stuck", "stuck 12m")])], {}, NOW)
+        line = self.file()["status"]["alpha"]
+        self.assertIn("blockers: stuck 12m · waiting", line)
+        self.assertNotIn("alerts:", line)
+
+    def test_lead_view_survives_a_non_dict_context_window(self):
+        for bad in ("x", 5, None, ["a"]):
+            v = views.lead_view({"session_id": "s"}, set(), {"s": {"context_window": bad}}, "/nonexistent", 1.0)
+            self.assertIsNone(v.get("context_pct"), bad)
 
     def test_shape(self):
         records, tasks, info, hd = self.fixture()
@@ -258,7 +282,7 @@ class OpenItems(Base):
     def test_a_dialog_with_a_question_is_listed_once(self):
         self.database("alpha", ("alpha · claude", "may it run?", 1, None, None))
         self.state({"a": self.dialog("alpha", "the same prompt", qid="q1"), "b": self.dialog("alpha", "another dialog"),
-                    "foreign": {**self.dialog("alpha", "old place"), "dir": str(tc_env.ops_dir())}, "bad": 5})
+                    "foreign": {**self.dialog("alpha", "old place"), "dir": str(tc_env.agent_base() / "discord" / "_ops")}, "bad": 5})   # old ops folder
         self.assertEqual(self.titles(views.open_items("alpha", [])), ["alpha · claude: may it run?", "another dialog"])
 
     def test_a_gate_completed_elsewhere_is_gone(self):

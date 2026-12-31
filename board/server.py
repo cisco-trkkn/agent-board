@@ -32,7 +32,7 @@ sys.path.insert(0, str(HERE))
 import tc_env  # noqa: E402
 from paneclass import SHELLS, VERSION_RE, WAITING_RE, WORKING_RE, classify, holds_draft, is_claude_cmd, mod_records, mod_states, spinner_sample, tmux_cmd, usage_limit  # noqa: E402,F401
 TMUX = tmux_cmd()   # which tmux server the board shows: bin/_tc_bins.zsh decides (tmux-dash passes TMUX_DASH_TMUX_ARGS)
-import activity, artifacts, dirs, discord_commands, discord_controls, discord_dialogs, discord_digest, discord_feed, discord_views, engine_lines, discord_ideas, discord_merge, discord_ops, gitlab_sync, ideas, newproject, notify, overview, planview, questions, restore, sessions, usage, worktree_safety  # noqa: E402
+import activity, artifacts, dirs, discord_commands, discord_controls, discord_dialogs, discord_feed, discord_views, engine_lines, discord_ideas, gitlab_sync, ideas, newproject, notify, overview, planview, questions, restore, sessions, usage, worktree_safety  # noqa: E402
 from worktree_safety import claude_lock_owner  # noqa: E402,F401
 discord_controls.BIN = BIN   # the controls step runs bin/tmux-ctl (discord_controls.py)
 from urllib.parse import parse_qs, urlsplit  # noqa: E402
@@ -555,16 +555,6 @@ def ensure_discord_bridges(records):
             run_script([str(BIN / "tmux-ctl"), "discord", "bridge", "start", "--keeper", "--project", p], timeout=20)
         except Exception as e:   # noqa: BLE001 - never on the request path's error budget
             print(f"tmux-dash: discord bridge ensure failed ({p}): {e}", file=sys.stderr, flush=True)
-    try:   # the ops bot: one bridge for all projects, same 60 s recheck
-        ops = tc_env.ops_dir()
-        if (ops / ".env").is_file() and discord_ops.configured():
-            now = time.monotonic()
-            last = _discord_checked.get("_ops")
-            if last is None or now - last >= DISCORD_RECHECK_S:
-                _discord_checked["_ops"] = now
-                run_script([str(BIN / "tmux-ctl"), "discord", "bridge", "start", "--keeper", "--ops"], timeout=20)
-    except Exception as e:   # noqa: BLE001
-        print(f"tmux-dash: discord bridge ensure failed (ops): {e}", file=sys.stderr, flush=True)
 
 
 def _gates(project, tasks, now):
@@ -599,7 +589,7 @@ def read_limits(now):
     """The plan limits from the statusline taps, or None when there are none (the one tap read every tick shares)."""
     try:
         return usage.plan_limits(usage.tap_entries(now, 10 ** 9))
-    except Exception:   # noqa: BLE001 -- no taps: the lines show "?", the card "—", the pace stays None
+    except Exception:   # noqa: BLE001 -- no taps: the lines show "?", the pace stays None
         return None
 
 
@@ -617,7 +607,6 @@ def feed_tick(records, now, live=None, limits=None):
     A host bot with no session gets the controls step alone, with every lead line refused.
     A failure in one project is logged and never breaks the overview or the next project."""
     home = HOME / ".claude"
-    ops_on = discord_ops.configured()
     if limits is None:
         limits = read_limits(now)
     try:   # once per tick, before the projects: it covers every session, with or without a channel
@@ -626,16 +615,11 @@ def feed_tick(records, now, live=None, limits=None):
         print(f"tmux-dash: discord dialogs failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
     lead_sids, lead_pids = {}, {}
     channelled = []   # the projects with a home channel: the ones views.json covers
-    tasks_by_project = {}   # the ops card covers every project, with or without a channel of its own
+    tasks_by_project = {}
     for r in records:
         p = r["project"]
         try:
             if not discord_feed.channel_of(p):
-                if ops_on:
-                    sid, pid, started = planview.lead_entry(p, home, tmux)
-                    lead_sids[p], lead_pids[p] = sid, pid
-                    tasks_by_project[p] = planview.raw_live_list(home, sid, pid, started)[1]
-                    _gates(p, tasks_by_project[p], now)
                 continue
             channelled.append(p)
             sid, pid, started = planview.lead_entry(p, home, tmux)
@@ -661,10 +645,7 @@ def feed_tick(records, now, live=None, limits=None):
     host = sessionless_host(records)
     if host:
         controls_step(host, {"project": host}, now, closed_line)
-    leads = lead_infos([r["project"] for r in records] if ops_on else channelled, lead_sids, lead_pids)
-    shared_tick(records, tasks_by_project, now, {p: i for p, i in leads.items() if p in channelled})
-    if ops_on:
-        ops_tick(records, tasks_by_project, now, limits=limits, live=live, lead_sids=lead_sids, lead_info=leads)
+    shared_tick(records, tasks_by_project, now, lead_infos(channelled, lead_sids, lead_pids))
 
 
 def shared_tick(records, tasks_by_project, now, lead_info):
@@ -682,29 +663,6 @@ def shared_tick(records, tasks_by_project, now, lead_info):
             job()
         except Exception as e:   # noqa: BLE001
             print(f"tmux-dash: {what} failed: {type(e).__name__}", file=sys.stderr, flush=True)
-
-
-def ops_tick(records, tasks_by_project, now, limits=None, live=None, lead_sids=None, lead_info=None):
-    """The ops bot: one tick (card, views, approvals) then one pass over its events, after every project's step.
-    A failure in either is logged and never breaks the overview."""
-    for p in (r["project"] for r in records):
-        tasks_by_project.setdefault(p, [])   # a project whose lead list could not be read still appears on the card
-    if limits is None:
-        limits = read_limits(now)
-    try:
-        discord_ops.tick(records, tasks_by_project, limits, now, COMMENTS.add_line, live=live, lead_sids=lead_sids,
-                         lead_info=lead_info, holder_panes=discord_leads)
-    except Exception as e:   # noqa: BLE001
-        print(f"tmux-dash: discord ops failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-    try:
-        discord_ops.consume(discord_line, lambda argv: run_script(argv, timeout=20), now, on_merge=discord_merge.on_merge,
-                             lead_run=lambda argv: run_script(argv, timeout=120))
-    except Exception as e:   # noqa: BLE001
-        print(f"tmux-dash: discord ops failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-    try:
-        discord_digest.tick(records, limits, now)
-    except Exception as e:   # noqa: BLE001
-        print(f"tmux-dash: discord ops failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
 
 
 def build_overview(now=None, limits=None):
@@ -769,7 +727,7 @@ def overview_payload():
         if _overview_cache["value"] is not None and time.monotonic() - _overview_cache["at"] < OVERVIEW_EVERY:
             return _overview_cache["value"]
         now = time.time()
-        limits = read_limits(now)   # the tick's one tap read: the overview (pace) and feed_tick/ops_tick share it
+        limits = read_limits(now)   # the tick's one tap read: the overview (pace) and feed_tick share it
         ov = build_overview(now, limits)
         observe_overview(ov)
         write_heartbeat(ov, now)

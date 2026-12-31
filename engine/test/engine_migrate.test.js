@@ -198,7 +198,7 @@ test("migrate: five plists become five rows, five plist_remove steps done, odd o
   const lines = r.stdout.trim().split("\n");
   for (const j of JOBS.filter((x) => x.name !== "scout-poll")) assert.ok(lines.includes(`migrated ${j.label} -> ${j.name} (${j.rule})`), r.stdout);
   assert.ok(lines.includes("cannot migrate com.user.agent-board-scout-poll: no StartCalendarInterval"), r.stdout);
-  assert.ok(lines.includes("ops digest: no launchd job (runs in the bridge's tick): nothing to migrate"));
+  assert.deepEqual(lines.filter((l) => l.includes("digest")), []);
   const d = w.db();
   const got = rows(d);
   assert.deepEqual(got.map((x) => x.name), ["dream", "discover-nightly", "scout-weekly", "scout-weekly-retry"].sort());
@@ -395,7 +395,6 @@ test("real state, read-only: schedule migrate --dry-run over the real LaunchAgen
     /^would not installed com\.user\.agent-board-[a-z-]+$/,
     /^would already migrated com\.user\.agent-board-[a-z-]+$/,
     /^would cannot migrate com\.user\.agent-board-[a-z-]+: .+$/,
-    /^would ops digest: no launchd job \(runs in the bridge's tick\): nothing to migrate$/,
   ];
   for (const l of r.stdout.trim().split("\n")) assert.ok(known.some((re) => re.test(l)), `unknown line: ${l}`);
   assert.deepEqual(snap(REAL_LA), before);

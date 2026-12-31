@@ -111,7 +111,7 @@ class Held(Base):
 
 
 class Wiring(Base):
-    def test_the_controls_step_and_the_ops_events_get_the_refusing_add_line(self):
+    def test_the_controls_step_gets_the_refusing_add_line(self):
         seen = {}
         with mock.patch.object(server.discord_feed, "channel_of", lambda p: "123"), \
              mock.patch.object(server.discord_feed, "tick", lambda *a, **k: None), \
@@ -120,15 +120,9 @@ class Wiring(Base):
              mock.patch.object(server, "_gates", lambda *a, **k: None), \
              mock.patch.object(server.engine_lines, "tick", lambda *a, **k: None), \
              mock.patch.object(server.discord_dialogs, "scan", lambda *a, **k: None), \
-             mock.patch.object(server.discord_ops, "configured", lambda: False), \
              mock.patch.object(server.discord_controls, "step", lambda *a, **k: seen.__setitem__("controls", k["add_line"])):
             server.feed_tick([{"project": "p", "path": "."}], 100.0, limits={})
-        with mock.patch.object(server.discord_ops, "tick", lambda *a, **k: None), \
-             mock.patch.object(server.discord_ops, "consume", lambda add_line, *a, **k: seen.__setitem__("ops", add_line)), \
-             mock.patch.object(server.discord_ideas, "expire", lambda *a: None), \
-             mock.patch.object(server.discord_digest, "tick", lambda *a: None):
-            server.ops_tick([], {}, 100.0, limits={})
-        self.assertEqual((seen.get("controls"), seen.get("ops")), (server.discord_line, server.discord_line))
+        self.assertIs(seen.get("controls"), server.discord_line)
 
 
 if __name__ == "__main__":
