@@ -25,6 +25,20 @@ class InputBusyTest(unittest.TestCase):
     def test_typed_text_is_busy(self):
         self.assertTrue(self.busy("\x1b[39m❯ half typed\x1b[0m")[0])
 
+    def test_a_draft_on_a_lower_row_is_busy(self):   # mutation: read the `❯` row alone -> False
+        self.assertTrue(self.busy("\x1b[39m❯ \x1b[0m\n  second row of a draft")[0])
+        self.assertTrue(self.busy('❯ \x1b[2mTry "fix the bug"\x1b[0m\n\n  third row')[0])
+
+    def test_dim_and_blank_lower_rows_are_not_busy(self):   # mutation: count dim text -> True
+        self.assertFalse(self.busy("\x1b[39m❯ \x1b[0m\n  \x1b[2ma suggestion that wraps\x1b[0m\n")[0])
+
+    def test_text_below_a_menu_is_not_a_draft(self):   # mutation: drop input_box_open -> True
+        self.assertFalse(self.busy("❯ 1. Yes\n  2. No")[0])
+
+    def test_the_older_box_keeps_its_check(self):   # mutation: use box_has_text alone -> the first is False
+        self.assertTrue(self.busy("│ > half typed          │")[0])
+        self.assertFalse(self.busy("│ >                     │")[0])
+
     def test_tmux_failure_holds(self):
         with mock.patch.object(server, "tmux", side_effect=RuntimeError):
             self.assertTrue(server._input_busy("%3"))
