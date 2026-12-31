@@ -11,7 +11,6 @@ that dated evidence proves (class Pairs; spec 2026-12-31-memory-self-resolve-des
 
 Tests: board/tests/test_dream.py (fake model: board/tests/fixtures/dream/claude)."""
 import argparse
-import collections
 import contextlib
 import fcntl
 import hashlib
@@ -669,8 +668,9 @@ class Pairs:
             return None, new_core, new_arch
         if settled:
             problems = dream_check.parse(core)[1] + dream_check.parse(arch)[1]
-            count = lambda *t: collections.Counter(map(dream_check.base, _entry_lines(*t)))   # noqa: E731
-            if problems or count(core, arch) != count(new_core, new_arch):
+            # entries, not copies of them: one that stood in both files after a stop is finished here into one
+            kept = lambda *t: set(map(dream_check.base, _entry_lines(*t)))   # noqa: E731
+            if problems or kept(core, arch) != kept(new_core, new_arch):
                 return f"settle check failed: {problems[0] if problems else 'the entries differ'}", new_core, new_arch
         self.updates, self.pending = updates, pending
         self.res["settled"] = settled

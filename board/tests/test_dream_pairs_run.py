@@ -792,5 +792,56 @@ class ConfirmedTest(Base):
         self.core.write_text(self.core.read_text().replace(WU, newer))
         self.later_night(newer)
 
+
+class EntryTwiceTest(Base):
+    """I2: a stop between two writes leaves an entry in both files. That is safe, and the next night finishes it."""
+    def setUp(self):
+        super().setUp()
+        self.pair_known()
+        self.on()
+        self.answer()
+
+    def assert_finished(self):
+        out = self.night("--force")
+        self.assertIn("1 settled", out)
+        self.assertNotIn("board listens on 7700", self.core.read_text())
+        self.assertEqual((self.state(), self.run_json()["outcome"]), ("settled", "ok"))
+        self.assertIn(" · superseded by def567", self.archive.read_text())
+
+    def test_a_commit_that_stopped_after_the_archive(self):   # mutation: count the copies -> the night fails
+        self.archive.write_text(doc("archived agent context", {"Gotchas": [LX]}))
+        self.assert_finished()
+
+    def test_an_answer_that_stopped_halfway(self):
+        real, n = A._atomic, []
+
+        def boom(path, body):
+            n.append(path)
+            if len(n) == 2:
+                raise OSError("disk")
+            real(path, body)
+        with mock.patch.object(A, "_atomic", boom), self.assertRaises(OSError):
+            dream_settle.answer("p", self.pid, "b", self.now, "you")
+        self.assertIn(L + "\n", self.core.read_text())
+        self.assertIn("superseded by", self.archive.read_text())
+        self.assert_finished()
+
+    def test_an_entry_that_stands_in_both_files(self):
+        self.archive.write_text(doc("archived agent context", {"Gotchas": [L + " · archived 2026-12-01"]}))
+        self.assert_finished()
+
+    def test_an_entry_really_lost_still_fails_the_check(self):   # mutation: drop the set comparison
+        real = dream_settle.settle_texts
+
+        def losing(*args):
+            core, arch = real(*args)
+            return core.replace(W + "\n", ""), arch
+        before = self.snapshot()
+        with mock.patch.object(dream_settle, "settle_texts", losing):
+            rc, out = self.run_dream("--force", mode="unchanged")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("settle check failed", out)
+        self.assertEqual(self.snapshot(), before)
+
 if __name__ == "__main__":
     unittest.main()
