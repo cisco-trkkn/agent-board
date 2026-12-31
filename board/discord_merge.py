@@ -240,9 +240,9 @@ def main(argv):
         print(f"merge-request: not asked: {e}", file=sys.stderr)
         return 1
     if "question" in res:
-        print(f"merge-request: asked {res['question']} for {res['spec']}")
+        print(f"merge-request: asked {res['question']} for {res['spec']} @ {res['sha']}")
         return 0
-    print(f"merge-request: posted {res['spec']}")
+    print(f"merge-request: posted {res['spec']} @ {res['sha']}")
     return 0
 
 

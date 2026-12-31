@@ -382,7 +382,7 @@ class Questions(DeskOn):
         with redirect_stdout(out):
             rc = dm.main(["request", "--project", "proj", "--task", "7", "--spec", "spec-x", "--branch", "feat",
                           "--tests", "ok", "--verdict", "OK", "--repo", str(self.repo)])
-        self.assertEqual((rc, out.getvalue()), (0, "merge-request: asked q1 for spec-x\n"))
+        self.assertEqual((rc, out.getvalue()), (0, f"merge-request: asked q1 for spec-x @ {git(self.repo, 'rev-parse', 'feat')}\n"))
 
     def test_main_reports_a_question_that_could_not_be_opened(self):
         err = io.StringIO()
@@ -404,7 +404,7 @@ class Cli(Base):
     def test_posted(self):
         self.commit_files({"a.txt": "1\n"})
         rc, out, _ = self.run_main(*self.BASE, "--repo", str(self.repo), "--finding", "f1", "--finding", "f2")
-        self.assertEqual((rc, out), (0, "merge-request: posted spec-x\n"))
+        self.assertEqual((rc, out), (0, f"merge-request: posted spec-x @ {git(self.repo, 'rev-parse', 'feat')}\n"))
         self.assertIn("f2", self.feed()[0]["text"])
 
     def test_repo_defaults_to_the_callers_toplevel(self):

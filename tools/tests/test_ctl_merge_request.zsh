@@ -18,7 +18,7 @@ G() { git -C $R -c user.name=t -c user.email=t@t "$@" }
 G init -q -b main; print x > $R/a; G add -A; G commit -qm base; G checkout -qb feat; print y > $R/b; G add -A; G commit -qm work
 MR=(discord merge-request --project tt --task 7 --spec spec-x --branch feat --tests "12 passed" --verdict Approved --repo $R)
 run $C $MR --finding "one finding"
-check "merge-request: posted, rc 0" test $rc -eq 0 -a "$out" = "merge-request: posted spec-x"
+check "merge-request: posted, rc 0" test $rc -eq 0 -a "$out" = "merge-request: posted spec-x @ $(G rev-parse feat)"
 check "merge-request, desk off: nothing stored" test ! -e $TC_STATE/discord/_shared
 check "merge-request: one merge_approval decision event in the project's feed" test "$(jq -rc '[.kind,.tier,.spec,.refs.task]' $TC_STATE/feed/tt.jsonl)" = '["merge_approval","decision","spec-x","7"]'
 check "merge-request: the finding is in the post text" test -n "$(jq -r .text $TC_STATE/feed/tt.jsonl | grep -x 'one finding')"
@@ -26,7 +26,7 @@ check "merge-request, desk off: the text ends with the terminal line" test "$(jq
 rm -f $TC_STATE/feed/tt.jsonl
 mkdir -p $TC_STATE/discord/tt; print -r -- '{"channel":"123"}' > $TC_STATE/discord/tt/bridge.json
 run env TC_DESK=1 $C $MR
-check "merge-request, desk on: asked, rc 0" test $rc -eq 0 -a -n "$(print -r -- "$out" | grep -x 'merge-request: asked q1 for spec-x')"
+check "merge-request, desk on: asked, rc 0" test $rc -eq 0 -a -n "$(print -r -- "$out" | grep -x "merge-request: asked q1 for spec-x @ $(G rev-parse feat)")"
 check "merge-request, desk on: evidence file in _shared/evidence, mode 600, sha = rev-parse" test "$(mode $E/tt-7.json)" = 600 -a "$(jq -r .sha $E/tt-7.json)" = "$(G rev-parse feat)"
 check "merge-request, desk on: no feed event of kind merge_approval" test -z "$(cat $TC_STATE/feed/tt.jsonl 2>/dev/null | grep merge_approval)"
 rm -f $TC_STATE/feed/tt.jsonl; rm -rf $TC_STATE/discord/_shared

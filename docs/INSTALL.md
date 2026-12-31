@@ -303,7 +303,7 @@ Reach a dev lead from your phone through a Discord bot. One bot per project; onl
 **Per project.**
 
 1. In the Discord Developer Portal create an application and add a bot to it. On the bot page turn on **Message Content Intent** (Privileged Gateway Intents), then copy the bot token. Every bot whose bridge runs needs this switch; a bot without it exits at login.
-2. Invite the bot to a private server of yours (OAuth2 → URL Generator, scopes `bot` and `applications.commands`; the slash commands need the second one). DMs work only when you share a server with the bot.
+2. Invite the bot to a private server of yours (OAuth2 → URL Generator, scope `bot`). DMs work only when you share a server with the bot.
 3. In the project's tmux session, pipe the token in; it is read from stdin, never from an argument, and never printed:
 
    ```zsh
@@ -340,7 +340,7 @@ Reach a dev lead from your phone through a Discord bot. One bot per project; onl
 
 **Slash commands.** Each project's bot answers slash commands, from allowlisted users only, about its own project. `/new-project`, `/source` and `/sources` exist on the `agent-board` bot alone.
 
-**New project from the phone (`/new-project`).** It runs on the bot of the project named `agent-board`, in that project's home channel (`#agent-board`); elsewhere it answers `Use /new-project in #agent-board.` The board serves that bot whether or not the `agent-board` session is open, so the Mac only has to be on with the board running. The bot needs **Manage Channels** in the server and the eight home-channel permissions, which it grants to the new bot (Discord lets a bot grant only permissions it holds).
+**New project from the phone (`/new-project`).** It runs on the bot of the project named `agent-board`, in that project's home channel (`#agent-board`); elsewhere it answers `Use /new-project in #agent-board.` The board serves that bot whether or not the `agent-board` session is open, so the Mac only has to be on with the board running. The bot needs **Manage Channels** and the eight home-channel permissions on its role, server-wide: it grants those eight to the new bot, and Discord lets a bot grant only permissions it holds in the server. A grant in `#agent-board` alone is not enough.
 
 `/new-project` opens a form: a name, a source (`new`, `clone` or `folder`) and a git URL or path. The bot posts one setup card and edits it as each step finishes (⏳ running, ✅ done, ❌ failed with its reason and a **Retry** button that reruns only that step):
 
@@ -348,7 +348,7 @@ Reach a dev lead from your phone through a Discord bot. One bot per project; onl
 2. **Bot**: the board takes the oldest spare bot (below), renames it to the project's name (when Discord refuses, it sets the server nickname, and the card says the bot's own name is still `spare-N`) and saves its token for the project. A spare whose token Discord rejects is marked `bad` and the next one is taken. With no spare left you finish from the phone: the card links the Developer Portal steps (New Application → Bot → turn on Message Content Intent → Reset Token). Discord has no API that creates a bot, so the phone's browser does it, captcha included, and **Paste token** on the card opens a private one-field form.
 3. **Check**: the token against Discord (`token rejected` asks for it again) and the Message Content Intent flag; the card then shows an **Invite** link with the eight home-channel permissions (a pasted token's bot needs it).
 4. **Joined**: the board checks every 10 s, for up to 30 minutes, that the new bot is in the server (`invite not accepted` after that). A spare is already in it.
-5. **Channel**: the `agent-board` bot creates a private `#<name>`: hidden from everyone, visible to you, to the new bot (with the eight permissions) and to the `agent-board` bot. When a channel of that name already exists the step fails with `channel exists`, and **Use #<name>** takes it with its present permissions (a public one stays public). If the new bot cannot see it and Discord refuses to grant access, give the bot access in Discord and press Retry.
+5. **Channel**: the `agent-board` bot creates a private `#<name>`: hidden from everyone, visible to you, to the new bot (with the eight permissions) and to the `agent-board` bot. When a channel of that name already exists the step fails with `channel exists`, and **Use #<name>** takes it with its present permissions (a public one stays public). If the new bot cannot see it and Discord refuses to grant access, give the bot access in Discord and press Retry. A private channel that neither bot can see is not found, so a second one of that name is made.
 6. **Access**: your id is allowlisted (`tmux-ctl discord allow <id> --project <name>`), `policy allowlist`, and `channel <id>`; no pairing code.
 7. **Start**: `tmux-ctl discord bridge start --project <name>`, then `tmux-ctl project start <name>`: the dev session and its lead, which posts `hello from <name>` in `#<name>`. The card ends with a link to the channel.
 
