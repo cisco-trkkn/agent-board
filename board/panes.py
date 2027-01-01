@@ -237,9 +237,10 @@ def _dc_holder(discord_dir, project):
 
 
 def _task_fields(rows, home):
-    """open_tasks and task_in_progress per row, from each session's lead task list (read once per session)."""
+    """open_tasks (pending or in progress), in_progress_tasks (the latter alone) and task_in_progress per row, from each
+    session's lead task list (read once per session)."""
     for p in rows:
-        p["open_tasks"], p["task_in_progress"] = 0, False
+        p["open_tasks"], p["in_progress_tasks"], p["task_in_progress"] = 0, 0, False
     for session in {p["session"] for p in rows if p["role"] == "lead"}:
         mine = [p for p in rows if p["session"] == session]
         leads = [p for p in mine if p["role"] == "lead"]
@@ -250,10 +251,12 @@ def _task_fields(rows, home):
         for p in mine:
             if p["role"] == "lead":
                 p["open_tasks"] = len(todo)
+                p["in_progress_tasks"] = sum(t["status"] == "in_progress" for t in todo)
             elif p["role"] == "teammate":
                 owned = [t for t in todo if t["owner"] == p["name"]]
                 p["open_tasks"] = len(owned)
-                p["task_in_progress"] = any(t["status"] == "in_progress" for t in owned)
+                p["in_progress_tasks"] = sum(t["status"] == "in_progress" for t in owned)
+                p["task_in_progress"] = p["in_progress_tasks"] > 0
 
 
 def _load_since(path):

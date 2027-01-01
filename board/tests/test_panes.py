@@ -299,6 +299,23 @@ class WatchdogFieldsTest(unittest.TestCase):
         e.task("leadsid1", "4", "in_progress", "m2")
         self.assertTrue(one(e.snap(FakeTmux([LEAD, alive, wk])), "%3")["task_in_progress"])
 
+    def test_in_progress_tasks_counts_beside_open_tasks(self):
+        # Mutation: count `pending` too -> the lead has 4; count the lead's list for every row -> m2 has 2.
+        e = Env(self)
+        e.record("%1", "leadsid1")
+        e.record("%2", "m1")
+        e.record("%3", "m2")
+        wins = [LEAD, ("proj", "✦ alive", "%2", 101, "2.1.316", "/w", False), ("proj", "✦ m2", "%3", 102, "2.1.316", "/w", False),
+                ("proj", "wk", "%4", 103, "2.1.316", "/w", True)]
+        e.task("leadsid1", "1", "pending")
+        e.task("leadsid1", "2", "in_progress", "alive")
+        e.task("leadsid1", "3", "completed", "alive")
+        e.task("leadsid1", "4", "pending", "m2")
+        e.task("leadsid1", "5", "in_progress")
+        s = e.snap(FakeTmux(wins))
+        got = {p["pane"]: (p["open_tasks"], p["in_progress_tasks"]) for p in s["panes"]}
+        self.assertEqual(got, {"%1": (4, 2), "%2": (1, 1), "%3": (1, 0), "%4": (0, 0)})
+
     def test_last_report_is_redacted_last_line(self):
         # Mutation: skip redact() -> the token value shows.
         e = Env(self)
