@@ -13,7 +13,8 @@
 ```json:manifest
 {
  "spec": "docs/superpowers/specs/2026-12-23-plan-finished-leftovers-design.md",
- "base": "5203844ad1703b4b4a36c6347e2302d08fbee255",
+ "base": "db5467b8a4b9f51b50c97e0594fee17b5b6beeeb",
+ "refreshed_from": {"base": "5203844ad1703b4b4a36c6347e2302d08fbee255", "stale_paths": ["board/overview.py", "board/paneclass.py", "board/server.py", "board/tc_env.py", "board/tests/test_overview.py", "docs/ARCHITECTURE.md", "tools/tests/all.zsh"]},
  "depends_on": [],
  "writes": [
   {
@@ -117,7 +118,7 @@
 
 **User decisions (already made):**
 - The design is approved: "approved by the user on 2026-12-23 (Discord)" (spec, Status), with both recommended approaches.
-- This spec runs before S3 b (planner brief, "the user decided on 2026-12-25 that these four specs run first").
+- This spec runs before S3 b (planner brief, "the user decided on 2026-12-25 that these four specs run first"). S3 b has since been merged (see the refresh section); nothing here depends on the order.
 
 ## Planner's calls
 
@@ -145,9 +146,12 @@
 | no test writes the real state directory | 4 `test_a_notifier_without_a_store_writes_nothing`; 5 `test_an_imported_server_has_no_store`; 7 checks that the real file does not exist |
 | the overview is not measurably slower | 6, 7 |
 
-## Merge with `s3-b-design`
+## Refreshed against `main` on 2026-12-31
 
-No conflict expected. Of the files this plan changes, that branch changes only `board/server.py`, in `build_state()` (about line 423 to 455); this plan changes line 239 and the `__main__` block. The plans on `hold-approvals-last` and the two other branches of this queue had no board file in them on 2026-12-30.
+- Base is now `db5467b8`. All six patches applied to it without a conflict; they are regenerated here, so their line numbers and index lines are that commit's. No added or removed line changed.
+- `s3-b-design`, which this section used to compare with, is merged and part of the base. `board/server.py` changes at line 239 and in the `__main__` block (line 1447).
+- The ops bot is gone from `main`, and `board/tests/test_discord_ops.py` with it. Task 7 runs `board/test_discord_views` in its place: `board/discord_views.py` now gets the lead's session and pid from the overview's tick.
+- `board/test_dream` got much slower on `main`, so Task 7's Verify sets `TC_TEST_BUDGET`. The time budget is no criterion of this plan; a failed job still fails the command.
 
 ## For the lead after the merge
 
@@ -427,7 +431,7 @@ index 00000000..0b9e86dc
 +if __name__ == "__main__":
 +    unittest.main()
 diff --git a/board/tests/test_overview.py b/board/tests/test_overview.py
-index 4d7bfa21..a4b17e92 100644
+index b8c6e205..8075ffd5 100644
 --- a/board/tests/test_overview.py
 +++ b/board/tests/test_overview.py
 @@ -27,12 +27,15 @@ FIX = Path(__file__).resolve().parent / "fixtures" / "planview"
@@ -619,10 +623,10 @@ End the message with the attribution trailer your harness specifies.
 
 ````diff
 diff --git a/board/overview.py b/board/overview.py
-index 37094404..52d6491f 100755
+index bad5bce8..a858ba73 100755
 --- a/board/overview.py
 +++ b/board/overview.py
-@@ -39,6 +39,7 @@ def plan_digest(view):
+@@ -40,6 +40,7 @@ def plan_digest(view):
      tasks = view.get("tasks") or []
      done = sum(1 for t in tasks if t.get("status") == "completed")
      return {"name": view.get("name") or "", "active": bool(view.get("active")), "done": done, "total": len(tasks),
@@ -670,7 +674,7 @@ index 080faafd..e675ebd3 100644
  
  
 diff --git a/board/tests/test_overview.py b/board/tests/test_overview.py
-index a4b17e92..13d3feb4 100644
+index 8075ffd5..ef12ab82 100644
 --- a/board/tests/test_overview.py
 +++ b/board/tests/test_overview.py
 @@ -170,6 +170,10 @@ class BuildTest(Base):
@@ -1093,7 +1097,7 @@ End the message with the attribution trailer your harness specifies.
 
 ````diff
 diff --git a/board/server.py b/board/server.py
-index 7d685021..f3502b69 100644
+index 955a61cd..2e16143b 100644
 --- a/board/server.py
 +++ b/board/server.py
 @@ -236,7 +236,7 @@ def vendor_file(name):
@@ -1105,7 +1109,7 @@ index 7d685021..f3502b69 100644
  TERMINAL_SESSION = os.environ.get("TC_TERMINAL_SESSION", "main")   # the session new terminals attach to: no card unless Claude runs in it; "" shows it always
  OVERVIEW_EVERY = 10   # seconds between overview builds (the notifier thread) and the cache life of /api/overview
  NAME_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")   # the same rule as ideas.py
-@@ -1439,6 +1439,7 @@ def gitlab_loop():
+@@ -1445,6 +1445,7 @@ def gitlab_loop():
  
  
  if __name__ == "__main__":
@@ -1131,7 +1135,7 @@ index f2f18e2c..b864a6d2 100644
      def test_beat_age_from_feed(self):
          self.feed("p", {"ts": NOW - 100, "kind": "step_done"}, {"ts": NOW - 40.5, "kind": "watchdog_beat"},
 diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
-index 9e7f7d3d..f5fa4c99 100644
+index 98533b75..aa172467 100644
 --- a/docs/ARCHITECTURE.md
 +++ b/docs/ARCHITECTURE.md
 @@ -254,7 +254,7 @@ Plan comments and `[Board]` requests sit in an in-memory `CommentQueue` per proj
@@ -1143,7 +1147,7 @@ index 9e7f7d3d..f5fa4c99 100644
  
  ## Watchdog
  
-@@ -485,6 +485,7 @@ Runtime state lives in `TC_STATE`, default `${TMPDIR:-/tmp}/tmux-ctl-$UID/`. It
+@@ -487,6 +487,7 @@ Runtime state lives in `TC_STATE`, default `${TMPDIR:-/tmp}/tmux-ctl-$UID/`. It
  | `recent-projects.json` | board `dev` action | Open project dialog |
  | `watch/heartbeat` | board, every overview | Discord bridge (`lib/watch.js`). `{"at": "<UTC ISO>", "queue": [<projects in queue mode>]}` |
  | `watch/kills.jsonl` | engine watchdog (rule 4), one line per process sent SIGTERM | the queue's morning report (**Seen**). `{"at", "project", "window", "pid", "cmd", "elapsed_s", "cap_s"}` |
@@ -1369,18 +1373,18 @@ index 00000000..f9f4d28e
 - Create: `docs/superpowers/notes/2026-12-25-plan-finished-leftovers-latency.md`
 
 **Acceptance Criteria:**
-- [ ] the note holds the unedited output of `python3 board/tests/bench_overview.py 5203844a`, with both load average lines and `verdict: not measurably slower`
+- [ ] the note holds the unedited output of `python3 board/tests/bench_overview.py db5467b8`, with both load average lines and `verdict: not measurably slower`
 - [ ] the note says what was measured: uncached GETs on ephemeral boards with 5 scratch projects, Discord off; the feed tick's own lead lookups are not in the number
 - [ ] all 23 jobs of the Verify command pass
 - [ ] after them `~/.local/state/agent-board/plans-announced.json` does not exist: no test wrote the real state directory
 
-**Verify:** `grep -q '^load average before: ' docs/superpowers/notes/2026-12-25-plan-finished-leftovers-latency.md && grep -q '^verdict: not measurably slower' docs/superpowers/notes/2026-12-25-plan-finished-leftovers-latency.md && zsh tools/tests/all.zsh --job board/test_000_isolation --job board/test_lead_entry --job board/test_planview --job board/test_overview --job board/test_notify --job board/test_notify_announced --job board/test_notify_plan_done --job board/test_notify_pace --job board/test_quiet_pings --job board/test_server_heartbeat --job board/test_discord_wiring --job board/test_discord_lead_line --job board/test_discord_ops --job board/test_dream --job board/test_panes --job board/test_session_path --job board/test_session_root_path --job zsh/test_lead_entry_servers.zsh --job zsh/test_board_restart_plan_done.zsh --job zsh/test_handoff_state.zsh --job zsh/test_dedicated_server.zsh --job zsh/test_session_closed.zsh --job zsh/test_clean_env.zsh && test ! -e "$HOME/.local/state/agent-board/plans-announced.json"` → `ALL PASS 23 jobs`, exit 0 (2 min 14 s on 2026-12-30)
+**Verify:** `grep -q '^load average before: ' docs/superpowers/notes/2026-12-25-plan-finished-leftovers-latency.md && grep -q '^verdict: not measurably slower' docs/superpowers/notes/2026-12-25-plan-finished-leftovers-latency.md && TC_TEST_BUDGET=1500 zsh tools/tests/all.zsh --job board/test_000_isolation --job board/test_lead_entry --job board/test_planview --job board/test_overview --job board/test_notify --job board/test_notify_announced --job board/test_notify_plan_done --job board/test_notify_pace --job board/test_quiet_pings --job board/test_server_heartbeat --job board/test_discord_wiring --job board/test_discord_lead_line --job board/test_discord_views --job board/test_dream --job board/test_panes --job board/test_session_path --job board/test_session_root_path --job zsh/test_lead_entry_servers.zsh --job zsh/test_board_restart_plan_done.zsh --job zsh/test_handoff_state.zsh --job zsh/test_dedicated_server.zsh --job zsh/test_session_closed.zsh --job zsh/test_clean_env.zsh && test ! -e "$HOME/.local/state/agent-board/plans-announced.json"` → `ALL PASS 23 jobs`, exit 0 (10 min 58 s on 2026-12-31 at load 10 to 12, of which `board/test_dream` 423 s; `all.zsh` exits 4 after 5 minutes even when every job passed, hence the budget)
 
 **Steps:**
 
-- [ ] **Step 1: Measure.** Run `python3 board/tests/bench_overview.py 5203844a`. On `SLOWER`, run it once more; if the second run says `SLOWER` too, stop and report both outputs: the spec's "not measurably slower" is not met, and the threshold is not yours to change.
+- [ ] **Step 1: Measure.** Run `python3 board/tests/bench_overview.py db5467b8`. On `SLOWER`, run it once more; if the second run says `SLOWER` too, stop and report both outputs: the spec's "not measurably slower" is not met, and the threshold is not yours to change.
 - [ ] **Step 2: Write the note.** A title, the date, one paragraph with what was measured (second acceptance criterion), the command, and its output in a code block, each output line at the start of its line. If Step 1 ran twice, put both outputs in, the passing one last.
-- [ ] **Step 3: Run the Verify command.** It takes 2 to 5 minutes. A red job is a finding about Tasks 1 to 6: fix the code there, never the check.
+- [ ] **Step 3: Run the Verify command.** It takes 5 to 11 minutes: run it in the background or through `tmux-ctl run -t 1500`, not as a foreground Bash call. A red job is a finding about Tasks 1 to 6: fix the code there, never the check.
 - [ ] **Step 4: Commit**
 
 ```bash
@@ -1391,5 +1395,5 @@ git commit -m "docs(board): overview latency after the lead check" -- docs/super
 End the message with the attribution trailer your harness specifies.
 
 ```json:metadata
-{"files": ["docs/superpowers/notes/2026-12-25-plan-finished-leftovers-latency.md"], "verifyCommand": "grep -q '^load average before: ' docs/superpowers/notes/2026-12-25-plan-finished-leftovers-latency.md && grep -q '^verdict: not measurably slower' docs/superpowers/notes/2026-12-25-plan-finished-leftovers-latency.md && zsh tools/tests/all.zsh --job board/test_000_isolation --job board/test_lead_entry --job board/test_planview --job board/test_overview --job board/test_notify --job board/test_notify_announced --job board/test_notify_plan_done --job board/test_notify_pace --job board/test_quiet_pings --job board/test_server_heartbeat --job board/test_discord_wiring --job board/test_discord_lead_line --job board/test_discord_ops --job board/test_dream --job board/test_panes --job board/test_session_path --job board/test_session_root_path --job zsh/test_lead_entry_servers.zsh --job zsh/test_board_restart_plan_done.zsh --job zsh/test_handoff_state.zsh --job zsh/test_dedicated_server.zsh --job zsh/test_session_closed.zsh --job zsh/test_clean_env.zsh && test ! -e \"$HOME/.local/state/agent-board/plans-announced.json\"", "acceptanceCriteria": ["the note holds the unedited output of `python3 board/tests/bench_overview.py 5203844a`, with both load average lines and `verdict: not measurably slower`", "the note says what was measured: uncached GETs on ephemeral boards with 5 scratch projects, Discord off; the feed tick's own lead lookups are not in the number", "all 23 jobs of the Verify command pass", "after them `~/.local/state/agent-board/plans-announced.json` does not exist: no test wrote the real state directory"], "modelTier": "standard", "oneDeliverable": "the note is the deliverable; the suites are its proof"}
+{"files": ["docs/superpowers/notes/2026-12-25-plan-finished-leftovers-latency.md"], "verifyCommand": "grep -q '^load average before: ' docs/superpowers/notes/2026-12-25-plan-finished-leftovers-latency.md && grep -q '^verdict: not measurably slower' docs/superpowers/notes/2026-12-25-plan-finished-leftovers-latency.md && TC_TEST_BUDGET=1500 zsh tools/tests/all.zsh --job board/test_000_isolation --job board/test_lead_entry --job board/test_planview --job board/test_overview --job board/test_notify --job board/test_notify_announced --job board/test_notify_plan_done --job board/test_notify_pace --job board/test_quiet_pings --job board/test_server_heartbeat --job board/test_discord_wiring --job board/test_discord_lead_line --job board/test_discord_views --job board/test_dream --job board/test_panes --job board/test_session_path --job board/test_session_root_path --job zsh/test_lead_entry_servers.zsh --job zsh/test_board_restart_plan_done.zsh --job zsh/test_handoff_state.zsh --job zsh/test_dedicated_server.zsh --job zsh/test_session_closed.zsh --job zsh/test_clean_env.zsh && test ! -e \"$HOME/.local/state/agent-board/plans-announced.json\"", "acceptanceCriteria": ["the note holds the unedited output of `python3 board/tests/bench_overview.py db5467b8`, with both load average lines and `verdict: not measurably slower`", "the note says what was measured: uncached GETs on ephemeral boards with 5 scratch projects, Discord off; the feed tick's own lead lookups are not in the number", "all 23 jobs of the Verify command pass", "after them `~/.local/state/agent-board/plans-announced.json` does not exist: no test wrote the real state directory"], "modelTier": "standard", "oneDeliverable": "the note is the deliverable; the suites are its proof"}
 ```
