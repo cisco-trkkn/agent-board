@@ -60,7 +60,7 @@ def _cli_path(home):
 
 
 def plist_text(cli_path, home, log):
-    env = {"PATH": f"{home}/.local/bin:/opt/homebrew/bin:{home}/.bun/bin:/usr/bin:/bin",
+    env = {"PATH": tc_env.launchd_path(home),
            "LANG": os.environ.get("LANG") or "en_US.UTF-8"}
     # The 85% weekly-usage guard finds the statusline tap under the state dir: pin it for launchd.
     if os.environ.get("TC_STATE"):

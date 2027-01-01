@@ -64,7 +64,7 @@ class Install(Base):
         self.assertEqual(d["ProgramArguments"], [str(cli), "restore", "tick"])
         h = str(self.home)
         self.assertEqual(d["EnvironmentVariables"]["PATH"],
-                         f"{h}/.local/bin:/opt/homebrew/bin:{h}/.bun/bin:/usr/bin:/bin")
+                         f"{h}/.local/bin:/opt/homebrew/bin:{h}/.bun/bin:/usr/local/bin:/usr/bin:/bin")
         log = f"{h}/.local/state/agent-board/restore/launchd.log"
         self.assertEqual(d["StandardOutPath"], log)
         self.assertEqual(d["StandardErrorPath"], log)

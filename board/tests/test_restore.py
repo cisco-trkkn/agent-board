@@ -83,7 +83,7 @@ class BootTime(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin", "kern.boottime is macOS")
     def test_real_boot_time_under_the_launchd_environment(self):
         home = os.environ.get("HOME", "")
-        plist_path = f"{home}/.local/bin:/opt/homebrew/bin:{home}/.bun/bin:/usr/bin:/bin"
+        plist_path = restore.tc_env.launchd_path(home)
         board = str(Path(restore.__file__).resolve().parent)
         code = f"import sys; sys.path.insert(0, {board!r}); import restore; print(restore.boot_time())"
         r = subprocess.run(["/usr/bin/env", "-i", f"HOME={home}", f"PATH={plist_path}", sys.executable, "-I", "-c", code],

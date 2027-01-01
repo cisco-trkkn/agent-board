@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import scout_sources  # noqa: E402
+import tc_env  # noqa: E402
 
 TIMEOUT = 30
 # (name shown by status, label, calendar interval, arguments after the cli, launchd log, scout log)
@@ -63,7 +64,7 @@ def _cli_path(home):
 
 def plist_text(cli_path, home, job, log):
     _name, label, interval, args = job[:4]
-    env = {"PATH": f"{home}/.local/bin:/opt/homebrew/bin:{home}/.bun/bin:/usr/bin:/bin",
+    env = {"PATH": tc_env.launchd_path(home),
            "LANG": os.environ.get("LANG") or "en_US.UTF-8"}
     # The 85% weekly-usage guard finds the statusline tap under the state dir: pin it for launchd.
     if os.environ.get("TC_STATE"):
