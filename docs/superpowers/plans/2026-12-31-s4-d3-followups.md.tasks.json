@@ -64,7 +64,7 @@
     {
       "id": 9,
       "subject": "Task 9: /lead restart names a closed session",
-      "status": "pending",
+      "status": "completed",
       "blockedBy": [
         8
       ],
@@ -98,5 +98,5 @@
       "description": "**Goal:** A renamed key in `views.json`, `create_channel` or `np_result` fails a test.\n\n**Diagnosis:** /Users/francisco.ruiz/agent-board/.claude/reports/2026-12-31-followups-diagnosis.diag-discord.md section \"Item 6\" (read it first: root cause, evidence, fix)\n\n**Files:**\n- Test: `tools/discord-bridge/test/commands.test.js`\n- Test: `tools/discord-bridge/test/newproject.test.js`\n\n**Acceptance Criteria:**\n- [ ] The real `discord_views.write` (a `python3 -I` child with scratch `TC_STATE` and `HOME`) feeds the real `commands.handle` for `/status`, `/queue`, `/tasks`, `/approvals` and `/lead status`, with an open and a closed project\n- [ ] The real step machine's `create_channel` op, left in a scratch outbox, is run by the real bridge on the fake client, and its real event file makes `newproject.on_result` mark the channel step `done`; the same for `channel_overwrite`\n- [ ] Each contract is shown to fail once by renaming one key in the writer; the report quotes the three failures, and the renames are reverted\n- [ ] The tests read no live state and need no `node_modules`\n\n**Verify:** `node --test tools/discord-bridge/test/commands.test.js tools/discord-bridge/test/newproject.test.js` → exit 0, no failures\n\n**Steps:**\n\n- [ ] **Step 1:** Write the views round trip, then the new-project round trip (fake `_http`, `_run` and `_spawn` in the Python driver). They pass at once, so prove each by the rename.\n- [ ] **Step 2:** Keep each test under 5 seconds.\n- [ ] **Step 3:** Run the Verify command, then commit only this task's files as `test(discord): join the Python writers and the bridge's readers`, ending with the attribution trailer your harness specifies.\n\n```json:metadata\n{\"files\": [\"tools/discord-bridge/test/commands.test.js\", \"tools/discord-bridge/test/newproject.test.js\"], \"verifyCommand\": \"node --test tools/discord-bridge/test/commands.test.js tools/discord-bridge/test/newproject.test.js\", \"acceptanceCriteria\": [\"The real `discord_views.write` (a `python3 -I` child with scratch `TC_STATE` and `HOME`) feeds the real `commands.handle` for `/status`, `/queue`, `/tasks`, `/approvals` and `/lead status`, with an open and a closed project\", \"The real step machine's `create_channel` op, left in a scratch outbox, is run by the real bridge on the fake client, and its real event file makes `newproject.on_result` mark the channel step `done`; the same for `channel_overwrite`\", \"Each contract is shown to fail once by renaming one key in the writer; the report quotes the three failures, and the renames are reverted\", \"The tests read no live state and need no `node_modules`\"], \"modelTier\": \"standard\", \"oneDeliverable\": \"one contract suite, tests only\"}\n```"
     }
   ],
-  "lastUpdated": "2027-01-01T00:17:32Z"
+  "lastUpdated": "2027-01-01T00:18:13Z"
 }
