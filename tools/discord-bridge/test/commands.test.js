@@ -380,14 +380,25 @@ test('/lead handoff: preview names the doc and its age', async () => {
 
 test('/lead restart|handoff with a missing field: cannot <action> <p>, no buttons', async () => {
   const s = setup({ project: 'beta' });
-  const a = await s.run(fakeCommand({ name: 'lead', options: { action: 'restart', project: 'beta' } }));
-  assert.deepStrictEqual([reply0(a).content, reply0(a).components], ['cannot restart beta: no lead pane', undefined]);
   const noSess = setup({ views: { ...VIEWS, leads: { alpha: { ...VIEWS.leads.alpha, session_id: null } } } });
   const b = await noSess.run(fakeCommand({ name: 'lead', options: { action: 'restart', project: 'alpha' } }));
   assert.strictEqual(reply0(b).content, 'cannot restart alpha: no session id');
   const c = await s.run(fakeCommand({ name: 'lead', options: { action: 'handoff', project: 'beta' } }));
   assert.strictEqual(reply0(c).content, 'cannot handoff beta: no handoff doc');
   assert.ok(!reply0(c).components);
+});
+
+test('/lead restart with the session open and no lead pane offers a start; Confirm writes the restart event once', async () => {
+  // mutation: keep the "no lead pane" refusal -> no buttons
+  for (const leads of [VIEWS.leads, {}]) { // an entry without a pane, and no entry at all
+    const s = setup({ project: 'beta', views: { ...VIEWS, leads } });
+    const a = await s.run(fakeCommand({ name: 'lead', options: { action: 'restart' } }));
+    assert.deepStrictEqual([reply0(a).content, reply0(a).flags], ['beta has no lead; start a new one in its session', 64]);
+    assert.deepStrictEqual(btns(reply0(a)).map((b) => b.label), ['Confirm', 'Cancel']);
+    assert.deepStrictEqual(s.events(), []);
+    for (const id of ['iid-a', 'iid-b']) await s.run(fakeInteraction({ customId: btns(reply0(a))[0].custom_id, user: 'U1', ephemeral: true, id }));
+    assert.deepStrictEqual(evShape(s), [{ type: 'slash', command: 'lead', action: 'restart', project: 'beta', user: 'U1', iid: 'iid-a' }]);
+  }
 });
 
 test('/lead Cancel answers cancelled and writes no event', async () => {

@@ -95,12 +95,13 @@ function leadStatus(l) {
   ].join('\n');
 }
 
-// restart|handoff: a private preview with Confirm and Cancel, or why it cannot be done.
+// restart|handoff: a private preview with Confirm and Cancel, or why it cannot be done. A restart with no lead pane offers a
+// start: the board's _lead_event runs `engine pane start --role lead` for it.
 async function leadPreview(i, ctx, action, project, l) {
-  const miss = action === 'restart' ? (!l.pane ? 'no lead pane' : !l.session_id ? 'no session id' : null) : (!l.doc ? 'no handoff doc' : null);
+  const miss = action === 'restart' ? (l.pane && !l.session_id ? 'no session id' : null) : (!l.doc ? 'no handoff doc' : null);
   if (miss) { await ctx.answer(i, `cannot ${action} ${project}: ${miss}`); return; }
-  const text = action === 'restart'
-    ? `restart the ${project} lead in window ${l.window} with --resume ${l.session_id}${l.state && l.state !== 'idle' ? `; it is ${l.state} right now` : ''}`
+  const text = action === 'restart' && !l.pane ? `${project} has no lead; start a new one in its session`
+    : action === 'restart' ? `restart the ${project} lead in window ${l.window} with --resume ${l.session_id}${l.state && l.state !== 'idle' ? `; it is ${l.state} right now` : ''}`
     : `start a fresh lead from ${base(l.doc)}, written ${Math.round((l.doc_age_s ?? 0) / 60)} min ago`;
   const ms = ctx.now();
   await ctx.answer(i, text, [{ type: 1, components: [btn(3, 'Confirm', `ab:lead:${action}:${project}:${ms}`), btn(2, 'Cancel', `ab:lead:cancel:${project}:${ms}`)] }]);
