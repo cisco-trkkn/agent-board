@@ -39,6 +39,15 @@ def clean_env(env=None):
     return {k: v for k, v in env.items() if k not in LEAKED and not k.startswith(LEAKED_PREFIX)}
 
 
+# The PATH of the scheduled jobs (the five board/*_schedule.py plists); launchd gives them no login shell. /usr/local/bin
+# comes before /usr/bin: the user's python3 is there, and a tmux server the restore job starts hands this PATH to every pane.
+LAUNCHD_PATH = "{home}/.local/bin:/opt/homebrew/bin:{home}/.bun/bin:/usr/local/bin:/usr/bin:/bin"
+
+
+def launchd_path(home):
+    return LAUNCHD_PATH.format(home=home)
+
+
 def lineage_dir():
     """Same rule as TC_LINEAGE_DIR in tc-env.zsh: $TC_LINEAGE, else ${XDG_STATE_HOME:-$HOME/.local/state}/agent-board/lineage."""
     env = os.environ

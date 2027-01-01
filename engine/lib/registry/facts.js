@@ -1,5 +1,5 @@
 "use strict";
-const { git, existsAt, show, findPlan, ownFiles } = require("./git.js");
+const { git, existingAt, show, findPlan, ownFiles } = require("./git.js");
 const { parseManifest } = require("./manifest.js");
 
 const EXCLUDED = "docs/superpowers/";
@@ -30,8 +30,9 @@ function computeFacts(repo, spec, base, head) {
   const touchedSet = new Set(touched);
   const violations = writes.filter((w) => w.mode === "append" && touchedSet.has(w.path) && appendViolation(repo, base, head, w.path)).map((w) => w.path);
   const mode = new Map(writes.map((w) => [w.path, w.mode]));
-  const existed = touched.filter((p) => existsAt(repo, base, p));
-  const created = touched.filter((p) => !existsAt(repo, base, p));
+  const atBase = existingAt(repo, base, touched);
+  const existed = touched.filter((p) => atBase.has(p));
+  const created = touched.filter((p) => !atBase.has(p));
   const okExisting = existed.filter((p) => ["modify", "append"].includes(mode.get(p)) && !violations.includes(p));
   const okCreated = created.filter((p) => mode.get(p) === "create");
   const declared = new Set(writes.map((w) => w.path).filter((p) => !violations.includes(p)));

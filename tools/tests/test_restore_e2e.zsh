@@ -84,7 +84,7 @@ if /sbin/route -n get default >/dev/null 2>&1; then
   # with -f /dev/null: a server started by mistake would otherwise load ~/.tmux.conf (continuum, resurrect) and outlive the run.
   scratch_sock="$(S display -p '#{socket_path}')"
   # (the claude stub's folder leads the plist PATH: a pane takes its PATH from the client that creates it)
-  env -i HOME="$HOME" PATH="$TT_DIR/stubbin:$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:/usr/bin:/bin" TC_STATE="$TC_STATE" \
+  env -i HOME="$HOME" PATH="$TT_DIR/stubbin:$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin" TC_STATE="$TC_STATE" \
     ${TMUX_TMPDIR:+TMUX_TMPDIR=$TMUX_TMPDIR} ${TC_REAL_TMUX_TMPDIR:+TC_REAL_TMUX_TMPDIR=$TC_REAL_TMUX_TMPDIR} \
     TMUX_DASH_TMUX_ARGS="-S $scratch_sock -f /dev/null" TC_RESTORE_CTL="$TC_RESTORE_CTL" \
     TC_LAYOUT=/usr/bin/true /usr/bin/python3 "$R/board/restore.py" tick

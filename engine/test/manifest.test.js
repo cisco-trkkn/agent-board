@@ -54,6 +54,26 @@ test("git.js helpers on a real repo", (t) => {
   assert.strictEqual(fs.realpathSync(g.mainRoot(wt)), fs.realpathSync(r.dir));
 });
 
+test("existingAt: the same answers as existsAt, from one git process", (t) => {
+  const g = require(LIB + "git.js");
+  const r = scratchRepo();
+  t.after(() => cleanup(r.dir));
+  for (const p of ["a.txt", "with space.txt", "é.txt", "dir/in.txt"]) r.write(p, "x\n");
+  const sha = r.commit("one");
+  r.write("later.txt", "x\n");
+  r.commit("two");
+  const paths = ["later.txt", "a.txt", "none.txt", "with space.txt", "no such.txt", "é.txt", "dir", "dir/in.txt", "a.txt/x"];
+  const trace = path.join(r.dir, "trace.log");
+  process.env.GIT_TRACE = trace;
+  let got;
+  try { got = g.existingAt(r.dir, sha, paths); } finally { delete process.env.GIT_TRACE; }
+  assert.strictEqual(fs.readFileSync(trace, "utf8").split("built-in: git ").length - 1, 1);
+  assert.deepStrictEqual([...got], ["a.txt", "with space.txt", "é.txt", "dir", "dir/in.txt"]);
+  assert.deepStrictEqual([...got], paths.filter((p) => g.existsAt(r.dir, sha, p)));
+  assert.strictEqual(g.existingAt(r.dir, "nonexistent-ref", ["a.txt"]).size, 0);
+  assert.strictEqual(g.existingAt(r.dir, sha, []).size, 0);
+});
+
 test("findPlan: working tree beats a branch; #part line beats a plain one", (t) => {
   const g = require(LIB + "git.js");
   const r = scratchRepo();
@@ -103,6 +123,62 @@ test("findPlan: an exact #part-N line on a branch beats a working-tree plan nami
   const f = g.findPlan(r.dir, spec + "#part-2");
   assert.strictEqual(f.path, P + "br-part.md");
   assert.strictEqual(f.ref, "refs/heads/feat");
+});
+
+test("findPlan: few git processes, one content read per process, and a moved branch is seen", (t) => {
+  const g = require(LIB + "git.js");
+  const r = scratchRepo();
+  t.after(() => cleanup(r.dir));
+  const P = "docs/superpowers/plans/";
+  const spec = (n) => `docs/superpowers/specs/count-${n}-design.md`;
+  const text = (n) => `# é ${n}\n\n**Spec:** ${spec(n)}\n\nno newline at the end`;
+  r.commit("base");
+  for (const b of ["one", "two"]) {
+    r.git("checkout", "-q", "-b", b, "main");
+    for (const n of [1, 2, 3, 4]) r.write(`${P}${b}-${n}.md`, text(`${b}-${n}`));
+    r.commit(b);
+  }
+  r.git("checkout", "-q", "main");
+  // every git process, this one's children included, writes its argv to the trace file
+  const trace = path.join(r.dir, "trace.log");
+  const calls = (fn) => {
+    fs.rmSync(trace, { force: true });
+    process.env.GIT_TRACE = trace;
+    try { fn(); } finally { delete process.env.GIT_TRACE; }
+    return fs.readFileSync(trace, "utf8").split("\n").filter((l) => /trace: built-in: git /.test(l)).map((l) => l.replace(/^.*built-in: git /, "").split(" ")[0]);
+  };
+  let f;
+  // main, one, two: one listing each; all eight plans in one read
+  assert.deepStrictEqual(calls(() => { f = g.findPlan(r.dir, spec("two-3")); }), ["for-each-ref", "ls-tree", "ls-tree", "ls-tree", "cat-file"]);
+  assert.deepStrictEqual(f, { path: `${P}two-3.md`, text: text("two-3"), ref: "refs/heads/two" });
+  assert.deepStrictEqual(calls(() => { f = g.findPlan(r.dir, spec("one-1")); }), ["for-each-ref"]);
+  assert.strictEqual(f.path, `${P}one-1.md`);
+  r.git("checkout", "-q", "two");
+  r.write(`${P}two-5.md`, text("two-5"));
+  r.commit("later");
+  r.git("checkout", "-q", "main");
+  assert.deepStrictEqual(calls(() => { f = g.findPlan(r.dir, spec("two-5")); }), ["for-each-ref", "ls-tree", "cat-file"]);
+  assert.strictEqual(f.path, `${P}two-5.md`);
+  r.git("branch", "-q", "-D", "two");
+  assert.strictEqual(g.findPlan(r.dir, spec("two-5")), null);
+});
+
+test("findPlan: a plan whose content git cannot read is left out, the others are still found", (t) => {
+  const g = require(LIB + "git.js");
+  const r = scratchRepo();
+  t.after(() => cleanup(r.dir));
+  const P = "docs/superpowers/plans/";
+  const spec = (n) => `docs/superpowers/specs/lost-${n}-design.md`;
+  r.commit("base");
+  r.git("checkout", "-q", "-b", "side");
+  for (const n of ["a", "b", "c"]) r.write(`${P}${n}.md`, `# ${n}\n\n**Spec:** ${spec(n)}\n`);
+  r.commit("plans");
+  const oid = r.git("rev-parse", `side:${P}b.md`);
+  r.git("checkout", "-q", "main");
+  fs.rmSync(path.join(r.dir, ".git/objects", oid.slice(0, 2), oid.slice(2)), { force: true });
+  assert.strictEqual(g.findPlan(r.dir, spec("b")), null);
+  assert.strictEqual(g.findPlan(r.dir, spec("a")).path, `${P}a.md`);
+  assert.strictEqual(g.findPlan(r.dir, spec("c")).path, `${P}c.md`);
 });
 
 // ---- validate ----

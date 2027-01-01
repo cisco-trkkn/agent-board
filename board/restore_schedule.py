@@ -59,7 +59,7 @@ def plist_text(cli_path, home, log):
         "StandardOutPath": str(log),
         "StandardErrorPath": str(log),
         "EnvironmentVariables": {
-            "PATH": f"{home}/.local/bin:/opt/homebrew/bin:{home}/.bun/bin:/usr/bin:/bin",
+            "PATH": tc_env.launchd_path(home),
             "LANG": os.environ.get("LANG") or "en_US.UTF-8"},   # the tmux server started under launchd gives every pane this
     })
 

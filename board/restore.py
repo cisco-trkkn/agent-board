@@ -23,7 +23,7 @@ BOOT_RE = re.compile(r"\bsec\s*=\s*(\d+)")
 BRIDGE_RE = re.compile(r"(?:^|\s)node\s+\S*discord-bridge/bridge\.js\b")
 # old resurrect snapshots still name the deleted overseer session: never restore it
 SKIP_NAMES = {"overseer"}
-SYSCTL, ROUTE = "/usr/sbin/sysctl", "/sbin/route"   # not on the LaunchAgent PATH (~/.local/bin:/opt/homebrew/bin:~/.bun/bin:/usr/bin:/bin)
+SYSCTL, ROUTE = "/usr/sbin/sysctl", "/sbin/route"   # not on the LaunchAgent PATH (tc_env.LAUNCHD_PATH)
 
 
 def _run(cmd):

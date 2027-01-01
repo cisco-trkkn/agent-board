@@ -208,6 +208,12 @@ out="$($C awake sleeps '2026-11-11 09:00')"
 check "sleeps: periods that start before the cutoff are left out"  test "$out" = "${(F)KINDS[3,5]}"
 iso="$($C awake sleeps '2026-11-11T14:00:00Z')"
 check "sleeps ISO UTC == local equivalent"     test "$iso" = "$out"
+iso="$($C awake sleeps '2026-11-11T14:00:00.815Z' 2>&1)"; rc=$?
+check "sleeps ISO UTC with milliseconds == without"  test "$iso" = "$out" -a $rc -eq 0
+for bad in '2026-11-11T14:00:00.Z' '2026-11-11T14:00:00.8x5Z' '2026-11-11T14:00.815Z' '2026-11-11T14:00:00.815' 'nonsense.815Z'; do
+  err="$($C awake sleeps "$bad" 2>&1)"; rc=$?
+  check "sleeps: malformed time $bad is refused"  test "$err" = "awake: cannot read time '$bad'" -a $rc -eq 2
+done
 all="$($C awake sleeps '2000-01-01 00:00' --all)"
 check "sleeps --all on the same log: every Sleep, Wake and DarkWake line"  test "$(print -r -- "$all" | wc -l | tr -d ' ')" = "$(grep -vc 'Wake Requests' "$FX/log-sleeps-kinds.txt")"
 check "sleeps --all keeps the old line format"  test "$(print -r -- "$all" | sed -n 2p)" = "2026-11-10 20:45:00 DarkWake Deep Idle"

@@ -93,9 +93,11 @@ _aw_claude_pid() {   # nearest ancestor of this shell whose command name contain
 # that is not listed here counts as real, so a new one still shows in `awake sleeps`.
 _AW_NOT_REAL=('Maintenance Sleep' 'Sleep Service Back to Sleep' 'Notification Wake Back to Sleep')
 
-_aw_epoch() {   # _aw_epoch <ISO UTC | local 'YYYY-MM-DD HH:MM'> -> epoch seconds
+_aw_epoch() {   # _aw_epoch <ISO UTC, a fraction of a second dropped | local 'YYYY-MM-DD HH:MM'> -> epoch seconds
   zmodload -F zsh/datetime b:strftime 2>/dev/null
+  setopt localoptions extendedglob
   local s="$1" e
+  [[ "$s" == *:[0-9][0-9]:[0-9][0-9].[0-9]##Z ]] && s="${s%.*}Z"   # what JavaScript's toISOString() sends: …:11.815Z
   if [[ "$s" == *Z ]]; then TZ=UTC strftime -r -s e '%Y-%m-%dT%H:%M:%SZ' "$s" 2>/dev/null || TZ=UTC strftime -r -s e '%Y-%m-%dT%H:%MZ' "$s" 2>/dev/null
   else strftime -r -s e '%Y-%m-%d %H:%M:%S' "$s" 2>/dev/null || strftime -r -s e '%Y-%m-%d %H:%M' "$s" 2>/dev/null
   fi || return 1

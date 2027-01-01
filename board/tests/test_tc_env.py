@@ -1,5 +1,6 @@
 """paneclass and tc_env must agree with the one definition in tools/lib/tc-env.zsh."""
 import os
+import plistlib
 import stat
 import re
 import subprocess
@@ -143,6 +144,37 @@ class CleanEnvTest(unittest.TestCase):
             self.assertIsNone(got.get("CLAUDECODE"), "CLAUDECODE")  # one key: never print an environment
             self.assertEqual(got.get("AGENT_BOARD_REPO"), "r")
             self.assertEqual(os.environ.get("CLAUDECODE"), "1")
+
+
+class LaunchdPathTest(unittest.TestCase):
+    """The five scheduled jobs share one PATH, and it finds the user's python3 before the system's."""
+
+    def test_the_value_and_its_order(self):
+        self.assertEqual(tc_env.launchd_path("/h"), "/h/.local/bin:/opt/homebrew/bin:/h/.bun/bin:/usr/local/bin:/usr/bin:/bin")
+
+    def test_every_schedule_takes_it(self):
+        import analytics_schedule, discover_schedule, dream_schedule, restore_schedule, scout_schedule
+        plists = {m.__name__: m.plist_text("/cli", "/h", "/log") for m in
+                  (analytics_schedule, discover_schedule, dream_schedule, restore_schedule)}
+        plists.update({f"scout {j[0]}": scout_schedule.plist_text("/cli", "/h", j, "/log") for j in scout_schedule.JOBS})
+        self.assertEqual(len(plists), 4 + len(scout_schedule.JOBS))
+        with mock.patch.object(tc_env, "LAUNCHD_PATH", "{home}/changed"):   # one constant: none keeps a copy of its own
+            changed = {m.__name__: m.plist_text("/cli", "/h", "/log") for m in
+                       (analytics_schedule, discover_schedule, dream_schedule, restore_schedule)}
+            changed.update({f"scout {j[0]}": scout_schedule.plist_text("/cli", "/h", j, "/log") for j in scout_schedule.JOBS})
+        for name, data in plists.items():
+            with self.subTest(name):
+                self.assertEqual(plistlib.loads(data)["EnvironmentVariables"]["PATH"], tc_env.launchd_path("/h"))
+                self.assertEqual(plistlib.loads(changed[name])["EnvironmentVariables"]["PATH"], "/h/changed")
+
+    @unittest.skipUnless(os.access("/usr/local/bin/python3", os.X_OK), "no /usr/local/bin/python3 here")
+    def test_a_shell_finds_the_users_python3(self):
+        home = os.environ.get("HOME", "")
+        if any(os.access(f"{d}/python3", os.X_OK) for d in (f"{home}/.local/bin", "/opt/homebrew/bin", f"{home}/.bun/bin")):
+            self.skipTest("another python3 comes first on this machine")
+        r = subprocess.run(["/usr/bin/env", "-i", f"HOME={home}", f"PATH={tc_env.launchd_path(home)}", "zsh", "-c", "command -v python3"],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout.strip(), "/usr/local/bin/python3", r.stderr)
 
 
 class SharedDirTest(unittest.TestCase):
