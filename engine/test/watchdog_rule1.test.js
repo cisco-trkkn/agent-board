@@ -41,11 +41,66 @@ test("a lead's unclaimed turn is named before its open tasks; with no such turn 
   await tick(w);
   assert.deepEqual(typed(w, "%1"), ["[Engine] idle 15 min with work pending: unclaimed your turn for docs/x.md"]);
   // an engine-run spec, and a lead-run spec that is not running, are no turn of the lead's
-  const w2 = mk(t, [lead({ since: IDLE, open_tasks: 3 })]);
+  const w2 = mk(t, [lead({ since: IDLE, open_tasks: 3, in_progress_tasks: 1 })]);
   spec(w2, "docs/engine.md", { runner: "engine" });
   spec(w2, "docs/done.md", { state: "done" });
   await tick(w2);
-  assert.deepEqual(typed(w2, "%1"), ["[Engine] idle 15 min with work pending: 3 open tasks"]);
+  assert.deepEqual(typed(w2, "%1"), ["[Engine] idle 15 min with work pending: 1 of 3 open tasks in progress"]);
+});
+
+// While the engine's queue is not finished, a lead's pending tasks are no work of its own yet (spec 2026-12-23-false-alarms).
+const QUEUED = [
+  ["a running engine spec", (w) => spec(w, "docs/engine.md", { runner: "engine" })],
+  ["a queued spec", (w) => spec(w, "docs/engine.md", { runner: "engine", state: "queued" })],
+  ["a parked spec", (w) => spec(w, "docs/engine.md", { runner: "engine", state: "awaiting_you" })],
+];
+for (const [name, open] of QUEUED) {
+  // mutation: count open_tasks for the lead whatever the queue -> nudged, then asked about
+  test(`with ${name}, a lead with only pending tasks gets no nudge and no question past both limits`, async (t) => {
+    const w = mk(t, [lead({ since: IDLE, open_tasks: 3, in_progress_tasks: 0 })]);
+    open(w);
+    await tick(w);
+    await pass(w, ASK_TICKS + CAPS.tick_s);
+    assert.deepEqual(w.keys, []);
+    assert.deepEqual(fired(w), []);
+    assert.equal(waitRows(w).length, 0);
+  });
+}
+
+// mutation: skip the lead whenever a queue is open -> neither row gets anything
+for (const [name, row, runner, what] of [
+  ["one task in progress", { open_tasks: 3, in_progress_tasks: 1 }, "engine", "1 of 3 open tasks in progress"],
+  ["an unclaimed turn", { open_tasks: 3, in_progress_tasks: 0 }, "lead", "unclaimed your turn for docs/x.md"],
+]) {
+  test(`with a queue running, a lead with ${name} gets the nudge and then the question`, async (t) => {
+    const w = mk(t, [lead({ since: IDLE, ...row })]);
+    spec(w, "docs/x.md", { runner });
+    await tick(w);
+    assert.deepEqual(typed(w, "%1"), [`[Engine] idle 15 min with work pending: ${what}`]);
+    await pass(w, ASK_TICKS);
+    assert.deepEqual(waitRows(w).map((r) => [r.subject, r.question]), [["%1", `claude (%1) idle 30 min with work pending: ${what}`]]);
+  });
+}
+
+// mutation: apply the queue rule to every role -> the worker is not nudged
+test("a queue changes nothing for a worker or a teammate: their pending tasks count", async (t) => {
+  const w = mk(t, [worker({ since: IDLE, open_tasks: 2, in_progress_tasks: 0 }), teammate({ since: IDLE, open_tasks: 4, in_progress_tasks: 0 })]);
+  spec(w, "docs/engine.md", { runner: "engine" });
+  await tick(w);
+  assert.deepEqual(typed(w, "%3"), ["[Engine] idle 15 min with work pending: 2 open tasks"]);
+  assert.deepEqual(typed(w, "%4"), ["[Engine] idle 15 min with work pending: 4 open tasks"]);
+});
+
+test("a queue that starts clears the question about pending tasks; when it ends the lead is nudged again", async (t) => {
+  const w = await asked(t, [lead({ since: IDLE, open_tasks: 3, in_progress_tasks: 0 })]);
+  spec(w, "docs/engine.md", { runner: "engine" });
+  await tick(w);
+  assert.ok(waitRows(w)[0].cleared_at);
+  assert.equal(typed(w, "%1").length, 1);
+  w.db.prepare("UPDATE specs SET state='done'").run();
+  await tick(w); await tick(w);
+  assert.equal(typed(w, "%1").length, 2);
+  assert.match(typed(w, "%1")[1], /with work pending: 3 open tasks$/);
 });
 
 test("a worker or a teammate idle 15 min with open tasks is nudged with their count", async (t) => {

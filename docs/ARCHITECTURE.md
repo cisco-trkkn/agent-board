@@ -262,7 +262,7 @@ Stalled agents and hung runs are the engine's job (`engine/lib/engine/watchdog/`
 
 | Rule | Condition | Action |
 | --- | --- | --- |
-| 1 | a lead, worker or teammate idle at its prompt with work pending and no live teammates | one nudge after 15 min, a question to you 15 min later |
+| 1 | a lead, worker or teammate idle at its prompt with work pending and no live teammates. While the engine's queue is not finished, a lead's work is an unclaimed turn, an unwritten plan or a task in progress; its pending tasks do not count | one nudge after 15 min, a question to you 15 min later |
 | 2 | a teammate with its task in progress is idle for 30 min, or gone | its lead is told |
 | 3 | an agent's output-token count stands still at a spinner, with no Bash command running | warning at 15 min, one Escape at 30 min, a question at 60 min |
 | 4 | a run past its cap whose CPU time and processes do not change | SIGTERM, then SIGKILL 10 s later, by PID; one line in `watch/kills.jsonl`; its caller is told |

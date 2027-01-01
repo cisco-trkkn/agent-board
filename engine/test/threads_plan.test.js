@@ -604,11 +604,11 @@ test("rule 1 nudges an idle lead that has a plan to write: `unwritten plan for <
 });
 
 test("rule 1 names no plan once the spec has its plan, or is no longer planning", async (t) => {
-  const w = wd.world(t, { panes: [wd.lead({ since: 1000 + wd.CAPS.tick_s - wd.CAPS.r1_idle_s, open_tasks: 3 })], rules: [require("../lib/engine/watchdog/rule1")] });
+  const w = wd.world(t, { panes: [wd.lead({ since: 1000 + wd.CAPS.tick_s - wd.CAPS.r1_idle_s, open_tasks: 3, in_progress_tasks: 1 })], rules: [require("../lib/engine/watchdog/rule1")] });
   dbm.put(w.db, "specs", { id: A, position: 0, runner: "engine", state: "planning", integration: "keep", push: 0, plan: PLAN, thread: "idea:alpha", created_at: 1, updated_at: 1 });
   dbm.put(w.db, "specs", { id: B, position: 1, runner: "engine", state: "awaiting_you", integration: "keep", push: 0, plan: null, thread: "idea:beta", created_at: 1, updated_at: 1 });
   await wd.tick(w);
-  assert.deepEqual(wd.typed(w, "%1"), ["[Engine] idle 15 min with work pending: 3 open tasks"]);
+  assert.deepEqual(wd.typed(w, "%1"), ["[Engine] idle 15 min with work pending: 1 of 3 open tasks in progress"]);
 });
 
 test("the usage lines name --thread and plan-ready", async () => {
