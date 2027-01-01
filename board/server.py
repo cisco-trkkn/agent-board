@@ -236,7 +236,7 @@ def vendor_file(name):
 COMMENTS = artifacts.CommentQueue()
 ENGINE_LINE_STATE = {}   # project -> engine_lines in-flight state (memory only: the cursor file is the durable part)
 INDEXER = None   # usage.Indexer, set only when run as a script (see __main__)
-NOTIFIER = notify.Notifier()   # TC_NOTIFY=0 turns banners and the events list off
+NOTIFIER = notify.Notifier()   # no store: only the running board (see __main__) remembers announced plans on disk
 TERMINAL_SESSION = os.environ.get("TC_TERMINAL_SESSION", "main")   # the session new terminals attach to: no card unless Claude runs in it; "" shows it always
 OVERVIEW_EVERY = 10   # seconds between overview builds (the notifier thread) and the cache life of /api/overview
 NAME_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")   # the same rule as ideas.py
@@ -1445,6 +1445,7 @@ def gitlab_loop():
 
 
 if __name__ == "__main__":
+    NOTIFIER = notify.Notifier(store=notify.announced_path())   # before the overview thread starts
     threading.Thread(target=gitlab_loop, name="gitlab-sync", daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     INDEXER = usage.Indexer(usage.root(), usage.db_path(), on_snapshot=sync_labels)

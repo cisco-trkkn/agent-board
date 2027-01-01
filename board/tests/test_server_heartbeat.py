@@ -40,6 +40,12 @@ class Base(unittest.TestCase):
         return json.loads((self.state / "watch" / "heartbeat").read_text())
 
 
+class NotifierStoreTest(Base):
+    # mutation: give the module-level Notifier the store -> a test that imports the server writes the real state dir
+    def test_an_imported_server_has_no_store(self):
+        self.assertIsNone(server.NOTIFIER.store)
+
+
 class WatchdogAgeTest(Base):
     def test_beat_age_from_feed(self):
         self.feed("p", {"ts": NOW - 100, "kind": "step_done"}, {"ts": NOW - 40.5, "kind": "watchdog_beat"},
