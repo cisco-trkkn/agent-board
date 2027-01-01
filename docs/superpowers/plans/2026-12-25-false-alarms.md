@@ -13,7 +13,20 @@
 ```json:manifest
 {
  "spec": "docs/superpowers/specs/2026-12-23-false-alarms-design.md",
- "base": "5203844ad1703b4b4a36c6347e2302d08fbee255",
+ "base": "db5467b8a4b9f51b50c97e0594fee17b5b6beeeb",
+ "refreshed_from": {
+  "base": "5203844ad1703b4b4a36c6347e2302d08fbee255",
+  "stale_paths": [
+   "board/panes.py",
+   "board/tests/test_panes.py",
+   "docs/ARCHITECTURE.md",
+   "engine/lib/engine/queue.js",
+   "engine/lib/engine/watchdog/rule1.js",
+   "tools/discord-bridge/README.md",
+   "tools/discord-bridge/bridge.js",
+   "tools/discord-bridge/test/commands.test.js"
+  ]
+ },
  "depends_on": [],
  "writes": [
   {
@@ -30,6 +43,10 @@
   },
   {
    "path": "engine/test/watchdog_rule1.test.js",
+   "mode": "modify"
+  },
+  {
+   "path": "engine/test/threads_plan.test.js",
    "mode": "modify"
   },
   {
@@ -78,6 +95,7 @@
  "tests": [
   "board/tests/test_panes.py",
   "engine/test/watchdog_rule1.test.js",
+  "engine/test/threads_plan.test.js",
   "tools/discord-bridge/test/liveness.test.js",
   "tools/discord-bridge/test/desk.test.js"
  ]
@@ -95,7 +113,7 @@
 
 **User decisions (already made):**
 - The spec is "approved by the user on 2026-12-23 (Discord)" (spec, Status), with both recommended approaches.
-- The user decided on 2026-12-25 that the four queued specs run before S3 b (planner brief); the spec's last paragraph still says after.
+- The spec's last paragraph has this run after S3 b. S3 b is in `main` at this plan's base, so that holds.
 
 ## Planner's calls (left to the builder by the spec)
 
@@ -106,8 +124,9 @@
 5. A stale state wins over every other mark, ✅ included, as ⚠️ did before.
 6. A message the desk answers gets no ❔, as it gets no ⚠️: the lead has no part in it.
 7. The ❓ reply for an unknown state is `can't tell if the lead is up: no fresh lead state (engine not running?)`.
+8. A plan the lead has to write (`unwritten plan for <spec>`, which came with S3 b after the spec was approved) stays a lead's work during a queue, and is checked before the queue: a `planning` spec is itself an unfinished queue.
 
-One existing rule 1 test changes. "With no queue, the existing rule 1 tests pass unchanged" holds, but `a lead's unclaimed turn is named before its open tasks; with no such turn the tasks are` has a running engine spec in its second half and expected a nudge for `3 open tasks`: the very false alarm this plan removes. It now has one task in progress.
+Two existing rule 1 tests change. "With no queue, the existing rule 1 tests pass unchanged" holds, but `a lead's unclaimed turn is named before its open tasks; with no such turn the tasks are` has a running engine spec in its second half and expected a nudge for `3 open tasks`: the very false alarm this plan removes. It now has one task in progress. `rule 1 names no plan once the spec has its plan, or is no longer planning` (`engine/test/threads_plan.test.js`) has two unfinished specs and expected the same; it changes the same way.
 
 ## Done when, and where it is proved
 
@@ -115,7 +134,7 @@ One existing rule 1 test changes. "With no queue, the existing rule 1 tests pass
 | --- | --- | --- |
 | queue running, only pending tasks: no nudge, no question | 2 | `with a running engine spec / a queued spec / a parked spec, a lead with only pending tasks gets no nudge…` |
 | one task in progress gives both; an unclaimed turn too | 1, 2 | `with a queue running, a lead with one task in progress / an unclaimed turn gets the nudge and then the question` |
-| no queue: existing tests pass unchanged | 2 | `watchdog_rule1.test.js`, but for the one test above |
+| no queue: existing tests pass unchanged | 2 | `watchdog_rule1.test.js` and `threads_plan.test.js`, but for the two tests above, which have a queue |
 | state file missing, or 181 s old: ❔ | 3 | `a missing, unreadable or 181 s old state is ❔…` |
 | fresh and `down`: ⚠️; fresh and up: as today | 3 | `a fresh state keeps its marks…` |
 
@@ -125,28 +144,12 @@ One existing rule 1 test changes. "With no queue, the existing rule 1 tests pass
 - The queue is parked on a question to the user overnight: the lead's pending tasks stay quiet (Task 2, `a parked spec`).
 - `status` is sent with no engine running: the desk's answer is enough, no ❔ (Task 3, `a command word gets no lead-down or cannot-tell mark…`).
 - The lead answered, then the engine stopped: the mark goes from ✅ to ❔ after 180 s, by call 5 (Task 3, the `answered` case).
+- A `planning` spec waits for the lead's plan: the lead is still told `unwritten plan for <spec>` (Task 2, `rule 1 nudges an idle lead that has a plan to write…`).
 - A worker with pending tasks sits idle during a queue: still nudged (Task 2, `a queue changes nothing for a worker or a teammate…`).
 
-## Merging with `s3-b-design` later
+## Refreshed against `main` at `db5467b8` (2026-12-31)
 
-Checked with a trial merge of this plan's result and `s3-b-design` at `95e37a2c`, in a scratch worktree, since removed.
-
-- **One text conflict, `engine/lib/engine/watchdog/rule1.js`, two hunks** (`work` and its call): both branches add a parameter. Keep both, in this order: turn, plan, queue, tasks.
-
-```js
-function work(row, turn, plan, queued) {
-  if (row.role === "lead" && turn) return `unclaimed your turn for ${turn}`;
-  if (row.role === "lead" && plan) return `unwritten plan for ${plan}`;
-  if (row.role === "lead" && queued) return row.in_progress_tasks > 0 ? `${row.in_progress_tasks} of ${row.open_tasks} open tasks in progress` : null;
-  return row.open_tasks > 0 ? `${row.open_tasks} open tasks` : null;
-}
-// in check(): const what = work(row, turn && turn.id, plan && plan.id, queued);
-```
-
-  The order matters: a `planning` spec is an unfinished queue, so with the queue line first the lead would not be told of an unwritten plan.
-- **One test of that branch then fails**, with no text conflict: `engine/test/threads_plan.test.js`, `rule 1 names no plan once the spec has its plan, or is no longer planning`. It expects `3 open tasks` with an open queue. Give its lead `in_progress_tasks: 1` and expect `1 of 3 open tasks in progress`.
-- `board/panes.py`, `board/tests/test_panes.py` and `tools/discord-bridge/bridge.js` merge by themselves. With the resolution above, `watchdog_rule1`, `threads_watchdog`, `liveness`, `desk` and `test_panes` pass on the merged tree.
-- Not from this plan: `threads_plan.test.js`, `under a usage-limit hold nothing is asked…`, fails on `s3-b-design` alone (3 runs of 3 on 2026-12-30).
+S3 b has merged, so the former section on merging with it is now part of Task 2: `work` in `rule1.js` takes turn, plan, queue and tasks in that order, and one test of `engine/test/threads_plan.test.js` changes. No task became needless. The three patches were generated again on `db5467b8` and apply in order with `git apply`.
 
 ---
 
@@ -155,7 +158,7 @@ function work(row, turn, plan, queued) {
 **Goal:** Every row of `tmux-ctl panes --json` carries `in_progress_tasks`, an integer next to `open_tasks`, whose meaning does not change.
 
 **Files:**
-- Modify: `board/panes.py:178-195` (`_task_fields`)
+- Modify: `board/panes.py:239-256` (`_task_fields`)
 - Test: `board/tests/test_panes.py` (`WatchdogFieldsTest`)
 
 **Acceptance Criteria:**
@@ -184,10 +187,10 @@ End the message with the attribution trailer your harness specifies.
 
 ```diff
 diff --git a/board/panes.py b/board/panes.py
-index 3f06407f..babc0a18 100644
+index 3214603f..ecc3be61 100644
 --- a/board/panes.py
 +++ b/board/panes.py
-@@ -176,9 +176,10 @@ def _dc_holder(discord_dir, project):
+@@ -237,9 +237,10 @@ def _dc_holder(discord_dir, project):
  
  
  def _task_fields(rows, home):
@@ -200,7 +203,7 @@ index 3f06407f..babc0a18 100644
      for session in {p["session"] for p in rows if p["role"] == "lead"}:
          mine = [p for p in rows if p["session"] == session]
          leads = [p for p in mine if p["role"] == "lead"]
-@@ -189,10 +190,12 @@ def _task_fields(rows, home):
+@@ -250,10 +251,12 @@ def _task_fields(rows, home):
          for p in mine:
              if p["role"] == "lead":
                  p["open_tasks"] = len(todo)
@@ -215,10 +218,10 @@ index 3f06407f..babc0a18 100644
  
  def _load_since(path):
 diff --git a/board/tests/test_panes.py b/board/tests/test_panes.py
-index 63dd1c32..0dbb0484 100644
+index 9a41436e..0ced86df 100644
 --- a/board/tests/test_panes.py
 +++ b/board/tests/test_panes.py
-@@ -237,6 +237,23 @@ class WatchdogFieldsTest(unittest.TestCase):
+@@ -299,6 +299,23 @@ class WatchdogFieldsTest(unittest.TestCase):
          e.task("leadsid1", "4", "in_progress", "m2")
          self.assertTrue(one(e.snap(FakeTmux([LEAD, alive, wk])), "%3")["task_in_progress"])
  
@@ -250,33 +253,33 @@ index 63dd1c32..0dbb0484 100644
 
 ### Task 2: rule 1 leaves out a lead's pending tasks in a queue
 
-**Goal:** While `queue.unfinished(db)` is not empty, watchdog rule 1 nudges and asks about a lead only for an unclaimed lead-run turn or a task in progress.
+**Goal:** While `queue.unfinished(db)` is not empty, watchdog rule 1 nudges and asks about a lead only for an unclaimed lead-run turn, a plan it has to write or a task in progress.
 
 **Files:**
 - Modify: `engine/lib/engine/watchdog/rule1.js`
 - Modify: `docs/ARCHITECTURE.md:265` (the rule 1 row)
-- Test: `engine/test/watchdog_rule1.test.js`
+- Test: `engine/test/watchdog_rule1.test.js`, `engine/test/threads_plan.test.js:606-612`
 
 **Acceptance Criteria:**
 - [ ] with a running, a queued or a parked spec, a lead idle past both limits (15 min, then 15 min more) with only pending tasks gets no nudge and no question
 - [ ] with a queue running, one task in progress gives the nudge and then the question (`1 of 3 open tasks in progress`), and so does an unclaimed turn (`unclaimed your turn for docs/x.md`)
 - [ ] a worker's and a teammate's pending tasks still count during a queue
 - [ ] a question about pending tasks that was open when the queue started is cleared; when the queue ends the lead is nudged again
-- [ ] the rule 1 tests that have no unfinished queue pass unedited; the only existing expectation that changes is the second half of `a lead's unclaimed turn is named before its open tasks…`, which has a running engine spec
+- [ ] a spec that waits for the lead's plan is still named during a queue: `rule 1 nudges an idle lead that has a plan to write…` passes unedited
 
-**Verify:** `(cd engine && node --test --test-reporter=tap --test-timeout=300000 test/watchdog_rule1.test.js test/watchdog_core.test.js)` → exit 0, `# fail 0` (today, with the new tests: 6 failures)
+**Verify:** `(cd engine && node --test --test-reporter=tap --test-timeout=300000 test/watchdog_rule1.test.js test/watchdog_core.test.js && node --test --test-reporter=tap --test-timeout=300000 --test-name-pattern='^rule 1 ' test/threads_plan.test.js)` → exit 0, `# fail 0` for both runs (today, with the new tests: 6 failures in the first run, and 1 in the second when it is run by itself)
 
 **Steps:**
 
-- [ ] **Step 1: Change the tests** (the `engine/test/watchdog_rule1.test.js` hunk of the patch).
-- [ ] **Step 2: Run** the Verify command. Expected: 6 `not ok`: the changed test, the three "only pending tasks" tests, "one task in progress", and "a queue that starts clears the question". The unclaimed-turn and worker tests pass already: they guard what must not change.
+- [ ] **Step 1: Change the tests** (the `engine/test/watchdog_rule1.test.js` and `engine/test/threads_plan.test.js` hunks of the patch).
+- [ ] **Step 2: Run** the two `node` commands of the Verify line one at a time (the `&&` stops at the first failure). Expected in the second: 1 `not ok`, `rule 1 names no plan once the spec has its plan, or is no longer planning`. Expected in the first: 6 `not ok`: the changed test, the three "only pending tasks" tests, "one task in progress", and "a queue that starts clears the question". The unclaimed-turn and worker tests pass already: they guard what must not change.
 - [ ] **Step 3: Apply** the `rule1.js` and `docs/ARCHITECTURE.md` hunks of the patch.
-- [ ] **Step 4: Run** the Verify command. Expected: `# fail 0`. Mutations the planner ran: `queued` replaced by `false` in `work` fails 6 tests; dropping `row.role === "lead"` from that line fails the worker and teammate test; `return null` in place of the count fails the "one task in progress" test.
+- [ ] **Step 4: Run** the Verify command. Expected: `# fail 0`. Mutations the planner ran: `queued` replaced by `false` in `work` fails 6 tests; dropping `row.role === "lead"` from that line fails the worker and teammate test; `return null` in place of the count fails the "one task in progress" test and two more; the `queued` line put before the `plan` line fails `rule 1 nudges an idle lead that has a plan to write…`.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add engine/lib/engine/watchdog/rule1.js engine/test/watchdog_rule1.test.js docs/ARCHITECTURE.md
-git commit -m "feat(watchdog): during a queue a lead's pending tasks are no work" -- engine/lib/engine/watchdog/rule1.js engine/test/watchdog_rule1.test.js docs/ARCHITECTURE.md
+git add engine/lib/engine/watchdog/rule1.js engine/test/watchdog_rule1.test.js engine/test/threads_plan.test.js docs/ARCHITECTURE.md
+git commit -m "feat(watchdog): during a queue a lead's pending tasks are no work" -- engine/lib/engine/watchdog/rule1.js engine/test/watchdog_rule1.test.js engine/test/threads_plan.test.js docs/ARCHITECTURE.md
 ```
 
 End the message with the attribution trailer your harness specifies.
@@ -285,7 +288,7 @@ End the message with the attribution trailer your harness specifies.
 
 ```diff
 diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
-index 9e7f7d3d..cd09a17b 100644
+index 98533b75..3df4cdc6 100644
 --- a/docs/ARCHITECTURE.md
 +++ b/docs/ARCHITECTURE.md
 @@ -262,7 +262,7 @@ Stalled agents and hung runs are the engine's job (`engine/lib/engine/watchdog/`
@@ -293,17 +296,17 @@ index 9e7f7d3d..cd09a17b 100644
  | Rule | Condition | Action |
  | --- | --- | --- |
 -| 1 | a lead, worker or teammate idle at its prompt with work pending and no live teammates | one nudge after 15 min, a question to you 15 min later |
-+| 1 | a lead, worker or teammate idle at its prompt with work pending and no live teammates. While the engine's queue is not finished, a lead's work is an unclaimed turn or a task in progress; its pending tasks do not count | one nudge after 15 min, a question to you 15 min later |
++| 1 | a lead, worker or teammate idle at its prompt with work pending and no live teammates. While the engine's queue is not finished, a lead's work is an unclaimed turn, an unwritten plan or a task in progress; its pending tasks do not count | one nudge after 15 min, a question to you 15 min later |
  | 2 | a teammate with its task in progress is idle for 30 min, or gone | its lead is told |
  | 3 | an agent's output-token count stands still at a spinner, with no Bash command running | warning at 15 min, one Escape at 30 min, a question at 60 min |
  | 4 | a run past its cap whose CPU time and processes do not change | SIGTERM, then SIGKILL 10 s later, by PID; one line in `watch/kills.jsonl`; its caller is told |
 diff --git a/engine/lib/engine/watchdog/rule1.js b/engine/lib/engine/watchdog/rule1.js
-index 514e616e..53031c1a 100644
+index 5ce92fd5..1153037e 100644
 --- a/engine/lib/engine/watchdog/rule1.js
 +++ b/engine/lib/engine/watchdog/rule1.js
-@@ -6,14 +6,17 @@
- // A paused engine (manual, timed or usage threshold) leaves the lead alone: it has nothing to go on with.
+@@ -7,16 +7,19 @@
  // Only cond `idle` is touched: rule 1's `swap-dialog` question is the context swap's (swap.js).
+ // Thinkers: not covered (an idle thinker waits for its user; the thread loop parks it). A thinker's helper is a teammate.
  const pause = require("../pause");
 +const queue = require("../queue");
  
@@ -311,17 +314,19 @@ index 514e616e..53031c1a 100644
  const COND = "idle";
  const ROLES = new Set(["lead", "worker", "teammate"]);
  
--// What the pane has left to do, or null. `turn`: the lead-run spec whose turn is open.
--function work(row, turn) {
-+// What the pane has left to do, or null. `turn`: the lead-run spec whose turn is open. `queued`: the engine's queue is not
-+// finished. Then a lead's pending tasks wait for it, and only one in progress is work for now.
-+function work(row, turn, queued) {
+ // What the pane has left to do, or null. `turn`: the lead-run spec whose turn is open. `plan`: the spec that waits for
+-// the lead's plan (`planning`, with none handed over yet).
+-function work(row, turn, plan) {
++// the lead's plan (`planning`, with none handed over yet). `queued`: the engine's queue is not finished. Then a lead's
++// pending tasks wait for it, and only one in progress is work for now. A `planning` spec is such a queue: `plan` goes first.
++function work(row, turn, plan, queued) {
    if (row.role === "lead" && turn) return `unclaimed your turn for ${turn}`;
+   if (row.role === "lead" && plan) return `unwritten plan for ${plan}`;
 +  if (row.role === "lead" && queued) return row.in_progress_tasks > 0 ? `${row.in_progress_tasks} of ${row.open_tasks} open tasks in progress` : null;
    return row.open_tasks > 0 ? `${row.open_tasks} open tasks` : null;
  }
  
-@@ -24,13 +27,14 @@ function check(snap, mem, now, caps, ctx) {
+@@ -28,13 +31,14 @@ function check(snap, mem, now, caps, ctx) {
    // the questions not cleared yet: one can outlive its timer (a usage-limit hold drops the timers)
    const asked = new Map(ctx.db.prepare("SELECT subject, created_at FROM watch_waits WHERE rule=? AND cond=? AND cleared_at IS NULL ORDER BY created_at")
      .all(N, COND).map((w) => [w.subject, w.created_at]));
@@ -332,11 +337,29 @@ index 514e616e..53031c1a 100644
    for (const row of snap.panes) {
      if (!ROLES.has(row.role) || row.state !== "prompt" || (row.teammates || []).length) continue;
      if (paused && row.role === "lead") continue;
--    const what = work(row, turn && turn.id);
-+    const what = work(row, turn && turn.id, queued);
+-    const what = work(row, turn && turn.id, plan && plan.id);
++    const what = work(row, turn && turn.id, plan && plan.id, queued);
      if (!what) continue;
      idle.add(row.pane);
      let timer = mem.get(row.pane, COND);
+diff --git a/engine/test/threads_plan.test.js b/engine/test/threads_plan.test.js
+index 99c9412e..dd6e0520 100644
+--- a/engine/test/threads_plan.test.js
++++ b/engine/test/threads_plan.test.js
+@@ -604,11 +604,11 @@ test("rule 1 nudges an idle lead that has a plan to write: `unwritten plan for <
+ });
+ 
+ test("rule 1 names no plan once the spec has its plan, or is no longer planning", async (t) => {
+-  const w = wd.world(t, { panes: [wd.lead({ since: 1000 + wd.CAPS.tick_s - wd.CAPS.r1_idle_s, open_tasks: 3 })], rules: [require("../lib/engine/watchdog/rule1")] });
++  const w = wd.world(t, { panes: [wd.lead({ since: 1000 + wd.CAPS.tick_s - wd.CAPS.r1_idle_s, open_tasks: 3, in_progress_tasks: 1 })], rules: [require("../lib/engine/watchdog/rule1")] });
+   dbm.put(w.db, "specs", { id: A, position: 0, runner: "engine", state: "planning", integration: "keep", push: 0, plan: PLAN, thread: "idea:alpha", created_at: 1, updated_at: 1 });
+   dbm.put(w.db, "specs", { id: B, position: 1, runner: "engine", state: "awaiting_you", integration: "keep", push: 0, plan: null, thread: "idea:beta", created_at: 1, updated_at: 1 });
+   await wd.tick(w);
+-  assert.deepEqual(wd.typed(w, "%1"), ["[Engine] idle 15 min with work pending: 3 open tasks"]);
++  assert.deepEqual(wd.typed(w, "%1"), ["[Engine] idle 15 min with work pending: 1 of 3 open tasks in progress"]);
+ });
+ 
+ test("the usage lines name --thread and plan-ready", async () => {
 diff --git a/engine/test/watchdog_rule1.test.js b/engine/test/watchdog_rule1.test.js
 index bc5c86ff..c4f6e2f8 100644
 --- a/engine/test/watchdog_rule1.test.js
@@ -413,7 +436,7 @@ index bc5c86ff..c4f6e2f8 100644
 ```
 
 ```json:metadata
-{"files": ["engine/lib/engine/watchdog/rule1.js", "engine/test/watchdog_rule1.test.js", "docs/ARCHITECTURE.md"], "verifyCommand": "(cd engine && node --test --test-reporter=tap --test-timeout=300000 test/watchdog_rule1.test.js test/watchdog_core.test.js)", "acceptanceCriteria": ["with a running, a queued or a parked spec, a lead idle past both limits (15 min, then 15 min more) with only pending tasks gets no nudge and no question", "with a queue running, one task in progress gives the nudge and then the question (`1 of 3 open tasks in progress`), and so does an unclaimed turn (`unclaimed your turn for docs/x.md`)", "a worker's and a teammate's pending tasks still count during a queue", "a question about pending tasks that was open when the queue started is cleared; when the queue ends the lead is nudged again", "the rule 1 tests that have no unfinished queue pass unedited; the only existing expectation that changes is the second half of `a lead's unclaimed turn is named before its open tasks…`, which has a running engine spec"], "modelTier": "mechanical"}
+{"files": ["engine/lib/engine/watchdog/rule1.js", "engine/test/watchdog_rule1.test.js", "engine/test/threads_plan.test.js", "docs/ARCHITECTURE.md"], "verifyCommand": "(cd engine && node --test --test-reporter=tap --test-timeout=300000 test/watchdog_rule1.test.js test/watchdog_core.test.js && node --test --test-reporter=tap --test-timeout=300000 --test-name-pattern='^rule 1 ' test/threads_plan.test.js)", "acceptanceCriteria": ["with a running, a queued or a parked spec, a lead idle past both limits (15 min, then 15 min more) with only pending tasks gets no nudge and no question", "with a queue running, one task in progress gives the nudge and then the question (`1 of 3 open tasks in progress`), and so does an unclaimed turn (`unclaimed your turn for docs/x.md`)", "a worker's and a teammate's pending tasks still count during a queue", "a question about pending tasks that was open when the queue started is cleared; when the queue ends the lead is nudged again", "a spec that waits for the lead's plan is still named during a queue: `rule 1 nudges an idle lead that has a plan to write…` passes unedited"], "modelTier": "mechanical"}
 ```
 
 ### Task 3: no fresh lead state shows as ❔
@@ -422,8 +445,8 @@ index bc5c86ff..c4f6e2f8 100644
 
 **Files:**
 - Modify: `tools/discord-bridge/lib/liveness.js` (`E`, `pick`, `replyLine`)
-- Modify: `tools/discord-bridge/bridge.js:676` (`liveTick`)
-- Modify: `tools/discord-bridge/README.md:65-69`
+- Modify: `tools/discord-bridge/bridge.js:1006` (`liveTick`)
+- Modify: `tools/discord-bridge/README.md:66-70`
 - Modify: `docs/ARCHITECTURE.md:294-303`
 - Modify: `tools/discord-bridge/test/desk.test.js:727-741`
 - Create: `tools/discord-bridge/test/liveness.test.js`
@@ -456,7 +479,7 @@ End the message with the attribution trailer your harness specifies.
 
 ```diff
 diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
-index cd09a17b..8d6425b8 100644
+index 3df4cdc6..846d2090 100644
 --- a/docs/ARCHITECTURE.md
 +++ b/docs/ARCHITECTURE.md
 @@ -293,14 +293,15 @@ The engine (`engine/lib/engine/lead_state.js`) writes `<discord dir>/lead-state.
@@ -478,10 +501,10 @@ index cd09a17b..8d6425b8 100644
  The remote-ask guard (`claude/plugin/scripts/remote-ask-guard.sh`, rule 2b) treats a lead that has no remote marker of its own as remote when `last-user-message.json` is at most 12 h old (43200 s) and no typed prompt in the lead's transcript is newer than its `ts`. A swapped lead's first message (`Read <doc> and continue from where the previous session left off.`) arrives as an `origin: human` row but does not count as typed, in this rule or when the guard decides whether to clear the marker. It then denies `AskUserQuestion` and never writes the marker. The project's discord dir comes from `DISCORD_STATE_DIR`, else from the tmux session of `TMUX_PANE`; any error fails open.
  
 diff --git a/tools/discord-bridge/README.md b/tools/discord-bridge/README.md
-index f1797ab9..729bd098 100644
+index 22f9ea7d..2d878d17 100644
 --- a/tools/discord-bridge/README.md
 +++ b/tools/discord-bridge/README.md
-@@ -62,10 +62,11 @@ What it does:
+@@ -63,10 +63,11 @@ What it does:
    are `status`, `queue`, `pause`, `resume`, `events <spec>`, `why <spec>`, `skip <spec>`, `reorder <spec> <position>`,
    `answer <spec> <option>`, `enqueue <spec path>` and `idea <text>`. The bridge decides with the engine's
    `engine/lib/desk/match.js`, so a command word in any other shape (`status of the build?`) is free text, and a command
@@ -497,10 +520,10 @@ index f1797ab9..729bd098 100644
  - With no engine running the row is written all the same, and for a command word, a reply to a desk card, a button tap or
    a queue reaction the home channel gets `engine not running; start it?` with `Start` and `Not now` buttons (once a minute
 diff --git a/tools/discord-bridge/bridge.js b/tools/discord-bridge/bridge.js
-index 67864bd5..619f7d51 100644
+index 16cf6a19..2680b61f 100644
 --- a/tools/discord-bridge/bridge.js
 +++ b/tools/discord-bridge/bridge.js
-@@ -673,7 +673,7 @@ function createBridge({ dir, client, ops = false, log = () => {}, now = Date.now
+@@ -1003,7 +1003,7 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
      const answered = L.bot_after.some((id) => !st.own_sent.includes(id));
      const want = liveness.pick(liveness.readState(path.join(dir, 'lead-state.json')), { ...L.target, answered }, now());
      if (!want || want === L.shown) return;
@@ -643,7 +666,7 @@ index 00000000..6f159ecb
 - [ ] each line comes from that suite's own summary line or exit code, run at the commit the note names
 - [ ] a suite that fails is written as `- <suite>: FAIL <test name>` and the task is reported as failed; no other file is edited and no expectation is changed
 
-**Verify:** `python3 -m unittest board.tests.test_panes board.tests.test_panes_runs board.tests.test_server_heartbeat && (cd engine && node --test --test-reporter=tap --test-timeout=300000 test/watchdog_*.test.js test/lead_state.test.js test/snapshot.test.js test/panes_start.test.js) && node --test --test-reporter=tap tools/discord-bridge/test/*.test.js && test "$(grep -c '^- .*: pass' docs/superpowers/notes/2026-12-25-false-alarms-suite-run.md)" -eq 7` → exit 0 (today exit 1: no note). The planner timed the three test commands at about 50 s together
+**Verify:** `python3 -m unittest board.tests.test_panes board.tests.test_panes_runs board.tests.test_server_heartbeat && (cd engine && node --test --test-reporter=tap --test-timeout=300000 test/watchdog_*.test.js test/threads_watchdog.test.js test/lead_state.test.js test/snapshot.test.js test/panes_start.test.js && node --test --test-reporter=tap --test-timeout=300000 --test-name-pattern='^rule 1 ' test/threads_plan.test.js) && node --test --test-reporter=tap tools/discord-bridge/test/*.test.js && test "$(grep -c '^- .*: pass' docs/superpowers/notes/2026-12-25-false-alarms-suite-run.md)" -eq 7` → exit 0 (today exit 1: no note). The planner timed the three test commands at about 100 s together (2026-12-31)
 
 **Steps:**
 
@@ -667,7 +690,7 @@ git commit -m "docs(notes): suite run of the false-alarms branch" -- docs/superp
 End the message with the attribution trailer your harness specifies.
 
 ```json:metadata
-{"files": ["docs/superpowers/notes/2026-12-25-false-alarms-suite-run.md"], "verifyCommand": "python3 -m unittest board.tests.test_panes board.tests.test_panes_runs board.tests.test_server_heartbeat && (cd engine && node --test --test-reporter=tap --test-timeout=300000 test/watchdog_*.test.js test/lead_state.test.js test/snapshot.test.js test/panes_start.test.js) && node --test --test-reporter=tap tools/discord-bridge/test/*.test.js && test \"$(grep -c '^- .*: pass' docs/superpowers/notes/2026-12-25-false-alarms-suite-run.md)\" -eq 7", "acceptanceCriteria": ["the note has exactly 7 lines of the form `- <suite>: pass (<count or rc>, <seconds> s)`: board, engine, bridge, and the four zsh jobs of Step 2", "each line comes from that suite's own summary line or exit code, run at the commit the note names", "a suite that fails is written as `- <suite>: FAIL <test name>` and the task is reported as failed; no other file is edited and no expectation is changed"], "modelTier": "standard", "review": "skip"}
+{"files": ["docs/superpowers/notes/2026-12-25-false-alarms-suite-run.md"], "verifyCommand": "python3 -m unittest board.tests.test_panes board.tests.test_panes_runs board.tests.test_server_heartbeat && (cd engine && node --test --test-reporter=tap --test-timeout=300000 test/watchdog_*.test.js test/threads_watchdog.test.js test/lead_state.test.js test/snapshot.test.js test/panes_start.test.js && node --test --test-reporter=tap --test-timeout=300000 --test-name-pattern='^rule 1 ' test/threads_plan.test.js) && node --test --test-reporter=tap tools/discord-bridge/test/*.test.js && test \"$(grep -c '^- .*: pass' docs/superpowers/notes/2026-12-25-false-alarms-suite-run.md)\" -eq 7", "acceptanceCriteria": ["the note has exactly 7 lines of the form `- <suite>: pass (<count or rc>, <seconds> s)`: board, engine, bridge, and the four zsh jobs of Step 2", "each line comes from that suite's own summary line or exit code, run at the commit the note names", "a suite that fails is written as `- <suite>: FAIL <test name>` and the task is reported as failed; no other file is edited and no expectation is changed"], "modelTier": "standard", "review": "skip"}
 ```
 
 ## For the lead after the merge
@@ -677,4 +700,4 @@ End the message with the attribution trailer your harness specifies.
 
 ## Follow-ups, not in this plan
 
-- `/ideas <project>` answers `no lead running for <project>` when the state is stale as well as when it is down (`tools/discord-bridge/lib/commands.js:241`). The spec covers only the text that goes with the mark.
+- `/ideas <project>` answers `no lead running for <project>` when the state is stale as well as when it is down (`tools/discord-bridge/lib/commands.js:222`). The spec covers only the text that goes with the mark.
