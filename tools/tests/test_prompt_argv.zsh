@@ -1,6 +1,5 @@
 source "${0:A:h}/lib.zsh"
 R="${0:A:h:h:h}"            # the checkout under test, not the live install
-path=(${path:#$R/bin})      # ab_path keeps a PATH that already holds <repo>/bin; the "<repo>/bin first" checks need it absent
 tt_setup
 stub="$(mktemp -d)"; trap 'rm -rf "$stub"; tt_teardown' EXIT INT TERM
 print -r -- '#!/bin/sh
@@ -35,6 +34,13 @@ check "lead marker not in the tmux session env"     test -z "$(grep '^-*AGENT_BO
 check "set-environment PATH has <repo>/bin" grep -qE "^PATH=${R}/bin:" <<< "$(tt show-environment -t '=tt:' PATH 2>&1)"
 out2="$(TC_TMUX=/nonexistent PATH="$stub:$PATH" $R/bin/claude-orchestrator 2>&1)"
 check "failing set-environment does not stop the launch" grep -qxF -- '--settings' <<< "$out2"
+
+# ab_path alone, on a PATH that holds <repo>/bin late and twice
+abp() { PATH="$1" /bin/zsh -fc 'source "$1/bin/_ab_claude.zsh"; ab_path' _ "$R" }
+# mutation: return PATH as it is when <repo>/bin is in it -> the first two fail
+check "ab_path: a late <repo>/bin comes first, once" test "$(abp "/a:/b c:$R/bin:/usr/bin:$R/bin")" = "$R/bin:/a:/b c:/usr/bin"
+check "ab_path: another checkout's bin does not stay in front" test "$(abp "/other/bin:$R/bin")" = "$R/bin:/other/bin"
+check "ab_path: an absent <repo>/bin is added" test "$(abp "/usr/bin:/bin")" = "$R/bin:/usr/bin:/bin"
 
 # a clone in a directory with a space (and a quote): each path is one argv word, no backslash left over
 sp="$(mktemp -d)/my proj's"; mkdir -p "$sp"; sp="${sp:A}"; cp -R "$R/bin" "$R/claude" "$sp/"

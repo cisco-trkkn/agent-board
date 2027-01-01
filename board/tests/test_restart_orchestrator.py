@@ -1,7 +1,9 @@
 import importlib.util
+import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -174,6 +176,16 @@ class RestartOrchestratorTest(unittest.TestCase):
     def test_shell_in_claude_window_restarts_without_confirm(self):
         fake = Fake([(1, "claude", False)], cmd="zsh")
         self.run_act(fake)
+        self.assertEqual(len(fake.find("respawn-pane")), 1)
+
+    def test_a_busy_status_in_the_default_state_folder_is_not_read(self):   # mutation: no TC_STATE in setUp -> refused as busy
+        status = Path(self.elsewhere) / f"tmux-ctl-{os.getuid()}" / "agent-status"   # tc_env.state_dir without TC_STATE
+        status.mkdir(parents=True)
+        (status / "s.json").write_text(json.dumps({"pane": "%7", "state": "busy", "updatedAt": time.time()}))
+        fake = Fake([(1, "claude", False)], rows=["> "])
+        with mock.patch.dict(os.environ, {"TMPDIR": self.elsewhere}):
+            self.assertEqual(server.mod_states(d=status), {"%7": "working"})   # the file is one the board would read
+            self.run_act(fake)
         self.assertEqual(len(fake.find("respawn-pane")), 1)
 
     def test_no_claude_window_creates_one(self):

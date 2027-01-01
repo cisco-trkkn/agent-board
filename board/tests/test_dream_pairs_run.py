@@ -187,14 +187,20 @@ class HistoryCheckTest(TwoPairs):
             subprocess.run(["git", "-C", str(self.repo)] + c, check=True, capture_output=True, env=env)
 
     def test_a_line_that_blame_dates_too_new_is_asked_not_settled(self):   # mutation: no history check -> settled
+        hosts = self.repo / "docs/hosts.md"
+        text = hosts.read_text()
+        hosts.unlink()   # the history starts again in date order, with this file last: it did not exist on the entries' days
+        subprocess.run(["git", "-C", str(self.repo), "update-ref", "-d", "HEAD"], check=True, capture_output=True)
         self.dated("2026-09-01", "# ports\n", "drop the port")
         self.dated("2026-10-01", "# ports\n\nport = 7701\n", "say the port")
         self.dated("2026-12-01", "# ports\n", "drop it again")
         self.dated("2026-12-20", "# ports\n\nport = 7701\n", "say the port again")
+        hosts.write_text(text)
+        self.commit_repo("fix: the host is alpha2")
         self.night("--force")
         p = self.pair(self.first)
         self.assertEqual(p["state"], "open")
-        self.assertIn("stood in the history on 2026-09-01", p["why"])
+        self.assertIn("stood in the history on 2026-10-01", p["why"])
         self.assertIsNotNone(p["judged"])
         self.assertIsNotNone(p["asked"])
         self.assertIn(L + "\n", self.core.read_text())
