@@ -119,7 +119,9 @@ function onMessage(dctx, row, p) {
   if (!text) return { drop: "empty message" };
   const replyCard = cardRow(db, p.reply_card);
   if (replyCard) dctx = { ...dctx, about: { spec: replyCard.spec } };
-  const option = optionWord(replyCard, text);
+  // the table row of a board or lead row's card (no wait)
+  const asked = replyCard && replyCard.wait === null ? db.prepare("SELECT * FROM questions WHERE card=?").get(replyCard.id) : null;
+  const option = optionWord(replyCard, text, asked && asked.source);
   const skip = !!p.reaction && text === "skip"; // a ⏭️ reaction (the bridge marks its row `reaction`)
   const typed = match(text, { specs: specIds(db), replyCard }); // null: no command word and no unused card's option
   // only a command word, a card's option word or a reaction is the desk's; any other text, never-list or not, is the
@@ -129,7 +131,7 @@ function onMessage(dctx, row, p) {
   if (never(text) && !(typed && !option && ACTIONS[typed.action] && ACTIONS[typed.action].kind === "direct")) { reply(dctx, "action", NEVER_REPLY, { row: row.id, action: "never" }); return undefined; }
   // a board or lead row's card has no wait: the typed option does what its button does
   if (option && replyCard.wait === null) {
-    return answerQuestion(dctx, db.prepare("SELECT * FROM questions WHERE card=?").get(replyCard.id), option, p.author_id, row.id);
+    return answerQuestion(dctx, asked, option, p.author_id, row.id);
   }
   // an option word replying to a question card answers that card's own wait, never one asked since (desk spec §5, §6)
   if (option) {

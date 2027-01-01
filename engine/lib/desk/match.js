@@ -3,6 +3,7 @@
 // question card, maps straight to an action. Pure: no database, no clock.
 const path = require("node:path");
 const paths = require("../engine/paths");
+const { labelOf } = require("../questions/text");
 
 const SPEC_PATH = /^docs\/superpowers\/specs\/[A-Za-z0-9][A-Za-z0-9._-]*\.md(#part-[0-9]+)?$/;
 const SPEC_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*(#part-[0-9]+)?$/;
@@ -30,11 +31,12 @@ function specPath(arg) {
   return SPEC_PATH.test(p) ? p : null;
 }
 
-// The question card's option that `text` is, in any case: the card's own spelling, else undefined.
-function optionWord(card, text) {
+// The question card's option that `text` is, in any case: the card's own spelling, else undefined. `source`, the card's
+// question row's, lets a card with no wait take its button's label too; a wait's card takes only the option word.
+function optionWord(card, text, source) {
   if (!card || card.type !== "question") return undefined;
   const t = String(text === undefined || text === null ? "" : text).trim().toLowerCase();
-  return String(card.options || "").split("|").filter(Boolean).find((o) => o.toLowerCase() === t);
+  return String(card.options || "").split("|").filter(Boolean).find((o) => o.toLowerCase() === t || (card.wait === null && labelOf(source, o).toLowerCase() === t));
 }
 
 // `pause`, `pause until HH:MM`, `pause <n>h|<n>m`, `pause at <1-100>%|off [5h|weekly]`. A shape that starts like one of

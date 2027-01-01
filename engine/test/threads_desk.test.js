@@ -500,6 +500,15 @@ run("a typed option never answers another thread's row; an unmatched word is the
   assert.deepEqual([h.messages(a).map((m) => m.text), h.messages(b).map((m) => m.text)], [["allow"], ["maybe"]]);
 });
 
+run("a typed button label answers a memory card in its thread", async (h) => {
+  const [a] = await h.activate("aa");
+  const card = await withRow(h, { source: "memory", thread: a, options: ["a", "b", "both"] });
+  h.msg(a, "both are TRUE", { reply_card: card.id });
+  await h.tick();
+  assert.equal(answerOf(h), "both");
+  assert.deepEqual(h.messages(a), []);
+});
+
 run("a typed reply to a hold card in its thread approves nothing", async (h) => {
   const [a] = await h.activate("aa");
   const card = await withCard(h, a, { step: "core:hold:abc" });

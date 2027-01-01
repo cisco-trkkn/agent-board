@@ -164,14 +164,14 @@ function command(dctx, t, word, p, rowId) {
   return undefined;
 }
 
-// A typed option replying to the card of a board or lead row of this thread (no wait) does what its button does. The row
+// A typed option or button label replying to the card of a board or lead row of this thread (no wait) does what its button does. The row
 // is the thread's by its own key, else its spec's, as its card is placed (desk inThread). -> true when it was taken.
 function answeredRow(dctx, t, p, rowId) {
   const { db } = dctx;
   const card = db.prepare("SELECT * FROM desk_cards WHERE id=? AND type='question' AND wait IS NULL").get(String(p.reply_card));
-  const option = optionWord(card, p.text);
+  const q = card ? db.prepare("SELECT * FROM questions WHERE card=?").get(card.id) : null;
+  const option = optionWord(card, p.text, q && q.source);
   if (!option) return false;
-  const q = db.prepare("SELECT * FROM questions WHERE card=?").get(card.id);
   const spec = q && q.spec ? db.prepare("SELECT thread FROM specs WHERE id=?").get(q.spec) : null;
   if (!q || (q.thread || (spec && spec.thread)) !== t.key) return false;
   if (never(p.text)) say(dctx, t.key, NEVER_REPLY);

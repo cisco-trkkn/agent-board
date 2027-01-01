@@ -241,6 +241,18 @@ test("a repeated typed reply and a tap for one card store one answer and one eve
   } finally { h.done(); }
 });
 
+test("a typed button label answers a memory card, in any case", () => {
+  for (const [text, option] of [["Both are true", "both"], ["  a IS right ", "a"]]) {
+    const h = mk();
+    try {
+      asked(h, { source: "memory", subject: "memory", question: "which?", options: ["a", "b", "both"] });
+      h.type("c1", text);
+      assert.equal(h.q(1).answer, option, text);
+      assert.equal(h.replies().length, 1);
+    } finally { h.done(); }
+  }
+});
+
 test("a typed option never approves a hold, and a wait's card keeps its old path", () => {
   const h = mk();
   try {
