@@ -315,7 +315,7 @@ def deliver_comments(sessions):
         lead = next((w["panes"][0] for w in s["windows"] if w["name"] == "claude" and w["panes"]), None)
         if (lead is None or lead["kind"] != "claude") and tc_env.desk_on(s["name"]):   # the lead it was queued for is gone
             for line in COMMENTS.drop_discord(s["name"]):
-                discord_controls.refuse(s["name"], line)
+                discord_controls.refuse(s["name"], line, held=True)
         for w in s["windows"]:
             if w["name"] == "claude" and w["panes"]:
                 p = w["panes"][0]

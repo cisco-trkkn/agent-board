@@ -186,6 +186,10 @@ class Base(unittest.TestCase):
         self.pending_file.parent.mkdir(parents=True, exist_ok=True)
         self.pending_file.write_text(json.dumps({p: {"project": p, "user": user, "iid": "I2", "url_ts": url_ts} for p in projects}))
 
+    def requests(self):
+        """The states of the /ideas requests."""
+        return [json.loads(f.read_text())["state"] for f in (tc_env.shared_dir() / "ideas").glob("req-*.json")]
+
     def ctl(self, *rest):
         return [str(cmds.discord_dialogs.BIN / "tmux-ctl"), "engine", "pane", *rest]
 
@@ -562,6 +566,33 @@ class Commands(Base):
         self.assertEqual([r["state"] for r in reqs], ["closed"])
         self.assertEqual(cmds.discord_ideas.expire(NOW * 2), 0)
         self.assertEqual(self.outbox(), [])
+
+    def test_ideas_refused_by_the_board_is_told_once_without_the_line(self):
+        # mutation: quote the line in refuse() -> the text holds "tmux-ctl"; audit there whatever `held` -> two rows
+        def refused(p, t):
+            dc.refuse(p, t)
+            raise dc.NoLead()
+        self.send(self.slash("ideas", bridge="a"), add=refused)
+        self.assertEqual([o["text"] for o in self.outbox()],
+                         ["ℹ️ no lead is running, so /ideas was not sent; start one with `/lead restart`, then run /ideas again"])
+        self.assertEqual([(a["user"], a["target"], a["result"]) for a in self.audit()], [("U1", "ideas:a", "no lead running")])
+        self.assertEqual((self.requests(), cmds.discord_ideas.expire(NOW * 2)), (["closed"], 0))
+
+    def test_ideas_that_fails_is_told_closed_and_audited(self):
+        # mutation: drop the except in _ideas -> no post and no audit row
+        def broken(p, t):
+            raise OSError("disk gone")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.send(self.slash("ideas", bridge="a"), add=broken)
+        self.assertEqual([o["text"] for o in self.outbox()],
+                         ["ℹ️ /ideas was not sent: the board could not pass it to the lead; run it again, or ask the lead in this channel"])
+        self.assertEqual([(a["target"], a["result"]) for a in self.audit()], [("ideas:a", "failed")])
+        self.assertEqual((self.requests(), cmds.discord_ideas.expire(NOW * 2)), (["closed"], 0))
+
+    def test_ideas_that_cannot_be_stored_is_told_and_audited(self):
+        with mock.patch.object(cmds.discord_ideas, "_write", side_effect=OSError("disk full")), contextlib.redirect_stderr(io.StringIO()):
+            self.send(self.slash("ideas", bridge="a"))
+        self.assertEqual((len(self.outbox()), self.results(), self.lines), (1, ["failed"], []))
 
     def test_a_failing_handler_never_stops_the_step(self):
         # mutation: drop the try around handle_event -> the first event's error ends the step

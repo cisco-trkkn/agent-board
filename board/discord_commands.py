@@ -283,6 +283,19 @@ def _passed(add_line, project, line):
     return True
 
 
+def _ideas(project, add_line):
+    """/ideas: the user was told "asked the lead", so a request that fails is told too, once. With no lead running the
+    refusal (discord_controls.refuse) has told them."""
+    try:
+        result = discord_ideas.request(project, project, lambda p, line: _passed(add_line, p, line), time.time())
+    except Exception as e:   # noqa: BLE001 -- request() has closed it
+        print(f"discord_commands: /ideas failed ({project}): {type(e).__name__}", file=sys.stderr, flush=True)
+        result = "failed"
+    if result not in ("asked", "no lead running"):
+        discord_controls.say(project, discord_controls.IDEAS_FAILED)
+    return result
+
+
 def handle_event(project, d, ev, add_line, allow, run=None, spawn=None):
     """One slash / modal / read / rejected / np_token event of `project`, whose dir is `d`: act, audit there, return the result."""
     user, kind = str(ev.get("user") or ""), str(ev.get("type") or "")
@@ -300,7 +313,7 @@ def handle_event(project, d, ev, add_line, allow, run=None, spawn=None):
     elif kind == "read":
         result = "answered"
     elif kind == "slash" and ev.get("command") == "ideas":
-        result = discord_ideas.request(project, project, lambda p, line: _passed(add_line, p, line), time.time())
+        result = _ideas(project, add_line)
         discord_feed.audit_append(d, user, kind, f"ideas:{ev.get('project') or 'all'}", result)
         return result
     elif not discord_views.known(project):
