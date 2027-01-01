@@ -113,6 +113,12 @@ class Base(unittest.TestCase):
         sep = "~|~"
         if a[0] == "list-sessions":
             return "".join(f"{n}{sep}{g}{sep}{b}\n" for n, g, b in self.tmux_sessions)
+        if a[0] == "has-session":
+            name = a[a.index("-t") + 1].lstrip("=")
+            if name not in [n for n, _, _ in self.tmux_sessions]:
+                if check:
+                    raise RuntimeError(f"can't find session: {name}")
+            return ""
         if a[0] == "list-windows":
             sess = a[a.index("-t") + 1].lstrip("=").rstrip(":")
             if sess not in self.tmux_windows:
@@ -210,6 +216,14 @@ class Lead(Base):
         self.send(self.lead("restart"))
         self.assertEqual(self.runs, [self.ctl("start", "--role", "lead", "--session", "a", "--project", "a")])
 
+    def test_lead_restart_with_the_session_closed_says_so_and_runs_nothing(self):
+        # mutation: drop the has-session check -> run is called with `pane start` and its error goes to the user
+        self.tmux_sessions, self.tmux_windows = [], {}
+        self.send(self.lead("restart"))
+        self.assertEqual(self.runs, [])
+        self.assertEqual(self.ireplies(), [{"op": "ireply", "iid": "I1", "content": "ℹ️ the a session is closed; open it with `agent-board dev` and retry"}])
+        self.assertEqual([(a["target"], a["result"]) for a in self.audit()], [("a:lead:restart", "no session")])
+
     def test_lead_handoff_swaps_the_pane_with_the_newest_doc(self):
         self.views({"a": {"doc": "/h/new.md"}})
         self.send(self.lead("handoff"))
@@ -239,9 +253,10 @@ class Lead(Base):
 
     def test_lead_failure_is_ireplied_and_audited(self):
         self.run_err = RuntimeError("engine: no claude window")
+        self.tmux_windows = {"a": [("shell", "@3", "%1")]}   # the session is open, its lead pane is gone
         self.send(self.lead("restart"))
         self.assertEqual(self.ireplies()[0]["content"], "ℹ️ lead restart failed: engine: no claude window")
-        self.assertEqual(self.results()[-1], "failed")
+        self.assertEqual(self.results(), ["failed"])
 
     def test_lead_bad_action_other_project_or_stranger_runs_nothing(self):
         self.send(self.lead("nuke"))

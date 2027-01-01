@@ -128,6 +128,12 @@ def _lead_event(d, project, user, ev, run, spawn):
         found = None
     ctl = str(discord_dialogs.BIN / "tmux-ctl")
     if action == "restart":
+        if not found:
+            try:
+                _tmux("has-session", "-t", f"={project}", check=True)
+            except Exception:   # noqa: BLE001 -- no session, or no tmux server: both are closed
+                _ireply(d, iid, f"the {project} session is closed; open it with `agent-board dev` and retry")
+                return "no session"
         if found:
             argv = [ctl, "engine", "pane", "restart", found[1], "--project", project]
         else:
