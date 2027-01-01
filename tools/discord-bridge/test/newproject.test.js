@@ -544,6 +544,7 @@ function machine() {
   const bridge = createBridge({ dir, client, sleep: async () => {}, Rest: restOver(client) });
   const py = (...args) => JSON.parse(execFileSync('python3', ['-I', '-B', '-c', DRIVER, BOARD, ...args], {
     env: { PATH: process.env.PATH, HOME: path.join(root, 'home'), TC_STATE: root }, encoding: 'utf8', timeout: 10000,
+    stdio: 'pipe', // keeps the child's progress lines out of the suite; a failing child's stderr is in the thrown message
   }));
   const seen = new Set();
   // one bridge tick on the outbox, then on_result with the event file(s) it wrote

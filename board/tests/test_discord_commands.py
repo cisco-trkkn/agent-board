@@ -114,8 +114,9 @@ class Base(unittest.TestCase):
         if a[0] == "list-sessions":
             return "".join(f"{n}{sep}{g}{sep}{b}\n" for n, g, b in self.tmux_sessions)
         if a[0] == "has-session":
-            name = a[a.index("-t") + 1].lstrip("=")
-            if name not in [n for n, _, _ in self.tmux_sessions]:
+            target = a[a.index("-t") + 1]
+            name, names = target.lstrip("="), [n for n, _, _ in self.tmux_sessions]
+            if not (name in names if target.startswith("=") else any(n.startswith(name) for n in names)):   # tmux: no "=" matches a prefix
                 if check:
                     raise RuntimeError(f"can't find session: {name}")
             return ""
@@ -218,7 +219,8 @@ class Lead(Base):
 
     def test_lead_restart_with_the_session_closed_says_so_and_runs_nothing(self):
         # mutation: drop the has-session check -> run is called with `pane start` and its error goes to the user
-        self.tmux_sessions, self.tmux_windows = [], {}
+        # mutation: drop the "=" of its target -> the other project's "alpha" session counts as "a"
+        self.tmux_sessions, self.tmux_windows = [("alpha", "", "")], {}
         self.send(self.lead("restart"))
         self.assertEqual(self.runs, [])
         self.assertEqual(self.ireplies(), [{"op": "ireply", "iid": "I1", "content": "ℹ️ the a session is closed; open it with `agent-board dev` and retry"}])
