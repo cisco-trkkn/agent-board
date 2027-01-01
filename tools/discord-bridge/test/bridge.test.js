@@ -1004,15 +1004,15 @@ test('a reply is disarmed only after its event is written', async () => {
   assert.deepStrictEqual(s.st().reply_armed, {});
 });
 
-test('an approval or card op left in an outbox is dropped with one log line and the ops after it go on', async () => {
+test('an approval or card op left in an outbox moves to failed/ as invalid and the ops after it go on', async () => {
   const s = setup();
   s.put({ op: 'approval', key: 'ak', kind: 'perm', text: 'run it', mention_user: false });
   s.put({ op: 'card', text: 'status' });
   s.put(post('after'));
   await s.bridge.tick();
   assert.deepStrictEqual(s.client.callsOf('send').map((c) => c.payload.content), ['after']);
-  assert.deepStrictEqual([s.files(), s.failed()], [[], []]);
-  assert.deepStrictEqual(s.logs.filter((l) => l.startsWith('dropped old')), ['dropped old approval op', 'dropped old card op']);
+  assert.deepStrictEqual([s.files(), s.failed().filter((f) => f.endsWith('.json')).length], [[], 2]);
+  assert.deepStrictEqual(s.logs.filter((l) => l.startsWith('failed ')).map((l) => l.split(': ')[1]), ['invalid op', 'invalid op']);
 });
 
 // A folder without .env: the run stops before it could reach Discord.

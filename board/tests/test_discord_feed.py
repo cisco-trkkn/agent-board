@@ -89,7 +89,8 @@ class OutboxTest(Base):
             self.assertEqual(names[k], sorted(names[k]))
 
     def test_validation(self):
-        bad = [{"op": "nope"}, {"op": "card", "text": "t", "extra": 1}, {"op": "card"},
+        bad = [{"op": "nope"}, {"op": "card", "text": "t"},
+               {"op": "approval", "key": "k", "kind": "perm", "text": "t", "mention_user": True},
                post(tier="routine"), post(tier="loud"), {"op": "thread", "key": "k"},
                {"op": "archive", "key": "k", "x": 1}, "notadict",
                {"op": "post", "text": "x", "tier": "progress"}]
@@ -99,7 +100,7 @@ class OutboxTest(Base):
         self.assertFalse((self.dir / "outbox").exists() and self.names())
 
     def test_valid_shapes(self):
-        for op in (post(thread_key="t", link_thread_key="t", files=["/a"]), {"op": "card", "text": "c"},
+        for op in (post(thread_key="t", link_thread_key="t", files=["/a"]), {"op": "presence", "text": "c"},
                    {"op": "thread", "key": "k", "title": "T"}, {"op": "archive", "key": "k"}):
             df.outbox_write(self.dir, op)
         self.assertEqual(len(self.names()), 4)
@@ -110,7 +111,7 @@ class OutboxTest(Base):
             if i % 5 == 0:
                 op = post(f"m{i}", tier="critical", mention=True)
             elif i % 3 == 0:
-                op = {"op": "card", "text": f"c{i}"}
+                op = {"op": "needs_you", "text": f"c{i}"}
             else:
                 op = post(f"p{i}")
             kinds.append(op)
@@ -120,11 +121,11 @@ class OutboxTest(Base):
         texts = [json.loads((self.dir / "outbox" / n).read_text()).get("text") for n in names]
         for i in range(0, 205, 5):
             self.assertIn(f"m{i}", texts)
-        # cards went first: the oldest card is gone before any non-card, non-mention survivor was lost
+        # old boards went first: the oldest one is gone before any other non-mention survivor was lost
         self.assertNotIn("c3", texts)
         self.assertIn("p1", texts)
 
-    def test_cap_oldest_mention_survives_without_cards(self):
+    def test_cap_oldest_mention_survives_without_old_boards(self):
         df.outbox_write(self.dir, post("M", tier="decision", mention=True))
         for i in range(204):
             df.outbox_write(self.dir, post(f"p{i}"))
@@ -449,22 +450,9 @@ class AuditTest(Base):
         self.assertEqual(len((self.dir / "audit.jsonl").read_text().splitlines()), 2)
 
 
-class KeysAndApprovalTest(Base):
-    def test_check_accepts_approval_and_post_key(self):
-        df._check({"op": "approval", "key": "k", "kind": "perm", "text": "t", "mention_user": True})
-        df._check({"op": "approval", "key": "k", "kind": "question", "text": "t", "mention_user": True, "link": "https://x", "project": "a"})
+class KeysTest(Base):
+    def test_check_accepts_post_key(self):
         df._check({"op": "post", "text": "t", "tier": "critical", "mention_user": True, "key": "k"})
-        with self.assertRaises(ValueError):
-            df._check({"op": "approval", "key": "k", "kind": "bogus", "text": "t", "mention_user": True})
-        with self.assertRaises(ValueError):
-            df._check({"op": "approval", "key": "k", "kind": "perm", "text": "t"})
-
-    def test_approval_survives_cap(self):
-        df.outbox_write(self.dir, {"op": "approval", "key": "k", "kind": "perm", "text": "t", "mention_user": True})
-        for _ in range(df.CAP + 5):
-            df.outbox_write(self.dir, {"op": "post", "text": "x", "tier": "progress", "mention_user": False})
-        ops = [json.loads(f.read_text())["op"] for f in (self.dir / "outbox").glob("*.json")]
-        self.assertEqual(ops.count("approval"), 1)
 
     def test_decision_post_gets_key_and_merge_key(self):
         evs = [{"ts": 5, "project": "a", "spec": "s", "kind": "needs_you", "tier": "decision", "text": "hi", "refs": {}},

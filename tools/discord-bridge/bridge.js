@@ -1053,10 +1053,7 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
     try { await sendOwn(await home(), { content: sp.content, allowedMentions: { parse: [] }, ...(sp.files.length ? { files: sp.files } : {}) }); } finally { sp.done(); }
   }
 
-  // `card` and `approval` ops of an older board that are still in an outbox: consumed, nothing is sent.
-  const dropOld = (op) => { say(`dropped old ${op.op} op`); };
-
-  const handlers = { needs_you: drawNeedsYou, liveness_reply: opLivenessReply, liveness: opLiveness, create_channel: opCreateChannel, channel_overwrite: opChannelOverwrite, ireply: opIreply, presence: opPresence, approval: dropOld, dialog: opDialog, prompt: opPrompt, edit: opEdit, post: opPost, card: dropOld, thread: opThread, archive: opArchive, idea_thread: opIdeaThread };
+  const handlers = { needs_you: drawNeedsYou, liveness_reply: opLivenessReply, liveness: opLiveness, create_channel: opCreateChannel, channel_overwrite: opChannelOverwrite, ireply: opIreply, presence: opPresence, dialog: opDialog, prompt: opPrompt, edit: opEdit, post: opPost, thread: opThread, archive: opArchive, idea_thread: opIdeaThread };
 
   // Run fn until it succeeds; 5xx/network backs off 1s,2s,4s… capped at 60s. Throws on 4xx.
   async function withRetry(fn) {

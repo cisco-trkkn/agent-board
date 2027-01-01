@@ -15,7 +15,7 @@ What it does:
   bottom of the channel and pins it, unpins and deletes the old one and deletes Discord's "pinned a message" notice; a
   text too long for the board comes attached as `board.md`. If the pin fails, the old board stays (edited in place) and
   one line says so. A status card from before the board is deleted (after the first board draw, or once the client is
-  ready when there is no board). A `card` or `approval` op still in an outbox is dropped with one log line. The bot needs
+  ready when there is no board). The bot needs
   **Manage Messages** and **Pin Messages**.
 - Keeps one public thread per key (`thread`, `archive`), and posts (`post`, with optional mention, deep link and files).
 - `post` `files` (absolute paths): at most 10 per post and 25 MB each. A missing file is dropped and the text gains
