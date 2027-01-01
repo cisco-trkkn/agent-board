@@ -341,6 +341,126 @@ class HistoryTest(Base):
             self.assertIsNone(DE.history_refusal(str(self.repo), {}, "a", {"kind": "commit", "ref": "abc"}))
 
 
+# the head comment of claude/plugin/scripts/agent-name-guard.sh before and after d6158db7 (2026-12-15), as it stood on
+# main; the losing entry of pair 4h5x7y dates from 2026-11-30
+GUARD = "claude/plugin/scripts/agent-name-guard.sh"
+GUARD_HEAD = """#!/usr/bin/env bash
+# PreToolUse(Agent): in a dev lead, deny an Agent call that has no name, or a fork, so every agent the lead starts opens
+# in its own \u2726 window where the user can watch it. The lead marker AGENT_BOARD_LEAD=1 is exported only by
+"""
+GUARD_TAIL = """# accepted and changes nothing. Fail-open on any parse or runtime error.
+[[ "$AGENT_NAME_GUARD" == 0 || "$AGENT_BOARD_LEAD" != 1 ]] && { cat >/dev/null; exit 0; }
+input=$(cat) || exit 0
+"""
+GUARD_OLD = GUARD_HEAD + """\
+# bin/claude-orchestrator into the lead's own process (never the tmux session environment), so teammates, tmux-ctl agent
+# workers and the overseer are never checked. Kill switch: AGENT_NAME_GUARD=0. --scoped (the plugin registration) is
+""" + GUARD_TAIL
+GUARD_NEW = GUARD_HEAD + """\
+# bin/claude-orchestrator into the lead's own process (never the tmux session environment), so teammates and tmux-ctl agent
+# workers are never checked. Kill switch: AGENT_NAME_GUARD=0. --scoped (the plugin registration) is
+""" + GUARD_TAIL
+GUARD_A = entry("a teammate cannot web-fetch: agent-name-guard blocks an unnamed web-fetch agent", GUARD, "2026-11-30")
+GUARD_B = entry("teammates and workers are never checked by agent-name-guard", GUARD, "2026-12-20")
+
+
+class RefusalBase(Base):
+    def refused(self, quote, name="docs/ports.md", a=A, b=B, loser="a"):
+        pack = self.gather(a=a, b=b)
+        return DE.history_refusal(str(self.repo), pack, loser, {"kind": "file", "ref": name, "quote": quote})
+
+    def refused_guard(self, quote):
+        self.commit(GUARD, GUARD_OLD, "2026-11-09T12:00:00")
+        self.commit(GUARD, GUARD_NEW, "2026-12-15T12:00:00")
+        return self.refused(quote, GUARD, GUARD_A, GUARD_B)
+
+
+class NothingNewTest(RefusalBase):
+    """A line that only rewords or reflows what the file said on the losing entry's day is not new proof."""
+    OLD_DAY, NEW_DAY = "2026-11-02T12:00:00", "2026-12-20T12:00:00"
+
+    def change(self, old, new, name="docs/ports.md"):
+        self.commit(name, old, self.OLD_DAY)
+        self.commit(name, new, self.NEW_DAY)
+
+    def test_the_reworded_comment_of_4h5x7y_is_refused(self):   # mutation: _nothing_new returns None
+        for quote in ("so teammates and tmux-ctl agent", "workers are never checked."):
+            with self.subTest(quote=quote), mock.patch.object(DE, "_only_comment", lambda *a: None, create=True):
+                self.assertIn("only rewords", self.refused_guard(quote))
+                self.git("update-ref", "-d", "HEAD")
+
+    def test_a_reflowed_line_is_refused(self):   # mutation: compare line by line -> settles
+        self.change("The board listens on\nport 7701 for every\nproject.\n",
+                    "The board listens on port 7701\nfor every project.\n")
+        self.assertIn("only rewords", self.refused("The board listens on port 7701"))
+
+    def test_case_and_punctuation_do_not_count(self):   # mutation: drop .lower() -> settles
+        self.change("the board, on port 7701.\n", "The Board: on port (7701)!\n")
+        self.assertIn("only rewords", self.refused("The Board: on port"))
+
+    def test_a_changed_number_name_or_path_settles(self):   # mutation: drop the digits, "-" or "/" from _PLAIN_WORD
+        for old, new in (("the board listens on port 7700 here", "the board listens on port 7701 here"),
+                         ("the offset of the board is 5 rows", "the offset of the board is -5 rows"),
+                         ("the board runs on host alpha1 now", "the board runs on host alpha2 now"),
+                         ("the board copies docs/a.md over lib/b.md", "the board copies docs/b.md over lib/a.md")):
+            with self.subTest(new=new):
+                self.change(old + "\n", new + "\n")
+                self.assertIsNone(self.refused(new))
+                self.git("update-ref", "-d", "HEAD")
+
+    def test_words_far_apart_in_the_old_file_are_no_passage(self):   # mutation: search the whole file for each word
+        self.change("the board starts\n" + "filler text here\n" * 9 + "port 7701\n", "the board port 7701\n")
+        self.assertIsNone(self.refused("the board port 7701"))
+
+    def test_the_file_as_it_stood_at_the_end_of_the_entrys_day(self):   # mutation: --until without the time, or the day before
+        self.commit("docs/ports.md", "gone\n", "2026-11-01T12:00:00")
+        self.commit("docs/ports.md", "the port is 7701 for all\n", "2026-11-02T23:30:00")
+        self.commit("docs/ports.md", "for all, the port is 7701\n", self.NEW_DAY)
+        self.assertIn("only rewords", self.refused("for all, the port is 7701"))
+
+    def test_a_side_branch_merged_later_does_not_count(self):   # mutation: drop --first-parent -> refused
+        self.commit("docs/ports.md", "intro\n", "2026-11-01T12:00:00")
+        self.git("checkout", "-qb", "side")
+        self.commit("docs/ports.md", "intro\nthe port is 7701 for all\n", "2026-11-02T12:00:00")
+        self.git("checkout", "-q", "main")
+        self.commit("docs/x.md", "x\n", "2026-11-02T11:00:00")
+        env = dict(os.environ, GIT_AUTHOR_DATE=self.NEW_DAY, GIT_COMMITTER_DATE=self.NEW_DAY)
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "side", env=env)
+        self.commit("docs/ports.md", "intro\nfor all, the port is 7701\n", self.NEW_DAY)
+        self.assertIsNone(self.refused("for all, the port is 7701"))
+
+    def test_a_file_that_did_not_exist_yet_refuses_nothing(self):   # mutation: a missing file counts as unread
+        self.commit("docs/other.md", "x\n", "2026-11-01T12:00:00")
+        self.commit("docs/ports.md", "port = 7701\n", self.NEW_DAY)
+        self.assertIsNone(self.refused("port = 7701"))
+
+    def test_an_old_file_that_cannot_be_read_refuses(self):   # mutation: return None when git fails
+        self.change("port = 7700\n", "port = 7701\n")
+        real = DE._git
+        for verb in ("rev-list", "ls-tree", "cat-file"):
+            pack = self.gather()
+            with self.subTest(verb=verb), mock.patch.object(
+                    DE, "_git", lambda root, *a, **kw: None if a[0] == verb else real(root, *a, **kw)):
+                why = DE.history_refusal(str(self.repo), pack, "a",
+                                         {"kind": "file", "ref": "docs/ports.md", "quote": "port = 7701"})
+                self.assertIn("as it stood on 2026-11-02 cannot be read", why or "")
+
+    def test_the_time_limit_covers_the_old_file(self):   # mutation: a limit of its own for _nothing_new
+        self.change("port = 7700\n", "port = 7701\n")
+        pack, real, clock, limits = self.gather(), subprocess.run, [1000.0], []
+
+        def run(cmd, **kw):
+            limits.append(kw["timeout"])
+            clock[0] += 4
+            return real(cmd, **kw)
+
+        with mock.patch.object(DE.subprocess, "run", run), mock.patch.object(DE.time, "monotonic", lambda: clock[0]):
+            why = DE.history_refusal(str(self.repo), pack, "a",
+                                     {"kind": "file", "ref": "docs/ports.md", "quote": "port = 7701"})
+        self.assertIn("cannot be read", why)
+        self.assertEqual(limits, [10, 6, 2])
+
+
 class RedactTest(Base):
     def test_keys_and_tokens_are_redacted_in_the_pack_and_the_file(self):
         key = "-----BEGIN PRIVATE KEY-----\nport7701SECRETBODY\n-----END PRIVATE KEY-----"

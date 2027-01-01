@@ -28,6 +28,8 @@ PACK_BYTES, RUN_BYTES = 8000, 40000
 BLAME_SECONDS, GATHER_SECONDS = 10, 120   # per file, and for all pairs of a run
 HISTORY_SECONDS = 10   # one history_refusal call: the searches of the whole history for the quoted lines
 WORD_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./:-]{3,}|\d{2,}")
+# rule 1 of history_refusal: numbers (with their sign), names and paths are words; case and other punctuation do not count
+_PLAIN_WORD = re.compile(r"(?:(?<!\w)-(?=\d))?\w+(?:[./-]\w+)*")
 _DATE_TAIL = re.compile(r" · \d{4}-\d{2}-\d{2}( · src:\S+)?$")
 _TRAILER = re.compile(r"(?:[A-Za-z][A-Za-z-]*: |🤖 )")
 
@@ -220,12 +222,61 @@ def _gone_piece(root, ref, name):
             "text": f'{name} was removed by commit {sha[:12]} "{_clean(subject)}" on {day}'}
 
 
+def _holds_all(old, line):
+    """True when a passage of `old` holds every word of `line`. A passage is a run of words, whatever the line breaks, half
+    as long again as the line: a rewording that added or moved a few words still finds its old self."""
+    need = [w.lower() for w in _PLAIN_WORD.findall(line)]
+    words = [w.lower() for w in _PLAIN_WORD.findall(old)]
+    wanted, size, seen, missing = set(need), len(need) + len(need) // 2, {}, len(set(need))
+    if not missing:
+        return True   # a line without a word says nothing new
+    for i, w in enumerate(words):
+        if w in wanted:
+            seen[w] = seen.get(w, 0) + 1
+            missing -= seen[w] == 1
+        if i >= size and words[i - size] in wanted:
+            seen[words[i - size]] -= 1
+            missing += seen[words[i - size]] == 0
+        if not missing:
+            return True
+    return False
+
+
+def _nothing_new(root, branch, name, texts, since, deadline):
+    """Why the lines `texts` of the file `name` say nothing new after the day `since`, or None. They are compared with
+    the file as it stood on `branch` at the end of that day; a file that did not exist then refuses nothing."""
+    def git(*args):
+        left = deadline - time.monotonic()
+        return None if left <= 0 else _git(root, *args, timeout=left)
+    unread = f"the file as it stood on {since} cannot be read"
+    # the first parents: what the branch itself held that day, not a side branch merged later
+    sha = git("rev-list", "-1", "--first-parent", f"--until={since}T23:59:59", _branch(branch), "--")
+    if sha is None:
+        return unread
+    commit = _text(sha).strip()
+    if not commit:
+        return None
+    entry = git("ls-tree", "--full-tree", commit, "--", name)
+    if entry is None:
+        return unread
+    if _text(entry).split()[1:2] != ["blob"]:
+        return None
+    blob = git("cat-file", "blob", f"{commit}:{name}")
+    if blob is None:
+        return unread
+    old = _clean(_text(blob))
+    if any(_holds_all(old, t) for t in texts):
+        return f"the quoted line only rewords what the file said on {since}"
+    return None
+
+
 def history_refusal(root, pack, loser, evidence):
     """Why the `settled` verdict on `evidence` (from dream_judge.judge) must not be applied to `loser` ("a" or "b"), or
     None when it may. Blame of an excerpt's lines can date old text new, so each file line that holds the quote is
     searched in the whole history of the pack's branch: its oldest commit must be newer than the losing entry. No
-    hit or a search that fails or times out refuses, and HISTORY_SECONDS count for all lines together. Other kinds
-    of evidence are not searched."""
+    hit or a search that fails or times out refuses. The line must also say something the file did not say at the end
+    of the losing entry's day (_nothing_new). HISTORY_SECONDS count for everything together. Other kinds of evidence
+    are not searched."""
     if evidence.get("kind") != "file":
         return None
     since = dream_check.date_of(pack[loser])
@@ -241,7 +292,9 @@ def history_refusal(root, pack, loser, evidence):
             return "the history of the quoted line cannot be read"
         if min(days) <= since:
             return f"the quoted line stood in the history on {min(days)}, not newer than {since}"
-    return None if texts else "the quoted line is not in the evidence"
+    if not texts:
+        return "the quoted line is not in the evidence"
+    return _nothing_new(root, pack["branch"], evidence["ref"], sorted(texts), since, deadline)
 
 
 def _message(body):
