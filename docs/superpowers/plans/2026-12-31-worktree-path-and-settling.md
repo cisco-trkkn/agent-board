@@ -102,16 +102,24 @@
 **User decisions (already made):**
 - 2026-12-31, on the spec's approaches: "go with your recommendations" (the ones marked **yes** in the spec's table).
 
-## Probe result
+## Probe results
 
-The spec's first step, one real session launched from a worktree, was run by the lead on 2026-12-31 with Claude Code 2.1.358, before this plan was written. Verdict `wins`: the Bash tool found the worktree's `bin/tmux-ctl`. So the hook ships. The probe registered the script directly in a scratch copy of `hooks.json`, as Task 7 does. It had no control run without the hook, so it shows that the right `tmux-ctl` is found with the hook, not that the hook is the cause.
+Run by the lead on 2026-12-31 with Claude Code 2.1.358. Each run was one headless `claude -p` session launched from the worktree, with the worktree's `bin` first in `PATH`, as `ab_path` now gives it. The question: which `tmux-ctl` does the Bash tool find by name?
+
+| Run | Hook | Started from | Verdict | Found |
+| --- | --- | --- | --- | --- |
+| Probe | added to a scratch copy of the plugin | not recorded here | `wins` | the worktree's `bin/tmux-ctl` |
+| Control 1 | none | the lead's agent shell | `wins` | the worktree's `bin/tmux-ctl` |
+| Control 2 | none | a clean login shell (`env -i … zsh -lic`), with `~/.local/bin` second in `PATH` | `wins` | the worktree's `bin/tmux-ctl` |
+
+So, in these headless runs, the hook has no shown effect: with this version, the `PATH` of Task 1 is enough. Limit: an interactive session was not tried.
 
 ## Design choices
 
 - **Registered directly, not through the router.** SessionStart scripts normally get a row in `hook-routes.tsv`. The two rows there use up the router's 10 s, and the inventory test requires the router's timeout to cover the sum, so a third row would change two protected files. A direct entry changes one, and it is the form the probe tried.
 - **Old passage (rule 1).** A run of words, whatever the line breaks, half as long again as the quoted line. It must hold every different word of the line; order does not count.
 - **The branch's own history (rule 1).** The old file is read along the first parents: a side branch merged after the entry's day was not on the branch that day.
-- **Unclear means comment (rule 2).** The scan is not a parser. Where it cannot tell, it mostly takes text for a comment, which costs a question, never a wrong settlement. Python docstrings are strings, so they count as code.
+- **Unclear means comment (rule 2).** The scan is not a parser. Where it cannot tell, it mostly takes text for a comment, which costs a question. Known gap: an unbalanced quote mark in code before a comment that also holds one can hide that comment. Python docstrings are strings, so they count as code.
 
 ## Review Focus
 
@@ -940,7 +948,7 @@ index f428bbe1..5b063fcf 100644
 
 **Verify:** `test -x claude/plugin/scripts/session-path.sh && bash claude/hooks/tests/test-session-path.sh` → last line `pass=10 fail=0`, exit 0
 
-**Seen by the planner:** five mutations of the script (bin last, `PATH` expanded too early, no duplicate check, no `AGENT_BOARD_REPO` check, no append) each fail a check; all 10 pass as written. Not seen here: a real session, which only the lead's probe covers, with a draft of this script.
+**Seen by the planner:** five mutations of the script (bin last, `PATH` expanded too early, no duplicate check, no `AGENT_BOARD_REPO` check, no append) each fail a check; all 10 pass as written. Not seen here: a real session. The lead's probe used a draft of this script, and its controls found the same `tmux-ctl` without it.
 
 **Steps:**
 
@@ -1142,6 +1150,6 @@ git commit -m "feat(plugin): register the session-path hook"
 
 Each task's Verify line runs the tests of its changed files; Task 7 ends with `zsh tools/tests/all.zsh --tier fast`, which must print `ALL PASS`. Then open the PR: GitHub runs every suite.
 
-The PR text says that the probe had no control run, if none was made since, and lists the spec's two known limits of rule 1.
+The PR text gives the probe results, controls included, and lists the spec's two known limits of rule 1.
 
 **For the lead, not a task:** after Task 7, one more paid session with the shipped hook closes the spec's "in a real session launched from a worktree". A session launched from the main checkout resolves to that checkout with or without the hook, because `~/.local/bin` links there.
