@@ -17,6 +17,7 @@ const rebuild = require("../lib/engine/rebuild");
 const outbox = require("../lib/questions/outbox");
 const desk = require("../lib/desk");
 const store = require("../lib/threads/store");
+const questions = require("../lib/questions/store");
 
 const SPEC = "docs/superpowers/specs/2026-01-01-alpha-design.md";
 const AHEAD = "docs/superpowers/specs/2026-01-02-beta-design.md";
@@ -451,6 +452,71 @@ run("an approval hold is not answered from a thread", async (h) => {
   assert.deepEqual(h.posts().map((p) => [p.thread_key, p.text]), [[a, "not from Discord; use the terminal"]]);
   assert.deepEqual([confirms(h).length, h.messages(a)], [0, []]);
   assert.equal(h.db.prepare("SELECT answered_at FROM waits WHERE spec=?").get(SPEC).answered_at, null);
+});
+
+// A question-table row's full card, posted in an idea thread: a typed reply to it reaches the engine as a thread_message
+const PERM = { source: "permission", subject: "demo · w1", key: "p12-abc", question: "Do you want to proceed?", options: ["allow", "deny"] };
+async function withRow(h, fields) {
+  const { row } = questions.create(h.db, { ...PERM, ...fields }, h.clock.t);
+  await h.tick();
+  return h.db.prepare("SELECT * FROM desk_cards WHERE id=?").get(questions.get(h.db, row.id).card);
+}
+const answerOf = (h, id = 1) => questions.get(h.db, id).answer;
+// [thread, text] of every reply card; the tick also posts the row card's closing edit, which is not a reply
+const replies = (h) => h.cardsOut().filter((c) => c.type === "reply").map((c) => [c.thread_key, c.text]);
+
+run("a typed option replying to a question card in its thread answers the row, once", async (h) => {
+  const [a] = await h.activate("aa");
+  h.move(a, "parked");
+  const card = await withRow(h, { thread: a });
+  h.msg(a, "Allow", { reply_card: card.id });
+  await h.tick();
+  assert.equal(answerOf(h), "allow");
+  assert.deepEqual(replies(h), [[a, "ℹ️ answered q1 (demo · w1): allow"]]);
+  assert.deepEqual([h.thread(a).state, h.thread(a).wants_slot, h.messages(a)], ["parked", null, []]);
+  h.msg(a, "deny", { reply_card: card.id });
+  await h.tick();
+  assert.equal(answerOf(h), "allow");
+  assert.deepEqual(replies(h).slice(1), [[a, "ℹ️ answered allow at 00:16Z by <@1>"]]);
+  assert.deepEqual(h.messages(a), []);
+});
+
+run("a row that has its thread through its spec is answered there too", async (h) => {
+  const [a] = await h.activate("aa");
+  h.seed("specs", { id: SPEC, position: 0, runner: "engine", state: "running", integration: "keep", push: 0, created_at: 1, updated_at: 1, thread: a });
+  const card = await withRow(h, { spec: SPEC });
+  h.msg(a, "allow", { reply_card: card.id });
+  await h.tick();
+  assert.deepEqual([answerOf(h), replies(h).map((r) => r[0]), h.messages(a)], ["allow", [a], []]);
+});
+
+run("a typed option never answers another thread's row; an unmatched word is the thinker's", async (h) => {
+  const [a, b] = await h.activate("aa", "bb");
+  const card = await withRow(h, { thread: b });
+  h.msg(a, "allow", { reply_card: card.id });
+  h.msg(b, "maybe", { reply_card: card.id });
+  await h.tick();
+  assert.equal(answerOf(h), null);
+  assert.deepEqual([h.messages(a).map((m) => m.text), h.messages(b).map((m) => m.text)], [["allow"], ["maybe"]]);
+});
+
+run("a typed reply to a hold card in its thread approves nothing", async (h) => {
+  const [a] = await h.activate("aa");
+  const card = await withCard(h, a, { step: "core:hold:abc" });
+  h.msg(a, "approve", { reply_card: card.id });
+  await h.tick();
+  assert.deepEqual(h.posts().map((p) => [p.thread_key, p.text]), [[a, "not from Discord; use the terminal"]]);
+  assert.equal(h.db.prepare("SELECT answered_at FROM waits WHERE spec=?").get(SPEC).answered_at, null);
+});
+
+run("an option on the never-list is not answered by typing it in a thread", async (h) => {
+  const [a] = await h.activate("aa");
+  const card = await withRow(h, { thread: a, options: ["force-push", "wait"] });
+  h.msg(a, "force-push", { reply_card: card.id });
+  await h.tick();
+  assert.equal(answerOf(h), null);
+  assert.deepEqual(h.posts().map((p) => [p.thread_key, p.text]).filter((p) => p[1].startsWith("not from")), [[a, "not from Discord; use the terminal"]]);
+  assert.deepEqual(h.messages(a), []);
 });
 
 run("thread_opened stores the id, once", async (h) => {

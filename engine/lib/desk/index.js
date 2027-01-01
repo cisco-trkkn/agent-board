@@ -430,4 +430,4 @@ function context(o) {
   return dctx;
 }
 
-module.exports = { LINGER_S, handle, afterDrain, paused, busy, pendingRows, context, respond, post, reply, inThread, TAP, QTAP };
+module.exports = { LINGER_S, handle, afterDrain, paused, busy, pendingRows, context, respond, answerQuestion, post, reply, inThread, TAP, QTAP };
