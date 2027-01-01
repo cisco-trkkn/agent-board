@@ -8,6 +8,7 @@ module only through token(); no message, exception text or command line holds it
 
   discord_spares.py add [<name>]   the token on stdin
   discord_spares.py list
+  discord_spares.py release <name>   a claimed spare is free again (unclaim(); release() deletes a spare)
 
 TC_DISCORD_API, for a test's fake Discord, replaces the API address only when it is http://127.0.0.1:<port>[/path]."""
 import base64
@@ -30,7 +31,7 @@ NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 PROJECT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")   # no `_spare`, `_shared` or other folder of the board's own
 TOKEN_RE = re.compile(r"[A-Za-z0-9._-]+")   # anything else could break a header, and urllib's error would quote it
 LOCAL_API_RE = re.compile(r"http://127\.0\.0\.1:[0-9]+(/[A-Za-z0-9/._-]*)?")   # as a whole: `127.0.0.1:x@host` is another host
-USAGE = "usage: discord_spares.py add [<name>] (the token is read from stdin) | list"
+USAGE = "usage: discord_spares.py add [<name>] (the token is read from stdin) | list | release <name>"
 
 
 class SpareError(Exception):
@@ -248,6 +249,25 @@ def mark_bad(name, error):
         _save(name, {**meta, "state": "bad", "error": text[:200]})
 
 
+def unclaim(name):
+    """A claimed spare of an abandoned setup is `ok` again, with no project. Refused while the project uses the bot or its
+    setup is saving it."""
+    _folder(name)
+    with _locked():
+        meta = _meta(name)
+        if meta is None:
+            raise SpareError(f"no such spare: {name} (see `tmux-ctl discord spare list`)")
+        if meta.get("state") != "claimed":
+            raise SpareError(f"{name} is not claimed: nothing to release (see `tmux-ctl discord spare list`)")
+        project = str(meta.get("project") or "")
+        if newproject._env_token(project) == token(name):
+            raise SpareError(f"the bot of {name} is in use by {project}: it stays with that project, delete {_folder(name)}")
+        st = newproject.load(project)
+        if st and newproject._step(st, "bot")["state"] == "running":
+            raise SpareError(f"{project}'s setup is working on this bot: try again when its Bot step has ended")
+        _save(name, {**meta, "state": "ok", "project": "", "error": ""})
+
+
 def release(name):
     """Delete the spare's folder, once its token is with the project; nothing to do when it is already gone."""
     d = _folder(name)
@@ -268,6 +288,9 @@ def _command(argv):
         for s in listing():
             print("  ".join(x for x in (s["name"], s["state"], s["error"] or s["project"]) if x))
         print(f"{left()} left")
+    elif argv[:1] == ["release"] and len(argv) == 2:
+        unclaim(argv[1])
+        print(f"released {argv[1]}\n{left()} left")
     else:
         print(USAGE, file=sys.stderr)   # no argument is echoed
         return 1

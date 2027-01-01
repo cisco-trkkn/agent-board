@@ -318,6 +318,82 @@ class Store(Base):
         self.assertEqual((sp.listing(), sp.left(), sp.claim("alpha")), ([], 0, None))
 
 
+class Unclaim(Base):
+    """`unclaim` (the command's `release`): a claimed spare of an abandoned setup is free again."""
+
+    def claimed(self):
+        sp.add(TOKEN)
+        sp.claim("alpha")
+
+    def bot_step(self, state):
+        newproject._save({"name": "alpha", "steps": {"bot": {"state": state}}})
+
+    def test_claim_unclaim_claim_again(self):
+        self.claimed()
+        self.assertIsNone(sp.claim("beta"))
+        sp.unclaim("spare-1")
+        self.assertEqual((self.meta("spare-1")["state"], self.meta("spare-1")["project"]), ("ok", ""))
+        self.assertEqual(sp.token("spare-1"), TOKEN)
+        self.assertEqual(sp.claim("beta")["name"], "spare-1")
+
+    def test_a_spare_whose_token_the_project_saved_stays_claimed(self):
+        self.claimed()
+        self.project_token("alpha", TOKEN)
+        before = self.meta("spare-1")
+        said = self.refused(sp.unclaim, "spare-1")
+        self.assertIn("in use by alpha", said)
+        self.assertNotIn(TOKEN, said)
+        self.assertEqual((self.meta("spare-1"), sp.token("spare-1")), (before, TOKEN))
+
+    def test_a_project_with_another_token_does_not_hold_the_spare(self):
+        self.claimed()
+        self.project_token("alpha", token_of(222))
+        sp.unclaim("spare-1")
+        self.assertEqual(self.meta("spare-1")["state"], "ok")
+
+    def test_a_running_bot_step_keeps_the_spare(self):
+        self.claimed()
+        self.bot_step("running")
+        before = self.meta("spare-1")
+        self.assertIn("alpha's setup", self.refused(sp.unclaim, "spare-1"))
+        self.assertEqual(self.meta("spare-1"), before)
+        self.bot_step("failed")
+        sp.unclaim("spare-1")
+        self.assertEqual(self.meta("spare-1")["state"], "ok")
+
+    def test_only_a_claimed_spare_is_released(self):
+        sp.add(TOKEN)
+        before = self.meta("spare-1")
+        self.assertIn("not claimed", self.refused(sp.unclaim, "spare-1"))
+        self.assertEqual(self.meta("spare-1"), before)
+        sp.mark_bad("spare-1", "Discord answered 401")
+        before = self.meta("spare-1")
+        self.assertIn("not claimed", self.refused(sp.unclaim, "spare-1"))
+        self.assertEqual(self.meta("spare-1"), before)
+        self.assertIn("no such spare: nope", self.refused(sp.unclaim, "nope"))
+        self.assertEqual(self.refused(sp.unclaim, TOKEN), "bad spare name")
+
+    def test_the_checks_and_the_write_run_under_the_stores_lock(self):
+        self.claimed()
+        held = []
+
+        def probe(real):
+            def run(*a):
+                with open(self.root / ".lock", "a") as f:
+                    try:
+                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        held.append(False)
+                    except BlockingIOError:
+                        held.append(True)
+                return real(*a)
+            return run
+
+        with mock.patch.object(newproject, "_env_token", probe(newproject._env_token)), \
+             mock.patch.object(sp, "_save", probe(sp._save)):
+            sp.unclaim("spare-1")
+        self.assertEqual(held, [True, True])
+
+
 class Cli(Base):
     def run_main(self, *argv, stdin=""):
         out, err = io.StringIO(), io.StringIO()
@@ -331,6 +407,17 @@ class Cli(Base):
         sp.claim("alpha")
         sp.mark_bad("two", "Discord answered 401")
         self.assertEqual(self.run_main("list"), (0, "spare-1  claimed  alpha\ntwo  bad  Discord answered 401\n0 left\n", ""))
+
+    def test_release(self):
+        sp.add(TOKEN)
+        sp.claim("alpha")
+        for argv in (("release",), ("release", "spare-1", "two"), ("release", TOKEN)):
+            rc, out, err = self.run_main(*argv)
+            self.assertEqual((rc, out), (1, ""), len(argv))
+            self.assertNotIn(TOKEN, err)
+        self.assertEqual(self.meta("spare-1")["state"], "claimed")
+        self.assertEqual(self.run_main("release", "spare-1"), (0, "released spare-1\n1 left\n", ""))
+        self.assertEqual(self.meta("spare-1")["state"], "ok")
 
     def test_no_output_or_file_but_env_holds_the_token(self):
         def boom(method, path, token):
