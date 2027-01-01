@@ -1,7 +1,8 @@
-"""discord_commands: a project bot's slash, form, read and rejected events, for that bot's own project.
+"""discord_commands: the slash, form, read and rejected events of one project.
 
-handle_event() acts and audits in the project's <dir>/audit.jsonl (discord_controls calls it after reading the bot's events);
-an event that names another project is refused. The slow steps of /lead and /gauth run in a worker. Pending sign-ins live in
+The agent-board bot's bridge writes them into the folder of the project whose channel the command was typed in.
+handle_event() acts and audits in that project's <dir>/audit.jsonl (discord_controls calls it after reading the events);
+an event that names another project is refused. Answers to an interaction (`ireply`) go to the agent-board outbox. The slow steps of /lead and /gauth run in a worker. Pending sign-ins live in
 _shared/gauth-pending.json; gauth_sweep() closes the ones whose code window has passed. Test: tests/test_discord_commands.py."""
 import json
 import os
@@ -64,9 +65,10 @@ def _spawn_thread(fn):
     threading.Thread(target=fn, daemon=True).start()
 
 
-def _ireply(d, iid, content, **kw):
+def _ireply(iid, content, **kw):
+    """Answer a kept interaction. Only the process that received it can: the host's bridge, whatever the project."""
     if iid:
-        discord_feed.outbox_write(d, {"op": "ireply", "iid": str(iid), "content": _shaped(content), **kw})
+        discord_feed.outbox_write(tc_env.discord_dir(tc_env.HOST_PROJECT), {"op": "ireply", "iid": str(iid), "content": _shaped(content), **kw})
 
 
 def _pending_path():
@@ -106,7 +108,7 @@ def _worker(d, user, kind, target, iid, fn):
         result, reply, kw = "failed", f"failed ({type(e).__name__})", {}
     try:
         if reply:
-            _ireply(d, iid, reply, **kw)
+            _ireply(iid, reply, **kw)
     finally:
         discord_feed.audit_append(d, user, kind, target, result)
 
@@ -120,7 +122,7 @@ def _lead_event(d, project, user, ev, run, spawn):
     if action not in ("restart", "handoff"):
         return "ignored"
     if run is None:
-        _ireply(d, iid, "not available here")
+        _ireply(iid, "not available here")
         return "ignored"
     try:
         found = sessions.lead_pane(_tmux, project)
@@ -132,7 +134,7 @@ def _lead_event(d, project, user, ev, run, spawn):
             try:
                 _tmux("has-session", "-t", f"={project}", check=True)
             except Exception:   # noqa: BLE001 -- no session, or no tmux server: both are closed
-                _ireply(d, iid, f"the {project} session is closed; open it with `agent-board dev` and retry")
+                _ireply(iid, f"the {project} session is closed; open it with `agent-board dev` and retry")
                 return "no session"
         if found:
             argv = [ctl, "engine", "pane", "restart", found[1], "--project", project]
@@ -141,10 +143,10 @@ def _lead_event(d, project, user, ev, run, spawn):
     else:
         doc = ((_load(tc_env.shared_dir() / "views.json").get("leads") or {}).get(project) or {}).get("doc")
         if not doc:
-            _ireply(d, iid, f"no handoff doc for {project}")
+            _ireply(iid, f"no handoff doc for {project}")
             return "no handoff doc"
         if not found:
-            _ireply(d, iid, f"no lead pane for {project}")
+            _ireply(iid, f"no lead pane for {project}")
             return "no lead pane"
         argv = [ctl, "engine", "pane", "swap", found[1], "--doc", str(doc), "--project", project]
 
@@ -171,18 +173,18 @@ def _gauth_slash(d, project, user, ev, spawn):
     try:
         gauth.load_config(project)
     except gauth.GauthError as e:
-        _ireply(d, iid, str(e), private=True)
+        _ireply(iid, str(e), private=True)
         return "no config"
     except Exception as e:   # noqa: BLE001
-        _ireply(d, iid, f"gauth failed ({type(e).__name__})", private=True)
+        _ireply(iid, f"gauth failed ({type(e).__name__})", private=True)
         return "failed"
     try:
         busy = gauth.status(project) == "waiting" or project in _pending_load()
     except Exception as e:   # noqa: BLE001
-        _ireply(d, iid, f"gauth failed ({type(e).__name__})", private=True)
+        _ireply(iid, f"gauth failed ({type(e).__name__})", private=True)
         return "failed"
     if busy:
-        _ireply(d, iid, f"a /gauth for {project} is already waiting for its code", private=True)
+        _ireply(iid, f"a /gauth for {project} is already waiting for its code", private=True)
         return "busy"
     # the record exists before the worker runs: a worker that dies leaves it for the sweep to close
     _pending_update(project, lambda r: {"project": project, "user": user, "iid": str(iid or ""), "url_ts": _clock()})
@@ -226,7 +228,7 @@ def _gauth_modal(d, project, user, ev, spawn):
     iid = rec.get("iid")
     if late:
         _gauth_close(project)
-        _ireply(d, iid, f"gauth for {project} timed out; run /gauth again", private=True)
+        _ireply(iid, f"gauth for {project} timed out; run /gauth again", private=True)
         return "timed out"
     code = str(ev.get("text") or "").strip()
 
@@ -254,7 +256,7 @@ def _gauth_modal(d, project, user, ev, spawn):
 
 
 def gauth_sweep(now):
-    """Close every waiting sign-in whose code window has passed, tell its interaction on the bot of its project, audit it there."""
+    """Close every waiting sign-in whose code window has passed, tell its interaction, audit it in its project."""
     with _PEND_LOCK:
         pend = _pending_load()
     for project, rec in pend.items():
@@ -266,7 +268,7 @@ def gauth_sweep(now):
                 continue
             d = tc_env.discord_dir(project)
             _gauth_close(project)
-            _ireply(d, rec.get("iid"), f"gauth for {project} timed out; run /gauth again", private=True)
+            _ireply(rec.get("iid"), f"gauth for {project} timed out; run /gauth again", private=True)
             discord_feed.audit_append(d, str(rec.get("user") or ""), "gauth", f"{project}:gauth", "timed out")
         except Exception as e:   # noqa: BLE001 -- one bad record never stops the others
             print(f"discord_commands: gauth sweep skipped a record: {type(e).__name__}", file=sys.stderr, flush=True)
@@ -282,7 +284,7 @@ def _passed(add_line, project, line):
 
 
 def handle_event(project, d, ev, add_line, allow, run=None, spawn=None):
-    """One slash / modal / read / rejected / np_token event of the bot of `project`, whose dir is `d`: act, audit there, return the result."""
+    """One slash / modal / read / rejected / np_token event of `project`, whose dir is `d`: act, audit there, return the result."""
     user, kind = str(ev.get("user") or ""), str(ev.get("type") or "")
     what = str(ev.get("command") or ev.get("form") or ev.get("what") or "")
     target = what
@@ -304,7 +306,7 @@ def handle_event(project, d, ev, add_line, allow, run=None, spawn=None):
     elif not discord_views.known(project):
         result = "unknown project"
         if kind == "slash" and ev.get("command") in ("lead", "gauth"):
-            _ireply(d, ev.get("iid"), "unknown project")
+            _ireply(ev.get("iid"), "unknown project")
     elif kind == "slash" and ev.get("command") == "lead":
         result = _lead_event(d, project, user, ev, run, spawn)
         target = f"lead:{ev.get('action')}"

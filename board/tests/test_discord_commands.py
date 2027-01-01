@@ -157,8 +157,11 @@ class Base(unittest.TestCase):
     def results(self):
         return [a["result"] for a in self.audit()]
 
-    def ireplies(self, d=None):
-        return [o for o in self.outbox(d) if o["op"] == "ireply"]
+    def ireplies(self):
+        """The answers to interactions: all in the agent-board outbox, none in the project's."""
+        # mutation: write them to the project's folder -> both checks fail
+        self.assertEqual([o for o in self.outbox() if o["op"] == "ireply"], [])
+        return [o for o in self.outbox(tc_env.discord_dir(tc_env.HOST_PROJECT)) if o["op"] == "ireply"]
 
     def lead(self, action="restart", user="U1", project="a", **kw):
         return {"type": "slash", "command": "lead", "action": action, "project": project, "user": user, "iid": "I1", "ts": NOW, **kw}
@@ -413,7 +416,8 @@ class Gauth(Base):
         self.g.res = ("error", f"ERROR: bad code {CODE}")
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(err):
             self.send(self.modal())
-        files = [self.pd / "audit.jsonl", self.pending_file] + list((self.pd / "outbox").glob("*.json"))
+        files = [self.pd / "audit.jsonl", self.pending_file] + list((tc_env.discord_dir(tc_env.HOST_PROJECT) / "outbox").glob("*.json"))
+        self.assertEqual(len(files), 4)
         for f in files:
             self.assertEqual(f.read_text().count(CODE), 0, f.name)
         self.assertEqual(err.getvalue().count(CODE), 0)
@@ -482,16 +486,16 @@ class Sweep(Base):
         self.assertIn(("close", "a"), self.g.calls)
         self.assertEqual(self.results()[-1], "timed out")
 
-    def test_timeout_is_answered_on_the_projects_own_bot(self):
-        # mutation: write the answer to one shared or fixed folder -> a project's outbox is empty
+    def test_timeouts_are_answered_by_the_host_and_audited_in_their_project(self):
+        # mutation: answer in the project's outbox -> the host's has none
         bd = self.project("b")
         self.seed_pending(url_ts=NOW - 601, projects=("a", "b"))
         cmds.gauth_sweep(NOW)
         self.assertEqual(self.pending(), {})
+        self.assertEqual([(r["content"], r["private"]) for r in self.ireplies()],
+                         [(f"ℹ️ gauth for {name} timed out; run /gauth again", True) for name in ("a", "b")])
+        self.assertEqual(self.outbox(bd), [])
         for name, d in (("a", self.pd), ("b", bd)):
-            (r,) = self.ireplies(d)
-            self.assertIn(f"gauth for {name} timed out", r["content"])
-            self.assertTrue(r.get("private"))
             self.assertEqual([(a["target"], a["result"]) for a in self.audit(d)], [(f"{name}:gauth", "timed out")])
 
     def test_a_fresh_gauth_is_left_alone(self):
