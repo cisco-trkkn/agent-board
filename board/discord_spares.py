@@ -38,9 +38,6 @@ class SpareError(Exception):
     pass
 
 
-_asked = {}   # {token: bot id or None}: what add() asked Discord before it took the lock; set and read under the lock
-
-
 def _root():
     return tc_env.agent_base() / "discord" / "_spare"
 
@@ -183,15 +180,15 @@ def _needs_asking(tok):
     return not _local_id(tok) and bool(TOKEN_RE.fullmatch(tok))
 
 
-def _project_of(bot_id):
+def _project_of(bot_id, cache):
     """The project whose saved token belongs to this bot, else None. Makes no Discord call (the store's lock is held):
-    a token that does not name its bot is looked up in `_asked`, and one saved since refuses."""
+    a token that does not name its bot is looked up in `cache` ({token: bot id or None}), and one saved since refuses."""
     for p, tok in _saved_tokens():
         got = _local_id(tok)
         if _needs_asking(tok):
-            if tok not in _asked:
+            if tok not in cache:
                 raise SpareError(f"{p}'s bot token changed while this bot was checked: try again")
-            got = _asked[tok]
+            got = cache[tok]
         if got == bot_id:
             return p
     return None
@@ -200,7 +197,6 @@ def _project_of(bot_id):
 def add(tok, name=""):
     """Check the bot with Discord and file it; returns the spare's name. Nothing is filed when a check fails. A bot that
     is a `bad` spare gets the new token there, and is `ok` again."""
-    global _asked
     if name:
         _folder(name)
     if not (isinstance(tok, str) and TOKEN_RE.fullmatch(tok)):
@@ -214,10 +210,9 @@ def add(tok, name=""):
         raise SpareError("turn on Message Content Intent for this bot first")
     if not any(isinstance(g, dict) and str(g.get("id")) == guild for g in _ask("/users/@me/guilds", tok, list)):
         raise SpareError("the bot is not in the server: invite it first")
-    asked = {t: _asked_id(t) for _, t in _saved_tokens() if _needs_asking(t)}   # before the lock: no call under it
+    cache = {t: _asked_id(t) for _, t in _saved_tokens() if _needs_asking(t)}   # before the lock: no call under it
     with _locked():   # release() takes it too: a spare cannot move to a project between the two checks
-        _asked = asked
-        project = _project_of(bot_id)
+        project = _project_of(bot_id, cache)
         if project:
             raise SpareError(f"already used by {project}")
         own, meta = next(((n, m) for n, m in _all() if m.get("bot_id") == bot_id), ("", None))

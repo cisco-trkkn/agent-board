@@ -198,14 +198,14 @@ class Add(Base):
         # mutation: call _project_of before `with _locked()` -> the probe gets the lock
         held, real = [], sp._project_of
 
-        def probe(bot_id):
+        def probe(bot_id, cache):
             with open(self.root / ".lock", "a") as f:
                 try:
                     fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     held.append(False)
                 except BlockingIOError:
                     held.append(True)
-            return real(bot_id)
+            return real(bot_id, cache)
 
         self.root.mkdir(parents=True)
         with mock.patch.object(sp, "_project_of", probe):
