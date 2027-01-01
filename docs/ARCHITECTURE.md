@@ -346,7 +346,9 @@ runs a queue of specs one at a time (`docs/superpowers/specs/2026-11-10-pcee-eng
 `engine start --preflight`, then opens a window `engine` in `<project>-bg` that runs `engine start --here`, and appends
 the engine's output to the log `<engine dir>/<project>.log` (the window closes when the engine exits, and the log ends
 with `engine exited rc=<n>`). Outside tmux (the restore job) it needs `--session <name>` and the project's git checkout
-as the cwd. `TC_ENGINE=0` refuses it. Its exit codes: 0 the window is open; 1 the preflight found nothing to run, or
+as the cwd. Inside tmux it starts the caller's own project; with `--project <name>` or `--session <name>` (one of the
+two, or both when equal) naming another project, it starts that project's engine in the checkout of that session's
+first window, and refuses when there is no such session or that window is not in a git checkout. `TC_ENGINE=0` refuses it. Its exit codes: 0 the window is open; 1 the preflight found nothing to run, or
 the engine exited within about 2 s (the log's last lines are printed); 2 refused (`TC_ENGINE=0`, bad usage, a cwd that is
 not the session's checkout); 4 an engine for the project already runs (its window exists).
 
@@ -504,7 +506,7 @@ Runtime state lives in `TC_STATE`, default `${TMPDIR:-/tmp}/tmux-ctl-$UID/`. It 
 | `…/_shared/gauth-pending.json` | board (`discord_commands`, `/gauth`) | board (`discord_commands.gauth_sweep`, which closes expired ones) |
 | `…/_shared/evidence/<project>-<task>.json` | `tmux-ctl discord merge-request` (`discord_merge`), with the desk on | `discord_merge` when the merge question is answered |
 | `…/_shared/np-token/<ms>-<hex>.tok` (mode 600) | the `agent-board` bridge (`/new-project` Paste token) | board (`newproject`), which deletes it; a file older than 10 min is swept |
-| `~/.local/state/agent-board/discord/_spare/<name>/` (`.env`, `spare.json`; folder 700, files 600) and `_spare/.lock` | `board/discord_spares.py` (`tmux-ctl discord spare add`; `/new-project` claims a spare, marks it bad or deletes it) | board (`newproject`), `tmux-ctl discord spare list`, the engine desk's pinned board of `agent-board` (`engine/lib/desk/board.js`, `spare.json` only) |
+| `~/.local/state/agent-board/discord/_spare/<name>/` (`.env`, `spare.json`; folder 700, files 600) and `_spare/.lock` | `board/discord_spares.py` (`tmux-ctl discord spare add` and `spare release`; `/new-project` claims a spare, marks it bad or deletes it) | board (`newproject`), `tmux-ctl discord spare list`, the engine desk's pinned board of `agent-board` (`engine/lib/desk/board.js`, `spare.json` only) |
 
 Durable user data is in `~/.local/state/agent-board/` (`ideas/`, `handoffs/`, `context/`, `worktree-sweep.log`, the transient `sweep-*.lock`). Board process state (`token`, `server.pid`, `ttyd.pid`, `*.log`) lives in `~/.local/state/tmux-dash/`.
 
