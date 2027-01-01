@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 
 const STALE_MS = 180 * 1000;
-const E = { posted: '📨', busy: '⏳', read: '👀', answered: '✅', needs: '🙋', down: '⚠️' };
+const E = { posted: '📨', busy: '⏳', read: '👀', answered: '✅', needs: '🙋', down: '⚠️', unknown: '❔' };
 const ALL = new Set(Object.values(E));
 const READ_MAX = 200;
 
@@ -30,10 +30,12 @@ function isRead(state, target) {
   return typeof state?.last_read_text === 'string' && head(state.last_read_text) !== '' && head(state.last_read_text) === head(target.text);
 }
 
-// target {id, text, answered}; precedence ⚠️, 🙋, ✅, 👀, ⏳, 📨. null without a target.
+// target {id, text, answered}; precedence ❔, ⚠️, 🙋, ✅, 👀, ⏳, 📨. null without a target.
+// ❔: no fresh state, so nobody can tell. Only the engine writes the file: with none running it goes stale.
 function pick(state, target, nowMs) {
   if (!target) return null;
-  if (stale(state, nowMs) || state.state === 'down') return E.down;
+  if (stale(state, nowMs)) return E.unknown;
+  if (state.state === 'down') return E.down;
   if (state.state === 'needs_you') return E.needs;
   if (target.answered) return E.answered;
   if (isRead(state, target)) return E.read;
@@ -54,7 +56,7 @@ function hhmm(ms) { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d
 
 // The one ❓ reply line, from lead-state.json only.
 function replyLine(state, nowMs) {
-  if (!state || stale(state, nowMs)) return 'no lead state (board not running?)';
+  if (!state || stale(state, nowMs)) return "can't tell if the lead is up: no fresh lead state (engine not running?)";
   const since = Date.parse(state.since ?? '');
   const sinceMs = Number.isFinite(since) ? since : Date.parse(state.at);
   const n = Number.isInteger(state.queued) && state.queued > 0 ? state.queued : 0;
