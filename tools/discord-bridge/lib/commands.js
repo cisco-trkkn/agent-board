@@ -192,7 +192,11 @@ async function handleCommand(i, ctx) {
     if (!LEAD_ACTIONS.includes(action)) { await ctx.answer(i, 'Pick status, restart or handoff.'); return; }
     const data = ctx.views();
     if (!data) await ctx.answer(i, NO_DATA);
-    else if (action !== 'status') { await leadPreview(i, ctx, action, project, data.leads?.[project] || {}); return; }
+    // a closed host has no `leads` entry, so the preview would only say "no lead pane"; the words are _lead_event's
+    else if (action === 'restart' && data.approvals?.[project]?.closed) {
+      await ctx.answer(i, shape.fit(`the ${project} session is closed; open it with \`agent-board dev\` and retry`, 'info').body);
+      return;
+    } else if (action !== 'status') { await leadPreview(i, ctx, action, project, data.leads?.[project] || {}); return; }
     else if (!data.leads?.[project]) await ctx.answer(i, `no lead info for ${project}`);
     else {
       const r = shape.format({ kind: 'info', subject: `${project} lead`, outcome: 'status', bullets: leadStatus(data.leads[project]).split('\n') });

@@ -630,5 +630,7 @@ test('round trip: views.json as the board writes it answers /status, /queue, /ta
     assert.strictEqual(await closed('tasks'), 'no task list for agent-board');
     assert.strictEqual(await closed('approvals'), 'The agent-board session is closed.\nℹ️ open decisions: 1\n• host: still open? https://discord.com/channels/G1/C2/m2');
     assert.strictEqual(await closed('lead', { action: 'status' }), 'no lead info for agent-board');
+    // the board's own text (board/discord_commands.py _lead_event), as its reply is posted
+    assert.strictEqual(await closed('lead', { action: 'restart' }), 'ℹ️ the agent-board session is closed; open it with `agent-board dev` and retry');
   })();
 });
