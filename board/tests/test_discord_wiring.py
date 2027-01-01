@@ -464,6 +464,23 @@ class SharedTickTest(Base):
         self.assertEqual(list(self.views()["leads"]), ["p"])
         self.assertFalse((tc_env.agent_base() / "discord" / "_ops").exists())   # old ops folder
 
+    def test_every_closed_project_with_a_channel_is_in_the_views(self):
+        # mutation: pass only sessionless_host() as `closed` -> "q" is missing
+        home = Path(self.tmp.name) / "home"
+        for patcher in (mock.patch.dict(os.environ, {"HOME": str(home)}), mock.patch.object(server, "HOME", home)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for p in ("p", "q"):
+            self.configure(p)
+        self.configure("nochan", channel="")
+        self.configure("_spare")
+        server.feed_tick([rec("p")], 1000.0, live=[], limits={})
+        v = self.views()
+        self.assertEqual({p for p, a in v["approvals"].items() if a.get("closed")}, {"q"})
+        self.assertEqual((v["status"]["q"], v["projects"]), ("**q** · session closed", ["p"]))
+        server.feed_tick([rec("p"), rec("q")], 1001.0, live=[], limits={})
+        self.assertNotIn("closed", self.views()["approvals"]["q"])
+
     def test_a_closed_host_is_in_the_views_only_while_it_has_no_session(self):
         # mutation: drop `closed` in shared_tick -> fails
         home = Path(self.tmp.name) / "home"

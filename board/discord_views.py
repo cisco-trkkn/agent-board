@@ -209,6 +209,16 @@ def _leads(lead_info, now, holder_panes, handoffs):
     return out
 
 
+def closed_projects(records):
+    """The projects with a home channel that `records` (the open sessions) does not name, by name."""
+    seen = {r.get("project") for r in records if isinstance(r, dict)}
+    try:
+        names = sorted(p.name for p in (tc_env.agent_base() / "discord").iterdir())
+    except OSError:
+        return []
+    return [n for n in names if n not in seen and PROJECT_RE.match(n) and discord_feed.channel_of(n)]
+
+
 def _build(records, tasks_by_project, now, lead_info, holder_panes, handoffs, closed):
     listed = _listed(records)
     tasks_by_project = tasks_by_project or {}
@@ -237,7 +247,7 @@ def _build(records, tasks_by_project, now, lead_info, holder_panes, handoffs, cl
 
 def write(records, tasks_by_project, now, lead_info=None, holder_panes=None, handoffs=None, closed=()):
     """Write _shared/views.json; False, writing nothing, when another writer holds the lock.
-    `closed`: projects served without a session; each with a channel gets a status line and an approvals entry."""
+    `closed`: projects without a session (closed_projects); each with a channel gets a status line and an approvals entry."""
     d = tc_env.ensure_shared_dir()
     with open(d / "views.lock", "w") as lock:
         try:

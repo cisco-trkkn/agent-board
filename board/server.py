@@ -656,9 +656,8 @@ def shared_tick(records, tasks_by_project, now, lead_info):
         tasks_by_project.setdefault(p, [])   # a project whose lead list could not be read still appears
 
     def views():
-        host = sessionless_host(records)
         discord_views.write(records, tasks_by_project, now, lead_info=lead_info, holder_panes=discord_leads,
-                            closed=(host,) if host else ())
+                            closed=discord_views.closed_projects(records))
 
     for what, job in (
             ("views", views),
