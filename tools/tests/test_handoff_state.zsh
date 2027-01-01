@@ -24,8 +24,9 @@ EOF
 chmod +x "$TT_DIR/fakectl"
 
 pane="$(tt display -p -t '=tt:claude' '#{window_id}.#{pane_id}')"
+lead="$(tt display -p -t '=tt:claude' '#{pane_pid}')"
 tasks="$CLAUDE_CONFIG_DIR/tasks/session-abcdef12"; mkdir -p "$CLAUDE_CONFIG_DIR/sessions" "$tasks"
-print -r -- "{\"sessionId\":\"abcdef12-0000\",\"pid\":1,\"startedAt\":0,\"updatedAt\":1,\"tmux\":\"$pane\"}" > "$CLAUDE_CONFIG_DIR/sessions/1.json"
+print -r -- "{\"sessionId\":\"abcdef12-0000\",\"pid\":$lead,\"startedAt\":0,\"updatedAt\":1,\"tmux\":\"$pane\"}" > "$CLAUDE_CONFIG_DIR/sessions/1.json"
 cat > "$tasks/1.json" <<'EOF'
 {"id":"1","subject":"Plan & run: docs/superpowers/specs/a-design.md","status":"in_progress","metadata":{"queue":{"batch":"b1","position":1},"worktree":".claude/worktrees/ctx","branch":"ctx","plan":"docs/superpowers/plans/2026-12-04-ctx.md"}}
 EOF

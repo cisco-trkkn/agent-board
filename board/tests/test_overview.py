@@ -27,12 +27,15 @@ FIX = Path(__file__).resolve().parent / "fixtures" / "planview"
 NOW = 1_800_000_000.0
 
 
+PANE_PIDS = {"@80.%82": 1001, "@81.%83": 1002}   # the fixtures' leads are their pane's own process
+
+
 def fake_tmux(claude_pane="@80.%82", windows=(("claude", "%82"), ("✦ parse", "%90"))):
     def run(*args, check=False):
         if args[0] == "display" and "session_group" in args[-1]:
             return "proj\n"
         if args[0] == "display" and "#{window_id}.#{pane_id}" in args[-1]:
-            return claude_pane + "\n"
+            return f"{claude_pane} {PANE_PIDS.get(claude_pane, 1)}\n"
         if args[0] == "list-windows":
             return "".join(f"{n}\t{p}\n" for n, p in windows)
         raise AssertionError(args)
