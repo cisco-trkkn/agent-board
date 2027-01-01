@@ -54,6 +54,26 @@ test("git.js helpers on a real repo", (t) => {
   assert.strictEqual(fs.realpathSync(g.mainRoot(wt)), fs.realpathSync(r.dir));
 });
 
+test("existingAt: the same answers as existsAt, from one git process", (t) => {
+  const g = require(LIB + "git.js");
+  const r = scratchRepo();
+  t.after(() => cleanup(r.dir));
+  for (const p of ["a.txt", "with space.txt", "é.txt", "dir/in.txt"]) r.write(p, "x\n");
+  const sha = r.commit("one");
+  r.write("later.txt", "x\n");
+  r.commit("two");
+  const paths = ["later.txt", "a.txt", "none.txt", "with space.txt", "no such.txt", "é.txt", "dir", "dir/in.txt", "a.txt/x"];
+  const trace = path.join(r.dir, "trace.log");
+  process.env.GIT_TRACE = trace;
+  let got;
+  try { got = g.existingAt(r.dir, sha, paths); } finally { delete process.env.GIT_TRACE; }
+  assert.strictEqual(fs.readFileSync(trace, "utf8").split("built-in: git ").length - 1, 1);
+  assert.deepStrictEqual([...got], ["a.txt", "with space.txt", "é.txt", "dir", "dir/in.txt"]);
+  assert.deepStrictEqual([...got], paths.filter((p) => g.existsAt(r.dir, sha, p)));
+  assert.strictEqual(g.existingAt(r.dir, "nonexistent-ref", ["a.txt"]).size, 0);
+  assert.strictEqual(g.existingAt(r.dir, sha, []).size, 0);
+});
+
 test("findPlan: working tree beats a branch; #part line beats a plain one", (t) => {
   const g = require(LIB + "git.js");
   const r = scratchRepo();

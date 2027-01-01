@@ -13,6 +13,15 @@ function existsAt(repo, ref, rel) {
   return git(repo, ["cat-file", "-e", `${ref}:${rel}`]).rc === 0;
 }
 
+// existingAt(repo, ref, paths) -> Set of the paths that exist at ref: existsAt's answer for each, from one git process.
+function existingAt(repo, ref, paths) {
+  if (!paths.length) return new Set();
+  const r = spawnSync("git", ["-C", repo, "cat-file", "--batch-check=%(objecttype)"],
+    { input: paths.map((p) => `${ref}:${p}\n`).join(""), encoding: "utf8", maxBuffer: Infinity });
+  const lines = r.status === 0 ? r.stdout.split("\n") : []; // one line per path, in order; "<name> missing" when absent
+  return new Set(paths.filter((_, i) => ["blob", "tree", "commit"].includes(lines[i])));
+}
+
 function show(repo, ref, rel) {
   const r = git(repo, ["show", `${ref}:${rel}`]);
   return r.rc === 0 ? r.out : null;
@@ -140,4 +149,4 @@ function ownFiles(repo, base, head) {
   return [...new Set(log.out.split("\n").filter((p) => p && !p.startsWith(EXCLUDED)))];
 }
 
-module.exports = { git, existsAt, show, mainRoot, findPlan, ownFiles };
+module.exports = { git, existsAt, existingAt, show, mainRoot, findPlan, ownFiles };
