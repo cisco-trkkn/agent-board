@@ -232,7 +232,7 @@ check "caller's engine window: pj-bg got its own" has_engine_win pj-bg
 no_engine_wins
 out="$(run engine start --project nosuch 2>&1)"; rc=$?
 check "--project nosuch: exits non-zero" test $rc -ne 0
-check "--project nosuch: names the session and what to do ($out)" grep -q 'no tmux session nosuch.*dev nosuch' <<< "$out"
+check "--project nosuch: names the session and what to do ($out)" grep -qF "engine start: no tmux session nosuch: open it with 'agent-board dev <folder of that project>', then run this again" <<< "$out"
 check "--project nosuch: no node ran" test ! -s "$nodelog"
 check "--project nosuch: no nosuch-bg session, no engine window in tt-bg" test -z "$(tt list-sessions -F '#{session_name}' | grep -x nosuch-bg)$(wins tt-bg | grep -x engine)"
 

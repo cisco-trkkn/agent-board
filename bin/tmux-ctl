@@ -996,7 +996,7 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
         if [[ -z "$TMUX" ]]; then
           ecwdroot="$(git rev-parse --show-toplevel 2>/dev/null)" || die "engine start: usage: run it from inside the project's git checkout (cwd $PWD is not in one): the engine window opens there"
         fi
-        t has-session -t "=$etarget" 2>/dev/null || die "engine start: no tmux session $etarget: start it with 'dev $etarget', then run this again"
+        t has-session -t "=$etarget" 2>/dev/null || die "engine start: no tmux session $etarget: open it with 'agent-board dev <folder of that project>', then run this again"
         esp="$(t display -p -t "=$etarget:^" '#{pane_current_path}' 2>/dev/null)"
         espr="$(git -C "$esp" rev-parse --show-toplevel 2>/dev/null)" || espr=
         [[ -n "$esp" && -n "$espr" ]] || die "engine start: session $etarget has no git pane path (first window: '$esp'); cannot tell its checkout: change that window into the project's checkout, then run this again"
