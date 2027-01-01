@@ -212,6 +212,88 @@ class Add(Base):
             sp.add(TOKEN)
         self.assertEqual(held, [True])
 
+    def odd_bot(self, bot_id, seen=None):
+        """A fake `_http` that names `bot_id` for a `qqqq…` token, which does not decode; `seen` gets the lock's state."""
+        real = self.d.__call__
+
+        def http(method, path, token):
+            if seen is not None:
+                seen.append(self.lock_held())
+            return (200, {"id": bot_id}) if token.startswith("qqqq.") else real(method, path, token)
+
+        return mock.patch.object(newproject, "_http", http)
+
+    def lock_held(self):
+        sp._private(self.root)
+        with open(self.root / ".lock", "a") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return False
+            except BlockingIOError:
+                return True
+
+    def saved_before_the_lock_is_taken(self, token):
+        real = sp._locked
+
+        @contextlib.contextmanager
+        def late():
+            self.project_token("np1", token)
+            with real():
+                yield
+
+        return mock.patch.object(sp, "_locked", late)
+
+    def test_no_discord_call_is_made_under_the_lock(self):
+        # mutation: resolve the saved tokens inside `with _locked()` -> the call for np1's token finds the lock held
+        self.project_token("np1", "qqqq.x.y")
+        held = []
+        with self.odd_bot("222", held):
+            self.assertEqual(sp.add(TOKEN), "spare-1")
+        self.assertEqual(held, [False] * 4)      # the bot's three checks and np1's token
+
+    def test_a_token_saved_while_the_bot_was_checked_refuses_the_add(self):
+        held = []
+        with self.odd_bot("222", held), self.saved_before_the_lock_is_taken("qqqq.late.y"):
+            said = self.refused(sp.add, TOKEN)
+        self.assertIn("np1", said)
+        self.assertIn("try again", said)
+        self.assertNotIn("qqqq", said)
+        self.assertEqual((held, sp.listing()), ([False] * 3, []))
+
+    def test_a_readable_token_saved_while_the_bot_was_checked_counts(self):
+        # mutation: look the project up before the lock -> the bot np1 has just taken is filed as a spare
+        with self.saved_before_the_lock_is_taken(token_of(111, "its own")):
+            self.assertEqual(self.refused(sp.add, TOKEN), "already used by np1")
+        self.assertEqual(sp.listing(), [])
+
+    def test_two_adds_of_one_bot_at_once_leave_one_spare(self):
+        # mutation: check the spares before the lock -> both adds pass and file spare-1 and spare-2
+        checked, real, real_save, got = threading.Barrier(2), self.d.__call__, sp._save, []
+
+        def http(method, path, token):
+            if path == "/users/@me/guilds":
+                checked.wait(10)       # both have passed Discord before either takes the lock
+            return real(method, path, token)
+
+        def slow(name, meta):
+            time.sleep(0.2)
+            real_save(name, meta)
+
+        def run(tail):
+            try:
+                got.append(sp.add(token_of(111, tail)))
+            except sp.SpareError as e:
+                got.append(str(e))
+
+        with mock.patch.object(newproject, "_http", http), mock.patch.object(sp, "_save", slow):
+            ts = [threading.Thread(target=run, args=(t,)) for t in ("one", "two")]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join(10)
+        self.assertEqual(sorted(got), ["already used by spare-1", "spare-1"])
+        self.assertEqual([s["name"] for s in sp.listing()], ["spare-1"])
+
     def test_a_saved_token_whose_bot_cannot_be_told_refuses_the_add(self):
         self.project_token("np1", "zzzz.x.y")
         real = self.d.__call__

@@ -38,6 +38,9 @@ class SpareError(Exception):
     pass
 
 
+_asked = {}   # {token: bot id or None}: what add() asked Discord before it took the lock; set and read under the lock
+
+
 def _root():
     return tc_env.agent_base() / "discord" / "_spare"
 
@@ -137,16 +140,19 @@ def _guild():
     return guild
 
 
-def _bot_id(tok):
-    """The bot user id of a saved token: its first part is that id in base64. One that does not read so is asked for it;
-    None when Discord rejects the token. SpareError when Discord does not say (429, 5xx, unreachable)."""
+def _local_id(tok):
+    """The bot user id a token names itself, as its first part in base64; else None."""
     head = tok.split(".")[0]
     with contextlib.suppress(ValueError):
         got = base64.urlsafe_b64decode(head + "=" * (-len(head) % 4)).decode("ascii")
         if got.isdigit():
             return got
-    if not TOKEN_RE.fullmatch(tok):
-        return None
+    return None
+
+
+def _asked_id(tok):
+    """The bot user id Discord names for a token; None when it rejects the token. SpareError when it does not say (429,
+    5xx, unreachable)."""
     try:
         code, me = _get("/users/@me", tok)
     except SpareError as e:
@@ -158,18 +164,35 @@ def _bot_id(tok):
     raise SpareError(f"could not check the projects' bots: Discord answered {code}; try again")
 
 
-def _project_of(bot_id):
-    """The project whose saved token belongs to this bot, else None."""
+def _saved_tokens():
+    """(project, token) of every project that saved one."""
     try:
         names = sorted(d.name for d in (tc_env.agent_base() / "discord").iterdir() if PROJECT_RE.fullmatch(d.name))
     except OSError:
-        return None
+        return
     for p in names:
         try:
             tok = newproject._env_token(p)
         except ValueError:
             continue
-        if tok and _bot_id(tok) == bot_id:
+        if tok:
+            yield p, tok
+
+
+def _needs_asking(tok):
+    return not _local_id(tok) and bool(TOKEN_RE.fullmatch(tok))
+
+
+def _project_of(bot_id):
+    """The project whose saved token belongs to this bot, else None. Makes no Discord call (the store's lock is held):
+    a token that does not name its bot is looked up in `_asked`, and one saved since refuses."""
+    for p, tok in _saved_tokens():
+        got = _local_id(tok)
+        if _needs_asking(tok):
+            if tok not in _asked:
+                raise SpareError(f"{p}'s bot token changed while this bot was checked: try again")
+            got = _asked[tok]
+        if got == bot_id:
             return p
     return None
 
@@ -177,6 +200,7 @@ def _project_of(bot_id):
 def add(tok, name=""):
     """Check the bot with Discord and file it; returns the spare's name. Nothing is filed when a check fails. A bot that
     is a `bad` spare gets the new token there, and is `ok` again."""
+    global _asked
     if name:
         _folder(name)
     if not (isinstance(tok, str) and TOKEN_RE.fullmatch(tok)):
@@ -190,7 +214,9 @@ def add(tok, name=""):
         raise SpareError("turn on Message Content Intent for this bot first")
     if not any(isinstance(g, dict) and str(g.get("id")) == guild for g in _ask("/users/@me/guilds", tok, list)):
         raise SpareError("the bot is not in the server: invite it first")
+    asked = {t: _asked_id(t) for _, t in _saved_tokens() if _needs_asking(t)}   # before the lock: no call under it
     with _locked():   # release() takes it too: a spare cannot move to a project between the two checks
+        _asked = asked
         project = _project_of(bot_id)
         if project:
             raise SpareError(f"already used by {project}")
