@@ -385,7 +385,7 @@ class NothingNewTest(RefusalBase):
 
     def test_the_reworded_comment_of_4h5x7y_is_refused(self):   # mutation: _nothing_new returns None
         for quote in ("so teammates and tmux-ctl agent", "workers are never checked."):
-            with self.subTest(quote=quote), mock.patch.object(DE, "_only_comment", lambda *a: None, create=True):
+            with self.subTest(quote=quote), mock.patch.object(DE, "_only_comment", lambda *a: None):
                 self.assertIn("only rewords", self.refused_guard(quote))
                 self.git("update-ref", "-d", "HEAD")
 
@@ -459,6 +459,46 @@ class NothingNewTest(RefusalBase):
                                      {"kind": "file", "ref": "docs/ports.md", "quote": "port = 7701"})
         self.assertIn("cannot be read", why)
         self.assertEqual(limits, [10, 6, 2])
+
+
+class OnlyCommentTest(RefusalBase):
+    """In a code file a comment cannot settle a pair."""
+    NAME = "tools/ports.py"
+    A, B = entry("the board listens on 7700", NAME), entry("the board listens on 7701", NAME, "2026-11-20")
+
+    def asked(self, text, quote, name=None):
+        name = name or self.NAME
+        self.commit(name, text, "2026-12-20T12:00:00")
+        return self.refused(quote, name, self.A.replace(self.NAME, name), self.B.replace(self.NAME, name))
+
+    def test_the_reworded_comment_of_4h5x7y_is_refused(self):   # mutation: _only_comment returns None
+        for quote in ("so teammates and tmux-ctl agent", "workers are never checked."):
+            with self.subTest(quote=quote), mock.patch.object(DE, "_nothing_new", lambda *a: None):
+                self.assertIn("only a comment", self.refused_guard(quote))
+                self.git("update-ref", "-d", "HEAD")
+
+    def test_code_with_a_comment_after_it_settles(self):   # mutation: refuse a line that holds a comment
+        self.assertIsNone(self.asked("PORT = 7701  # the board listens here\n", "PORT = 7701"))
+
+    def test_the_comment_after_code_is_refused(self):   # mutation: look at the start of the line only
+        self.assertIn("only a comment", self.asked("PORT = 7701  # the board listens on 7701\n", "the board listens on 7701"))
+
+    def test_a_quote_over_code_and_comment_settles(self):   # mutation: refuse when any character is in a comment
+        self.assertIsNone(self.asked("PORT = 7701  # the board\n", "7701 # the board"))
+
+    def test_a_heading_in_markdown_is_no_comment(self):   # mutation: a default style for unknown endings
+        self.assertIsNone(self.asked("# The board listens on 7701\n", "The board listens on 7701", "docs/ports.md"))
+
+    def test_a_script_without_an_ending_is_code(self):   # mutation: style_of ignores the #! line
+        self.assertIn("only a comment", self.asked("#!/usr/bin/env zsh\n# the board listens on 7701\n",
+                                                   "the board listens on 7701", "bin/ports"))
+
+    def test_a_file_that_cannot_be_read_refuses(self):   # mutation: return None when git fails
+        self.commit(self.NAME, "PORT = 7701\n", "2026-12-20T12:00:00")
+        pack, real = self.gather(a=self.A, b=self.B), DE._git
+        with mock.patch.object(DE, "_git", lambda root, *a, **kw: None if a[0] == "cat-file" else real(root, *a, **kw)):
+            why = DE.history_refusal(str(self.repo), pack, "a", {"kind": "file", "ref": self.NAME, "quote": "PORT = 7701"})
+        self.assertIn("cannot be read", why or "")
 
 
 class RedactTest(Base):

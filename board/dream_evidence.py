@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import code_comments  # noqa: E402
 import context_sources  # noqa: E402
 import dream_check  # noqa: E402
 import dream_paths as P  # noqa: E402
@@ -270,13 +271,31 @@ def _nothing_new(root, branch, name, texts, since, deadline):
     return None
 
 
+def _only_comment(root, branch, name, texts, quote, deadline):
+    """Why the quote, taken from the lines `texts` of the file `name`, is only a comment, or None: a comment says what
+    the code does, it does not decide it. Prose and data files have no comments."""
+    left = deadline - time.monotonic()
+    blob = None if left <= 0 else _git(root, "cat-file", "blob", f"{_branch(branch)}:{name}", timeout=left)
+    if blob is None:
+        return "the quoted file cannot be read"
+    lines = _clean(_text(blob)).split("\n")
+    style = code_comments.style_of(name, lines[0])
+    if not style:
+        return None
+    lines = [" ".join(l.splitlines()) for l in lines]   # as in _file_piece
+    held = [(l, m) for l, m in zip(lines, code_comments.comment_masks(lines, style)) if l.strip() in texts]
+    if any(code_comments.code_holds(l, m, quote) for l, m in held):
+        return None
+    return f"the quote is only a comment in {name}"
+
+
 def history_refusal(root, pack, loser, evidence):
     """Why the `settled` verdict on `evidence` (from dream_judge.judge) must not be applied to `loser` ("a" or "b"), or
     None when it may. Blame of an excerpt's lines can date old text new, so each file line that holds the quote is
     searched in the whole history of the pack's branch: its oldest commit must be newer than the losing entry. No
     hit or a search that fails or times out refuses. The line must also say something the file did not say at the end
-    of the losing entry's day (_nothing_new). HISTORY_SECONDS count for everything together. Other kinds of evidence
-    are not searched."""
+    of the losing entry's day (_nothing_new), and in a code file the quote must hold code (_only_comment).
+    HISTORY_SECONDS count for everything together. Other kinds of evidence are not searched."""
     if evidence.get("kind") != "file":
         return None
     since = dream_check.date_of(pack[loser])
@@ -294,7 +313,8 @@ def history_refusal(root, pack, loser, evidence):
             return f"the quoted line stood in the history on {min(days)}, not newer than {since}"
     if not texts:
         return "the quoted line is not in the evidence"
-    return _nothing_new(root, pack["branch"], evidence["ref"], sorted(texts), since, deadline)
+    return (_nothing_new(root, pack["branch"], evidence["ref"], sorted(texts), since, deadline)
+            or _only_comment(root, pack["branch"], evidence["ref"], texts, evidence["quote"], deadline))
 
 
 def _message(body):
