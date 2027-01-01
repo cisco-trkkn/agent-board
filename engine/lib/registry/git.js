@@ -26,30 +26,75 @@ function mainRoot(repo) {
   return repo;
 }
 
-// findPlan(repo, spec) -> {path, text, ref}|null, the rule of board/metrics.py find_plan: plans in the
-// working tree first, then every refs/heads branch; a plan matches when a `**Spec:**` line in its first
-// 40 lines contains the spec without `#part-N`; a line carrying the full spec (with `#part-N`) wins.
+const PLANS = "docs/superpowers/plans/";
+const listings = new Map(); // repo, ref and tip commit -> [{path, oid}]: a commit's tree never changes
+const blobs = new Map(); // blob id -> {text, specLines}: a blob never changes
+
+// The `**Spec:**` lines in the first 40 lines of a plan: all that findPlan matches on.
+const specLinesOf = (text) => text.split("\n", 40).filter((l) => l.includes("**Spec:**"));
+
+// The plan files of one branch: one git call per tip commit for the life of the process. A failed call is not kept.
+function listPlans(repo, ref, tip) {
+  const key = `${repo}\0${ref}\0${tip}`;
+  if (listings.has(key)) return listings.get(key);
+  const ls = git(repo, ["ls-tree", tip, PLANS]);
+  if (ls.rc !== 0) return [];
+  const out = [];
+  for (const line of ls.out.split("\n")) {
+    const m = /^\d+ blob ([0-9a-f]+)\t(.+\.md)$/.exec(line);
+    if (m) out.push({ path: m[2], oid: m[1] });
+  }
+  listings.set(key, out);
+  return out;
+}
+
+// Reads the blobs into `blobs` with one `git cat-file --batch`; a blob git does not have stays out, as a failed show did.
+function readBlobs(repo, oids) {
+  const r = spawnSync("git", ["-C", repo, "cat-file", "--batch"], { input: oids.join("\n") + "\n", maxBuffer: Infinity });
+  const buf = r.stdout || Buffer.alloc(0);
+  let i = 0;
+  while (i < buf.length) {
+    const nl = buf.indexOf(10, i);
+    if (nl < 0) return;
+    const [oid, type, len] = buf.toString("utf8", i, nl).split(" ");
+    i = nl + 1;
+    if (type !== "blob") continue; // "<oid> missing": no body follows
+    const end = i + Number(len);
+    if (end > buf.length) return; // git died part-way: the next call reads it again
+    const text = buf.toString("utf8", i, end);
+    blobs.set(oid, { text, specLines: specLinesOf(text) });
+    i = end + 1;
+  }
+}
+
+// findPlan(repo, spec) -> {path, text, ref}|null: plans in the working tree first, then every refs/heads branch; a plan
+// matches when a `**Spec:**` line in its first 40 lines contains the spec without `#part-N`; a line carrying the full spec
+// (with `#part-N`) wins. The working tree and the branch tips are read on every call, so a long-lived process never
+// answers from an old branch; a tip's listing and a blob's text are read once per process. board/metrics.py find_plan
+// reads the same way, and also looks at a `part-N` in the plan's file name, which this one does not.
 function findPlan(repo, spec) {
   const core = spec.replace(/#part-\d+$/, "");
   const sources = [];
-  const dir = path.join(repo, "docs/superpowers/plans");
+  const dir = path.join(repo, PLANS);
   let names = [];
   try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".md")).sort(); } catch (_) { /* no plans dir */ }
-  for (const n of names) sources.push({ ref: "", path: `docs/superpowers/plans/${n}`, text: fs.readFileSync(path.join(dir, n), "utf8") });
-  const refs = git(repo, ["for-each-ref", "--format=%(refname)", "refs/heads"]);
-  for (const ref of refs.rc === 0 ? refs.out.split(/\s+/).filter(Boolean) : []) {
-    const ls = git(repo, ["ls-tree", "--name-only", ref, "docs/superpowers/plans/"]);
-    for (const n of ls.rc === 0 ? ls.out.split(/\s+/).filter(Boolean) : []) {
-      if (!n.endsWith(".md")) continue;
-      const t = git(repo, ["show", `${ref}:${n}`]);
-      if (t.rc === 0) sources.push({ ref, path: n, text: t.out });
-    }
+  for (const n of names) {
+    const text = fs.readFileSync(path.join(dir, n), "utf8");
+    sources.push({ ref: "", path: PLANS + n, text, specLines: specLinesOf(text) });
   }
+  const refs = git(repo, ["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"]);
+  const listed = [];
+  for (const line of refs.rc === 0 ? refs.out.split("\n").filter(Boolean) : []) {
+    const [ref, tip] = line.split(" ");
+    for (const p of listPlans(repo, ref, tip)) listed.push({ ref, ...p });
+  }
+  const need = [...new Set(listed.map((p) => p.oid))].filter((oid) => !blobs.has(oid));
+  if (need.length) readBlobs(repo, need);
+  for (const p of listed) if (blobs.has(p.oid)) sources.push({ ref: p.ref, path: p.path, ...blobs.get(p.oid) });
   const hits = [];
   for (const s of sources) {
-    for (const line of s.text.split("\n").slice(0, 40)) {
-      if (line.includes("**Spec:**") && line.includes(core)) { hits.push({ ...s, exact: line.includes(spec) }); break; }
-    }
+    const line = s.specLines.find((l) => l.includes(core));
+    if (line) hits.push({ ...s, exact: line.includes(spec) });
   }
   if (!hits.length) return null;
   const rank = (h) => (h.exact ? 0 : 2) + (h.ref === "" ? 0 : 1);
