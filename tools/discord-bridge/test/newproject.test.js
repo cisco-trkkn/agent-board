@@ -7,6 +7,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { createBridge } = require('../bridge');
 const commands = require('../lib/commands');
 const { FakeClient, fakeCommand, fakeModal, fakeInteraction } = require('./fake-client');
@@ -485,4 +486,91 @@ test('a token form that fails after the file was written removes the file and le
   await s.run(i);
   assert.deepStrictEqual(s.events(), []);
   nothingLeaked(s);
+});
+
+// ---- round trip: the real step machine (board/newproject.py) and the real bridge ----
+const BOARD = path.join(__dirname, '..', '..', '..', 'board');
+// `start` runs /new-project up to the channel step, which leaves its op in the host outbox; `result` hands the bridge's
+// event files (named in argv) to on_result; `use` clicks Use #np1. Discord, tmux-ctl, tmux and the worker threads are fakes.
+const DRIVER = `
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import newproject as np
+import tc_env
+TOKEN = "NEWBOT.tok3n.SECRETSECRETSECRETSECRETSECRET"
+def http(method, path, token, body=None):
+    answers = {"/users/@me": (200, {"id": "777", "username": "np1-bot"}), "/applications/@me": (200, {"id": "777", "flags": 1 << 18}),
+               "/users/@me/guilds": (200, [{"id": "999"}]), "/guilds/999/channels": (200, [])}
+    return answers.get(path, (403, None))   # GET /channels/<id>: the new bot does not see the channel yet
+def run(argv, stdin=None, timeout=180):
+    args = [str(a) for a in argv[1:]]
+    if args[:2] == ["discord", "token"]:
+        d = tc_env.discord_dir(args[3])
+        d.mkdir(parents=True, exist_ok=True)
+        (d / ".env").write_text("DISCORD_BOT_TOKEN=" + stdin.strip())
+    return 0, "ok"
+np._http, np._run, np._spawn, np._session_exists = http, run, lambda fn: fn(), lambda name: False
+host, step = tc_env.discord_dir("agent-board"), sys.argv[2]
+if step == "start":
+    np.on_modal(host, {"fields": {"name": "np1", "source": "new"}, "user": "42", "channel_id": "C1", "iid": "I1"})
+    tc_env.ensure_shared_dir()
+    np.token_dir().mkdir(exist_ok=True)
+    (np.token_dir() / "1700000000001-0a1b2c3d.tok").write_text(TOKEN)
+    np.on_token(host, {"name": "np1", "file": "1700000000001-0a1b2c3d.tok", "iid": "I2"})
+    np.tick(host, np._clock())
+elif step == "result":
+    for f in sys.argv[3:]:
+        np.on_result(host, json.loads((host / "events" / f).read_text()))
+elif step == "use":
+    np.on_click(host, "42", "ab:np:use:np1")
+st = np.load("np1")
+channel = st["steps"]["channel"]
+print(json.dumps({"state": channel["state"], "error": channel["error"], "channel_id": st["channel_id"]}))
+`;
+
+function machine() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dbnprt-'));
+  const dir = path.join(root, 'discord', 'agent-board');
+  fs.mkdirSync(path.join(root, 'home'));
+  fs.mkdirSync(path.join(dir, 'outbox'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'events')); // so a refused op reads as "no event", not as a missing folder
+  fs.writeFileSync(path.join(dir, 'bridge.json'), JSON.stringify({ channel: 'C1', user: 'U1' }));
+  fs.writeFileSync(path.join(dir, 'bridge-state.json'), JSON.stringify({ guild_id: '999' }));
+  fs.writeFileSync(path.join(dir, '.env'), 'DISCORD_BOT_TOKEN=HOST.abc.SECRETSECRETSECRET\n');
+  const client = new FakeClient({ guildId: '999' });
+  const post = client.rest.post;
+  client.rest.post = async (route, o) => ({ ...(await post(route, o)), id: '888' }); // on_result takes only a numeric id
+  const bridge = createBridge({ dir, client, sleep: async () => {}, Rest: restOver(client) });
+  const py = (...args) => JSON.parse(execFileSync('python3', ['-I', '-B', '-c', DRIVER, BOARD, ...args], {
+    env: { PATH: process.env.PATH, HOME: path.join(root, 'home'), TC_STATE: root }, encoding: 'utf8', timeout: 10000,
+  }));
+  const seen = new Set();
+  // one bridge tick on the outbox, then on_result with the event file(s) it wrote
+  const answer = async () => {
+    await bridge.tick();
+    const names = fs.readdirSync(path.join(dir, 'events')).filter((n) => n.endsWith('.json') && !seen.has(n)).sort();
+    names.forEach((n) => seen.add(n));
+    const types = names.map((n) => JSON.parse(fs.readFileSync(path.join(dir, 'events', n), 'utf8')).type);
+    assert.deepStrictEqual(types, ['np_result']); // discord_controls routes on the type
+    return py('result', ...names);
+  };
+  return { client, py, answer };
+}
+
+test('round trip: the step machine\'s create_channel op, run by the bridge, marks the channel step done', async () => {
+  const m = machine();
+  assert.strictEqual(m.py('start').state, 'running');
+  assert.deepStrictEqual(await m.answer(), { state: 'done', error: '', channel_id: '888' });
+  assert.strictEqual(m.client.callsOf('restPost').length, 1);
+});
+
+test('round trip: an existing channel, then Use: the channel_overwrite op marks the channel step done', async () => {
+  const m = machine();
+  m.client.guildChannels.push({ id: '555', type: 0, name: 'np1' });
+  m.py('start');
+  assert.deepStrictEqual(await m.answer(), { state: 'failed', error: 'channel exists', channel_id: null });
+  assert.strictEqual(m.py('use').state, 'running');
+  assert.deepStrictEqual(await m.answer(), { state: 'done', error: '', channel_id: '555' });
+  assert.deepStrictEqual(m.client.callsOf('restPut').map((c) => c.target), ['/channels/555/permissions/777']);
 });

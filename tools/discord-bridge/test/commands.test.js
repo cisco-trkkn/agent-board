@@ -4,6 +4,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { createBridge } = require('../bridge');
 const commands = require('../lib/commands');
 const { FakeClient, fakeCommand, fakeModal, fakeInteraction } = require('./fake-client');
@@ -566,4 +567,68 @@ test('the own project named is a normal answer, also when views.json does not li
   const b = await s.run(fakeCommand({ name: 'status', options: { project: 'nope' } }));
   assert.strictEqual(b.replies[0].content, 'ℹ️ No status for nope.');
   assert.deepStrictEqual(evShape(s).map((e) => e.type), ['slash', 'read']);
+});
+
+// ---- round trip: the real board/discord_views.write feeds the real commands.handle ----
+const BOARD = path.join(__dirname, '..', '..', '..', 'board');
+// alpha has a session; agent-board is the closed host. Lead pids, holder lookup, tap and handoff doc are all scratch.
+const WRITE_VIEWS = `
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import discord_dialogs, discord_views
+root = Path(os.environ["TC_STATE"])
+NOW = 1800000000.0
+def put(p, v):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(v if isinstance(v, str) else json.dumps(v))
+put(root / "handoffs" / "h.md", "Project: /scratch/alpha\\nFocus\\n")
+os.utime(root / "handoffs" / "h.md", (NOW - 540, NOW - 540))
+put(root / "statusline" / "s.json", {"session_id": "sess-abc", "received_at": NOW - 5, "context_window": {"used_percentage": 41}})
+dialog = lambda p, head: {"project": p, "dir": str(root / "discord" / p), "header": head}
+put(root / "discord" / "alpha" / "feed-state.json", {"spec_floor": {"k": 0}, "running_thread_key": "k"})
+put(discord_dialogs.state_path(), {"dialogs": {"k1": dialog("alpha", "alpha: merge it?"), "k2": dialog("agent-board", "host: still open?")}})
+records = [{"project": "alpha", "needs_you": [], "alerts": []}]
+tasks = {"alpha": [{"id": "1", "subject": "Plan & run: docs/superpowers/specs/y.md", "status": "in_progress"},
+                   {"id": "2", "subject": "do it", "status": "pending"}]}
+lead = {"alpha": {"window": "claude", "pane": "%3", "pane_pid": 100, "pid": 4242, "session_id": "sess-abc", "state": "idle", "root": "/scratch/alpha"}}
+assert discord_views.write(records, tasks, NOW, lead_info=lead, holder_panes=lambda panes: {"%3"},
+                           handoffs=str(root / "handoffs"), closed=("agent-board",))
+`;
+
+test('round trip: views.json as the board writes it answers /status, /queue, /tasks, /approvals and /lead', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dbrt-'));
+  const dirOf = (p) => path.join(root, 'discord', p);
+  for (const [project, channel, dialogs] of [['alpha', 'C1', { k1: 'm1' }], ['agent-board', 'C2', { k2: 'm2' }]]) {
+    fs.mkdirSync(path.join(dirOf(project), 'outbox'), { recursive: true });
+    fs.writeFileSync(path.join(dirOf(project), 'bridge.json'), JSON.stringify({ channel, user: 'U1' }));
+    fs.writeFileSync(path.join(dirOf(project), 'bridge-state.json'), JSON.stringify({ guild_id: 'G1', dialogs }));
+    fs.writeFileSync(path.join(dirOf(project), '.env'), 'DISCORD_BOT_TOKEN=TOK.abc.SECRETSECRETSECRET\n');
+    fs.writeFileSync(path.join(dirOf(project), 'access.json'), JSON.stringify({ allowFrom: ['U1'] }));
+  }
+  fs.mkdirSync(path.join(root, 'home'));
+  execFileSync('python3', ['-I', '-B', '-c', WRITE_VIEWS, BOARD], {
+    env: { PATH: process.env.PATH, HOME: path.join(root, 'home'), TC_STATE: root, TC_ENGINE_DIR: path.join(root, 'engine') },
+    timeout: 10000,
+  });
+  const asker = (project) => {
+    const bridge = createBridge({ dir: dirOf(project), client: new FakeClient({ guildId: 'G1' }), now: () => 1800000000000 });
+    return async (name, options) => { const i = fakeCommand({ name, options }); await bridge.onInteraction(i); return i.replies[0].content; };
+  };
+  return (async () => {
+    const open = asker('alpha');
+    assert.strictEqual(await open('status'), 'ℹ️ **alpha** · queue: running y (tasks 0/1 · spec 1 of 1) · blockers: none · waiting on you: 0 · <https://discord.com/channels/G1/C1>');
+    assert.strictEqual(await open('queue'), 'ℹ️ alpha queue: 2 lines\n• queue: running y (tasks 0/1 · spec 1 of 1)\n• ▶ y');
+    assert.strictEqual(await open('tasks'), 'ℹ️ alpha tasks: 1 lines\n• #2 pending - - do it');
+    assert.strictEqual(await open('approvals'), 'ℹ️ open decisions: 1\n• alpha: merge it? https://discord.com/channels/G1/C1/m1');
+    assert.strictEqual(await open('lead', { action: 'status' }), 'ℹ️ alpha lead: status\n• window claude · pane %3 · pid 4242\n• state idle · bot held\n• context 41%\n• newest handoff h.md (9m ago)');
+    assert.strictEqual(await open('lead', { action: 'restart' }), 'restart the alpha lead in window claude with --resume sess-abc');
+
+    const closed = asker('agent-board');
+    assert.strictEqual(await closed('status'), 'ℹ️ **agent-board** · session closed');
+    assert.strictEqual(await closed('queue'), 'No queue for agent-board.');
+    assert.strictEqual(await closed('tasks'), 'no task list for agent-board');
+    assert.strictEqual(await closed('approvals'), 'The agent-board session is closed.\nℹ️ open decisions: 1\n• host: still open? https://discord.com/channels/G1/C2/m2');
+    assert.strictEqual(await closed('lead', { action: 'status' }), 'no lead info for agent-board');
+  })();
 });
