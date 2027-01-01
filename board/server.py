@@ -654,8 +654,14 @@ def shared_tick(records, tasks_by_project, now, lead_info):
     token may be in the text) and never stops the others."""
     for p in (r["project"] for r in records):
         tasks_by_project.setdefault(p, [])   # a project whose lead list could not be read still appears
+
+    def views():
+        host = sessionless_host(records)
+        discord_views.write(records, tasks_by_project, now, lead_info=lead_info, holder_panes=discord_leads,
+                            closed=(host,) if host else ())
+
     for what, job in (
-            ("views", lambda: discord_views.write(records, tasks_by_project, now, lead_info=lead_info, holder_panes=discord_leads)),
+            ("views", views),
             ("gauth sweep", lambda: discord_commands.gauth_sweep(now)),   # this thread also runs the controls step
             ("new-project tick", lambda: newproject.tick(tc_env.discord_dir(tc_env.HOST_PROJECT), now)),
             ("ideas expire", lambda: discord_ideas.expire(time.time()))):

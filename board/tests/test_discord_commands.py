@@ -113,6 +113,13 @@ class Base(unittest.TestCase):
         sep = "~|~"
         if a[0] == "list-sessions":
             return "".join(f"{n}{sep}{g}{sep}{b}\n" for n, g, b in self.tmux_sessions)
+        if a[0] == "has-session":
+            target = a[a.index("-t") + 1]
+            name, names = target.lstrip("="), [n for n, _, _ in self.tmux_sessions]
+            if not (name in names if target.startswith("=") else any(n.startswith(name) for n in names)):   # tmux: no "=" matches a prefix
+                if check:
+                    raise RuntimeError(f"can't find session: {name}")
+            return ""
         if a[0] == "list-windows":
             sess = a[a.index("-t") + 1].lstrip("=").rstrip(":")
             if sess not in self.tmux_windows:
@@ -210,6 +217,15 @@ class Lead(Base):
         self.send(self.lead("restart"))
         self.assertEqual(self.runs, [self.ctl("start", "--role", "lead", "--session", "a", "--project", "a")])
 
+    def test_lead_restart_with_the_session_closed_says_so_and_runs_nothing(self):
+        # mutation: drop the has-session check -> run is called with `pane start` and its error goes to the user
+        # mutation: drop the "=" of its target -> the other project's "alpha" session counts as "a"
+        self.tmux_sessions, self.tmux_windows = [("alpha", "", "")], {}
+        self.send(self.lead("restart"))
+        self.assertEqual(self.runs, [])
+        self.assertEqual(self.ireplies(), [{"op": "ireply", "iid": "I1", "content": "ℹ️ the a session is closed; open it with `agent-board dev` and retry"}])
+        self.assertEqual([(a["target"], a["result"]) for a in self.audit()], [("a:lead:restart", "no session")])
+
     def test_lead_handoff_swaps_the_pane_with_the_newest_doc(self):
         self.views({"a": {"doc": "/h/new.md"}})
         self.send(self.lead("handoff"))
@@ -239,9 +255,10 @@ class Lead(Base):
 
     def test_lead_failure_is_ireplied_and_audited(self):
         self.run_err = RuntimeError("engine: no claude window")
+        self.tmux_windows = {"a": [("shell", "@3", "%1")]}   # the session is open, its lead pane is gone
         self.send(self.lead("restart"))
         self.assertEqual(self.ireplies()[0]["content"], "ℹ️ lead restart failed: engine: no claude window")
-        self.assertEqual(self.results()[-1], "failed")
+        self.assertEqual(self.results(), ["failed"])
 
     def test_lead_bad_action_other_project_or_stranger_runs_nothing(self):
         self.send(self.lead("nuke"))
@@ -530,6 +547,17 @@ class Commands(Base):
             raise dc.NoLead()
         self.send(self.slash("pause"), add=nobody)
         self.assertEqual(self.results(), ["no lead running"])
+
+    def test_ideas_with_no_lead_is_audited_and_closed(self):
+        # mutation: leave the request open -> expire posts "the lead didn't answer /ideas"
+        def nobody(p, t):
+            raise dc.NoLead()
+        self.send(self.slash("ideas", bridge="a"), add=nobody)
+        self.assertEqual([(a["target"], a["result"]) for a in self.audit()], [("ideas:a", "no lead running")])
+        reqs = [json.loads(f.read_text()) for f in (tc_env.shared_dir() / "ideas").glob("req-*.json")]
+        self.assertEqual([r["state"] for r in reqs], ["closed"])
+        self.assertEqual(cmds.discord_ideas.expire(NOW * 2), 0)
+        self.assertEqual(self.outbox(), [])
 
     def test_a_failing_handler_never_stops_the_step(self):
         # mutation: drop the try around handle_event -> the first event's error ends the step

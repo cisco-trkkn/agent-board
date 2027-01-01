@@ -190,6 +190,42 @@ test("a lead that never came up, or sits in a dialog, is still restarted", async
   }
 });
 
+// a new lead at "Trust this folder?": the screen shows a dialog, and Claude Code has written no status record yet
+const AT_DIALOG = ["question", "permission"];
+const atDialog = (state) => untouched({ state, session_id: null });
+
+test("a new lead waiting for the user at a startup dialog is left alone", async (t) => {
+  for (const state of AT_DIALOG) {
+    const w = mk(t, [atDialog(state)]);
+    started(w, "%1", S + 1);
+    for (let i = 0; i < (3 * S) / CAPS.tick_s; i++) await tick(w);
+    assert.deepEqual(fired(w), [], state);
+    assert.deepEqual(w.kills, [], state);
+    assert.deepEqual(w.keys, [], state);
+    assert.deepEqual(timers(w), [], state);
+  }
+});
+
+test("a lead whose startup dialog was answered has r6_transcript_s from then", async (t) => {
+  for (const state of AT_DIALOG) {
+    const w = mk(t, [atDialog(state)]);
+    started(w, "%1", S + 1);
+    await tick(w);
+    w.t += 3 * S;
+    await tick(w);
+    w.panes = [untouched({ session_id: null })]; // answered, no status record yet
+    await tick(w);
+    assert.deepEqual(fired(w), [], state);
+    w.panes = [untouched({ state: "spinner", session_id: null })];
+    await tick(w);
+    w.t += S - 1 - CAPS.tick_s;
+    await tick(w); // S - 1 after it was first seen out of its wait
+    assert.deepEqual(fired(w), [], state);
+    await tick(w);
+    assert.deepEqual(restarts(w).map((e) => e.pane), ["%1"], state);
+  }
+});
+
 test("a worker is given its first message at its start: no usage is no excuse", async (t) => {
   const w = mk(t, [okLead(), bare({ context_tokens: null })]);
   started(w, "%3", S + 1);

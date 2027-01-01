@@ -16,6 +16,7 @@ echo "ARGV \$*" >> "$nodelog"
 for a in "\$@"; do echo "ARG [\$a]" >> "$nodelog"; done
 echo "ENV TC_PROJECT=\$TC_PROJECT TC_SESSION=\$TC_SESSION TC_ENGINE_DIR=\$TC_ENGINE_DIR" >> "$nodelog"
 echo "LEAD \${AGENT_BOARD_LEAD-unset}" >> "$nodelog"
+echo "CWD \$(pwd -P)" >> "$nodelog"
 case "\$*" in
   *--preflight*) [ -f "$work/pre_stopped" ] && case "\$*" in *--keepalive*) echo "engine: start: stopped by the user: the keep-alive leaves it" >&2; exit 0 ;; esac
     echo "DESK preflight \${TC_DESK-unset}" >> "$nodelog"; rc=\$(cat "$work/pre_rc" 2>/dev/null || echo 0); [ "\$rc" = 0 ] || echo "nothing to do: stub reason"; exit "\$rc" ;;
@@ -200,5 +201,86 @@ tt new-session -d -s np -c "$work/plain" -x 200 -y 50
 out="$(cd "$repo" && env -u TMUX -u TMUX_PANE -u TC_SESSION -u AGENT_BOARD_LEAD "$ctl" engine start --session np 2>&1)"; rc=$?
 check "TMUX unset, session pane outside git: returns 2" test $rc -eq 2
 check "TMUX unset, session pane outside git: says so" grep -q 'has no git pane path' <<< "$out"
+
+# inside tmux, a named project (--project, or --session): its own session and checkout, never the caller's
+pjrepo="$work/pjrepo"; mkdir -p "$pjrepo"; git -C "$pjrepo" init -q
+tt kill-session -t '=pj' 2>/dev/null; tt kill-session -t '=pj-bg' 2>/dev/null
+tt new-session -d -s pj -c "$pjrepo" -x 200 -y 50
+win_cwd() { tt list-panes -t "=${1}:engine" -F '#{pane_current_path}' 2>/dev/null; }
+no_engine_wins() { tt kill-window -t '=tt-bg:engine' 2>/dev/null; tt kill-window -t '=pj-bg:engine' 2>/dev/null; : > "$nodelog"; }
+for flag in --project --session; do
+  no_engine_wins
+  out="$(run engine start "$flag" pj 2>&1)"; rc=$?
+  check "$flag pj from tt: returns 0 ($out)" test $rc -eq 0
+  check "$flag pj from tt: engine window in pj-bg" has_engine_win pj-bg
+  check "$flag pj from tt: no engine window in tt-bg" test -z "$(wins tt-bg | grep -x engine)"
+  tt_wait 5 log_has "DESK run "
+  check "$flag pj from tt: preflight and engine get TC_PROJECT=pj TC_SESSION=pj" test "$(grep -c '^ENV TC_PROJECT=pj TC_SESSION=pj ' "$nodelog")" -eq 2
+  check "$flag pj from tt: preflight and engine run in pj's checkout" test "$(grep -cxF "CWD $pjrepo" "$nodelog")" -eq 2
+  check "$flag pj from tt: the window's cwd is pj's checkout" test "$(win_cwd pj-bg)" = "$pjrepo"
+done
+
+# an engine window in the caller's session says nothing about another project
+no_engine_wins
+run engine start >/dev/null 2>&1
+check "caller's engine window: present before the call" has_engine_win tt-bg
+out="$(run engine start --project pj 2>&1)"; rc=$?
+check "caller's engine window: --project pj returns 0, not 4 ($out)" test $rc -eq 0
+check "caller's engine window: pj-bg got its own" has_engine_win pj-bg
+
+# a session that does not exist
+no_engine_wins
+out="$(run engine start --project nosuch 2>&1)"; rc=$?
+check "--project nosuch: exits non-zero" test $rc -ne 0
+check "--project nosuch: names the session and what to do ($out)" grep -qF "engine start: no tmux session nosuch: open it with 'agent-board dev <folder of that project>', then run this again" <<< "$out"
+check "--project nosuch: no node ran" test ! -s "$nodelog"
+check "--project nosuch: no nosuch-bg session, no engine window in tt-bg" test -z "$(tt list-sessions -F '#{session_name}' | grep -x nosuch-bg)$(wins tt-bg | grep -x engine)"
+
+# a session in no git checkout, named from inside tmux
+out="$(run engine start --project np 2>&1)"; rc=$?
+check "--project np (no checkout): returns 2" test $rc -eq 2
+check "--project np (no checkout): says so" grep -q 'session np has no git pane path' <<< "$out"
+check "--project np (no checkout): no node ran" test ! -s "$nodelog"
+
+# --session and --project that differ
+out="$(run engine start --session tt --project pj 2>&1)"; rc=$?
+check "--session tt --project pj: returns 2" test $rc -eq 2
+check "--session tt --project pj: the usage line" grep -q 'usage: tmux-ctl engine start' <<< "$out"
+check "--session tt --project pj: no node ran, no engine window" test -z "$(cat "$nodelog")$(wins tt-bg | grep -x engine)$(wins pj-bg | grep -x engine)"
+
+# the caller's own project named: as without the flag
+no_engine_wins
+out="$(run engine start --project tt --session tt 2>&1)"; rc=$?
+tt_wait 5 log_has "DESK run "
+check "--project tt from tt: returns 0 ($out)" test $rc -eq 0
+check "--project tt from tt: engine window in tt-bg" has_engine_win tt-bg
+check "--project tt from tt: run from the caller's cwd" test "$(grep -cxF "CWD $repo" "$nodelog")" -eq 2
+
+# the caller's project is the session group, not the session's own name: from a grouped session nothing is re-resolved
+# mutation: compare the target with $SESSION → tt's first window is in no git checkout, returns 2
+no_engine_wins
+tt new-session -d -t tt -s tt2
+out="$(cd "$repo" && env -u AGENT_BOARD_LEAD TC_SESSION=tt2 "$ctl" engine start --project tt 2>&1)"; rc=$?
+check "--project tt from tt's grouped session: returns 0 ($out)" test $rc -eq 0
+check "--project tt from tt's grouped session: engine window in tt-bg" has_engine_win tt-bg
+tt kill-session -t '=tt2'
+
+# tmux-ctl called by a relative path: the engine's script is still found after the change of checkout
+no_engine_wins
+ln -sfn "$R/bin" "$repo/tcbin"
+out="$(cd "$repo" && env -u AGENT_BOARD_LEAD ./tcbin/tmux-ctl engine start --project pj 2>&1)"; rc=$?
+tt_wait 5 log_has "DESK run "
+check "relative tmux-ctl, --project pj: returns 0 ($out)" test $rc -eq 0
+check "relative tmux-ctl, --project pj: preflight and engine run this checkout's engine.js" test "$(grep -cF "ARGV ${R:A}/engine/bin/engine.js start" "$nodelog")" -eq 2
+rm -f "$repo/tcbin"
+
+# outside tmux, --project names the session as --session does, and the cwd check stays
+no_engine_wins
+out="$(cd "$repo" && env -u TMUX -u TMUX_PANE -u TC_SESSION -u AGENT_BOARD_LEAD "$ctl" engine start --project pj 2>&1)"; rc=$?
+check "TMUX unset, --project pj from another checkout: returns 2" test $rc -eq 2
+check "TMUX unset, --project pj from another checkout: both paths named" test -n "$(grep -F "$repo" <<< "$out" | grep -F "$pjrepo")"
+out="$(cd "$pjrepo" && env -u TMUX -u TMUX_PANE -u TC_SESSION -u AGENT_BOARD_LEAD "$ctl" engine start --project pj 2>&1)"; rc=$?
+check "TMUX unset, --project pj from its checkout: returns 0 ($out)" test $rc -eq 0
+check "TMUX unset, --project pj from its checkout: engine window in pj-bg" has_engine_win pj-bg
 
 tt_done

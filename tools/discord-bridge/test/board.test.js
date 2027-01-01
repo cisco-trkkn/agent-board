@@ -235,16 +235,6 @@ test('a board over 2000 characters is cut, and its edit pings nobody', async () 
   assert.deepStrictEqual([edit.payload.content.length, edit.payload.allowedMentions], [2000, { parse: [] }]);
 });
 
-test('a card op in project mode sends nothing', async () => {
-  const s = await seeded();
-  put(s, { op: 'card', text: 'status' });
-  await s.bridge.tick();
-  put(s, { op: 'card', text: 'status again' });
-  await s.bridge.tick();
-  assert.deepStrictEqual(s.client.calls, []);
-  assert.deepStrictEqual([outboxLeft(s), failedLeft(s), s.logs, s.st().card_message_id], [[], [], ['dropped old card op', 'dropped old card op'], s.card.id]);
-});
-
 // ---- a project with no engine gets no needs_you op: the old card goes when the client is ready ----
 test('ready with no board deletes the old status card and forgets its id', async () => {
   const s = await seeded();

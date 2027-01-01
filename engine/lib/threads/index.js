@@ -8,7 +8,7 @@ const queue = require("../engine/queue");
 const actions = require("../desk/actions");
 const cards = require("../desk/cards");
 const { threadWord, optionWord } = require("../desk/match");
-const { NEVER_REPLY } = require("../desk/schema");
+const { never, NEVER_REPLY } = require("../desk/schema");
 const outbox = require("../questions/outbox");
 const store = require("./store");
 const { say, home } = require("./say");
@@ -164,6 +164,21 @@ function command(dctx, t, word, p, rowId) {
   return undefined;
 }
 
+// A typed option or button label replying to the card of a board or lead row of this thread (no wait) does what its button does. The row
+// is the thread's by its own key, else its spec's, as its card is placed (desk inThread). -> true when it was taken.
+function answeredRow(dctx, t, p, rowId) {
+  const { db } = dctx;
+  const card = db.prepare("SELECT * FROM desk_cards WHERE id=? AND type='question' AND wait IS NULL").get(String(p.reply_card));
+  const q = card ? db.prepare("SELECT * FROM questions WHERE card=?").get(card.id) : null;
+  const option = optionWord(card, p.text, q && q.source);
+  if (!option) return false;
+  const spec = q && q.spec ? db.prepare("SELECT thread FROM specs WHERE id=?").get(q.spec) : null;
+  if (!q || (q.thread || (spec && spec.thread)) !== t.key) return false;
+  if (never(p.text)) say(dctx, t.key, NEVER_REPLY);
+  else desk().answerQuestion(dctx, q, option, p.author_id, rowId);
+  return true;
+}
+
 // An option word that answers a card of this thread (planner's call 3): the card it replies to, else the thread's only
 // open one. -> true when the message was taken.
 function answered(dctx, t, p, rowId) {
@@ -190,6 +205,7 @@ function onMessage(dctx, t, row, p) {
   const files = p.files || [];
   // a message with a file is the thinker's, whatever its words: a command would lose the file
   if (!files.length) {
+    if (p.reply_card && answeredRow(dctx, t, p, row.id)) return;
     if (answered(dctx, t, p, row.id)) return;
     const word = threadWord(text);
     if (word) { command(dctx, t, word, p, row.id); return; }

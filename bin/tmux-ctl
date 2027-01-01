@@ -69,7 +69,7 @@
 #   tmux-ctl discord channel <id>|bridge install|start|stop|audit [--since <ISO>] [--project <name>]  the home channel, the bridge process (window discord in <project>-bg) and its audit log
 #   tmux-ctl discord merge-request --project <p> --task <id> --spec <s> --branch <b> [--target main] --tests <line> --verdict <text> [--finding <line>]…  post a merge approval (queue integration ask)
 #   tmux-ctl discord send [--thread <key>] [<file>…] [-m <text>] [--project <name>]  post up to 10 files; snap [<project>]  post a PNG of the board
-#   tmux-ctl discord spare add [<name>]|list  the spare bots /new-project takes (token read from stdin, never printed)
+#   tmux-ctl discord spare add [<name>]|list|release <name>  the spare bots /new-project takes (token read from stdin, never printed)
 #   tmux-ctl discord uninstall-watch  remove the legacy reconnect watchdog's launchd job
 #   tmux-ctl gauth config <project> [--adc|--no-adc] [--impersonate <sa>] [--account <email>]  set the fixed Google re-auth command (terminal only, file mode 0600)
 #   tmux-ctl gauth start|status|close <project>  run it in window gauth-<project> of <project>-bg; the code is typed by the board (/gauth), never by this command
@@ -88,6 +88,8 @@
 #   tmux-ctl project new <name> --init|--clone <url>|--dir <path> | start <name> [--dir <path>]  a new project: its folder (prints it); its dev session and lead (works outside tmux)
 #   tmux-ctl improve list|show|propose|revert|tick|variants|click|adapters --dry-run | outcome status [<id>] | schedule install  the supervised improvement loop (board/improve.py); schedule install sets up the weekly tick
 #   tmux-ctl registry|engine <sub> …       plan manifests, graphs, waves; the PCEE engine (engine/, node); engine stop ends an idle engine on purpose; engine set-integration <spec> merge|mr|keep [--push] changes a queued spec's integration (lead-run: set its task's metadata.queue too); engine pause [--until HH:MM|--for 2h|--at N|off [--window weekly|5h]] and engine unpause pause and resume dispatch (a running job finishes)
+#   tmux-ctl engine start [--project|--session <name>] [flags]  the engine of this project, or of the named one, in that session and its
+#                                          first window's checkout (outside tmux a name is required, from inside that checkout)
 #   tmux-ctl metrics <sub> …                run-log metrics (board/metrics.py)
 #
 # send/run only type into windows' main pane (the one without @tc_role) at a shell
@@ -972,28 +974,44 @@ Write a longer brief inline, pass it as --brief FILE, or use --force to send thi
     if [[ "$1" == start && " $* " != *" --here "* ]]; then
       # engine start: one engine for the project in a window `engine` of <project>-bg (exit 4: one already runs)
       shift
-      eargs=(); esess=
+      eargs=(); esess=; eproj=
       while (( $# )); do
-        if [[ "$1" == --session ]]; then [[ -n "$2" ]] || die "engine start: --session needs a name"; esess="$2"; shift 2; else eargs+=("$1"); shift; fi
+        if [[ "$1" == --session ]]; then [[ -n "$2" ]] || die "engine start: --session needs a name"; esess="$2"; shift 2; continue; fi
+        [[ "$1" == --project && "$2" != --* ]] && eproj="$2"   # read here, and passed on to the engine
+        eargs+=("$1"); shift
       done
-      if [[ -z "$TMUX" ]]; then   # the restore job's launchd run: the session comes from --session
-        [[ -n "$esess" ]] || die "engine start: usage: tmux-ctl engine start --session <name> [engine flags] (outside tmux)"
-        ecwdroot="$(git rev-parse --show-toplevel 2>/dev/null)" || die "engine start: usage: run it from inside the project's git checkout (cwd $PWD is not in one): the engine window opens there"
-        # $HOME is itself a git repo on some machines: the cwd's checkout must be the one the project's main session works in
-        esp="$(t display -p -t "=$esess:^" '#{pane_current_path}' 2>/dev/null)"
-        espr="$(git -C "$esp" rev-parse --show-toplevel 2>/dev/null)" || espr=
-        [[ -n "$esp" && -n "$espr" ]] || die "engine start: session $esess has no git pane path (first window: '$esp'); cannot tell its checkout from cwd $ecwdroot"
-        [[ "${espr:A}" == "${ecwdroot:A}" ]] || die "engine start: cwd checkout $ecwdroot is not session $esess's checkout $espr"
-        SESSION="$esess"; MAIN="$esess"
-        FEEDKEY="$(t display -p -t "=$SESSION:" '#{?session_group,#{session_group},#{session_name}}' 2>/dev/null)"; FEEDKEY="${FEEDKEY:-$SESSION}"
-        BG="$FEEDKEY-bg"
+      [[ -z "$esess" || -z "$eproj" || "$esess" == "$eproj" ]] || die "engine start: usage: tmux-ctl engine start [--session <name> | --project <name>] [engine flags] (--session $esess and --project $eproj differ: give one)"
+      if [[ -z "$TMUX" ]]; then
+        :
       elif [[ -n "$(t show-options -qv -t "=$SESSION:" @tc_bg 2>/dev/null)" ]]; then
         SESSION="${SESSION%-bg}"; MAIN="$SESSION"   # called from a window of <project>-bg: the engine's session is the project's main one
       elif [[ "$SESSION" == _web-* ]]; then
         SESSION="$FEEDKEY"; MAIN="$SESSION"   # called from a browser view (a grouped _web-N session): the engine records the project's session
       fi
+      # outside tmux (the restore job's launchd run), or naming another project than the caller's: the named session
+      # and the checkout its first window works in
+      etarget="${esess:-$eproj}"
+      if [[ -z "$TMUX" || ( -n "$etarget" && "$etarget" != "$FEEDKEY" ) ]]; then
+        [[ -n "$etarget" ]] || die "engine start: usage: tmux-ctl engine start --session <name> [engine flags] (outside tmux)"
+        if [[ -z "$TMUX" ]]; then
+          ecwdroot="$(git rev-parse --show-toplevel 2>/dev/null)" || die "engine start: usage: run it from inside the project's git checkout (cwd $PWD is not in one): the engine window opens there"
+        fi
+        t has-session -t "=$etarget" 2>/dev/null || die "engine start: no tmux session $etarget: open it with 'agent-board dev <folder of that project>', then run this again"
+        esp="$(t display -p -t "=$etarget:^" '#{pane_current_path}' 2>/dev/null)"
+        espr="$(git -C "$esp" rev-parse --show-toplevel 2>/dev/null)" || espr=
+        [[ -n "$esp" && -n "$espr" ]] || die "engine start: session $etarget has no git pane path (first window: '$esp'); cannot tell its checkout: change that window into the project's checkout, then run this again"
+        if [[ -z "$TMUX" ]]; then
+          # $HOME is itself a git repo on some machines: the cwd's checkout must be the one the project's main session works in
+          [[ "${espr:A}" == "${ecwdroot:A}" ]] || die "engine start: cwd checkout $ecwdroot is not session $etarget's checkout $espr"
+        else
+          cd -q "$espr" || die "engine start: cannot enter session $etarget's checkout $espr"
+        fi
+        SESSION="$etarget"; MAIN="$etarget"
+        FEEDKEY="$(t display -p -t "=$SESSION:" '#{?session_group,#{session_group},#{session_name}}' 2>/dev/null)"; FEEDKEY="${FEEDKEY:-$SESSION}"
+        BG="$FEEDKEY-bg"
+      fi
       [[ "$TC_ENGINE" == 0 ]] && die "engine start: TC_ENGINE=0"
-      enode="${commands[node]}"; eis="${0:A:h:h}/engine/bin/engine.js"
+      enode="${commands[node]}"; eis="${TC_SELF:h:h}/engine/bin/engine.js"   # not $0: a relative one breaks after the cd above
       # the engine and every job it spawns run without a Claude session's variables, whatever this pane (the preflight, here)
       # or the tmux server (the engine window, below) has
       eout="$(tc_clean_env; TC_PROJECT="$FEEDKEY" TC_SESSION="$SESSION" "$enode" "$eis" start --preflight "${eargs[@]}" 2>&1)"; erc=$?

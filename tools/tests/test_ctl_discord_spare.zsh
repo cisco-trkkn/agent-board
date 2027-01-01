@@ -115,6 +115,28 @@ print -r -- 'not json' > $R/two/spare.json
 run "" $C discord spare list
 check "list: an unreadable spare is left out" test $rc -eq 0 -a "$out" = $'spare-1  ok\n1 left'
 
+# --- release: a claimed spare of an abandoned setup is free again
+claim() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import discord_spares as s; s.claim(sys.argv[2])' "$TT_REPO/board" "$1" }
+claim alpha
+run "" $C discord spare list
+check "release: setup: spare-1 is claimed" test "$out" = $'spare-1  claimed  alpha\n0 left'
+mkdir -p $D/alpha; cp $R/spare-1/.env $D/alpha/.env
+run "" $C discord spare release spare-1
+check "release: the project saved this token: rc 1, said in use" test $rc -eq 1 -a -z "$out" -a -n "$(grep 'in use by alpha' $S/err.$N)"
+run "" $C discord spare list
+check "release, refused: still claimed" test "$out" = $'spare-1  claimed  alpha\n0 left'
+rm $D/alpha/.env
+run "" $C discord spare release spare-1
+check "release: rc 0 and the count" test $rc -eq 0 -a "$out" = $'released spare-1\n1 left' -a -z "$err"
+run "" $C discord spare release spare-1
+check "release, not claimed: rc 1" test $rc -eq 1 -a -n "$(grep 'not claimed' $S/err.$N)"
+run "" $C discord spare release nope
+check "release, unknown name: rc 1" test $rc -eq 1 -a -n "$(grep 'no such spare' $S/err.$N)"
+for form in "release" "release spare-1 two" "release --project" "release $TOK"; do
+  run "" $C discord spare ${=form}
+  check "release usage or token (${form%% $TOK}): rc 2" test $rc -eq 2 -a -z "$out"
+done
+
 # --- at a terminal: the prompt names the folder before the paste, and the paste is not shown
 cat > "$S/term.zsh" <<EOF2
 export HOME="$HOME" TC_STATE="$TC_STATE" TC_DISCORD_API="$TC_DISCORD_API" PATH="$PATH"
@@ -138,7 +160,9 @@ check "terminal: the token is not on the screen" test "$(grep -c -- $SECRET $S/s
 
 # --- help
 h="$($C help)"
-check "help: lists spare add and list" test -n "$(print -r -- "$h" | grep 'tmux-ctl discord spare add \[<name>\]|list')"
+check "help: lists spare add, list and release" test -n "$(print -r -- "$h" | grep 'tmux-ctl discord spare add \[<name>\]|list|release <name>')"
+run "" $C discord spare
+check "usage: names release" test -n "$(grep 'spare release <name>' $S/err.$N)"
 
 # --- the token never appears in any output or command line, and only .env files hold it
 files=( $S/out.* $S/err.* $S/fake.err )

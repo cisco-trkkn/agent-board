@@ -1,7 +1,8 @@
 # tier: fast
 """newproject._http verifies TLS against a CA bundle even when Python ships none (python.org builds)."""
-import io
+import http.client
 import os
+import ssl
 import sys
 import unittest
 from pathlib import Path
@@ -28,15 +29,22 @@ class SslContext(unittest.TestCase):
         np._ssl_context.cache_clear()
         self.addCleanup(np._ssl_context.cache_clear)
 
-    def test_http_passes_context_to_urlopen(self):
-        resp = mock.MagicMock()
-        resp.__enter__.return_value = io.BytesIO(b"{}")
-        resp.__enter__.return_value.status = 200
-        sentinel = object()
-        with mock.patch.object(np, "_ssl_context", return_value=sentinel), \
-                mock.patch("urllib.request.urlopen", return_value=resp) as uo:
+    def test_http_passes_the_context_to_its_https_handler(self):
+        used = []
+
+        def spy(conn, *a, **kw):
+            used.append(kw.get("context"))
+            raise OSError("stop before connecting")
+
+        with mock.patch.object(np, "API", "https://127.0.0.1:9"), \
+                mock.patch.dict(os.environ, {"no_proxy": "*"}), \
+                mock.patch.object(http.client.HTTPSConnection, "__init__", spy), \
+                self.assertRaisesRegex(OSError, "stop before connecting"):
             np._http("GET", "/gateway", "tok")
-        self.assertIs(uo.call_args.kwargs.get("context"), sentinel)
+        self.assertEqual(len(used), 1)
+        self.assertIs(used[0], np._ssl_context())
+        self.assertEqual(used[0].verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(used[0].check_hostname)
 
     def test_empty_store_loads_ssl_cert_file(self):
         ctx = FakeCtx(0)
@@ -62,7 +70,6 @@ class SslContext(unittest.TestCase):
         self.assertEqual(ctx.loaded, [])
 
     def test_real_context_verifies(self):
-        import ssl
         ctx = np._ssl_context()
         self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(ctx.check_hostname)

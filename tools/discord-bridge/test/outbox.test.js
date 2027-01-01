@@ -22,9 +22,9 @@ test('list on a missing outbox is empty', () => {
 
 test('read parses a file; an unparsable file throws', () => {
   const d = tmp(); const ob = path.join(d, 'outbox'); fs.mkdirSync(ob);
-  fs.writeFileSync(path.join(ob, 'a.json'), '{"op":"card","text":"x"}');
+  fs.writeFileSync(path.join(ob, 'a.json'), '{"op":"presence","text":"x"}');
   fs.writeFileSync(path.join(ob, 'b.json'), '{not json');
-  assert.deepStrictEqual(outbox.read(d, 'a.json'), { op: 'card', text: 'x' });
+  assert.deepStrictEqual(outbox.read(d, 'a.json'), { op: 'presence', text: 'x' });
   assert.throws(() => outbox.read(d, 'b.json'));
 });
 
@@ -39,7 +39,7 @@ test('moveToFailed moves the file and writes <name>.err with the reason', () => 
 
 test('state.write is atomic (tmp + rename) and state.read defaults when absent', () => {
   const d = tmp();
-  assert.deepStrictEqual(state.read(d), { card_message_id: null, threads: {}, guild_id: null, connected: false, prompts: {}, posts: {}, approvals: {}, dialogs: {}, reply_armed: {} });
+  assert.deepStrictEqual(state.read(d), { card_message_id: null, threads: {}, guild_id: null, connected: false, prompts: {}, posts: {}, dialogs: {}, reply_armed: {} });
   state.write(d, { card_message_id: 'm1', threads: { k: 't1' }, guild_id: 'G', connected: true }, 123);
   const s = JSON.parse(fs.readFileSync(path.join(d, 'bridge-state.json'), 'utf8'));
   assert.strictEqual(s.card_message_id, 'm1'); assert.strictEqual(s.ts, 123);

@@ -119,7 +119,9 @@ function onMessage(dctx, row, p) {
   if (!text) return { drop: "empty message" };
   const replyCard = cardRow(db, p.reply_card);
   if (replyCard) dctx = { ...dctx, about: { spec: replyCard.spec } };
-  const option = optionWord(replyCard, text);
+  // the table row of a board or lead row's card (no wait)
+  const asked = replyCard && replyCard.wait === null ? db.prepare("SELECT * FROM questions WHERE card=?").get(replyCard.id) : null;
+  const option = optionWord(replyCard, text, asked && asked.source);
   const skip = !!p.reaction && text === "skip"; // a ⏭️ reaction (the bridge marks its row `reaction`)
   const typed = match(text, { specs: specIds(db), replyCard }); // null: no command word and no unused card's option
   // only a command word, a card's option word or a reaction is the desk's; any other text, never-list or not, is the
@@ -127,6 +129,10 @@ function onMessage(dctx, row, p) {
   if (!typed && !option && !skip) return undefined;
   // a direct action only stores its text, so the never-list has nothing to keep from it
   if (never(text) && !(typed && !option && ACTIONS[typed.action] && ACTIONS[typed.action].kind === "direct")) { reply(dctx, "action", NEVER_REPLY, { row: row.id, action: "never" }); return undefined; }
+  // a board or lead row's card has no wait: the typed option does what its button does
+  if (option && replyCard.wait === null) {
+    return answerQuestion(dctx, asked, option, p.author_id, row.id);
+  }
   // an option word replying to a question card answers that card's own wait, never one asked since (desk spec §5, §6)
   if (option) {
     const w = inbox.openWaitFor(db, replyCard.spec);
@@ -144,22 +150,26 @@ function onMessage(dctx, row, p) {
   return undefined;
 }
 
-// A tap on a table row's option: an open board or lead row is answered here; the board applies a board row's answer
-// (board/questions.py), a lead row's goes to the lead's window as a lead line. A hold or park row never has q buttons.
-function onQuestionTap(dctx, row, p, m) {
+// An answer to a table row, tapped or typed: an open board or lead row is answered here; the board applies a board row's
+// answer (board/questions.py), a lead row's goes to the lead's window as a lead line. A hold or park row is never answered.
+function answerQuestion(dctx, q, option, authorId, rowId) {
   const { db, now, emit } = dctx;
-  const say = (text) => { reply(dctx, "answer", text, { row: row.id }); return undefined; };
-  const q = store.get(db, m[1]);
+  const say = (text) => { reply(dctx, "answer", text, { row: rowId }); return undefined; };
   if (!q || q.wait !== null || q.source === "hold" || q.source === "park") return say("state changed; ask again");
   dctx = { ...dctx, about: { spec: q.spec, thread: q.thread } };
   const closedLine = qtext.closedLine(q);
   if (closedLine) return say(closedLine);
-  const option = String(q.options || "").split("|")[Number(m[2])];
   if (option === undefined) return say("state changed; ask again");
-  const done = store.answered(q, option, p.author_id ? `<@${p.author_id}>` : "you on Discord", now());
-  emit("desk", { step: "question_answered", row: row.id, question: store.qid(q), option, rows: [["questions", done]],
+  const done = store.answered(q, option, authorId ? `<@${authorId}>` : "you on Discord", now());
+  emit("desk", { step: "question_answered", row: rowId, question: store.qid(q), option, rows: [["questions", done]],
     ...(q.source === "lead" ? { lead_line: `[Desk] answer: ${store.qid(q)}: ${option}` } : {}) });
   return say(`answered ${store.qid(q)} (${q.subject}): ${qtext.labelOf(q.source, option)}`);
+}
+
+// A tap on a table row's option (a hold or park row never has q buttons)
+function onQuestionTap(dctx, row, p, m) {
+  const q = store.get(dctx.db, m[1]);
+  return answerQuestion(dctx, q, q ? String(q.options || "").split("|")[Number(m[2])] : undefined, p.author_id, row.id);
 }
 
 function onTap(dctx, row, p) {
@@ -422,4 +432,4 @@ function context(o) {
   return dctx;
 }
 
-module.exports = { LINGER_S, handle, afterDrain, paused, busy, pendingRows, context, respond, post, reply, inThread, TAP, QTAP };
+module.exports = { LINGER_S, handle, afterDrain, paused, busy, pendingRows, context, respond, answerQuestion, post, reply, inThread, TAP, QTAP };

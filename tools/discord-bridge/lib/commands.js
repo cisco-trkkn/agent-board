@@ -67,10 +67,11 @@ function listReply(subject, text, empty) {
   return { content: r.body, files: r.files };
 }
 
-// The /approvals answer for one project's views.json entry {desk, read, items}: {content, files}. A list that may be short
-// (desk off, or the question table unreadable) says why first and never claims there is nothing open.
-function approvalsText(entry) {
-  const note = !entry.desk ? DESK_OFF : !entry.read ? UNREAD : null;
+// The /approvals answer for one project's views.json entry {desk, read, items, closed?}: {content, files}. A list that may be
+// short (session closed, desk off, or the question table unreadable) says why first and never claims there is nothing open.
+function approvalsText(entry, project) {
+  const notes = [entry.closed && `The ${project} session is closed.`, !entry.desk ? DESK_OFF : !entry.read ? UNREAD : null];
+  const note = notes.filter(Boolean).join('\n') || null;
   const items = Array.isArray(entry.items) ? entry.items : [];
   if (!items.length) return { content: note ?? 'No open decisions.', files: [] };
   const r = shape.format({ kind: 'info', subject: 'open decisions', outcome: String(items.length), bullets: items.map((a) => `${a.title}${a.link ? ` ${a.link}` : ''}`) });
@@ -191,7 +192,11 @@ async function handleCommand(i, ctx) {
     if (!LEAD_ACTIONS.includes(action)) { await ctx.answer(i, 'Pick status, restart or handoff.'); return; }
     const data = ctx.views();
     if (!data) await ctx.answer(i, NO_DATA);
-    else if (action !== 'status') { await leadPreview(i, ctx, action, project, data.leads?.[project] || {}); return; }
+    // a closed host has no `leads` entry, so the preview would only say "no lead pane"; the words are _lead_event's
+    else if (action === 'restart' && data.approvals?.[project]?.closed) {
+      await ctx.answer(i, shape.fit(`the ${project} session is closed; open it with \`agent-board dev\` and retry`, 'info').body);
+      return;
+    } else if (action !== 'status') { await leadPreview(i, ctx, action, project, data.leads?.[project] || {}); return; }
     else if (!data.leads?.[project]) await ctx.answer(i, `no lead info for ${project}`);
     else {
       const r = shape.format({ kind: 'info', subject: `${project} lead`, outcome: 'status', bullets: leadStatus(data.leads[project]).split('\n') });
@@ -223,7 +228,7 @@ async function handleCommand(i, ctx) {
   const data = ctx.views();
   const open = data?.approvals?.[project];
   if (!data || (name === 'approvals' && !open)) await ctx.answer(i, NO_DATA);
-  else if (name === 'approvals') await reply(ctx, i, approvalsText(open));
+  else if (name === 'approvals') await reply(ctx, i, approvalsText(open, project));
   else if (name === 'tasks') await reply(ctx, i, tasksReply(data, project));
   else if (name === 'status') {
     const r = shape.fit(data.status?.[project] ?? `No status for ${project}.`, 'info');

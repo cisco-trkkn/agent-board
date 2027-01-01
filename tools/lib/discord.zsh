@@ -5,7 +5,7 @@
 
 _DC_TOOLS="${${(%):-%x}:A:h:h}"   # file scope: tools/
 _dc_root() { print -r -- "${TC_STATE:-$HOME/.local/state/agent-board}/discord" }
-_dc_usage() { print -u2 "usage: tmux-ctl discord token|pair <code>|deny <code>|policy pairing|allowlist|disabled|allow <id>|remove <id>|forget|status|channel <id>|bridge install|start [--keeper]|stop|audit [--since <ISO>] [--project <name>]|merge-request --project <p> --task <id> --spec <s> --branch <b> [--target main] --tests <line> --verdict <text> [--finding <line>]…|ideas-list [<project>]|ideas-post <file|-> [--dry-run]|spare add [<name>]|spare list|uninstall-watch|send [--thread <key>] [<file>…] [-m <text>]|snap [<project>] (the token is read from stdin)"; return 2 }
+_dc_usage() { print -u2 "usage: tmux-ctl discord token|pair <code>|deny <code>|policy pairing|allowlist|disabled|allow <id>|remove <id>|forget|status|channel <id>|bridge install|start [--keeper]|stop|audit [--since <ISO>] [--project <name>]|merge-request --project <p> --task <id> --spec <s> --branch <b> [--target main] --tests <line> --verdict <text> [--finding <line>]…|ideas-list [<project>]|ideas-post <file|-> [--dry-run]|spare add [<name>]|spare list|spare release <name>|uninstall-watch|send [--thread <key>] [<file>…] [-m <text>]|snap [<project>] (the token is read from stdin)"; return 2 }
 _dc_tokenish() { [[ "$1" == *.* && ${#1} -ge 50 ]] }
 
 discord_cmd() {
@@ -90,7 +90,7 @@ _dc_token() {
   print -r -- "discord: token saved for $project in $dir (restart its lead: agent-board lead --continue, or Restart orchestrator on the board)"
 }
 
-# _dc_spare add [<name>] | list: the store of spare bots (board/discord_spares.py). add reads the token here, hidden at a
+# _dc_spare add [<name>] | list | release <name>: the store of spare bots (board/discord_spares.py). add reads the token here, hidden at a
 # terminal, and pipes it on: it is never on a command line.
 _dc_spare() {
   local act="$1" name="$2" a tok out root="$(_dc_root)/_spare" py="${_DC_TOOLS:h}/board/discord_spares.py"
@@ -103,6 +103,8 @@ _dc_spare() {
   case "$act" in
     list) (( $# == 1 )) || { _dc_usage; return 2 }
           python3 -I "$py" list ;;
+    release) (( $# == 2 )) && [[ "$name" != -* ]] || { _dc_usage; return 2 }
+          python3 -I "$py" release "$name" ;;
     add)  (( $# <= 2 )) && [[ "$name" != -* ]] || { _dc_usage; return 2 }
           if (( $# == 2 )) && ! [[ "$name" =~ '^[a-z0-9][a-z0-9-]{0,31}$' ]]; then   # before the prompt names a folder; not echoed
             print -u2 "discord: a spare name uses lower-case letters, digits and '-' (at most 32)"; return 2

@@ -10,6 +10,9 @@
 // A lead may be started with no first message, and Claude Code writes the transcript at the first user message. So a lead
 // at its prompt, with a fresh status record and no token usage, is waiting for that message and not stuck. Usage with no
 // transcript means it took a turn and is writing none.
+// A new lead may also wait for the user before it has a status record, at a startup dialog such as "Trust this folder?":
+// state question or permission, no session_id and no usage. It is left alone and gets IDLE too, so the time after the
+// answer is counted from when it is seen out of the wait. No key goes to it. A lead with a session_id is timed as before.
 // The wait ends with no transcript yet: the file is written a moment after the first message, and a picker may be opened
 // before it. So a start that was seen waiting is not timed from started_at, long past by then, but from the first tick
 // that saw it out of the wait: it has r6_transcript_s from there, and afresh each time it is seen waiting again.
@@ -61,6 +64,10 @@ function check(snap, mem, now, caps, ctx) {
     if (!ROLES.has(role) || started === null) continue;
     if (row && row.transcript_exists === true) setMark(pane, SEEN, started);
     if ((row && row.transcript_exists !== false) || marked(pane, SEEN, started)) continue;
+    if (role === "lead" && row && (row.state === "question" || row.state === "permission") && !row.session_id && !row.context_tokens) {
+      setMark(pane, IDLE, started);
+      continue;
+    }
     if (role === "lead" && row && row.state === "prompt" && !row.context_tokens) {
       if (row.session_id) { setMark(pane, IDLE, started); continue; }
       if (marked(pane, IDLE, started)) continue;

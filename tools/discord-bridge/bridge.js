@@ -915,10 +915,22 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
         return;
       }
       const member = (id, allow) => ({ id: String(id), type: 1, allow, deny: '0' });
-      const ch = await onceRest().post(`/guilds/${op.guild}/channels`, { body: { name: want, type: 0, permission_overwrites: [
+      const body = { name: want, type: 0, permission_overwrites: [
         { id: String(op.guild), type: 0, allow: '0', deny: VIEW_CHANNEL }, // the @everyone role's id is the guild's
         member(op.user, VIEW_CHANNEL), member(op.bot, String(op.allow)), member(client.user.id, VIEW_CHANNEL),
-      ] } });
+      ] };
+      const post = (b) => onceRest().post(`/guilds/${op.guild}/channels`, { body: b });
+      // the category named Bots, else the one the home channel is in; the overwrites above keep it private in either
+      const parent = list.find((c) => c?.type === 4 && String(c.name).toLowerCase() === 'bots')?.id
+        ?? list.find((c) => c && String(c.id) === String(cfg().channel))?.parent_id;
+      let ch;
+      try {
+        ch = await post(parent ? { ...body, parent_id: String(parent) } : body);
+      } catch (e) {
+        if (!parent || npError(e) !== 'missing permissions') throw e; // the bot may lack Manage Channels on that category only
+        say(`create_channel ${snip(want)}: no permission in the category, creating it outside`);
+        ch = await post(body);
+      }
       npResult(op, { ok: true, channel_id: String(ch.id) });
       say(`create_channel ${snip(want)} created`);
     } catch (e) {
@@ -1041,10 +1053,7 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
     try { await sendOwn(await home(), { content: sp.content, allowedMentions: { parse: [] }, ...(sp.files.length ? { files: sp.files } : {}) }); } finally { sp.done(); }
   }
 
-  // `card` and `approval` ops of an older board that are still in an outbox: consumed, nothing is sent.
-  const dropOld = (op) => { say(`dropped old ${op.op} op`); };
-
-  const handlers = { needs_you: drawNeedsYou, liveness_reply: opLivenessReply, liveness: opLiveness, create_channel: opCreateChannel, channel_overwrite: opChannelOverwrite, ireply: opIreply, presence: opPresence, approval: dropOld, dialog: opDialog, prompt: opPrompt, edit: opEdit, post: opPost, card: dropOld, thread: opThread, archive: opArchive, idea_thread: opIdeaThread };
+  const handlers = { needs_you: drawNeedsYou, liveness_reply: opLivenessReply, liveness: opLiveness, create_channel: opCreateChannel, channel_overwrite: opChannelOverwrite, ireply: opIreply, presence: opPresence, dialog: opDialog, prompt: opPrompt, edit: opEdit, post: opPost, thread: opThread, archive: opArchive, idea_thread: opIdeaThread };
 
   // Run fn until it succeeds; 5xx/network backs off 1s,2s,4s… capped at 60s. Throws on 4xx.
   async function withRetry(fn) {

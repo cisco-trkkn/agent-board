@@ -93,7 +93,17 @@ def _valid_bridge(bridge):
     return (isinstance(bridge, str) and PROJECT_RE.match(bridge) is not None and tc_env.discord_dir(bridge).is_dir())
 
 
+def _close(rid):
+    with _locked() as d:
+        rf = d / f"req-{rid}.json"
+        r = _read(rf)
+        if r and r.get("state") == "open":
+            r["state"] = "closed"
+            _write(rf, r)
+
+
 def request(project, bridge, add_line, now):
+    """add_line returns False when no lead took the line. A request whose line was not passed on is closed."""
     if project is not None and not _known_project(project):
         return "unknown project"
     if not _valid_bridge(bridge):
@@ -103,8 +113,15 @@ def request(project, bridge, add_line, now):
     rid = secrets.token_hex(4)
     with _locked() as d:
         _write(d / f"req-{rid}.json", {"id": rid, "project": project, "bridge": bridge, "ts": now, "state": "open"})
-    add_line(project, f"[Discord] /ideas {rid}: group the open ideas of {project}, "
-                         "then run tmux-ctl discord ideas-post with the groups JSON")
+    try:
+        passed = add_line(project, f"[Discord] /ideas {rid}: group the open ideas of {project}, "
+                                   "then run tmux-ctl discord ideas-post with the groups JSON")
+    except Exception:
+        _close(rid)
+        raise
+    if passed is False:
+        _close(rid)
+        return "no lead running"
     return "asked"
 
 

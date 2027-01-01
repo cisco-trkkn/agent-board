@@ -8,6 +8,7 @@ module only through token(); no message, exception text or command line holds it
 
   discord_spares.py add [<name>]   the token on stdin
   discord_spares.py list
+  discord_spares.py release <name>   a claimed spare is free again (unclaim(); release() deletes a spare)
 
 TC_DISCORD_API, for a test's fake Discord, replaces the API address only when it is http://127.0.0.1:<port>[/path]."""
 import base64
@@ -30,7 +31,7 @@ NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 PROJECT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")   # no `_spare`, `_shared` or other folder of the board's own
 TOKEN_RE = re.compile(r"[A-Za-z0-9._-]+")   # anything else could break a header, and urllib's error would quote it
 LOCAL_API_RE = re.compile(r"http://127\.0\.0\.1:[0-9]+(/[A-Za-z0-9/._-]*)?")   # as a whole: `127.0.0.1:x@host` is another host
-USAGE = "usage: discord_spares.py add [<name>] (the token is read from stdin) | list"
+USAGE = "usage: discord_spares.py add [<name>] (the token is read from stdin) | list | release <name>"
 
 
 class SpareError(Exception):
@@ -136,16 +137,19 @@ def _guild():
     return guild
 
 
-def _bot_id(tok):
-    """The bot user id of a saved token: its first part is that id in base64. One that does not read so is asked for it;
-    None when Discord rejects the token. SpareError when Discord does not say (429, 5xx, unreachable)."""
+def _local_id(tok):
+    """The bot user id a token names itself, as its first part in base64; else None."""
     head = tok.split(".")[0]
     with contextlib.suppress(ValueError):
         got = base64.urlsafe_b64decode(head + "=" * (-len(head) % 4)).decode("ascii")
         if got.isdigit():
             return got
-    if not TOKEN_RE.fullmatch(tok):
-        return None
+    return None
+
+
+def _asked_id(tok):
+    """The bot user id Discord names for a token; None when it rejects the token. SpareError when it does not say (429,
+    5xx, unreachable)."""
     try:
         code, me = _get("/users/@me", tok)
     except SpareError as e:
@@ -157,18 +161,35 @@ def _bot_id(tok):
     raise SpareError(f"could not check the projects' bots: Discord answered {code}; try again")
 
 
-def _project_of(bot_id):
-    """The project whose saved token belongs to this bot, else None."""
+def _saved_tokens():
+    """(project, token) of every project that saved one."""
     try:
         names = sorted(d.name for d in (tc_env.agent_base() / "discord").iterdir() if PROJECT_RE.fullmatch(d.name))
     except OSError:
-        return None
+        return
     for p in names:
         try:
             tok = newproject._env_token(p)
         except ValueError:
             continue
-        if tok and _bot_id(tok) == bot_id:
+        if tok:
+            yield p, tok
+
+
+def _needs_asking(tok):
+    return not _local_id(tok) and bool(TOKEN_RE.fullmatch(tok))
+
+
+def _project_of(bot_id, cache):
+    """The project whose saved token belongs to this bot, else None. Makes no Discord call (the store's lock is held):
+    a token that does not name its bot is looked up in `cache` ({token: bot id or None}), and one saved since refuses."""
+    for p, tok in _saved_tokens():
+        got = _local_id(tok)
+        if _needs_asking(tok):
+            if tok not in cache:
+                raise SpareError(f"{p}'s bot token changed while this bot was checked: try again")
+            got = cache[tok]
+        if got == bot_id:
             return p
     return None
 
@@ -189,8 +210,9 @@ def add(tok, name=""):
         raise SpareError("turn on Message Content Intent for this bot first")
     if not any(isinstance(g, dict) and str(g.get("id")) == guild for g in _ask("/users/@me/guilds", tok, list)):
         raise SpareError("the bot is not in the server: invite it first")
+    cache = {t: _asked_id(t) for _, t in _saved_tokens() if _needs_asking(t)}   # before the lock: no call under it
     with _locked():   # release() takes it too: a spare cannot move to a project between the two checks
-        project = _project_of(bot_id)
+        project = _project_of(bot_id, cache)
         if project:
             raise SpareError(f"already used by {project}")
         own, meta = next(((n, m) for n, m in _all() if m.get("bot_id") == bot_id), ("", None))
@@ -248,6 +270,25 @@ def mark_bad(name, error):
         _save(name, {**meta, "state": "bad", "error": text[:200]})
 
 
+def unclaim(name):
+    """A claimed spare of an abandoned setup is `ok` again, with no project. Refused while the project uses the bot or its
+    setup is saving it."""
+    _folder(name)
+    with _locked():
+        meta = _meta(name)
+        if meta is None:
+            raise SpareError(f"no such spare: {name} (see `tmux-ctl discord spare list`)")
+        if meta.get("state") != "claimed":
+            raise SpareError(f"{name} is not claimed: nothing to release (see `tmux-ctl discord spare list`)")
+        project = str(meta.get("project") or "")
+        st = newproject.load(project)   # before the token: a step that ended since then has its token in .env already
+        if st and newproject._step(st, "bot")["state"] == "running":
+            raise SpareError(f"{project}'s setup is working on this bot: try again when its Bot step has ended")
+        if newproject._env_token(project) == token(name):
+            raise SpareError(f"the bot of {name} is in use by {project}: it stays with that project, delete {_folder(name)}")
+        _save(name, {**meta, "state": "ok", "project": "", "error": ""})
+
+
 def release(name):
     """Delete the spare's folder, once its token is with the project; nothing to do when it is already gone."""
     d = _folder(name)
@@ -268,6 +309,9 @@ def _command(argv):
         for s in listing():
             print("  ".join(x for x in (s["name"], s["state"], s["error"] or s["project"]) if x))
         print(f"{left()} left")
+    elif argv[:1] == ["release"] and len(argv) == 2:
+        unclaim(argv[1])
+        print(f"released {argv[1]}\n{left()} left")
     else:
         print(USAGE, file=sys.stderr)   # no argument is echoed
         return 1

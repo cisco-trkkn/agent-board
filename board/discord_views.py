@@ -209,7 +209,7 @@ def _leads(lead_info, now, holder_panes, handoffs):
     return out
 
 
-def _build(records, tasks_by_project, now, lead_info, holder_panes, handoffs):
+def _build(records, tasks_by_project, now, lead_info, holder_panes, handoffs, closed):
     listed = _listed(records)
     tasks_by_project = tasks_by_project or {}
     status, queue, tasks, approvals = {}, {}, {}, {}
@@ -224,20 +224,27 @@ def _build(records, tasks_by_project, now, lead_info, holder_panes, handoffs):
         _part(tasks, p, "tasks", lambda: tasks_text(own, floor))
         _part(approvals, p, "approvals", lambda: open_items(p, own))
         approvals.setdefault(p, {"desk": tc_env.desk_on(p), "read": False, "items": []})
+    for p in closed:   # no session, so no record: the question rows alone are read
+        if p in listed or not discord_feed.channel_of(p):
+            continue
+        status[p] = f"**{p}** · session closed"
+        _part(approvals, p, "approvals", lambda: open_items(p, []))
+        approvals[p] = {**approvals.get(p, {"desk": tc_env.desk_on(p), "read": False, "items": []}), "closed": True}
     leads = _leads({p: i for p, i in (lead_info or {}).items() if p in listed and isinstance(i, dict)}, now, holder_panes, handoffs)
     return {"ts": now, "projects": sorted(listed), "status": status, "queue": queue, "tasks": {p: t for p, t in tasks.items() if t},
             "leads": leads, "approvals": approvals}
 
 
-def write(records, tasks_by_project, now, lead_info=None, holder_panes=None, handoffs=None):
-    """Write _shared/views.json; False, writing nothing, when another writer holds the lock."""
+def write(records, tasks_by_project, now, lead_info=None, holder_panes=None, handoffs=None, closed=()):
+    """Write _shared/views.json; False, writing nothing, when another writer holds the lock.
+    `closed`: projects served without a session; each with a channel gets a status line and an approvals entry."""
     d = tc_env.ensure_shared_dir()
     with open(d / "views.lock", "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return False
-        data = _build(records, tasks_by_project, now, lead_info, holder_panes, handoffs)
+        data = _build(records, tasks_by_project, now, lead_info, holder_panes, handoffs, closed)
         tmp = d / "views.json.tmp"
         tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, d / "views.json")

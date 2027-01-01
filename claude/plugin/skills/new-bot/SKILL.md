@@ -16,6 +16,8 @@ Claude drives the Developer Portal with Claude in Chrome; the user is at the Mac
 - **A spare** (topping up): steps 1 to 5, then **File a spare**. No channel, bridge or lead. `tmux-ctl discord spare list` shows what is left; make bots until there are three, each named the next free `spare-N`.
 - **A project's own bot**: all nine steps.
 
+A spare that `spare list` shows as `claimed` by an abandoned setup needs no new bot: `tmux-ctl discord spare release <name>` makes it `ok` again. It refuses while that project uses the bot or its setup is still saving it.
+
 ## Before the first click
 
 Ask once for the user's yes to all of these together: the bot names, Discord's developer terms, the invite with its permissions (the eight home-channel permissions plus Manage Messages), and the channels to create (none for a spare).

@@ -93,6 +93,19 @@ class Round(Base):
         self.assertEqual(self.lines, [("a", f"[Discord] /ideas {req}: group the open ideas of a, "
                                             "then run tmux-ctl discord ideas-post with the groups JSON")])
 
+    def test_a_refused_line_closes_the_request(self):   # mutation: ignore the False -> "asked", expire posts
+        self.assertEqual(di.request("a", "a", lambda s, t: False, NOW), "no lead running")
+        self.assertEqual([self.get(f.name)["state"] for f in self.state_dir.glob("req-*.json")], ["closed"])
+        self.assertEqual((di.expire(NOW + 200), self.outbox()), (0, []))
+
+    def test_a_failing_add_line_closes_the_request_and_raises(self):   # mutation: swallow or keep open
+        def broken(s, t):
+            raise OSError("disk gone")
+        with self.assertRaises(OSError):
+            di.request("a", "a", broken, NOW)
+        self.assertEqual([self.get(f.name)["state"] for f in self.state_dir.glob("req-*.json")], ["closed"])
+        self.assertEqual((di.expire(NOW + 200), self.outbox()), (0, []))
+
     def test_a_request_without_a_project_asks_no_one(self):   # mutation: drop the None check -> add_line is called
         self.assertEqual(di.request(None, "a", self.add, NOW), "no project")
         self.assertEqual((self.lines, list(self.state_dir.glob("req-*.json"))), ([], []))
