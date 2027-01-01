@@ -292,7 +292,7 @@ def handle_event(project, d, ev, add_line, allow, run=None, spawn=None):
     elif kind == "read":
         result = "answered"
     elif kind == "slash" and ev.get("command") == "ideas":
-        result = discord_ideas.request(project, project, add_line, time.time())
+        result = discord_ideas.request(project, project, lambda p, line: _passed(add_line, p, line), time.time())
         discord_feed.audit_append(d, user, kind, f"ideas:{ev.get('project') or 'all'}", result)
         return result
     elif not discord_views.known(project):

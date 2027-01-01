@@ -531,6 +531,17 @@ class Commands(Base):
         self.send(self.slash("pause"), add=nobody)
         self.assertEqual(self.results(), ["no lead running"])
 
+    def test_ideas_with_no_lead_is_audited_and_closed(self):
+        # mutation: leave the request open -> expire posts "the lead didn't answer /ideas"
+        def nobody(p, t):
+            raise dc.NoLead()
+        self.send(self.slash("ideas", bridge="a"), add=nobody)
+        self.assertEqual([(a["target"], a["result"]) for a in self.audit()], [("ideas:a", "no lead running")])
+        reqs = [json.loads(f.read_text()) for f in (tc_env.shared_dir() / "ideas").glob("req-*.json")]
+        self.assertEqual([r["state"] for r in reqs], ["closed"])
+        self.assertEqual(cmds.discord_ideas.expire(NOW * 2), 0)
+        self.assertEqual(self.outbox(), [])
+
     def test_a_failing_handler_never_stops_the_step(self):
         # mutation: drop the try around handle_event -> the first event's error ends the step
         def add(p, t):
