@@ -4,9 +4,9 @@
 
 **Goal:** A session launched from a worktree runs that worktree's `tmux-ctl`, and a reworded line or a comment no longer settles a pair of contradicting memory notes.
 
-**Architecture:** `ab_path` always puts the checkout's `bin` first, and a small SessionStart script repeats that inside the session through `CLAUDE_ENV_FILE`. `history_refusal` gets two more reasons to refuse a file quote: one compares words with the file as it stood at the end of the losing entry's day, the other uses a new module that finds comments in code.
+**Architecture:** `ab_path` always puts the checkout's `bin` first. `history_refusal` gets two more reasons to refuse a file quote: one compares words with the file as it stood at the end of the losing entry's day, the other uses a new module that finds comments in code.
 
-**Tech Stack:** zsh, bash, Python 3.9 `unittest`, git, the Claude Code plugin hooks.
+**Tech Stack:** zsh, bash, Python 3.9 `unittest`, git.
 
 **Spec:** `docs/superpowers/specs/2026-12-31-worktree-path-and-settling-design.md`
 
@@ -47,34 +47,13 @@
   {
    "path": "board/tests/test_code_comments.py",
    "mode": "create"
-  },
-  {
-   "path": "claude/plugin/scripts/session-path.sh",
-   "mode": "create"
-  },
-  {
-   "path": "claude/hooks/tests/test-session-path.sh",
-   "mode": "create"
-  },
-  {
-   "path": "claude/plugin/hooks/hooks.json",
-   "mode": "modify"
-  },
-  {
-   "path": "claude/hooks/tests/test-hook-inventory.sh",
-   "mode": "modify"
-  },
-  {
-   "path": "docs/ARCHITECTURE.md",
-   "mode": "modify"
   }
  ],
  "reads": [],
  "produces": [
   "code_comments.style_of",
   "code_comments.comment_masks",
-  "code_comments.code_holds",
-  "session-path.sh"
+  "code_comments.code_holds"
  ],
  "consumes": [],
  "tests": [
@@ -82,9 +61,7 @@
   "board/tests/test_restart_orchestrator.py",
   "board/tests/test_dream_evidence.py",
   "board/tests/test_dream_pairs_run.py",
-  "board/tests/test_code_comments.py",
-  "claude/hooks/tests/test-session-path.sh",
-  "claude/hooks/tests/test-hook-inventory.sh"
+  "board/tests/test_code_comments.py"
  ]
 }
 ```
@@ -94,13 +71,14 @@
 - The code runs on Python 3.9: the Verify lines use `/usr/bin/python3`, which is 3.9 on this Mac. macOS has no `timeout` command.
 - The repo is public: no client name and no other project's name in code, tests, commits or the PR.
 - Nothing touches the live engine, board, bridges, sessions or state folders. A scratch tmux server uses its own socket and `-f /dev/null`.
-- Only Task 7 writes a protected path (`docs/superpowers/improve/protected.txt`), and only `claude/plugin/hooks/hooks.json`.
+- No task writes a protected path (`docs/superpowers/improve/protected.txt`).
 - `HISTORY_SECONDS` (10 s) covers all git calls of one `history_refusal`, the added ones included.
 - Pairs already settled are not reopened. `~/.zshrc` and the `~/.local/bin` links stay as they are.
 - Commit messages end with the attribution trailer your harness specifies.
 
 **User decisions (already made):**
 - 2026-12-31, on the spec's approaches: "go with your recommendations" (the ones marked **yes** in the spec's table).
+- 2026-12-31, on dropping the SessionStart path hook: "yes, drop the hook and push the PR".
 
 ## Probe results
 
@@ -112,22 +90,21 @@ Run by the lead on 2026-12-31 with Claude Code 2.1.358. Each run was one headles
 | Control 1 | none | the lead's agent shell | `wins` | the worktree's `bin/tmux-ctl` |
 | Control 2 | none | a clean login shell (`env -i … zsh -lic`), with `~/.local/bin` second in `PATH` | `wins` | the worktree's `bin/tmux-ctl` |
 
-So, in these headless runs, the hook has no shown effect: with this version, the `PATH` of Task 1 is enough. Limit: an interactive session was not tried.
+So the hook has no shown effect: with this version, the `PATH` of Task 1 is enough. Limit: an interactive session was not tried.
 
 ## Design choices
 
-- **Registered directly, not through the router.** SessionStart scripts normally get a row in `hook-routes.tsv`. The two rows there use up the router's 10 s, and the inventory test requires the router's timeout to cover the sum, so a third row would change two protected files. A direct entry changes one, and it is the form the probe tried.
 - **Old passage (rule 1).** A run of words, whatever the line breaks, half as long again as the quoted line. It must hold every different word of the line; order does not count.
 - **The branch's own history (rule 1).** The old file is read along the first parents: a side branch merged after the entry's day was not on the branch that day.
 - **Unclear means comment (rule 2).** The scan is not a parser. Where it cannot tell, it mostly takes text for a comment, which costs a question. Known gap: an unbalanced quote mark in code before a comment that also holds one can hide that comment. Python docstrings are strings, so they count as code.
 
 ## Review Focus
 
-1. A checkout whose path has a space or a quote: the hook must still find its `tmux-ctl` (Task 6, both shells).
-2. A session that is resumed or cleared several times: one `export` line, not one per start (Task 6).
-3. A side branch with the same sentence, merged after the entry's day: the line is still new proof (Task 3, `test_a_side_branch_merged_later_does_not_count`).
-4. A `#` inside a string, `$#` or `${x#y}`: code, not a comment (Task 4, `test_python` and `test_shell`).
-5. A script without a file ending, such as those in `bin/`: its comments are still comments (Task 5, `test_a_script_without_an_ending_is_code`).
+- A checkout whose path has a space: `ab_path` must keep it as one entry (Task 1).
+- A line in which a number only changes its sign: new proof (Task 3, `test_a_changed_number_name_or_path_settles`).
+- A side branch with the same sentence, merged after the entry's day: the line is still new proof (Task 3, `test_a_side_branch_merged_later_does_not_count`).
+- A `#` inside a string, `$#` or `${x#y}`: code, not a comment (Task 4, `test_python` and `test_shell`).
+- A script without a file ending, such as those in `bin/`: its comments are still comments (Task 5, `test_a_script_without_an_ending_is_code`).
 
 ---
 
@@ -790,7 +767,7 @@ Blocked by: Task 3, Task 4.
 - [ ] a heading in Markdown is no comment; a file that cannot be read refuses
 - [ ] the end-to-end settling test still settles its provable pair
 
-**Verify:** `/usr/bin/python3 -m unittest board.tests.test_dream_evidence.HistoryTest board.tests.test_dream_evidence.NothingNewTest board.tests.test_dream_evidence.OnlyCommentTest board.tests.test_dream_settle_e2e` → `OK`
+**Verify:** `/usr/bin/python3 -m unittest board.tests.test_dream_evidence.HistoryTest board.tests.test_dream_evidence.NothingNewTest board.tests.test_dream_evidence.OnlyCommentTest board.tests.test_dream_settle_e2e && zsh tools/tests/all.zsh --tier fast` → `OK`, then `ALL PASS`
 
 **Seen by the planner:** with the rule switched off, four tests of `OnlyCommentTest` fail; two further mutations (an unreadable file settles, the `#!` line ignored) are each caught. All pass with the change, and so do the 13 end-to-end tests, on Python 3.9.
 
@@ -927,229 +904,13 @@ index f428bbe1..5b063fcf 100644
 ```
 
 ```json:metadata
-{"files": ["board/dream_evidence.py", "board/tests/test_dream_evidence.py"], "verifyCommand": "/usr/bin/python3 -m unittest board.tests.test_dream_evidence.HistoryTest board.tests.test_dream_evidence.NothingNewTest board.tests.test_dream_evidence.OnlyCommentTest board.tests.test_dream_settle_e2e", "acceptanceCriteria": ["the `4h5x7y` case is refused by this rule alone", "a quote of code after the entry's date settles, also with a comment behind it on the same line; the comment behind it does not", "a heading in Markdown is no comment; a file that cannot be read refuses", "the end-to-end settling test still settles its provable pair"], "modelTier": "mechanical"}
-```
-
----
-
-### Task 6: The session-path hook script
-
-**Goal:** A SessionStart script, not registered yet, appends `export PATH=<AGENT_BOARD_REPO>/bin:"$PATH"` to `CLAUDE_ENV_FILE`.
-
-**Files:**
-- Create: `claude/plugin/scripts/session-path.sh`
-- Test: `claude/hooks/tests/test-session-path.sh`
-
-**Acceptance Criteria:**
-- [ ] a bash and a zsh that source the file find the worktree's `tmux-ctl` before main's, with a space and a quote in the path, and keep the rest of their `PATH`
-- [ ] startup, resume and clear together append one line; the other lines of the file stay
-- [ ] without `AGENT_BOARD_REPO` or `CLAUDE_ENV_FILE` it does nothing, prints nothing and exits 0
-- [ ] `claude/plugin/scripts/session-path.sh` is executable
-
-**Verify:** `test -x claude/plugin/scripts/session-path.sh && bash claude/hooks/tests/test-session-path.sh` → last line `pass=10 fail=0`, exit 0
-
-**Seen by the planner:** five mutations of the script (bin last, `PATH` expanded too early, no duplicate check, no `AGENT_BOARD_REPO` check, no append) each fail a check; all 10 pass as written. Not seen here: a real session. The lead's probe used a draft of this script, and its controls found the same `tmux-ctl` without it.
-
-**Steps:**
-
-- [ ] **Step 1: Apply the patch** below (`git apply`), which holds the complete code and tests.
-- [ ] **Step 2: Run the Verify line.**
-- [ ] **Step 3: Commit**, ending with the attribution trailer your harness specifies:
-
-```bash
-git add claude/plugin/scripts/session-path.sh claude/hooks/tests/test-session-path.sh
-git commit -m "feat(plugin): a session-start script puts the checkout's bin first"
-```
-
-**Patch:**
-
-```diff
-diff --git a/claude/hooks/tests/test-session-path.sh b/claude/hooks/tests/test-session-path.sh
-new file mode 100644
-index 00000000..f740a00c
---- /dev/null
-+++ b/claude/hooks/tests/test-session-path.sh
-@@ -0,0 +1,44 @@
-+#!/bin/bash
-+# Test for claude/plugin/scripts/session-path.sh (SessionStart): the Bash tool of a session finds the commands of the
-+# checkout it was launched from. Isolation: CLAUDE_ENV_FILE is a temp file and the checkouts are temp folders.
-+set -u
-+HERE="$(cd "$(dirname "$0")" && pwd)"
-+H="${HOOK:-$HERE/../../plugin/scripts/session-path.sh}"
-+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-+pass=0; fail=0
-+check() { if [ "$2" = "$3" ]; then echo "PASS $1"; pass=$((pass+1)); else echo "FAIL $1: expected '$3', got '$2'"; fail=$((fail+1)); fi; }
-+# run <checkout or -> <envfile or ->: stdout+stderr in $out, exit in $rc
-+run() {
-+  local -a e=(env -u AGENT_BOARD_REPO -u CLAUDE_ENV_FILE)
-+  [ "$1" != - ] && e+=("AGENT_BOARD_REPO=$1")
-+  [ "$2" != - ] && e+=("CLAUDE_ENV_FILE=$2")
-+  out=$(printf '{"hook_event_name":"SessionStart"}' | "${e[@]}" bash "$H" --scoped 2>&1); rc=$?
-+}
-+lines() { wc -l < "$1" | tr -d ' '; }
-+W="$T/my work's tree"; M="$T/main"   # a space and a quote in the path
-+for d in "$W" "$M"; do mkdir -p "$d/bin"; printf '#!/bin/sh\n' > "$d/bin/tmux-ctl"; chmod +x "$d/bin/tmux-ctl"; done
-+# found <shell> <envfile> <PATH>: the tmux-ctl a shell finds after it sourced the file, as before each Bash command
-+found() { PATH="$3" "$1" -c '. "$1"; command -v tmux-ctl' _ "$2"; }
-+
-+F="$T/env1"; printf 'export OTHER=1\n' > "$F"
-+run "$W" "$F"
-+check "exit 0, nothing printed" "$rc:$out" "0:"
-+check "existing lines kept" "$(head -1 "$F")" 'export OTHER=1'
-+for sh in /bin/bash /bin/zsh; do
-+  # mutation: append the bin at the end of PATH, or drop the append -> main's copy is found
-+  check "$sh: the worktree's copy wins over main's" "$(found "$sh" "$F" "$M/bin:/usr/bin:/bin")" "$W/bin/tmux-ctl"
-+  # mutation: write ${PATH} expanded in the hook -> the shell's own PATH is lost
-+  check "$sh: the rest of PATH stays" "$(PATH="$M/bin:/usr/bin:/bin" "$sh" -c '. "$1"; printf %s "$PATH"' _ "$F")" "$W/bin:$M/bin:/usr/bin:/bin"
-+done
-+run "$W" "$F"; run "$W" "$F"
-+# mutation: drop the grep -> 4 lines
-+check "startup, resume and clear append one line" "$(lines "$F")" 2
-+F2="$T/env2"; : > "$F2"
-+run - "$F2"
-+# mutation: drop the AGENT_BOARD_REPO check -> /bin is put first
-+check "no AGENT_BOARD_REPO: nothing" "$rc:$out:$(lines "$F2")" "0::0"
-+run "$W" -
-+check "no CLAUDE_ENV_FILE: exit 0, nothing printed" "$rc:$out" "0:"
-+run "$W" "$T/no/such/env"
-+check "an env file that cannot be written: exit 0" "$rc" 0
-+echo "pass=$pass fail=$fail"; [ "$fail" = 0 ]
-diff --git a/claude/plugin/scripts/session-path.sh b/claude/plugin/scripts/session-path.sh
-new file mode 100755
-index 00000000..82e44450
---- /dev/null
-+++ b/claude/plugin/scripts/session-path.sh
-@@ -0,0 +1,12 @@
-+#!/usr/bin/env bash
-+# SessionStart: put this checkout's bin first in the PATH of the session's Bash tool. The user's shell setup puts
-+# ~/.local/bin, whose links lead to the main checkout, in front again, so a session launched from a worktree would run
-+# main's tmux-ctl (spec docs/superpowers/specs/2026-12-31-worktree-path-and-settling-design.md, part 1).
-+# Claude Code sources $CLAUDE_ENV_FILE before each Bash command. Does nothing when AGENT_BOARD_REPO or CLAUDE_ENV_FILE is
-+# unset. --scoped (the plugin registration) is accepted and changes nothing. Appends once. Prints nothing. Fail-open.
-+cat >/dev/null 2>&1
-+[[ -n "$AGENT_BOARD_REPO" && -n "$CLAUDE_ENV_FILE" ]] || exit 0
-+printf -v line 'export PATH=%q:"$PATH"' "$AGENT_BOARD_REPO/bin"
-+grep -qxF -- "$line" "$CLAUDE_ENV_FILE" 2>/dev/null && exit 0
-+printf '%s\n' "$line" >> "$CLAUDE_ENV_FILE" 2>/dev/null
-+exit 0
-```
-
-```json:metadata
-{"files": ["claude/plugin/scripts/session-path.sh", "claude/hooks/tests/test-session-path.sh"], "verifyCommand": "test -x claude/plugin/scripts/session-path.sh && bash claude/hooks/tests/test-session-path.sh", "acceptanceCriteria": ["a bash and a zsh that source the file find the worktree's `tmux-ctl` before main's, with a space and a quote in the path, and keep the rest of their `PATH`", "startup, resume and clear together append one line; the other lines of the file stay", "without `AGENT_BOARD_REPO` or `CLAUDE_ENV_FILE` it does nothing, prints nothing and exits 0", "`claude/plugin/scripts/session-path.sh` is executable"], "modelTier": "mechanical"}
-```
-
----
-
-### Task 7: Register the session-path hook
-
-Blocked by: Task 1, Task 2, Task 3, Task 4, Task 5, Task 6.
-
-**Goal:** `claude/plugin/hooks/hooks.json` runs `session-path.sh` at SessionStart, and the hook inventory test and ARCHITECTURE name it.
-
-**Files:**
-- Modify: `claude/plugin/hooks/hooks.json`
-- Test: `claude/hooks/tests/test-hook-inventory.sh`
-- Modify: `docs/ARCHITECTURE.md`
-
-**Acceptance Criteria:**
-- [ ] `hooks.json` holds one new entry, `session-path.sh --scoped` with timeout 5, in the existing SessionStart group; nothing else in the file changes
-- [ ] the hook inventory test lists that registration and passes; `hook-routes.tsv` and `hook-router.py` are unchanged
-- [ ] the user got exactly one approval card, for the one Edit of `hooks.json`
-- [ ] the hook table of `docs/ARCHITECTURE.md` has a row for the script
-
-**Verify:** `bash claude/hooks/tests/test-hook-inventory.sh && bash claude/hooks/tests/test-session-path.sh && zsh tools/tests/test_hook_gate.zsh && zsh tools/tests/all.zsh --tier fast` → `hook-inventory: 0 failed`, `pass=10 fail=0`, and `ALL PASS` twice
-
-**Seen by the planner:** with the new entry and the old test, the inventory has the one failure of step 2; with the new test and the old `hooks.json` it also fails; with both, it passes, as do `test_hook_gate.zsh` and the fast tier. Not tried: the approval card itself.
-
-**Steps:**
-
-`claude/plugin/hooks/**` is a protected path: inside an engine job the Edit of step 1 is held until the user approves it on a card. Approval of the spec covers this entry and the inventory test, nothing else there.
-
-- [ ] **Step 1: Edit `claude/plugin/hooks/hooks.json`, once.** Make this your first change, so that nothing else is open in the worktree when it is held. Use one Edit call, never Write, Bash or `git apply`. When it is held, report blocked as the message says; after the approval, repeat the same call exactly.
-
-`old_string`:
-
-```json
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-router.py\" SessionStart sync", "timeout": 10 }
-```
-
-`new_string`:
-
-```json
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-router.py\" SessionStart sync", "timeout": 10 },
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/session-path.sh\" --scoped", "timeout": 5 }
-```
-
-- [ ] **Step 2: See the inventory test fail.** Run `bash claude/hooks/tests/test-hook-inventory.sh`. Expected: one FAIL, `hooks.json: exactly the 7 router registrations and the Discord reply guard`, and `hook-inventory: 1 failed`.
-
-- [ ] **Step 3: Add the entry to the test and the docs row.** Save this block to a file in your scratch folder and run `git apply <file>`. It does not touch `hooks.json`.
-
-```diff
-diff --git a/claude/hooks/tests/test-hook-inventory.sh b/claude/hooks/tests/test-hook-inventory.sh
-index e5bfc141..f407ae35 100755
---- a/claude/hooks/tests/test-hook-inventory.sh
-+++ b/claude/hooks/tests/test-hook-inventory.sh
-@@ -3,8 +3,8 @@
- # S4 c before/after inventory (spec docs/superpowers/specs/2026-12-15-s4-c-fewer-hooks-design.md, anti-goal "any hook
- # silently lost"): every one of the 33 registrations of 2026-12-15 (20 in claude/plugin/hooks/hooks.json, 13 in the
- # claude/settings.json mirror) is either one row of claude/plugin/scripts/hook-routes.tsv with the same event, matcher
--# and timeout, or a listed deletion or duplicate; hooks.json registers only the router, 7 times; the deleted scripts
--# are gone. Read-only: reads the checkout, writes nothing.
-+# and timeout, or a listed deletion or duplicate; hooks.json registers the router, 7 times, and two scripts directly; the
-+# deleted scripts are gone. Read-only: reads the checkout, writes nothing.
- set -u
- R="$(cd "$(dirname "$0")/../../.." && pwd)"
- python3 - "$R" <<'PY'
-@@ -89,13 +89,15 @@ WANT = sorted([
-     ("PostToolUse", "*", ROUTER % ("PostToolUse", "async"), 20, True),
-     ("PostToolUseFailure", "*", ROUTER % ("PostToolUseFailure", "async"), 5, True),
-     ("Stop", "*", ROUTER % ("Stop", "sync"), 40, False),
-+    # new on 2026-12-31 and outside the router: a table row would need this registration's timeout raised as well
-+    ("SessionStart", "*", '"${CLAUDE_PLUGIN_ROOT}/scripts/session-path.sh" --scoped', 5, False),
-     # the Discord reply tool's matcher is not "*", so main's direct registration stays outside the router
-     ("PreToolUse", "mcp__plugin_discord_discord__reply", '"${CLAUDE_PLUGIN_ROOT}/scripts/remote-ask-guard.sh" --scoped', 10, False),
- ])
- hj = json.load(open(os.path.join(P, "hooks/hooks.json")))["hooks"]
- got = sorted((ev, e.get("matcher") or "*", h["command"], h.get("timeout"), bool(h.get("async")))
-              for ev, v in hj.items() for e in v for h in e["hooks"])
--check("hooks.json: exactly the 7 router registrations and the Discord reply guard", got == WANT)
-+check("hooks.json: exactly the 7 router registrations, session-path and the Discord reply guard", got == WANT)
- # each router registration's timeout covers its rows' timeouts run one after another (the worst case)
- for ev, _m, cmd, t, a in [w for w in WANT if "hook-router.py" in w[2]]:
-     total = sum(r[3] for r in rows if r[0] == ev and r[1] == ("async" if a else "sync"))
-diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
-index 8deac894..c9a635ca 100644
---- a/docs/ARCHITECTURE.md
-+++ b/docs/ARCHITECTURE.md
-@@ -144,6 +144,7 @@ The plugin loads in every agent-board Claude that gets `--plugin-dir` (the leads
- | --- | --- | --- | --- |
- | SessionStart, `*` | `context-inject.sh` | nothing; prints `hookSpecificOutput.additionalContext` | Injects `${TC_CONTEXT_DIR:-~/.local/state/agent-board/context}/<project>.md` under the preface "Shared project context, curated by the lead; propose additions as 'Context learned' in your report." Capped at 3500 bytes on the file part (the whole injection stays under 4000 chars, about 1K tokens): over it, the file is cut at the end of the last whole entry that fits and a truncation note names the full path and `tmux-ctl context search <words>`. No file, an empty one, no tmux pane or any error: silent exit 0. `TC_CONTEXT=0` disables it. See [Shared project context](#shared-project-context). |
- | SessionStart, `*` | `discord-env-scrub.sh` | the lead's `$CLAUDE_ENV_FILE` (an appended `unset`) | In a dev lead with a Discord state dir, makes the lead's Bash-tool shells forget `DISCORD_STATE_DIR` and `DISCORD_BOT_TOKEN`, so a `claude` started from them does not open a second gateway session. Appends once; prints nothing. |
-+| SessionStart, `*` | `session-path.sh` | the session's `$CLAUDE_ENV_FILE` (an appended `export PATH`) | Puts `$AGENT_BOARD_REPO/bin` first in the `PATH` of the session's Bash tool, before `~/.local/bin`, so a session launched from a worktree runs that worktree's commands. Does nothing when `AGENT_BOARD_REPO` is unset. Registered directly in `hooks.json`, not through the router. Appends once; prints nothing. |
- | UserPromptSubmit, `*` | `context-size-guard.sh` | nothing persistent; a per-session band file under `~/.local/state/agent-board/context-guard/` | Warns once per 50K-token band of the session's context: `systemMessage` plus `additionalContext`. Also runs on Stop (`systemMessage` only) and PostToolUse `SendMessage\|Agent`. Moved into the plugin in S4 c. |
- | PreToolUse, `*` | `engine-hold.sh` | the engine's hold record (`engine/bin/hold.js`) | Inside an engine worker (`ENGINE_JOB` set) denies a stop-class call until the user approves it once. Outside one it does nothing. |
- | PreToolUse, `Bash` | `kill-guard.sh` | nothing; exit 2 blocks the call | Parses `pkill`/`killall` (also inside `bash -c "…"`), checks the pattern against running Claude processes (`ps` comm and args) and blocks when it would hit one. Fails open on any error. |
-```
-
-- [ ] **Step 4: Run the Verify line.**
-
-- [ ] **Step 5: Commit**, ending with the attribution trailer your harness specifies:
-
-```bash
-git add claude/plugin/hooks/hooks.json claude/hooks/tests/test-hook-inventory.sh docs/ARCHITECTURE.md
-git commit -m "feat(plugin): register the session-path hook"
-```
-
-```json:metadata
-{"files": ["claude/plugin/hooks/hooks.json", "claude/hooks/tests/test-hook-inventory.sh", "docs/ARCHITECTURE.md"], "verifyCommand": "bash claude/hooks/tests/test-hook-inventory.sh && bash claude/hooks/tests/test-session-path.sh && zsh tools/tests/test_hook_gate.zsh && zsh tools/tests/all.zsh --tier fast", "acceptanceCriteria": ["`hooks.json` holds one new entry, `session-path.sh --scoped` with timeout 5, in the existing SessionStart group; nothing else in the file changes", "the hook inventory test lists that registration and passes; `hook-routes.tsv` and `hook-router.py` are unchanged", "the user got exactly one approval card, for the one Edit of `hooks.json`", "the hook table of `docs/ARCHITECTURE.md` has a row for the script"], "modelTier": "standard", "oneDeliverable": "one registration, with the test and the table that list it"}
+{"files": ["board/dream_evidence.py", "board/tests/test_dream_evidence.py"], "verifyCommand": "/usr/bin/python3 -m unittest board.tests.test_dream_evidence.HistoryTest board.tests.test_dream_evidence.NothingNewTest board.tests.test_dream_evidence.OnlyCommentTest board.tests.test_dream_settle_e2e && zsh tools/tests/all.zsh --tier fast", "acceptanceCriteria": ["the `4h5x7y` case is refused by this rule alone", "a quote of code after the entry's date settles, also with a comment behind it on the same line; the comment behind it does not", "a heading in Markdown is no comment; a file that cannot be read refuses", "the end-to-end settling test still settles its provable pair"], "modelTier": "mechanical"}
 ```
 
 ---
 
 ## Final checks
 
-Each task's Verify line runs the tests of its changed files; Task 7 ends with `zsh tools/tests/all.zsh --tier fast`, which must print `ALL PASS`. Then open the PR: GitHub runs every suite.
+Each task's Verify line runs the tests of its changed files. Task 5 also runs `zsh tools/tests/all.zsh --tier fast`, which must print `ALL PASS`. Then open the PR: GitHub runs every suite.
 
-The PR text gives the probe results, controls included, and lists the spec's two known limits of rule 1.
-
-**For the lead, not a task:** after Task 7, one more paid session with the shipped hook closes the spec's "in a real session launched from a worktree". A session launched from the main checkout resolves to that checkout with or without the hook, because `~/.local/bin` links there.
+The PR text lists the spec's two known limits of rule 1 and the probe results, and says that only `ab_path` ships, without the hook.
