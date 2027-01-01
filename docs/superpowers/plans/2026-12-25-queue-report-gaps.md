@@ -15,7 +15,7 @@
 - The engine runs this plan. No task edits a path in `docs/superpowers/improve/protected.txt`; `board/metrics.py` is one of them and stays as it is.
 - Which plan a spec is matched to does not change. No timeout changes, and the report stays in the engine's tick.
 - Tests never touch the live tmux server, the board on :7700, the live state directories, `~/.claude` or Discord. Task 5's script opens the live engine database read-only, to copy it, and works on the copy.
-- Every task is `mechanical` and carries its change as a generated patch. The patches apply in task order on `5203844a`. When one no longer applies, make the same change by hand.
+- Every task is `mechanical` and carries its change as a generated patch. The patches apply in task order on `db5467b8`. When one no longer applies, make the same change by hand.
 - Commit only the task's files and end the message with the attribution trailer your harness specifies.
 
 **User decisions (already made):** the spec is approved (its header: "approved by the user on 2026-12-23 (Discord)").
@@ -23,7 +23,16 @@
 ```json:manifest
 {
  "spec": "docs/superpowers/specs/2026-12-23-queue-report-gaps-design.md",
- "base": "5203844ad1703b4b4a36c6347e2302d08fbee255",
+ "base": "db5467b8a4b9f51b50c97e0594fee17b5b6beeeb",
+ "refreshed_from": {
+  "base": "5203844ad1703b4b4a36c6347e2302d08fbee255",
+  "stale_paths": [
+   "board/metrics.py",
+   "board/tc_env.py",
+   "board/tests/test_tc_env.py",
+   "engine/lib/engine/queue_report.js"
+  ]
+ },
  "depends_on": [],
  "writes": [
   {
@@ -142,9 +151,9 @@
 - Paths with spaces or non-ASCII letters at the base (Task 4's test).
 - A time that only looks like it has milliseconds is refused (Task 1's five malformed times).
 
-## Expected conflicts with `s3-b-design`
+## Since the first version of this plan
 
-None in text: at `95e37a2c` that branch changes none of this plan's files, and a trial merge (`git merge-tree`) was clean. One contact point: its `queue_report.js` reads a new `threads` table. Task 5's script opens its database copy through the code under test, which adds missing tables.
+Refreshed from `5203844a` to `db5467b8`. `s3-b-design` is merged now: `queue_report.js` reads the `threads` table and leaves the keep-awake hold on while an idea thread is active. Neither touches the registry or sleep part, and Task 5's script opens its database copy through the code under test, which adds missing tables. Two patches changed. Task 2's: `test_tc_env.py` has a new import and a new test class. Task 5's: the script reads each plan blob once for the old `findPlan`, which took over 10 minutes with 23 branches.
 
 ## For the lead after the merge
 
@@ -337,7 +346,7 @@ index b48c6c96..857ee287 100644
      # The 85% weekly-usage guard finds the statusline tap under the state dir: pin it for launchd.
      if os.environ.get("TC_STATE"):
 diff --git a/board/tc_env.py b/board/tc_env.py
-index 295a07d0..d3b928ad 100644
+index 4c393c6d..c8b2e34d 100644
 --- a/board/tc_env.py
 +++ b/board/tc_env.py
 @@ -39,6 +39,15 @@ def clean_env(env=None):
@@ -383,17 +392,17 @@ index a4edc3e7..f131a066 100644
          self.assertEqual(d["StandardOutPath"], log)
          self.assertEqual(d["StandardErrorPath"], log)
 diff --git a/board/tests/test_tc_env.py b/board/tests/test_tc_env.py
-index 516962f6..50b4fd6c 100644
+index 508c2c27..c14d04c4 100644
 --- a/board/tests/test_tc_env.py
 +++ b/board/tests/test_tc_env.py
 @@ -1,5 +1,6 @@
  """paneclass and tc_env must agree with the one definition in tools/lib/tc-env.zsh."""
  import os
 +import plistlib
+ import stat
  import re
  import subprocess
- import sys
-@@ -144,5 +145,36 @@ class CleanEnvTest(unittest.TestCase):
+@@ -145,6 +146,37 @@ class CleanEnvTest(unittest.TestCase):
              self.assertEqual(os.environ.get("CLAUDECODE"), "1")
  
  
@@ -428,8 +437,9 @@ index 516962f6..50b4fd6c 100644
 +        self.assertEqual(r.stdout.strip(), "/usr/local/bin/python3", r.stderr)
 +
 +
- if __name__ == "__main__":
-     unittest.main()
+ class SharedDirTest(unittest.TestCase):
+     def test_shared_dir_follows_tc_state(self):
+         with mock.patch.dict(os.environ, {"TC_STATE": "/x/y"}):
 diff --git a/tools/tests/test_restore_e2e.zsh b/tools/tests/test_restore_e2e.zsh
 index 32e99c27..0f537029 100644
 --- a/tools/tests/test_restore_e2e.zsh
@@ -770,13 +780,13 @@ index fe176561..2a366569 100644
 - [ ] `awake sleeps 2026-12-11T10:03:11.815Z` gives the same as without `.815`; `…:11.8x5Z` exits 2
 - [ ] the queue report, engine CLI and plan warning tests pass
 
-**Verify:** `node docs/superpowers/notes/2026-12-25-queue-report-gaps-check.js && (cd engine && env -u TMUX -u TMUX_PANE -u TMUX_DASH_TMUX_ARGS node --test test/engine_queue_report.test.js test/engine_cli.test.js test/plan_warnings.test.js test/split_warning.test.js)` → exit 0; the script ends with `ALL PASS`, the tests with `fail 0` (about 7 min in all)
+**Verify:** `node docs/superpowers/notes/2026-12-25-queue-report-gaps-check.js && (cd engine && env -u TMUX -u TMUX_PANE -u TMUX_DASH_TMUX_ARGS node --test test/engine_queue_report.test.js test/engine_cli.test.js test/plan_warnings.test.js test/split_warning.test.js)` → exit 0; the script ends with `ALL PASS`, the tests with `fail 0` (about 4 min in all)
 
 **Steps:**
 
 - [ ] **Step 1: Know what a failure looks like.** There is no RED run on the old code: its report takes tens of minutes. The planner proved that the script can fail: with a broken `facts.js` it printed `FAIL - registry report 2026-12-11-2 has the facts of every spec: 18 rows, 18 failed` and exited 1.
 - [ ] **Step 2: Apply the whole patch** of this task's section in the plan (`git apply`).
-- [ ] **Step 3: Run the Verify command.** Expected: exit 0; the script ends with `ALL PASS`, the tests with `fail 0` (about 7 min in all).
+- [ ] **Step 3: Run the Verify command.** Expected: exit 0; the script ends with `ALL PASS`, the tests with `fail 0` (about 4 min in all). If only the `under 60 s` line fails, look at the load it prints: the report takes 34 to 41 s at a load average of 7 to 11, but took 88.6 s once while other agents ran git. Run the command again when the Mac is quieter; do not raise the limit. A second failure is a real one.
 - [ ] **Step 4: Commit** the task's files: `git commit -m "test(registry): check the queue report on a copy of the live data"`
 
 **Patch:**
@@ -784,10 +794,10 @@ index fe176561..2a366569 100644
 ```diff
 diff --git a/docs/superpowers/notes/2026-12-25-queue-report-gaps-check.js b/docs/superpowers/notes/2026-12-25-queue-report-gaps-check.js
 new file mode 100644
-index 00000000..bb60ca9b
+index 00000000..bca9fdd1
 --- /dev/null
 +++ b/docs/superpowers/notes/2026-12-25-queue-report-gaps-check.js
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,134 @@
 +"use strict";
 +// The live check of docs/superpowers/plans/2026-12-25-queue-report-gaps.md: run it from the checkout under test,
 +//   node docs/superpowers/notes/2026-12-25-queue-report-gaps-check.js
@@ -842,17 +852,25 @@ index 00000000..bb60ca9b
 +Object.assign(process.env, env);
 +const ctl = path.join(CODE, "bin/tmux-ctl");
 +
-+// 1. The old module runs unchanged; only its repeated identical git calls are answered from memory, else it takes a minute per spec.
++// 1. The old module runs unchanged; only its repeated git calls are answered from memory, else it takes minutes per spec.
++// A `git show <ref>:<plan>` counts as repeated when another branch has the same blob there.
 +const lines = fs.readFileSync(path.join(repo, "docs/superpowers/metrics/runs.jsonl"), "utf8").split("\n").filter(Boolean)
 +  .map((l) => { try { return JSON.parse(l); } catch (_) { return {}; } });
 +const specs = [...new Set(BATCHES.flatMap((b) => lines.filter((l) => l.batch === b)
 +  .flatMap((l) => [...(l.specs && Array.isArray(l.specs) ? l.specs : []), ...Object.keys(l.assignment || {}), ...(typeof l.spec === "string" ? [l.spec] : [])])))].sort();
 +const real = cp.spawnSync;
 +const seen = new Map();
++const blobOf = new Map(); // "<ref>:<path>" -> blob id
++for (const ref of git("for-each-ref", "--format=%(refname)", "refs/heads").split("\n").filter(Boolean)) {
++  for (const l of git("ls-tree", ref, "docs/superpowers/plans/").split("\n").filter(Boolean)) {
++    const [meta, name] = l.split("\t");
++    blobOf.set(`${ref}:${name}`, meta.split(" ")[2]);
++  }
++}
 +const oldFile = path.join(tmp, "old_git.js");
 +fs.writeFileSync(oldFile, sh("git", ["-C", CODE, "show", `${OLD}:engine/lib/registry/git.js`]));
 +cp.spawnSync = (cmd, args, o) => {
-+  const k = JSON.stringify([cmd, args]);
++  const k = (args[2] === "show" && blobOf.get(args[3])) || JSON.stringify([cmd, args]);
 +  if (!seen.has(k)) seen.set(k, real(cmd, args, o));
 +  return seen.get(k);
 +};
