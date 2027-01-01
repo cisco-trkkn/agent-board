@@ -260,11 +260,11 @@ def unclaim(name):
         if meta.get("state") != "claimed":
             raise SpareError(f"{name} is not claimed: nothing to release (see `tmux-ctl discord spare list`)")
         project = str(meta.get("project") or "")
-        if newproject._env_token(project) == token(name):
-            raise SpareError(f"the bot of {name} is in use by {project}: it stays with that project, delete {_folder(name)}")
-        st = newproject.load(project)
+        st = newproject.load(project)   # before the token: a step that ended since then has its token in .env already
         if st and newproject._step(st, "bot")["state"] == "running":
             raise SpareError(f"{project}'s setup is working on this bot: try again when its Bot step has ended")
+        if newproject._env_token(project) == token(name):
+            raise SpareError(f"the bot of {name} is in use by {project}: it stays with that project, delete {_folder(name)}")
         _save(name, {**meta, "state": "ok", "project": "", "error": ""})
 
 

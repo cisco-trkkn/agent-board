@@ -361,6 +361,28 @@ class Unclaim(Base):
         sp.unclaim("spare-1")
         self.assertEqual(self.meta("spare-1")["state"], "ok")
 
+    def test_a_token_saved_as_the_step_fails_keeps_the_spare(self):
+        # mutation: read the token before the setup state -> the worker acts between the two and the spare is freed
+        self.claimed()
+        self.bot_step("running")
+        before, acted = self.meta("spare-1"), []
+
+        def then_the_worker(real):
+            def run(*a):
+                got = real(*a)
+                if not acted:      # after the first of the two reads: `discord token` writes .env, then exits non-zero
+                    acted.append(True)
+                    self.project_token("alpha", TOKEN)
+                    self.bot_step("failed")
+                return got
+            return run
+
+        with mock.patch.object(newproject, "_env_token", then_the_worker(newproject._env_token)), \
+             mock.patch.object(newproject, "load", then_the_worker(newproject.load)):
+            said = self.refused(sp.unclaim, "spare-1")
+        self.assertNotIn(TOKEN, said)
+        self.assertEqual((acted, self.meta("spare-1")), ([True], before))
+
     def test_only_a_claimed_spare_is_released(self):
         sp.add(TOKEN)
         before = self.meta("spare-1")
