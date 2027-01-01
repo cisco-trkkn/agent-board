@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """planview: the active plan's tasks with their owners' pane state, for board consumers (`view()`).
 
-view(session, root, home, state_dir, tmux) -> {"name", "active", "tasks": [{"id","subject","status","owner","state","tier","blockedBy",
+view(session, root, home, state_dir, tmux) -> {"name", "active", "file" (the plan's path, only when there is a plan), "tasks": [{"id","subject","status","owner","state","tier","blockedBy",
   "outcome","answeredAt","planPath"}]}  (the last three: metadata.outcome, metadata.queue.answeredAt, metadata.plan, else "")
 `home` is the Claude config dir (~/.claude): it holds sessions/ and tasks/.
 Reads the lead's live task list (<home>/tasks/session-<id8>/, else its team's <home>/tasks/<team>/), falls back to the plan's .md.tasks.json.
@@ -286,9 +286,14 @@ def _idle_view(root, plan, tmux, session):
         tj = next((c for c in (own, under_root) if c.is_file()), None)
     tj = tj or _newest_repo_tasks_json(root)
     if tj is None:
-        return {"name": _plan_name(plan), "active": False, "tasks": []}
+        return {"name": _plan_name(plan), "active": False, "tasks": [], **_file(plan)}
     name = tj.name[:-len(".md.tasks.json")] if tj.name.endswith(".md.tasks.json") else tj.name
-    return {"name": name, "active": False, "tasks": owner_states(session, file_tasks(tj), tmux)}
+    return {"name": name, "active": False, "tasks": owner_states(session, file_tasks(tj), tmux), **_file(str(tj)[:-len(".tasks.json")])}
+
+
+def _file(plan):
+    """The view's "file" entry: the plan's .md path, whether or not it still exists; nothing without a plan."""
+    return {"file": str(plan)} if plan else {}
 
 
 def _plan_name(plan):
@@ -300,7 +305,7 @@ def view(session, root, home, state_dir, tmux):
     plan = plan_entry(state_dir, project_of(session, tmux), sid)
     tasks = live_tasks(home, sid, pid, started)
     if tasks:
-        return {"name": _plan_name(plan), "active": True, "tasks": owner_states(session, tasks, tmux)}
+        return {"name": _plan_name(plan), "active": True, "tasks": owner_states(session, tasks, tmux), **_file(plan)}
     return _idle_view(root, plan, tmux, session)
 
 

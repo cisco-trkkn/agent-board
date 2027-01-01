@@ -242,7 +242,7 @@ class TestTeamAndWorktree(Base):
         v = self.view()
         self.assertEqual([t["subject"] for t in v["tasks"]], ["team1", "team2", "team3"])
         self.assertTrue(v["active"])
-        self.assertEqual(sorted(v), ["active", "name", "tasks"])
+        self.assertEqual(sorted(v), ["active", "file", "name", "tasks"])
 
     def test_team_list_when_own_dir_is_missing_matched_by_lead_session_id(self):
         shutil.rmtree(self.home / "tasks" / "session-11111111")

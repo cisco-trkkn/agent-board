@@ -170,6 +170,10 @@ class BuildTest(Base):
         named = dict(lead, name="orchestrator")      # a tap that supplies a name keeps it
         self.assertEqual([a["session"] for a in self.build(live=[named])["projects"][0]["alerts"]], ["orchestrator"])
 
+    # mutation: drop "file" from plan_digest -> KeyError; the empty plan's keys are pinned by the test below
+    def test_the_digest_names_the_plan_file(self):
+        self.assertEqual(Path(self.build()["projects"][0]["plan"]["file"]).name, "2026-01-01-demo.md")
+
     def test_empty_project_no_plan_no_runs_no_alerts(self):
         self.state.joinpath("artifacts-proj.jsonl").unlink()
         shutil.rmtree(self.home / "tasks")
