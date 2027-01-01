@@ -4,18 +4,23 @@ Rules (spec 2026-10-28-overseer-design.md): an event fires once when its conditi
 holds, again after it clears and comes back; at most one event of a kind per project every RATE_S seconds; the first
 overview, and a project's first appearance, only seed the latch (nothing "appears" at startup). TC_NOTIFY=0 turns
 banners off only; the events list and the sinks (the discord feed, TC_DISCORD_ALERTS=0 turns it off) still run. weekly_pace
-is latched by usage instead (PACE_STEP). A named plan's plan_done is announced once per board process: clearing and coming
-back does not announce it again, and one already finished at the first overview or a project's first appearance counts as
-announced. Claude Code empties a finished task list within seconds, so the finish usually shows only in the plan's file
+is latched by usage instead (PACE_STEP). A named plan's plan_done is announced once: clearing and coming back does
+not announce it again, and one already finished at the first overview or a project's first appearance counts as announced.
+With a store (the board gives announced_path()) that also holds across restarts: the names are written there before the
+post goes out, so a crash in between loses a post and never repeats one. Claude Code empties a finished task list within seconds, so the finish usually shows only in the plan's file
 (active False): that file view is announced only when this process has seen the same (project, name) live and unfinished,
 else it is ignored. A list with no name follows the general rule. The osascript call goes through an injected runner. Pure
-except for the runner and the clock.
+except for the runner, the clock and the store.
 """
+import json
 import os
 import subprocess
 import sys
 import time
 from collections import deque
+from pathlib import Path
+
+import tc_env
 
 KINDS = ("needs_you", "plan_done", "test_failed", "context", "usage", "failing", "stuck", "weekly_pace", "limit_hold")
 RATE_S = 300      # at most one event of a kind per project in this window
@@ -91,8 +96,43 @@ def discord_sink(ev):
         print(f"notify: discord sink failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
 
 
+def announced_path():
+    """The board's store. In agent_base(), not state_dir(): that one is under $TMPDIR and a reboot may empty it."""
+    return tc_env.agent_base() / "plans-announced.json"
+
+
+def _plan_exists(e):
+    """The entry's plan (its .md or .md.tasks.json) is at its recorded path or, for a worktree since removed, in the repo."""
+    try:
+        files = [e["file"]] if e["file"] else []
+        if e["root"]:
+            files.append(str(Path(e["root"]) / "docs" / "superpowers" / "plans" / f"{e['name']}.md"))
+        return any(Path(f + end).is_file() for f in files for end in ("", ".tasks.json"))
+    except (OSError, ValueError):
+        return True
+
+
+def load_announced(path):
+    """{(project, name): entry} without the plans whose file is gone; a missing or broken file is empty."""
+    try:
+        rows = json.loads(Path(path).read_text(encoding="utf-8"))["plans"]
+        rows = [{k: str(r.get(k) or "") for k in ("project", "name", "file", "root")} for r in rows if isinstance(r, dict)]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return {(r["project"], r["name"]): r for r in rows if r["project"] and r["name"] and _plan_exists(r)}
+
+
+def save_announced(path, plans):
+    """{"plans": [{"project", "name", "file", "root"}]}, tmp and rename."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"plans": [plans[k] for k in sorted(plans)]}, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 class Notifier:
-    def __init__(self, runner=None, enabled=None, now=time.time, rate_s=RATE_S, keep=100, sinks=None):
+    def __init__(self, runner=None, enabled=None, now=time.time, rate_s=RATE_S, keep=100, sinks=None, store=None):
         self.runner = runner or osascript_runner
         self.sinks = ([] if os.environ.get("TC_DISCORD_ALERTS") == "0" else [discord_sink]) if sinks is None else list(sinks)
         self.enabled = (os.environ.get("TC_NOTIFY") != "0") if enabled is None else enabled
@@ -102,7 +142,9 @@ class Notifier:
         self._projects = None       # projects seen in the last overview; None before the first
         self._last = {}             # (project, kind) -> ts of the last event emitted
         self._pace = {}             # project -> {used, elapsed} of the last weekly_pace ping (or the startup seed); memory only
-        self._announced = set()     # (project, plan name) never to announce again; memory only
+        self.store = store          # file of the announced plans; None: memory only
+        self._announced = load_announced(store) if store else {}   # (project, plan name) -> entry, never to announce again
+        self._unsaved = False       # an announced plan is not in the store yet
         self._running = set()       # (project, plan name) seen live and unfinished; memory only
         self._seq = 0
 
@@ -116,6 +158,7 @@ class Notifier:
         # a finished file of a plan never seen running is dropped here, so it never counts as "still true" for a live finish
         cur = {(c["project"], c["kind"], c["key"]): c for c in conditions(ov)
                if c.pop("live", True) or (c["project"], c["key"]) in self._running}
+        records = {p["project"]: p for p in ov.get("projects") or []}
         paces = {p["project"]: p.get("pace") for p in ov.get("projects") or []}
         for name, at in list(self._pace.items()):
             pace = paces.get(name)
@@ -125,7 +168,7 @@ class Notifier:
             plan = p.get("plan") or {}
             seed = self._projects is None or p["project"] not in self._projects
             if seed and plan.get("name") and finished(plan):   # a file view counts too: its list may come back
-                self._announced.add((p["project"], plan["name"]))
+                self._announce(p, plan["name"])
         events = []
         fresh = set(cur) - self._active
         for k in sorted(cur):
@@ -148,11 +191,12 @@ class Notifier:
             if pace:
                 self._pace[c["project"]] = dict(paces[c["project"]])
             if c["kind"] == "plan_done" and c["key"]:
-                self._announced.add((c["project"], c["key"]))
+                self._announce(records[c["project"]], c["key"])
             self._seq += 1
             events.append({"id": self._seq, "ts": now, **c})
         self._active = set(cur)
         self._projects = {p["project"] for p in ov.get("projects") or []}
+        self._save()   # before any post
         for ev in events:
             self.events.append(ev)
             if self.enabled:
@@ -163,6 +207,22 @@ class Notifier:
                 except Exception as e:   # noqa: BLE001 - one failing sink never blocks the next or the banner
                     print(f"notify: sink failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         return events
+
+    def _announce(self, record, name):
+        key = (record["project"], name)
+        if key not in self._announced:
+            self._announced[key] = {"project": key[0], "name": name, "file": (record.get("plan") or {}).get("file") or "",
+                                    "root": record.get("path") or ""}
+            self._unsaved = True
+
+    def _save(self):
+        if not (self.store and self._unsaved):
+            return
+        try:
+            save_announced(self.store, self._announced)
+            self._unsaved = False
+        except OSError as e:
+            print(f"notify: announced plans not saved: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
 
     def _pace_due(self, project, pace):
         """True when a weekly_pace ping may fire: no latch yet, or usage reached the latch's usage + PACE_STEP."""
