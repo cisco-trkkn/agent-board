@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """planview: the active plan's tasks with their owners' pane state, for board consumers (`view()`).
 
-view(session, root, home, state_dir, tmux) -> {"name", "active", "tasks": [{"id","subject","status","owner","state","tier","blockedBy",
+view(session, root, home, state_dir, tmux) -> {"name", "active", "file" (the plan's path, only when there is a plan), "tasks": [{"id","subject","status","owner","state","tier","blockedBy",
   "outcome","answeredAt","planPath"}]}  (the last three: metadata.outcome, metadata.queue.answeredAt, metadata.plan, else "")
 `home` is the Claude config dir (~/.claude): it holds sessions/ and tasks/.
 Reads the lead's live task list (<home>/tasks/session-<id8>/, else its team's <home>/tasks/<team>/), falls back to the plan's .md.tasks.json.
@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I does not add the script dir
-import paneclass, tc_env  # noqa: E402,F401
+import paneclass, proctree, tc_env  # noqa: E402,F401
 
 ERRORS = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
 STATUSES = ("completed", "in_progress", "pending")
@@ -28,17 +28,21 @@ def _id_key(i):
 
 
 def lead_session(session, home, tmux):
-    """sessionId of the claude in `=<session>:claude`: the sessions entry whose tmux ends with <window_id>.<pane_id>."""
+    """sessionId of the claude in `=<session>:claude` (lead_entry)."""
     return lead_entry(session, home, tmux)[0]
 
 
 def lead_entry(session, home, tmux):
-    """(sessionId, pid, startedAt ms) of that sessions entry; ("", 0, 0) when there is none."""
+    """(sessionId, pid, startedAt ms) of the newest sessions entry whose tmux ends with the pane's <window_id>.<pane_id> and
+    whose pid is the pane's own process or runs under it; ("", 0, 0) when there is none. Window and pane numbers repeat
+    between tmux servers, the process does not."""
     try:
-        pane = tmux("display", "-p", "-t", f"={session}:claude", "#{window_id}.#{pane_id}").strip()
+        pane = tmux("display", "-p", "-t", f"={session}:claude", "#{window_id}.#{pane_id} #{pane_pid}").strip()
+        pane, _, top = pane.partition(" ")
+        top = int(top or 0)
     except ERRORS:
         return "", 0, 0
-    if not pane:
+    if not pane or not top:
         return "", 0, 0
     best = (-1, "", 0, 0)
     for f in sorted((Path(home) / "sessions").glob("*.json")):
@@ -46,7 +50,7 @@ def lead_entry(session, home, tmux):
             e = json.loads(f.read_text())
             if str(e.get("tmux", "")).endswith(pane) and e.get("sessionId"):
                 upd = e.get("updatedAt") or 0
-                if upd > best[0]:
+                if upd > best[0] and proctree.runs_under(e.get("pid"), top):
                     best = (upd, str(e["sessionId"]), e.get("pid") if isinstance(e.get("pid"), int) else 0,
                             e.get("startedAt") if isinstance(e.get("startedAt"), (int, float)) else 0)
         except (ERRORS + (AttributeError, TypeError)):
@@ -282,9 +286,14 @@ def _idle_view(root, plan, tmux, session):
         tj = next((c for c in (own, under_root) if c.is_file()), None)
     tj = tj or _newest_repo_tasks_json(root)
     if tj is None:
-        return {"name": _plan_name(plan), "active": False, "tasks": []}
+        return {"name": _plan_name(plan), "active": False, "tasks": [], **_file(plan)}
     name = tj.name[:-len(".md.tasks.json")] if tj.name.endswith(".md.tasks.json") else tj.name
-    return {"name": name, "active": False, "tasks": owner_states(session, file_tasks(tj), tmux)}
+    return {"name": name, "active": False, "tasks": owner_states(session, file_tasks(tj), tmux), **_file(str(tj)[:-len(".tasks.json")])}
+
+
+def _file(plan):
+    """The view's "file" entry: the plan's .md path, whether or not it still exists; nothing without a plan."""
+    return {"file": str(plan)} if plan else {}
 
 
 def _plan_name(plan):
@@ -296,7 +305,7 @@ def view(session, root, home, state_dir, tmux):
     plan = plan_entry(state_dir, project_of(session, tmux), sid)
     tasks = live_tasks(home, sid, pid, started)
     if tasks:
-        return {"name": _plan_name(plan), "active": True, "tasks": owner_states(session, tasks, tmux)}
+        return {"name": _plan_name(plan), "active": True, "tasks": owner_states(session, tasks, tmux), **_file(plan)}
     return _idle_view(root, plan, tmux, session)
 
 

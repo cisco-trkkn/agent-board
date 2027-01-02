@@ -17,6 +17,9 @@ SID1 = "11111111-1111-1111-1111-111111111111"
 SID2 = "22222222-2222-2222-2222-222222222222"
 
 
+PANE_PIDS = {"@80.%82": 1001, "@81.%83": 1002}   # the fixtures' leads are their pane's own process
+
+
 def fake_tmux(claude_pane="@80.%82", windows=(("claude", "%82"), ("✦ parse", "%90")), status=None, group=""):
     status = status or {}
 
@@ -24,7 +27,7 @@ def fake_tmux(claude_pane="@80.%82", windows=(("claude", "%82"), ("✦ parse", "
         if args[0] == "display" and "session_group" in args[-1]:
             return (group or "proj") + "\n"
         if args[0] == "display" and "#{window_id}.#{pane_id}" in args[-1]:
-            return claude_pane + "\n"
+            return f"{claude_pane} {PANE_PIDS.get(claude_pane, 1)}\n"
         if args[0] == "list-windows":
             return "".join(f"{n}\t{p}\n" for n, p in windows)
         raise AssertionError(args)
@@ -239,7 +242,7 @@ class TestTeamAndWorktree(Base):
         v = self.view()
         self.assertEqual([t["subject"] for t in v["tasks"]], ["team1", "team2", "team3"])
         self.assertTrue(v["active"])
-        self.assertEqual(sorted(v), ["active", "name", "tasks"])
+        self.assertEqual(sorted(v), ["active", "file", "name", "tasks"])
 
     def test_team_list_when_own_dir_is_missing_matched_by_lead_session_id(self):
         shutil.rmtree(self.home / "tasks" / "session-11111111")
@@ -323,11 +326,11 @@ class TestCli(unittest.TestCase):
             tdir = tmp / ".claude" / "tasks" / "session-cccccccc"
             tdir.mkdir(parents=True)
             (tmp / ".claude" / "sessions" / "1.json").write_text(json.dumps(
-                {"sessionId": "cccccccc-0000-0000-0000-000000000000", "tmux": "proj:@7.%8", "updatedAt": 1}))
+                {"sessionId": "cccccccc-0000-0000-0000-000000000000", "pid": 4242, "tmux": "proj:@7.%8", "updatedAt": 1}))
             (tdir / "1.json").write_text(json.dumps({"id": "1", "subject": "real default", "status": "in_progress", "owner": ""}))
             shim = tmp / "tmux-shim"
             shim.write_text("#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in\n"
-                            "display) case \"$*\" in *session_group*) echo proj;; *) echo @7.%8;; esac; exit 0;;\n"
+                            "display) case \"$*\" in *session_group*) echo proj;; *) echo @7.%8 4242;; esac; exit 0;;\n"
                             "list-windows) printf 'claude\\t%%8\\n'; exit 0;; esac; done\nexit 1\n")
             shim.chmod(0o755)
             env = {"PATH": os.environ["PATH"], "HOME": str(tmp), "TC_STATE": str(tmp / "state"), "TC_TMUX": str(shim)}

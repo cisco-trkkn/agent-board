@@ -40,6 +40,7 @@ def plan_digest(view):
     tasks = view.get("tasks") or []
     done = sum(1 for t in tasks if t.get("status") == "completed")
     return {"name": view.get("name") or "", "active": bool(view.get("active")), "done": done, "total": len(tasks),
+            **({"file": view["file"]} if view.get("file") else {}),
             "in_progress": [{"id": t["id"], "subject": t["subject"], "owner": t.get("owner") or "", "state": t.get("state") or ""}
                             for t in tasks if t.get("status") == "in_progress"]}
 

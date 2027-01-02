@@ -27,12 +27,15 @@ FIX = Path(__file__).resolve().parent / "fixtures" / "planview"
 NOW = 1_800_000_000.0
 
 
+PANE_PIDS = {"@80.%82": 1001, "@81.%83": 1002}   # the fixtures' leads are their pane's own process
+
+
 def fake_tmux(claude_pane="@80.%82", windows=(("claude", "%82"), ("✦ parse", "%90"))):
     def run(*args, check=False):
         if args[0] == "display" and "session_group" in args[-1]:
             return "proj\n"
         if args[0] == "display" and "#{window_id}.#{pane_id}" in args[-1]:
-            return claude_pane + "\n"
+            return f"{claude_pane} {PANE_PIDS.get(claude_pane, 1)}\n"
         if args[0] == "list-windows":
             return "".join(f"{n}\t{p}\n" for n, p in windows)
         raise AssertionError(args)
@@ -166,6 +169,10 @@ class BuildTest(Base):
         self.assertEqual([a["session"] for a in r["alerts"]], ["lead"])
         named = dict(lead, name="orchestrator")      # a tap that supplies a name keeps it
         self.assertEqual([a["session"] for a in self.build(live=[named])["projects"][0]["alerts"]], ["orchestrator"])
+
+    # mutation: drop "file" from plan_digest -> KeyError; the empty plan's keys are pinned by the test below
+    def test_the_digest_names_the_plan_file(self):
+        self.assertEqual(Path(self.build()["projects"][0]["plan"]["file"]).name, "2026-01-01-demo.md")
 
     def test_empty_project_no_plan_no_runs_no_alerts(self):
         self.state.joinpath("artifacts-proj.jsonl").unlink()
