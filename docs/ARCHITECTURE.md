@@ -306,6 +306,16 @@ The remote-ask guard (`claude/plugin/scripts/remote-ask-guard.sh`, rule 2b) trea
 
 The remote marker is `<state>/remote/<session id>`, where `<state>` is the tmux-ctl state directory (`TC_STATE`), a different base from the discord dir above. A fresh lead after a swap has a new session id, and the old marker is not copied to it.
 
+## Slash commands
+
+Only the bridge of `agent-board` (`tc_env.HOST_PROJECT`, `commands.SOURCE_PROJECT`) registers slash commands (spec `docs/superpowers/specs/2026-12-31-one-slash-command-list-design.md`). Every other bridge sets an empty list for its bot at each connection, which removes what it registered before. No slash command works while the `agent-board` bridge is down.
+
+1. **Which project.** `tools/discord-bridge/lib/projects.js` looks for the project folder whose `bridge.json` `channel` is the interaction's channel, or the parent of its thread. It reads the files at every interaction, so a new project needs no restart. No folder, or more than one: refused. `/new-project`, `/source` and `/sources` skip this step and act on `agent-board`.
+2. **Acting.** `lib/commands.js` runs with that project's `access.json`, `lead-state.json` and `events/`. The board takes the event in that project's controls step and audits it in its `audit.jsonl`. A form or button carries its project in its id; when that is not the channel's project it is refused.
+3. **Answering.** Only the process that received an interaction can answer it, so `board/discord_commands.py` writes every `ireply` op to the outbox of `agent-board`. After 14 minutes a private answer is dropped and any other is posted in the channel the command came from (`asked_in` in `bridge-state.json`).
+
+A project that has a home channel and no open session is marked `closed` in `views.json` (`discord_views.closed_projects`); `/status`, `/approvals` and `/lead restart` say so.
+
 ## Ideas inbox
 
 `board/ideas.py` owns `${TC_IDEAS_DIR:-~/.local/state/agent-board/ideas}/<project>.md` (an older `~/.claude/ideas/<project>.md` is copied across on first use, and the original stays). Each idea is `- [ ] YYYY-MM-DD HH:MM · text` with indented detail lines; `[x]` means taken up (`→ <spec>`), `[-]` dropped (or `→ moved to <project>`). Ideas are never deleted. Writers take an exclusive `fcntl` lock on `<file>.lock`. Edits address an idea by a key and raise `Stale` (HTTP 409) if the file changed underneath. The lead files `idea:` messages here and only reads the file once a plan is finished.
@@ -492,7 +502,7 @@ Runtime state lives in `TC_STATE`, default `${TMPDIR:-/tmp}/tmux-ctl-$UID/`. It 
 | `~/.local/state/agent-board/discord/<p>/bridge-state.json` | bridge | board, `tmux-ctl discord status`. Also `prompts: {"<key>": "<message id>"}`, the newest 200 prompt posts |
 | `~/.local/state/agent-board/discord/<p>/feed-state.json` | board (dedupe, card throttle) | board |
 | `~/.local/state/agent-board/discord/<p>/controls-state.json` (+ `controls-state.lock`) | board (`discord_controls`, under `flock`, written via `.tmp` + rename) | board. Open prompts: `{"prompts": {"<key>": {"window","pane","tool","lines","ts"}}}`. Kept apart from `feed-state.json` because `discord_feed.tick` rewrites that file whole |
-| `~/.local/state/agent-board/discord/<p>/events/<ts>-<id>.json` | bridge (`.tmp` + rename) | board (inbound). Each file is handled once and deleted. Shapes: `{"type":"perm","key","choice":"allow"\|"deny","user","message_id","ts"}` for a prompt button; `{"type":"click","custom_id","user","message_id","channel_id","ts"}` for any other `ab:` button; `{"type":"react","emoji","message_id","excerpt","user","ts"}` for one of the five reactions (`✅ ❌ 🛑 ▶️ ⏭️`) |
+| `~/.local/state/agent-board/discord/<p>/events/<ts>-<id>.json` | bridge, and the `agent-board` bridge for a slash command typed in `<p>`'s channel (`.tmp` + rename) | board (inbound). Each file is handled once and deleted. Shapes: `{"type":"perm","key","choice":"allow"\|"deny","user","message_id","ts"}` for a prompt button; `{"type":"click","custom_id","user","message_id","channel_id","ts"}` for any other `ab:` button; `{"type":"react","emoji","message_id","excerpt","user","ts"}` for one of the five reactions (`✅ ❌ 🛑 ▶️ ⏭️`) |
 | `~/.local/state/agent-board/discord/<p>/events/failed/<name>` | board | an event file that does not parse, or is not a JSON object, is moved here |
 | `~/.local/state/agent-board/discord/<p>/bridge.json`, `bridge.pid`, `bridge.log`, `audit.jsonl` | `tmux-ctl discord channel`, bridge, board audit | bridge, `tmux-ctl discord audit` |
 | `~/.local/state/agent-board/discord/<p>/watch-state.json` | bridge (`watchTick`) | bridge. `{"armed", "down", "last"}`: whether the project was in queue mode in the last heartbeat read and whether the down post was made |
@@ -501,7 +511,7 @@ Runtime state lives in `TC_STATE`, default `${TMPDIR:-/tmp}/tmux-ctl-$UID/`. It 
 | `~/.local/state/agent-board/discord/sent.jsonl` (+ `.1`) | bridge (`engine/lib/discord/sent_log.js`) and `remote-ask-guard.sh` (`board/discord_shape.py` `log_sent`) | nobody yet; kept to measure the message shape. One row per sent message, never its text: `{"ts","path":"engine"\|"board"\|"bridge"\|"reply","writer","length","hash","headline","passed","refusals","forced"}`. Rotated to `.1` at 1,000,000 bytes; `AB_SENT_LOG` overrides the path |
 | `~/.local/state/agent-board/discord/sent-state.json` | `remote-ask-guard.sh` | `remote-ask-guard.sh`. Refusals per reply text hash, `{"<hash>": {"n", "ts"}}`, for the third-send pass; entries older than a day do not count |
 | `~/.local/state/agent-board/discord/_shared/` (mode 700) | the rows below | what the project bots share; no bot runs on it, and `bridge.js` refuses a folder starting with `_` |
-| `…/_shared/views.json` (+ `views.lock`) | board (`discord_views.write`, once per tick) | the bridges (`/status`, `/queue`, `/approvals` and the other listing commands), board (`discord_commands`, `discord_views.known`) |
+| `…/_shared/views.json` (+ `views.lock`) | board (`discord_views.write`, once per tick) | the `agent-board` bridge (`/status`, `/queue`, `/approvals` and the other listing commands), board (`discord_commands`, `discord_views.known`) |
 | `…/_shared/ideas/` (`req-<id>.json`, `post-<id>.json`, `state.lock`) | `discord_ideas` (board: `/ideas`, clicks, expiry; `tmux-ctl discord ideas-post`) | `discord_ideas` |
 | `…/_shared/gauth-pending.json` | board (`discord_commands`, `/gauth`) | board (`discord_commands.gauth_sweep`, which closes expired ones) |
 | `…/_shared/evidence/<project>-<task>.json` | `tmux-ctl discord merge-request` (`discord_merge`), with the desk on | `discord_merge` when the merge question is answered |
