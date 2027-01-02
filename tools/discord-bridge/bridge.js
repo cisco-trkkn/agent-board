@@ -144,6 +144,7 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
   st.liveness ||= { target: null, shown: null, added: null, bot_after: [] };
   st.own_sent ||= [];
   st.source_prompts ||= {}; // 'scout-src:<message id>' -> {id, channel}: the /source replies, so an edit op reaches them in any channel
+  st.asked_in ||= {}; // interaction id -> the channel it came from (the newest 200): a late ireply is posted there
   st.home_last_id ||= null; // the newest home-channel message id seen (any author): a reconnect catches up after it
   st.missed_sent ||= []; // ids already written as a `missed` event (the newest 200)
   st.desk_msgs ||= {}; // Discord message id -> desk card id (the newest 200): a reply to a card names it to the engine
@@ -854,6 +855,7 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
     const t = now();
     for (const [k, v] of kept) if (t - v.at > IREPLY_TTL_MS) kept.delete(k);
     kept.set(String(i.id), { i, at: t });
+    if (i.channelId) { st.asked_in[String(i.id)] = String(i.channelId); trim(st.asked_in, PROMPTS_KEEP); save(); }
   }
 
   async function opIreply(op) {
@@ -874,8 +876,8 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
       }
       if (op.private === true) { kept.delete(iid); say(`ireply ${snip(iid)} dropped (private)`); return; }
       kept.delete(iid);
-      const ch = await home();
-      await sendOwn(ch, { content, allowedMentions: { parse: [] }, ...fl, ...(Array.isArray(op.components) && op.components.length ? { components: toRows(op.components) } : {}) }, 'bridge');
+      const ch = Object.hasOwn(st.asked_in, iid) ? await client.channels.fetch(st.asked_in[iid]) : await home();
+      await unarchiving(ch, () => sendOwn(ch, { content, allowedMentions: { parse: [] }, ...fl, ...(Array.isArray(op.components) && op.components.length ? { components: toRows(op.components) } : {}) }, 'bridge'));
     } finally { sp.done(); }
     say(`ireply ${snip(iid)} fell back to post`);
   }
