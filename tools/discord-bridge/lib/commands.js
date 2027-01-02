@@ -1,9 +1,12 @@
 'use strict';
-// Slash commands and idea/new-spec forms of a project bridge.
+// Slash commands, and the forms and buttons they make.
 // Exports: payload(project), handle(i, ctx), SOURCE_PROJECT.
-// /new-project, /source and /sources belong to the bridge of the SOURCE_PROJECT folder alone.
-// Every command acts on the bridge's own project (the folder name), in any channel.
-// handle(i, ctx) gets the bridge's ctx: {dir, views, allowFrom, writeEvent, now, say, snip, answer, keep, notePrompt}.
+// Only the bridge of the SOURCE_PROJECT folder (the host) registers commands. A command acts on the project whose channel it
+// is typed in (or whose channel's thread): handle() runs with that project's folder, allowlist and events.
+// /new-project, /source and /sources (HOME_ONLY) act on the host itself. Any other bridge answers the forms and buttons of its
+// own bot's messages, for its own project, and no command.
+// handle(i, ctx) gets the bridge's ctx: {dir, views, allowFrom, writeEvent, now, say, snip, answer, keep, notePrompt, consumed,
+// projectsAt(i) -> project names, forProject(name) -> the ctx of that project}.
 const path = require('node:path');
 const { readState, stale } = require('./liveness');
 const shape = require('../../../engine/lib/discord/shape');
@@ -21,6 +24,11 @@ const NP_BAD_NAME = "Bad name: letters, digits, '_' and '-', starting with a let
 // /source (a scout source from a URL): registered and served only by the scout's own project bot. The board detects the
 // kind and answers; the bridge only hands the URL and name over.
 const SOURCE_PROJECT = 'agent-board';
+const HOME_ONLY = ['new-project', 'source', 'sources'];
+const NO_PROJECT = "Use this in a project's channel.";
+const MANY_PROJECTS = 'More than one project uses this channel, so nothing was done. Give each its own: `tmux-ctl discord channel <channel id>`.';
+const OTHER_PROJECT = 'This belongs to another project; run the command again in this channel.';
+const NO_COMMANDS = `This bot has no commands any more; use the ${SOURCE_PROJECT} bot's.`;
 const NP_ELSEWHERE = `Use /new-project in #${SOURCE_PROJECT}.`;
 const SOURCE_URL_MAX = 500;
 const SOURCE_NAME_MAX = 40; // scout_sources.NAME_RE
@@ -40,11 +48,11 @@ const FORMS = {
   'new-spec': { title: 'New spec request', inputs: [['what', 'What', 1, 100], ['why', 'Why', 2, 1000]], ack: (p) => `Sent to ${p}'s lead.` },
 };
 
-// project: the base name of the bridge's dir.
+// project: the base name of the bridge's dir. Every bridge but the host's sets an empty list, which removes the commands its bot
+// registered before.
 function payload(project) {
-  // /new-project, /source and /sources are the agent-board project bot's alone.
-  const skip = (name) => ['new-project', 'source', 'sources'].includes(name) && project !== SOURCE_PROJECT;
-  return Object.keys(DESCRIPTIONS).filter((name) => !skip(name)).map((name) => {
+  if (project !== SOURCE_PROJECT) return [];
+  return Object.keys(DESCRIPTIONS).map((name) => {
     const c = { name, description: DESCRIPTIONS[name], type: 1 };
     if (name === 'source') {
       c.options = [{ name: 'url', description: 'Page, feed, repository or package URL', type: 3, max_length: SOURCE_URL_MAX, required: true },
@@ -288,8 +296,6 @@ async function handleModal(i, ctx, m) {
   ctx.writeEvent({ type: 'modal', form, project, fields, user: String(i.user?.id), ts: ctx.now() });
 }
 
-const consumedByCtx = new WeakMap(); // ctx -> Set of /lead Confirm and Cancel custom ids already clicked (a second click is a no-op)
-
 // A click on a /lead Confirm or Cancel, or the /gauth Enter code button.
 async function handleComponent(i, ctx, c) {
   const user = String(i.user?.id);
@@ -303,8 +309,7 @@ async function handleComponent(i, ctx, c) {
     return;
   }
   const [, action, project, ms] = c;
-  if (!consumedByCtx.has(ctx)) consumedByCtx.set(ctx, new Set());
-  const consumed = consumedByCtx.get(ctx);
+  const consumed = ctx.consumed; // the /lead Confirm and Cancel ids already clicked, one Set per bridge: a second click is a no-op
   if (consumed.has(i.customId)) { await ctx.answer(i, 'already confirmed', []); return; }
   consumed.add(i.customId);
   if (action === 'cancel') {
@@ -325,10 +330,29 @@ async function handle(i, ctx) {
   const c = !isCmd && !m && typeof i?.customId === 'string' ? COMPONENT_RE.exec(i.customId) : null;
   if (!isCmd && !m && !c) return false;
   const what = isCmd ? `/${i.commandName}` : i.customId;
+  const homeOnly = isCmd ? HOME_ONLY.includes(i.commandName) : m ? ['new-project', 'np-token'].includes(m[1]) : Boolean(c[5]);
+  const host = path.basename(ctx.dir) === SOURCE_PROJECT;
+  if (host && !homeOnly) {
+    const names = await ctx.projectsAt(i);
+    if (names.length !== 1) {
+      await ctx.answer(i, names.length ? MANY_PROJECTS : NO_PROJECT, c ? [] : undefined);
+      ctx.say(`${ctx.snip(what)}: ${names.length ? `channel claimed by ${names.join(', ')}` : 'no project has this channel'}`);
+      return true;
+    }
+    ctx = ctx.forProject(names[0]);
+  }
   if (!ctx.allowFrom().has(String(i.user?.id))) {
     try { const no = { content: 'Not authorized.', flags: 64 }; await i.reply(no); ctx.logged('bridge', no); } catch (e) { ctx.say(`reply failed: ${ctx.snip(e?.message)}`); }
     ctx.writeEvent({ type: 'rejected', what, user: String(i.user?.id), ts: ctx.now() });
     ctx.say(`${ctx.snip(what)}: not authorized`);
+    return true;
+  }
+  if (isCmd && !host && !homeOnly) { await ctx.answer(i, NO_COMMANDS); ctx.say(`${ctx.snip(what)}: not this bot's`); return true; }
+  const named = homeOnly || isCmd ? null : m ? m[2] : c[2] ?? c[4]; // the project a form or button was made for
+  if (named !== null && named !== path.basename(ctx.dir)) {
+    await ctx.answer(i, OTHER_PROJECT, c ? [] : undefined);
+    ctx.writeEvent({ type: 'rejected', what, user: String(i.user?.id), ts: ctx.now() });
+    ctx.say(`${ctx.snip(what)}: another project's`);
     return true;
   }
   if (isCmd) await handleCommand(i, ctx); else if (m) await handleModal(i, ctx, m); else await handleComponent(i, ctx, c);

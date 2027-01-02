@@ -23,50 +23,46 @@ const VIEWS = {
   },
 };
 
-// dir is <root>/<project>, its home channel `channel`; views.json lies in the sibling folder the bridge reads.
+// The bridge under test is the host's (agent-board, home channel H1). `dir` is <root>/<project>, whose home channel is `channel`:
+// its access.json, lead-state.json and events/ are the ones a command typed there uses. `host` holds the outbox and tmp/.
 function setup({ project = 'alpha', views = VIEWS, channel = 'C1', clock } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-'));
-  const dir = path.join(root, project);
-  fs.mkdirSync(path.join(dir, 'outbox'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'bridge.json'), JSON.stringify({ ...(channel ? { channel } : {}), user: 'U1' }));
-  fs.writeFileSync(path.join(dir, '.env'), 'DISCORD_BOT_TOKEN=TOK.abc.SECRETSECRETSECRET\n');
-  fs.writeFileSync(path.join(dir, 'access.json'), JSON.stringify({ allowFrom: ['U1'] }));
+  const [dir, host] = [path.join(root, project), path.join(root, 'agent-board')];
+  for (const [d, home] of [[host, 'H1'], [dir, channel]]) {
+    fs.mkdirSync(path.join(d, 'outbox'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'bridge.json'), JSON.stringify({ channel: home, user: 'U1' }));
+    fs.writeFileSync(path.join(d, '.env'), 'DISCORD_BOT_TOKEN=TOK.abc.SECRETSECRETSECRET\n');
+    fs.writeFileSync(path.join(d, 'access.json'), JSON.stringify({ allowFrom: ['U1'] }));
+  }
   if (views) { fs.mkdirSync(path.join(root, '_shared'), { recursive: true }); fs.writeFileSync(path.join(root, '_shared', 'views.json'), JSON.stringify(views)); }
   const client = new FakeClient({ guildId: 'G1' });
   const logs = []; let tick = 0;
-  const bridge = createBridge({ dir, client, log: (l) => logs.push(l), now: clock || (() => 1700000000000 + (tick += 1)), sleep: async () => {} });
+  const bridge = createBridge({ dir: host, client, log: (l) => logs.push(l), now: clock || (() => 1700000000000 + (tick += 1)), sleep: async () => {} });
   const events = () => { try { return fs.readdirSync(path.join(dir, 'events')).filter((n) => n.endsWith('.json')).sort().map((n) => JSON.parse(fs.readFileSync(path.join(dir, 'events', n), 'utf8'))); } catch { return []; } };
   const run = async (i) => { await bridge.onInteraction(i); return i; };
-  return { dir, client, logs, bridge, events, run };
+  return { dir, host, client, logs, bridge, events, run };
 }
 const evShape = (s) => s.events().map((e) => { const { ts, ...r } = e; return r; });
 
-test('payload: chat-input commands; none has a project option', () => {
-  const names = ['status', 'queue', 'pause', 'resume', 'idea', 'new-spec', 'ideas', 'approvals', 'tasks', 'lead', 'gauth'];
-  const o = commands.payload('myproj');
-  assert.deepStrictEqual(o.map((c) => c.name), names);
-  // /new-project, /source and /sources: the agent-board project bot only, never another project's bot
-  assert.deepStrictEqual(commands.payload('agent-board').map((c) => c.name), [...names, 'new-project', 'source', 'sources']);
+test('payload: the host has every command, none with a project option; any other bot has none', () => {
+  const o = commands.payload('agent-board');
+  assert.deepStrictEqual(o.map((c) => c.name), ['status', 'queue', 'pause', 'resume', 'idea', 'new-spec', 'ideas', 'approvals', 'tasks', 'lead', 'gauth', 'new-project', 'source', 'sources']);
   assert.ok(o.every((c) => c.type === 1));
-  for (const c of commands.payload('agent-board')) assert.ok(!(c.options || []).some((x) => x.name === 'project'), c.name);
+  for (const c of o) assert.ok(!(c.options || []).some((x) => x.name === 'project'), c.name);
   const act = o.find((c) => c.name === 'lead').options.find((x) => x.name === 'action');
   assert.deepStrictEqual([act.type, act.required, act.choices.map((c) => c.value)], [3, true, ['status', 'restart', 'handoff']]);
   assert.ok(o.every((c) => (c.options || []).every((x) => x.type === 3)));
+  assert.deepStrictEqual(commands.payload('myproj'), []);
 });
 
 test('ready registers the commands once for the guild; a resume after disconnect registers again', async () => {
   const s = setup();
   await s.bridge.onReady(); await s.bridge.onReady();
   const c = s.client.callsOf('setCommands');
-  assert.strictEqual(c.length, 1);
-  assert.strictEqual(c[0].target, 'G1');
-  assert.strictEqual(c[0].payload.length, 11);
+  assert.deepStrictEqual(c.map((x) => [x.target, x.payload.length]), [['G1', 14]]);
   s.bridge.onDisconnect();
   await s.bridge.onReady();
   assert.strictEqual(s.client.callsOf('setCommands').length, 2);
-  const p = setup({ project: 'myproj' }); // a project bot that is not agent-board: 11 commands, no /source
-  await p.bridge.onReady();
-  assert.deepStrictEqual([p.client.callsOf('setCommands')[0].payload.length, p.client.callsOf('setCommands')[0].payload.some((x) => x.name === 'source')], [11, false]);
 });
 
 test('registration failure is logged and onReady still completes', async () => {
@@ -74,7 +70,7 @@ test('registration failure is logged and onReady still completes', async () => {
   s.client.failNext('setCommands', { status: 403, message: 'Missing Access' });
   await s.bridge.onReady();
   assert.ok(s.logs.some((l) => /commands/.test(l) && /Missing Access/.test(l)));
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(s.dir, 'bridge-state.json'), 'utf8')).connected, true);
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(s.host, 'bridge-state.json'), 'utf8')).connected, true);
 });
 
 test('non-allowlisted command: ephemeral Not authorized. and a rejected event, nothing else', async () => {
@@ -91,11 +87,11 @@ test('non-allowlisted modal submit is rejected too', async () => {
   assert.deepStrictEqual(evShape(s), [{ type: 'rejected', what: 'ab:modal:idea:alpha', user: 'U7' }]);
 });
 
-test('/status is the own block in any channel, with or without the own project named', async () => {
+test('/status is the block of the channel\'s project, with or without that project named', async () => {
   const s = setup();
-  const a = await s.run(fakeCommand({ name: 'status', channelId: 'CC' }));
+  const a = await s.run(fakeCommand({ name: 'status' }));
   const b = await s.run(fakeCommand({ name: 'status', options: { project: 'alpha' } }));
-  const c = await s.run(fakeCommand({ name: 'status' }));
+  const c = await s.run(fakeCommand({ name: 'status', channelId: 'T1', channel: { id: 'T1', parentId: 'C1' } }));
   assert.deepStrictEqual([a.replies[0].content, a.replies[0].flags], ['ℹ️ alpha block', 64]);
   assert.deepStrictEqual([b.replies[0].content, c.replies[0].content], ['ℹ️ alpha block', 'ℹ️ alpha block']);
   assert.deepStrictEqual(a.replies[0].allowedMentions, { parse: [] });
@@ -123,7 +119,7 @@ const ITEM = { title: 'alpha · user gate: check', link: '' };
 const DESK_OFF = "The desk is off: open decisions are in this channel's messages.";
 const UNREAD = 'The question table could not be read; open the board.';
 
-test('approvals: own project only', async () => {
+test('approvals: the channel\'s project only', async () => {
   assert.strictEqual(await answer(VIEWS), 'ℹ️ open decisions: 2\n• spec-x: merge it? https://d/1\n• alpha · user gate: check');
   assert.strictEqual(await answer(VIEWS, 'beta'), 'ℹ️ open decisions: 1\n• beta: other question https://d/2');
   assert.strictEqual(await answer(entry({ desk: true, read: true, items: [] })), 'No open decisions.');
@@ -193,7 +189,7 @@ test('new-spec submit: modal event and Sent to <project>\'s lead.', async () => 
   assert.strictEqual(evShape(s)[0].project, 'my.proj-1');
 });
 
-test('project mode: project defaults to the dir name; actions go to its own events dir', async () => {
+test('the project is the folder of the channel; actions go to its events dir', async () => {
   const s = setup({ project: 'myproj' });
   const i = await s.run(fakeCommand({ name: 'pause' }));
   assert.strictEqual(i.replies[0].content, 'Sent to myproj.');
@@ -223,7 +219,7 @@ test('/queue over 900: a detail.md file, nothing cut', async () => {
   assert.ok(Array.from(i.replies[0].content).length <= 900);
   assert.strictEqual(seen[0][0].name, 'detail.md');
   assert.ok(seen[0][0].text.includes('q'.repeat(5000)));
-  assert.deepStrictEqual(fs.readdirSync(path.join(s.dir, 'tmp')), []); // deleted after the reply
+  assert.deepStrictEqual(fs.readdirSync(path.join(s.host, 'tmp')), []); // deleted after the reply
 });
 
 test('attach wires command and modal interactions through the same handler', async () => {
@@ -266,7 +262,7 @@ function leadState(s, project, ageMs = 0, state = 'ready') {
   fs.writeFileSync(path.join(d, 'lead-state.json'), JSON.stringify({ state, at: new Date(1700000000000 - ageMs).toISOString() }));
 }
 
-test('/ideas on a project bot covers its own project in any channel', async () => {
+test('/ideas covers the channel\'s project', async () => {
   const s = setup({ project: 'myproj' });
   leadState(s, 'myproj');
   const i = await s.run(fakeCommand({ name: 'ideas' }));
@@ -336,9 +332,9 @@ test('/tasks <p>: private bulleted reply from views.tasks, or no task list', asy
   assert.strictEqual(reply0(b).content, 'no task list for beta');
 });
 
-test('/tasks alone outside the home channel: the own list, no menu', async () => {
+test('/tasks: the list of the channel\'s project, no menu', async () => {
   const s = setup({ views: { ...VIEWS, tasks: { alpha: 'M1', beta: 'T1' } } });
-  const a = await s.run(fakeCommand({ name: 'tasks', channelId: 'CC' }));
+  const a = await s.run(fakeCommand({ name: 'tasks' }));
   assert.strictEqual(reply0(a).content, 'ℹ️ alpha tasks: 1 lines\n• M1');
   assert.ok(!reply0(a).components);
 });
@@ -424,7 +420,7 @@ test('/lead Confirm in time: deferUpdate, event with iid, the interaction is kep
   const i = await s.run(fakeInteraction({ customId: `ab:lead:restart:alpha:${t0}`, user: 'U1', ephemeral: true, id: 'iid-77' }));
   assert.deepStrictEqual(i.updates.map((u) => [u.content, u.components]), [['running…', []]]);
   assert.deepStrictEqual(evShape(s), [{ type: 'slash', command: 'lead', action: 'restart', project: 'alpha', user: 'U1', iid: 'iid-77' }]);
-  fs.writeFileSync(path.join(s.dir, 'outbox', '1.json'), JSON.stringify({ op: 'ireply', iid: 'iid-77', content: 'restarted' }));
+  fs.writeFileSync(path.join(s.host, 'outbox', '1.json'), JSON.stringify({ op: 'ireply', iid: 'iid-77', content: 'restarted' }));
   await s.bridge.tick();
   assert.strictEqual(i.edits[0].content, 'restarted');
   assert.strictEqual(s.client.callsOf('send').length, 0);
@@ -458,14 +454,14 @@ test('/gauth modal with an empty code sends no event', async () => {
 test('ireply: components become rows; unknown iid falls back to a channel post and logs it', async () => {
   const s = setup();
   const g = await s.run(fakeCommand({ name: 'gauth', options: { project: 'alpha' }, id: 'iid-g' }));
-  const put = (n, op) => fs.writeFileSync(path.join(s.dir, 'outbox', `${n}.json`), JSON.stringify(op));
+  const put = (n, op) => fs.writeFileSync(path.join(s.host, 'outbox', `${n}.json`), JSON.stringify(op));
   put(1, { op: 'ireply', iid: 'iid-g', content: 'open the link', components: [[{ label: 'Enter code', style: 1, custom_id: 'ab:gauth:code:alpha' }]] });
   put(2, { op: 'ireply', iid: 'nope', content: 'lost reply' });
   await s.bridge.tick();
   assert.strictEqual(g.edits[0].content, 'open the link');
   assert.deepStrictEqual(g.edits[0].components[0].components.map((b) => [b.label, b.custom_id]), [['Enter code', 'ab:gauth:code:alpha']]);
   const sent = s.client.callsOf('send');
-  assert.deepStrictEqual(sent.map((c) => [c.target, c.payload.content]), [['C1', 'lost reply']]);
+  assert.deepStrictEqual(sent.map((c) => [c.target, c.payload.content]), [['H1', 'lost reply']]);
   assert.ok(s.logs.some((l) => l.includes('ireply nope fell back to post')));
 });
 
@@ -474,7 +470,7 @@ test('ireply: an interaction kept more than 14 minutes is expired and falls back
   const s = setup({ clock: () => t });
   const g = await s.run(fakeCommand({ name: 'gauth', options: { project: 'alpha' }, id: 'iid-old' }));
   t += 840 * 1000 + 1;
-  fs.writeFileSync(path.join(s.dir, 'outbox', '1.json'), JSON.stringify({ op: 'ireply', iid: 'iid-old', content: 'late' }));
+  fs.writeFileSync(path.join(s.host, 'outbox', '1.json'), JSON.stringify({ op: 'ireply', iid: 'iid-old', content: 'late' }));
   await s.bridge.tick();
   assert.strictEqual(g.edits.length, 0);
   assert.deepStrictEqual(s.client.callsOf('send').map((c) => c.payload.content), ['late']);
@@ -490,7 +486,7 @@ test('/lead Confirm twice on the same custom id: one event, the second says alre
   assert.strictEqual(evShape(s).length, 1);
   assert.strictEqual(b.updates[0].content, 'already confirmed');
   assert.deepStrictEqual(b.updates[0].components, []);
-  fs.writeFileSync(path.join(s.dir, 'outbox', '1.json'), JSON.stringify({ op: 'ireply', iid: 'iid-a', content: 'restarted' }));
+  fs.writeFileSync(path.join(s.host, 'outbox', '1.json'), JSON.stringify({ op: 'ireply', iid: 'iid-a', content: 'restarted' }));
   await s.bridge.tick();
   assert.strictEqual(a.edits[0].content, 'restarted');
   assert.strictEqual(b.edits.length, 0);
@@ -507,7 +503,7 @@ test('/lead Cancel consumes the id: a later Confirm on it writes no event', asyn
 
 test('ireply with private: true and an unknown iid posts nothing and logs dropped (private)', async () => {
   const s = setup();
-  fs.writeFileSync(path.join(s.dir, 'outbox', '1.json'), JSON.stringify({ op: 'ireply', iid: 'nope', content: 'secret link', private: true }));
+  fs.writeFileSync(path.join(s.host, 'outbox', '1.json'), JSON.stringify({ op: 'ireply', iid: 'nope', content: 'secret link', private: true }));
   await s.bridge.tick();
   assert.strictEqual(s.client.callsOf('send').length, 0);
   assert.ok(s.logs.some((l) => l.includes('ireply nope dropped (private)')));
@@ -517,7 +513,7 @@ test('ireply: editReply throws -> no channel post, logs the failure', async () =
   const s = setup();
   const g = await s.run(fakeCommand({ name: 'gauth', options: { project: 'alpha' }, id: 'iid-t' }));
   g.editReply = async () => { throw new Error('boom 503'); };
-  fs.writeFileSync(path.join(s.dir, 'outbox', '1.json'), JSON.stringify({ op: 'ireply', iid: 'iid-t', content: 'x' }));
+  fs.writeFileSync(path.join(s.host, 'outbox', '1.json'), JSON.stringify({ op: 'ireply', iid: 'iid-t', content: 'x' }));
   await s.bridge.tick();
   assert.strictEqual(s.client.callsOf('send').length, 0);
   assert.ok(s.logs.some((l) => l.includes('ireply iid-t failed: boom 503')));
@@ -534,31 +530,17 @@ test('/gauth modal: the answer follows the write; a failed write answers could n
   assert.strictEqual(bad.replies[0].content, 'could not send the code; run /gauth again');
 });
 
-test('outside the home channel, in a DM and with no channel in bridge.json a command acts on the own project', async () => {
-  for (const [channel, extra] of [['C1', { channelId: 'CC' }], ['C1', { channelId: 'D1', channel: { id: 'D1', parentId: null } }], [null, {}]]) {
-    const s = setup({ project: 'myproj', channel });
-    const p = await s.run(fakeCommand({ name: 'pause', ...extra }));
-    assert.strictEqual(p.replies[0].content, 'Sent to myproj.');
-    const m = await s.run(fakeCommand({ name: 'idea', ...extra }));
-    assert.strictEqual(m.modals[0].custom_id, 'ab:modal:idea:myproj');
-    await s.run(fakeCommand({ name: 'gauth', ...extra }));
-    assert.deepStrictEqual(evShape(s).map((e) => [e.command, e.project]), [['pause', 'myproj'], ['gauth', 'myproj']]);
-  }
-});
-
 test('a named other project is refused', async () => {
   const s = setup({ project: 'myproj', views: { ...VIEWS, projects: ['beta', 'myproj'] } });
   leadState(s, 'beta');
   const asks = [['status'], ['queue'], ['tasks'], ['pause'], ['resume'], ['idea'], ['new-spec'], ['ideas'], ['approvals'],
     ['lead', { action: 'status' }], ['lead', { action: 'restart' }], ['lead', { action: 'handoff' }], ['gauth']];
-  for (const channelId of ['C1', 'CC']) {
-    for (const [name, options] of asks) {
-      const i = await s.run(fakeCommand({ name, options: { ...options, project: 'beta' }, channelId }));
-      assert.deepStrictEqual(i.replies.map((r) => [r.content, r.flags]), [['This bot covers only myproj.', 64]], name);
-      assert.deepStrictEqual([i.deferredReplies.length, i.modals.length], [0, 0], name);
-    }
+  for (const [name, options] of asks) {
+    const i = await s.run(fakeCommand({ name, options: { ...options, project: 'beta' } }));
+    assert.deepStrictEqual(i.replies.map((r) => [r.content, r.flags]), [['This bot covers only myproj.', 64]], name);
+    assert.deepStrictEqual([i.deferredReplies.length, i.modals.length], [0, 0], name);
   }
-  assert.deepStrictEqual(evShape(s), [...asks, ...asks].map(([name]) => ({ type: 'rejected', what: `/${name}`, project: 'beta', user: 'U1' })));
+  assert.deepStrictEqual(evShape(s), asks.map(([name]) => ({ type: 'rejected', what: `/${name}`, project: 'beta', user: 'U1' })));
 });
 
 // The board drops an event that names another project without answering, so a deferred reply would never complete.
@@ -622,12 +604,12 @@ test('round trip: views.json as the board writes it answers /status, /queue, /ta
     env: { PATH: process.env.PATH, HOME: path.join(root, 'home'), TC_STATE: root, TC_ENGINE_DIR: path.join(root, 'engine') },
     timeout: 10000,
   });
-  const asker = (project) => {
-    const bridge = createBridge({ dir: dirOf(project), client: new FakeClient({ guildId: 'G1' }), now: () => 1800000000000 });
-    return async (name, options) => { const i = fakeCommand({ name, options }); await bridge.onInteraction(i); return i.replies[0].content; };
+  const bridge = createBridge({ dir: dirOf('agent-board'), client: new FakeClient({ guildId: 'G1' }), now: () => 1800000000000 });
+  const asker = (channelId) => {
+    return async (name, options) => { const i = fakeCommand({ name, options, channelId }); await bridge.onInteraction(i); return i.replies[0].content; };
   };
   return (async () => {
-    const open = asker('alpha');
+    const open = asker('C1');
     assert.strictEqual(await open('status'), 'ℹ️ **alpha** · queue: running y (tasks 0/1 · spec 1 of 1) · blockers: none · waiting on you: 0 · <https://discord.com/channels/G1/C1>');
     assert.strictEqual(await open('queue'), 'ℹ️ alpha queue: 2 lines\n• queue: running y (tasks 0/1 · spec 1 of 1)\n• ▶ y');
     assert.strictEqual(await open('tasks'), 'ℹ️ alpha tasks: 1 lines\n• #2 pending - - do it');
@@ -635,7 +617,7 @@ test('round trip: views.json as the board writes it answers /status, /queue, /ta
     assert.strictEqual(await open('lead', { action: 'status' }), 'ℹ️ alpha lead: status\n• window claude · pane %3 · pid 4242\n• state idle · bot held\n• context 41%\n• newest handoff h.md (9m ago)');
     assert.strictEqual(await open('lead', { action: 'restart' }), 'restart the alpha lead in window claude with --resume sess-abc');
 
-    const closed = asker('agent-board');
+    const closed = asker('C2');
     assert.strictEqual(await closed('status'), 'ℹ️ **agent-board** · session closed');
     assert.strictEqual(await closed('queue'), 'No queue for agent-board.');
     assert.strictEqual(await closed('tasks'), 'no task list for agent-board');

@@ -1,6 +1,6 @@
 'use strict';
-// What a project bot answers to every command it keeps, in its home channel and without a `project` option, and the
-// event each one writes. Every expected text, form and event is a literal. /approvals is not here.
+// What the agent-board bot answers to every command typed in the channel of another project (alpha), and the event each one
+// writes into that project's folder. Nothing goes to the agent-board folder's events. Every expected text, form and event is a literal. /approvals is not here.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -17,21 +17,25 @@ const VIEWS = {
   leads: { alpha: { window: 'claude', pane: '%3', pid: 4242, state: 'idle', holds_bot: true, context_pct: 41, session_id: 'sess-abc', doc: DOC, doc_age_s: 540 } },
 };
 
-// <root>/alpha is the project bot's folder; views.json is in the shared one.
+// <root>/alpha is the channel's project, <root>/agent-board the bridge's own folder; views.json is in the shared one.
 function setup(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dbo-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const dir = path.join(root, 'alpha');
-  for (const d of [dir, path.join(root, '_shared')]) fs.mkdirSync(d, { recursive: true });
+  const host = path.join(root, 'agent-board');
+  for (const d of [dir, host, path.join(root, '_shared')]) fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(root, '_shared', 'views.json'), JSON.stringify(VIEWS));
   fs.writeFileSync(path.join(dir, 'bridge.json'), JSON.stringify({ channel: 'C1', user: 'U1' }));
-  fs.writeFileSync(path.join(dir, '.env'), 'DISCORD_BOT_TOKEN=TOK.abc.SECRETSECRETSECRET\n');
+  fs.writeFileSync(path.join(host, 'bridge.json'), JSON.stringify({ channel: 'H1', user: 'U1' }));
+  fs.writeFileSync(path.join(host, 'access.json'), JSON.stringify({ allowFrom: ['U1', 'U7'] })); // U7: the host's allowlist is not alpha's
+  fs.writeFileSync(path.join(host, '.env'), 'DISCORD_BOT_TOKEN=TOK.abc.SECRETSECRETSECRET\n');
   fs.writeFileSync(path.join(dir, 'access.json'), JSON.stringify({ allowFrom: ['U1'] }));
   fs.writeFileSync(path.join(dir, 'lead-state.json'), JSON.stringify({ at: '2023-11-14T22:13:20.000Z', state: 'ready' })); // NOW
-  const bridge = createBridge({ dir, client: new FakeClient({ guildId: 'G1' }), now: () => NOW, sleep: async () => {} });
+  const bridge = createBridge({ dir: host, client: new FakeClient({ guildId: 'G1' }), now: () => NOW, sleep: async () => {} });
   const events = () => {
     try { return fs.readdirSync(path.join(dir, 'events')).sort().map((n) => JSON.parse(fs.readFileSync(path.join(dir, 'events', n), 'utf8'))); } catch { return []; }
   };
+  t.after(() => assert.ok(!fs.existsSync(path.join(host, 'events')), 'an event in the agent-board folder'));
   const run = async (i) => { await bridge.onInteraction(i); return i; };
   return { events, run };
 }
