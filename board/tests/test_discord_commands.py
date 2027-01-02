@@ -157,8 +157,11 @@ class Base(unittest.TestCase):
     def results(self):
         return [a["result"] for a in self.audit()]
 
-    def ireplies(self, d=None):
-        return [o for o in self.outbox(d) if o["op"] == "ireply"]
+    def ireplies(self):
+        """The answers to interactions: all in the agent-board outbox, none in the project's."""
+        # mutation: write them to the project's folder -> both checks fail
+        self.assertEqual([o for o in self.outbox() if o["op"] == "ireply"], [])
+        return [o for o in self.outbox(tc_env.discord_dir(tc_env.HOST_PROJECT)) if o["op"] == "ireply"]
 
     def lead(self, action="restart", user="U1", project="a", **kw):
         return {"type": "slash", "command": "lead", "action": action, "project": project, "user": user, "iid": "I1", "ts": NOW, **kw}
@@ -182,6 +185,10 @@ class Base(unittest.TestCase):
     def seed_pending(self, url_ts=NOW, user="U1", projects=("a",)):
         self.pending_file.parent.mkdir(parents=True, exist_ok=True)
         self.pending_file.write_text(json.dumps({p: {"project": p, "user": user, "iid": "I2", "url_ts": url_ts} for p in projects}))
+
+    def requests(self):
+        """The states of the /ideas requests."""
+        return [json.loads(f.read_text())["state"] for f in (tc_env.shared_dir() / "ideas").glob("req-*.json")]
 
     def ctl(self, *rest):
         return [str(cmds.discord_dialogs.BIN / "tmux-ctl"), "engine", "pane", *rest]
@@ -413,7 +420,8 @@ class Gauth(Base):
         self.g.res = ("error", f"ERROR: bad code {CODE}")
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(err):
             self.send(self.modal())
-        files = [self.pd / "audit.jsonl", self.pending_file] + list((self.pd / "outbox").glob("*.json"))
+        files = [self.pd / "audit.jsonl", self.pending_file] + list((tc_env.discord_dir(tc_env.HOST_PROJECT) / "outbox").glob("*.json"))
+        self.assertEqual(len(files), 4)
         for f in files:
             self.assertEqual(f.read_text().count(CODE), 0, f.name)
         self.assertEqual(err.getvalue().count(CODE), 0)
@@ -482,16 +490,16 @@ class Sweep(Base):
         self.assertIn(("close", "a"), self.g.calls)
         self.assertEqual(self.results()[-1], "timed out")
 
-    def test_timeout_is_answered_on_the_projects_own_bot(self):
-        # mutation: write the answer to one shared or fixed folder -> a project's outbox is empty
+    def test_timeouts_are_answered_by_the_host_and_audited_in_their_project(self):
+        # mutation: answer in the project's outbox -> the host's has none
         bd = self.project("b")
         self.seed_pending(url_ts=NOW - 601, projects=("a", "b"))
         cmds.gauth_sweep(NOW)
         self.assertEqual(self.pending(), {})
+        self.assertEqual([(r["content"], r["private"]) for r in self.ireplies()],
+                         [(f"ℹ️ gauth for {name} timed out; run /gauth again", True) for name in ("a", "b")])
+        self.assertEqual(self.outbox(bd), [])
         for name, d in (("a", self.pd), ("b", bd)):
-            (r,) = self.ireplies(d)
-            self.assertIn(f"gauth for {name} timed out", r["content"])
-            self.assertTrue(r.get("private"))
             self.assertEqual([(a["target"], a["result"]) for a in self.audit(d)], [(f"{name}:gauth", "timed out")])
 
     def test_a_fresh_gauth_is_left_alone(self):
@@ -558,6 +566,33 @@ class Commands(Base):
         self.assertEqual([r["state"] for r in reqs], ["closed"])
         self.assertEqual(cmds.discord_ideas.expire(NOW * 2), 0)
         self.assertEqual(self.outbox(), [])
+
+    def test_ideas_refused_by_the_board_is_told_once_without_the_line(self):
+        # mutation: quote the line in refuse() -> the text holds "tmux-ctl"; audit there whatever `held` -> two rows
+        def refused(p, t):
+            dc.refuse(p, t)
+            raise dc.NoLead()
+        self.send(self.slash("ideas", bridge="a"), add=refused)
+        self.assertEqual([o["text"] for o in self.outbox()],
+                         ["ℹ️ no lead is running, so /ideas was not sent; start one with `/lead restart`, then run /ideas again"])
+        self.assertEqual([(a["user"], a["target"], a["result"]) for a in self.audit()], [("U1", "ideas:a", "no lead running")])
+        self.assertEqual((self.requests(), cmds.discord_ideas.expire(NOW * 2)), (["closed"], 0))
+
+    def test_ideas_that_fails_is_told_closed_and_audited(self):
+        # mutation: drop the except in _ideas -> no post and no audit row
+        def broken(p, t):
+            raise OSError("disk gone")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.send(self.slash("ideas", bridge="a"), add=broken)
+        self.assertEqual([o["text"] for o in self.outbox()],
+                         ["ℹ️ /ideas was not sent: the board could not pass it to the lead; run it again, or ask the lead in this channel"])
+        self.assertEqual([(a["target"], a["result"]) for a in self.audit()], [("ideas:a", "failed")])
+        self.assertEqual((self.requests(), cmds.discord_ideas.expire(NOW * 2)), (["closed"], 0))
+
+    def test_ideas_that_cannot_be_stored_is_told_and_audited(self):
+        with mock.patch.object(cmds.discord_ideas, "_write", side_effect=OSError("disk full")), contextlib.redirect_stderr(io.StringIO()):
+            self.send(self.slash("ideas", bridge="a"))
+        self.assertEqual((len(self.outbox()), self.results(), self.lines), (1, ["failed"], []))
 
     def test_a_failing_handler_never_stops_the_step(self):
         # mutation: drop the try around handle_event -> the first event's error ends the step

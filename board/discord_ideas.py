@@ -93,7 +93,16 @@ def _valid_bridge(bridge):
     return (isinstance(bridge, str) and PROJECT_RE.match(bridge) is not None and tc_env.discord_dir(bridge).is_dir())
 
 
-def _close(rid):
+REQUEST_LINE_RE = re.compile(r"^\[Discord\] /ideas ([0-9a-f]{8}): ")   # the line request() makes for the lead
+
+
+def request_of(line):
+    """The request id of an /ideas line, else None."""
+    m = REQUEST_LINE_RE.match(str(line))
+    return m[1] if m else None
+
+
+def close(rid):
     with _locked() as d:
         rf = d / f"req-{rid}.json"
         r = _read(rf)
@@ -117,10 +126,10 @@ def request(project, bridge, add_line, now):
         passed = add_line(project, f"[Discord] /ideas {rid}: group the open ideas of {project}, "
                                    "then run tmux-ctl discord ideas-post with the groups JSON")
     except Exception:
-        _close(rid)
+        close(rid)
         raise
     if passed is False:
-        _close(rid)
+        close(rid)
         return "no lead running"
     return "asked"
 

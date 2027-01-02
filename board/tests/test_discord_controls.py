@@ -517,6 +517,11 @@ class ProjectBotLeadGauthTest(Base):
         self.runs.append(argv)
         return "restarted p: pane %5"
 
+    def answers(self):
+        """The interaction answers: the agent-board bridge received the command, so they are in its outbox."""
+        box = tc_env.discord_dir(tc_env.HOST_PROJECT) / "outbox"
+        return [json.loads(f.read_text())["content"] for f in sorted(box.glob("*.json"))]
+
     def slash(self, name="1.json", **ev):
         self.event(name, {"type": "slash", "user": "U1", "iid": "I1", "ts": 1, "project": "p", **ev})
 
@@ -531,7 +536,7 @@ class ProjectBotLeadGauthTest(Base):
         self.slash(command="lead", action="restart")
         dc.step("p", self.rec(), 100.0, Runner(), self.add, lead_run=self.lead_run, spawn=lambda f: f())
         self.assertEqual(self.runs, [[str(dc.BIN / "tmux-ctl"), "engine", "pane", "restart", "%5", "--project", "p"]])
-        self.assertEqual([o["content"] for o in self.ops() if o["op"] == "ireply"], ["ℹ️ restarted p: pane %5"])
+        self.assertEqual((self.answers(), self.ops()), (["ℹ️ restarted p: pane %5"], []))
         self.assertEqual((self.audit()[-1]["target"], self.audit()[-1]["result"]), ("p:lead:restart", "restarted"))
 
     def test_lead_falls_back_to_run_without_a_lead_runner(self):
@@ -540,7 +545,7 @@ class ProjectBotLeadGauthTest(Base):
         r = Runner(approve="restarted p")
         dc.step("p", self.rec(), 100.0, r, self.add, spawn=lambda f: f())
         self.assertEqual(r.calls, [[str(dc.BIN / "tmux-ctl"), "engine", "pane", "restart", "%5", "--project", "p"]])
-        self.assertNotIn("not available here", [o.get("content") for o in self.ops()])
+        self.assertEqual(self.answers(), ["ℹ️ restarted p"])
 
     def test_gauth_slash_reaches_the_spawn_seam(self):
         self.slash(command="gauth")

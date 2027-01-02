@@ -12,6 +12,7 @@ const watch = require('./lib/watch');
 const liveness = require('./lib/liveness');
 const deskLib = require('./lib/desk');
 const idea = require('./lib/idea');
+const projects = require('./lib/projects');
 const shape = require('../../engine/lib/discord/shape');
 const sentLog = require('../../engine/lib/discord/sent_log');
 const deskMatch = require('../../engine/lib/desk/match'); // the engine's own command words: the bridge keeps no list
@@ -134,7 +135,7 @@ function isRetryable(e) {
 // desk: null (TC_DESK=0, tests that do not inject one) or {add(row), start(), feedFile} (lib/desk.js real()).
 function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), heartbeat = watch.heartbeatFile(), desk = null, download = fetchBytes, Rest = null }) {
   const token = readToken(dir);
-  const isHost = path.basename(dir) === commands.SOURCE_PROJECT; // this bridge runs /new-project
+  const isHost = path.basename(dir) === commands.SOURCE_PROJECT; // this bridge has the slash commands, for every project
   let st = stateLib.read(dir);
   let busy = false;
   let closed = false;
@@ -144,6 +145,7 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
   st.liveness ||= { target: null, shown: null, added: null, bot_after: [] };
   st.own_sent ||= [];
   st.source_prompts ||= {}; // 'scout-src:<message id>' -> {id, channel}: the /source replies, so an edit op reaches them in any channel
+  st.asked_in ||= {}; // interaction id -> the channel it came from (the newest 200): a late ireply is posted there
   st.home_last_id ||= null; // the newest home-channel message id seen (any author): a reconnect catches up after it
   st.missed_sent ||= []; // ids already written as a `missed` event (the newest 200)
   st.desk_msgs ||= {}; // Discord message id -> desk card id (the newest 200): a reply to a card names it to the engine
@@ -854,6 +856,7 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
     const t = now();
     for (const [k, v] of kept) if (t - v.at > IREPLY_TTL_MS) kept.delete(k);
     kept.set(String(i.id), { i, at: t });
+    if (i.channelId) { st.asked_in[String(i.id)] = String(i.channelId); trim(st.asked_in, PROMPTS_KEEP); save(); }
   }
 
   async function opIreply(op) {
@@ -874,8 +877,8 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
       }
       if (op.private === true) { kept.delete(iid); say(`ireply ${snip(iid)} dropped (private)`); return; }
       kept.delete(iid);
-      const ch = await home();
-      await sendOwn(ch, { content, allowedMentions: { parse: [] }, ...fl, ...(Array.isArray(op.components) && op.components.length ? { components: toRows(op.components) } : {}) }, 'bridge');
+      const ch = Object.hasOwn(st.asked_in, iid) ? await client.channels.fetch(st.asked_in[iid]) : await home();
+      await unarchiving(ch, () => sendOwn(ch, { content, allowedMentions: { parse: [] }, ...fl, ...(Array.isArray(op.components) && op.components.length ? { components: toRows(op.components) } : {}) }, 'bridge'));
     } finally { sp.done(); }
     say(`ireply ${snip(iid)} fell back to post`);
   }
@@ -1248,7 +1251,8 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
     } finally { watching = false; }
   }
 
-  // Slash commands: once per connection, in the guild of the home channel. Failure is logged only.
+  // Slash commands: once per connection, in the guild of the home channel: the host's full set, an empty one on any other bot.
+  // Failure is logged only.
   let registered = false;
   async function register(ch) {
     if (registered || !ch?.guildId) return;
@@ -1318,9 +1322,9 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
 
   function onDisconnect() { registered = false; st.connected = false; save(); say('disconnected'); }
 
-  // access.json is re-read on every click/reaction; missing or unreadable means nobody.
-  function allowFrom() {
-    const a = readJson(path.join(dir, 'access.json'), null)?.allowFrom;
+  // access.json is re-read on every click/reaction; missing or unreadable means nobody. of: a project folder.
+  function allowFrom(of = dir) {
+    const a = readJson(path.join(of, 'access.json'), null)?.allowFrom;
     return new Set(Array.isArray(a) ? a.map(String) : []);
   }
 
@@ -1330,8 +1334,9 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
     return v && typeof v === 'object' ? v : null;
   };
 
-  function writeEvent(ev) {
-    const evDir = path.join(dir, 'events');
+  // One file, renamed into place: the host writing into another project's folder is a safe second writer.
+  function writeEvent(ev, of = dir) {
+    const evDir = path.join(of, 'events');
     fs.mkdirSync(evDir, { recursive: true });
     const name = `${ev.ts}-${crypto.randomBytes(4).toString('hex')}.json`;
     fs.writeFileSync(path.join(evDir, `${name}.tmp`), JSON.stringify(ev));
@@ -1694,7 +1699,20 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
   // `edit` op with key scout-src:<message id> changes that message in place.
   const notePrompt = (mid, channel) => { st.source_prompts[`scout-src:${mid}`] = { id: String(mid), channel: String(channel) }; trim(st.source_prompts, PROMPTS_KEEP); save(); };
 
-  const ctx = { dir, notePrompt, homeChannel: () => cfg().channel, writeTokenFile, dropTokenFile, views, allowFrom, writeEvent, now, say, snip, answer, keep, logged, NO_MENTIONS };
+  // The projects that claim the channel of an interaction, or the channel its thread is in. i.channel is null when discord.js has
+  // not cached it: then the channel is fetched for its parent.
+  const root = path.dirname(dir);
+  async function projectsAt(i) {
+    const here = projects.withChannel(root, i.channelId);
+    if (here.length || !i.channelId) return here;
+    let ch = i.channel;
+    if (!ch) { try { ch = await client.channels.fetch(i.channelId); } catch (e) { say(`channel ${snip(i.channelId)} not readable: ${snip(e?.message)}`); } }
+    return projects.withChannel(root, ch?.parentId);
+  }
+  // ctx with another project's folder, allowlist and events; the rest, `consumed` too, is shared.
+  const forProject = (name) => { const of = path.join(root, name); return { ...ctx, dir: of, allowFrom: () => allowFrom(of), writeEvent: (ev) => writeEvent(ev, of) }; };
+
+  const ctx = { dir, projectsAt, forProject, consumed: new Set(), notePrompt, homeChannel: () => cfg().channel, writeTokenFile, dropTokenFile, views, allowFrom, writeEvent, now, say, snip, answer, keep, logged, NO_MENTIONS };
   return { ctx, tick, watchTick, onInteraction, onReaction, onMessage, onReady, onDisconnect, attach, close, TICK_MS };
 }
 

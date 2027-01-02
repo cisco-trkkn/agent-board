@@ -27,7 +27,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        env = mock.patch.dict(os.environ, {"TC_STATE": tmp.name, "TC_ENGINE_DIR": tmp.name})   # questions.tick reads no real database
+        env = mock.patch.dict(os.environ, {"TC_STATE": tmp.name, "TC_ENGINE_DIR": tmp.name, "TC_IDEAS_DIR": tmp.name})   # questions.tick reads no real database
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("TC_DESK", None)
@@ -99,6 +99,18 @@ class Held(Base):
             server.deliver_comments(sessions)
             self.assertEqual(self.pending(), ["[Board] not from Discord"])
         self.assertEqual([p["text"] for p in self.replies()], [f"ℹ️ no lead is running; not passed on: {LINE}"])
+
+    def test_a_held_ideas_line_is_told_closed_and_audited_when_the_lead_is_gone(self):
+        # mutation: drop held=True in deliver_comments -> no audit row; leave the request open -> expire posts a second message
+        self.command = CLAUDE
+        self.assertEqual(dc.discord_ideas.request("p", "p", server.discord_line, 100.0), "asked")
+        for _ in range(2):
+            server.deliver_comments(self.sessions("shell"))
+        self.assertEqual([p["text"] for p in self.replies()],
+                         ["ℹ️ no lead is running, so /ideas was not sent; start one with `/lead restart`, then run /ideas again"])
+        self.assertEqual(dc.discord_ideas.expire(10_000.0), 0)
+        rows = [json.loads(x) for x in (self.d / "audit.jsonl").read_text().splitlines()]
+        self.assertEqual([(r["target"], r["result"]) for r in rows], [("ideas:p", "no lead running")])
 
     def test_a_held_line_stays_for_a_lead_that_is_busy_and_with_the_desk_off(self):
         self.command = CLAUDE

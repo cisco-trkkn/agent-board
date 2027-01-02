@@ -46,11 +46,31 @@ class NoLead(RuntimeError):
         super().__init__("no lead is running")
 
 
-def refuse(project, line):
-    """The reply for a line that is not passed on, in the project's home channel. A failed post is logged, never raised."""
+IDEAS_NO_LEAD = "no lead is running, so /ideas was not sent; start one with `/lead restart`, then run /ideas again"
+IDEAS_FAILED = "/ideas was not sent: the board could not pass it to the lead; run it again, or ask the lead in this channel"
+
+
+def refuse(project, line, held=False):
+    """The reply for a line that is not passed on. An /ideas line is the board's own text: it is not quoted, and its request
+    is closed. `held`: the line had waited for a lead that is gone, after its event was audited, so /ideas gets its row here."""
+    rid = discord_ideas.request_of(line)
+    if rid is None:
+        say(project, f"no lead is running; not passed on: {line}")
+        return
+    say(project, IDEAS_NO_LEAD)
+    try:
+        discord_ideas.close(rid)
+        if held:
+            discord_feed.audit_append(tc_env.discord_dir(project), "", "ideas", f"ideas:{project}", "no lead running")
+    except Exception as e:  # noqa: BLE001
+        print(f"discord_controls: /ideas request not closed ({project}): {type(e).__name__}", file=sys.stderr, flush=True)
+
+
+def say(project, text):
+    """One line in the project's home channel. A failed post is logged, never raised."""
     try:
         d = tc_env.discord_dir(project)
-        r = discord_shape.fit(f"no lead is running; not passed on: {line}", "info")
+        r = discord_shape.fit(text, "info")
         op = {"op": "post", "tier": "progress", "mention_user": False, "text": r["body"]}
         if r["files"]:
             tmp = Path(d) / "tmp"

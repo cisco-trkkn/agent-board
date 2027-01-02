@@ -50,13 +50,12 @@ test('state.write is atomic (tmp + rename) and state.read defaults when absent',
 const { createBridge } = require('../bridge');
 const { FakeClient } = require('./fake-client');
 
-function postSetup() {
-  const dir = tmp();
+function postSetup({ dir = tmp(), clock = () => 1700000000000 } = {}) {
   fs.mkdirSync(path.join(dir, 'outbox'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'bridge.json'), JSON.stringify({ channel: 'C1', user: 'U1' }));
   fs.writeFileSync(path.join(dir, '.env'), 'DISCORD_BOT_TOKEN=TESTTOKEN.abc123.SECRETSECRETSECRET\n');
   const client = new FakeClient({ guildId: 'G1' });
-  const bridge = createBridge({ dir, client, log: () => {}, now: () => 1700000000000, sleep: async () => {} });
+  const bridge = createBridge({ dir, client, log: () => {}, now: clock, sleep: async () => {} });
   const put = (name, op) => fs.writeFileSync(path.join(dir, 'outbox', name), JSON.stringify(op));
   return { dir, client, bridge, put };
 }
@@ -94,4 +93,55 @@ test('post with rows and a select: the select row comes after the button rows', 
   assert.strictEqual(c.payload.components.length, 3);
   assert.deepStrictEqual(c.payload.components[2], { type: 1, components: [{ type: 3, custom_id: 'ab:x:spec:alpha', placeholder: 'Pick', options: select.options }] });
   assert.deepStrictEqual(c.payload.components.slice(0, 2).map((r) => r.components[0].custom_id), ['ab:discover:file:proj:k1', 'ab:discover:file:proj:k2']);
+});
+
+// ---- an ireply more than 14 minutes after its interaction: a message in the channel the command was typed in ----
+const LATE = 840 * 1000 + 1;
+const sent = (s) => s.client.callsOf('send').map((c) => [c.target, c.payload.content]);
+
+test('a late ireply goes to the channel of its interaction, also after the kept entry is dropped or the bridge restarted', async () => {
+  // mutation: read the channel from the kept entry -> the second and third answers land in C1
+  let t = 1700000000000;
+  const s = postSetup({ clock: () => t });
+  for (const [id, channelId] of [['i1', 'P1'], ['i2', 'P2'], ['i3', 'P3']]) s.bridge.ctx.keep({ id, channelId });
+  t += LATE;
+  s.put('1700000000001-00000001.json', { op: 'ireply', iid: 'i1', content: 'one' });
+  await s.bridge.tick();
+  s.bridge.ctx.keep({ id: 'i4', channelId: 'P4' }); // drops every entry older than 14 minutes
+  s.put('1700000000002-00000002.json', { op: 'ireply', iid: 'i2', content: 'two' });
+  await s.bridge.tick();
+  assert.deepStrictEqual(sent(s), [['P1', 'one'], ['P2', 'two']]);
+  const again = postSetup({ dir: s.dir, clock: () => t });
+  again.put('1700000000003-00000003.json', { op: 'ireply', iid: 'i3', content: 'three' });
+  await again.bridge.tick();
+  assert.deepStrictEqual(sent(again), [['P3', 'three']]);
+});
+
+test('a late ireply into an archived thread opens it again', async () => {
+  // mutation: send without unarchiving() -> the op ends in outbox/failed
+  let t = 1700000000000;
+  const s = postSetup({ clock: () => t });
+  const thread = s.client._makeChannel('T1', true, 'P1');
+  s.bridge.ctx.keep({ id: 'i1', channelId: 'T1' });
+  thread.archived = true;
+  t += LATE;
+  s.put('1700000000001-00000001.json', { op: 'ireply', iid: 'i1', content: 'late' });
+  await s.bridge.tick();
+  assert.deepStrictEqual([thread.archived, sent(s).at(-1)], [false, ['T1', 'late']]);
+});
+
+test('a late private ireply is dropped; one the bridge cannot post is set aside and never goes home', async () => {
+  // mutation: fall back to home() when the send fails -> a send to C1
+  let t = 1700000000000;
+  const s = postSetup({ clock: () => t });
+  for (const id of ['i1', 'i2']) s.bridge.ctx.keep({ id, channelId: 'P1' });
+  t += LATE;
+  s.put('1700000000001-00000001.json', { op: 'ireply', iid: 'i1', content: 'sign-in URL', private: true });
+  await s.bridge.tick();
+  assert.deepStrictEqual(sent(s), []);
+  s.client.failNext('send', { status: 403, code: 50001, message: 'Missing Access' });
+  s.put('1700000000002-00000002.json', { op: 'ireply', iid: 'i2', content: 'done' });
+  await s.bridge.tick();
+  assert.deepStrictEqual(sent(s), [['P1', 'done']]);
+  assert.ok(fs.existsSync(path.join(s.dir, 'outbox', 'failed', '1700000000002-00000002.json')));
 });
