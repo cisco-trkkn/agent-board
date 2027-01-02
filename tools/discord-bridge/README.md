@@ -63,10 +63,11 @@ What it does:
   are `status`, `queue`, `pause`, `resume`, `events <spec>`, `why <spec>`, `skip <spec>`, `reorder <spec> <position>`,
   `answer <spec> <option>`, `enqueue <spec path>` and `idea <text>`. The bridge decides with the engine's
   `engine/lib/desk/match.js`, so a command word in any other shape (`status of the build?`) is free text, and a command
-  naming an unknown spec still counts as one. For the ⚠️ reaction and the start prompt the bridge treats a command word,
+  naming an unknown spec still counts as one. For the ⚠️ and ❔ reactions and the start prompt the bridge treats a command word,
   and any reply to a desk card (a desk's answer included, whatever the reply says), as the desk's. Everything else is
-  free text: it is written as an inbox row like any message, but it asks nothing about a stopped engine and it gets the ⚠️
-  lead-down reaction when no lead holds the bot. A message treated as the desk's never gets that reaction (one whose row
+  free text: it is written as an inbox row like any message, but it asks nothing about a stopped engine, it gets the ⚠️
+  lead-down reaction when no lead holds the bot, and ❔ when `lead-state.json` is missing, unreadable or over 180 s old:
+  then the bridge can't tell if the lead is up. A message treated as the desk's never gets either reaction (one whose row
   could not be written is not taken, so it can); a lead that holds the bot shows its state on either kind.
 - With no engine running the row is written all the same, and for a command word, a reply to a desk card, a button tap or
   a queue reaction the home channel gets `engine not running; start it?` with `Start` and `Not now` buttons (once a minute

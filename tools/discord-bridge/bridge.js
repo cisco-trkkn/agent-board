@@ -1006,7 +1006,7 @@ function createBridge({ dir, client, log = () => {}, now = Date.now, sleep = (ms
     const answered = L.bot_after.some((id) => !st.own_sent.includes(id));
     const want = liveness.pick(liveness.readState(path.join(dir, 'lead-state.json')), { ...L.target, answered }, now());
     if (!want || want === L.shown) return;
-    if (desk && L.target.desk && want === liveness.E.down) return; // the desk answers it: no lead holding the bot is no fault
+    if (desk && L.target.desk && (want === liveness.E.down || want === liveness.E.unknown)) return; // the desk answers it: no lead, or an unknown one, is no fault
     enqueue({ op: 'liveness', message_id: L.target.id, add: want, remove: L.added, unreact: null });
   }
 

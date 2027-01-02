@@ -724,9 +724,9 @@ async function reactions(s, { text = 'status', state = NO_HOLDER, armed = false,
 
 const STALE = { ...NO_HOLDER, at: '2026-11-24T20:00:00Z' };
 
-// mutations: drop the desk check in liveTick -> ⚠️ on every message the desk answers; ask match() for a result with no
+// mutations: drop the desk check in liveTick -> ⚠️ on every message the desk answers; check E.down alone -> ❔ on STALE; ask match() for a result with no
 // error -> ⚠️ on 'skip alpha'; decide by the text alone -> ⚠️ on the reply to a card
-test('a command word gets no lead-down warning, whether no lead holds the bot or the state is stale', async () => {
+test('a command word gets no lead-down or cannot-tell mark, whether no lead holds the bot or the state is stale', async () => {
   assert.deepStrictEqual(await reactions(setup()), []);
   assert.deepStrictEqual(await reactions(setup(), { state: STALE }), []);
   assert.deepStrictEqual(await reactions(setup(), { text: 'skip alpha' }), []);
@@ -734,9 +734,9 @@ test('a command word gets no lead-down warning, whether no lead holds the bot or
 });
 
 // mutation: keep L.target.desk = true for every message -> no ⚠️
-test('free text with no lead gets the lead-down mark with the desk on', async () => {
+test('free text gets the lead-down mark when the state says down, ❔ when it is stale, with the desk on', async () => {
   assert.deepStrictEqual(await reactions(setup(), { text: FREE }), ['⚠️']);
-  assert.deepStrictEqual(await reactions(setup(), { text: FREE, state: STALE }), ['⚠️']);
+  assert.deepStrictEqual(await reactions(setup(), { text: FREE, state: STALE }), ['❔']);
   assert.deepStrictEqual(await reactions(setup(), { text: 'status of the build?' }), ['⚠️']);
 });
 
